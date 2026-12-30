@@ -1,0 +1,3524 @@
+//! The questions that no language owns: files, directories, variables and programs.
+//!
+//! The content of a file is the digest of its bytes, and `… x` where it may be executed. The content of a directory is
+//! `tree …`, with the digest of a list that has the name and the content of each entry. The content of a symbolic link is
+//! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
+
+use crate::accept;
+use crate::apart::apart;
+use crate::facts::{Map, Mix, Set};
+use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
+use crate::hidden::{self, Hidden, Key};
+use crate::message::{Answer, Question};
+use crate::place::{Below, Places, lexical};
+use crate::profile::{self, Class, Span};
+use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, read_link, variables};
+use crate::stays::Stays;
+use crate::{Error, On, Result};
+use memchr::memmem;
+use sha2::{Digest, Sha256};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs::{self, File, FileType, Metadata, TryLockError};
+use std::hash::{BuildHasher as _, BuildHasherDefault};
+use std::io::{self, ErrorKind, Read, Write as _};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+/// The answer for something that is there and may not be read.
+pub const REFUSED: &str = "not readable";
+
+/// The answer for a path that leads through something that is no directory, or for a directory where something else is. A
+/// program gets another error there than for what is missing, and can do another thing.
+pub const NO_DIRECTORY: &str = "no directory";
+
+/// What stands before the target of a symbolic link in a list.
+pub const LINK: &[u8] = b"link ";
+
+/// What stands before the target of a symbolic link that is no text, which follows in hexadecimal.
+const LINK_BYTES: &str = "link-bytes ";
+
+/// The content of a symbolic link that leads to these bytes, which is also the answer to `link` at its path: `link …`, or
+/// `link-bytes …` with the bytes in hexadecimal where they are no text. Two links have one content only where they lead to
+/// the same bytes.
+pub fn link_content(to: &[u8]) -> String {
+    match std::str::from_utf8(to) {
+        Ok(to) => format!("link {to}"),
+        Err(_) => to.iter().fold(LINK_BYTES.to_owned(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        }),
+    }
+}
+
+/// Where the link of this content leads, or `None` where it is no link's content.
+pub fn link_target(content: &str) -> Option<Vec<u8>> {
+    if let Some(hex) = content.strip_prefix(LINK_BYTES) {
+        let pairs = hex.as_bytes().chunks(2);
+        return pairs.map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()).collect();
+    }
+    content.strip_prefix("link ").map(|to| to.as_bytes().to_vec())
+}
+
+/// How long ago a file must have changed before its times can show a later change. A file system gives the same time to
+/// all that happens within one tick of the kernel, which is at most 10 ms.
+const TICK: Duration = Duration::from_millis(50);
+
+/// The places in which the work is done, with the environment of this process.
+pub struct World {
+    places: Places,
+    seen: RefCell<Stamps>,
+    /// The files that somebody had open for writing when they were read last ([`World::known`]). They are never in
+    /// [`World::seen`]: who has a file mapped can change it, and its stamp stays.
+    held: RefCell<BTreeMap<PathBuf, Held>>,
+    /// How often [`World::moved`] was called.
+    moves: Cell<u64>,
+    /// Whether what was read of such a file counts only where no unit ended since then ([`World::answer_after`]).
+    is_after: Cell<bool>,
+    /// Of each file that nobody may write, by device and inode: the first stamp that this process saw and that still holds
+    /// ([`Stamp::holds`]), and the most links that it saw the file with since then: the one that is left when the last other
+    /// link is removed says nothing of the removal. [`World::seen`] has the last stamp, which says nothing of a moment
+    /// before it.
+    first: RefCell<HashMap<(u64, u64), (Stamp, u64)>>,
+    accepted: Vec<String>,
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    given: Option<Vec<String>>,
+    /// The plug-in with its arguments.
+    command: Vec<OsString>,
+    /// The first answer about each fact of the machine.
+    hosts: RefCell<HashMap<String, Answer>>,
+    /// What was looked at since the last write that the engine knows of, or `None` while something may write.
+    looks: RefCell<Option<Looks>>,
+    /// All that was looked at, where somebody looks at it again ([`World::keep_all`]).
+    all: RefCell<Option<All>>,
+    /// The number of the next looks that are kept.
+    next: Cell<u64>,
+    /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
+    shares: Cell<bool>,
+    /// A number for each path that was looked at, and how many looks were at one of them once more. This only counts.
+    looked: RefCell<(Set<u64>, usize)>,
+    /// [`World::device`], once it was asked.
+    device: OnceCell<Option<u64>>,
+    /// How many questions were asked of which the answer of the same looks was there already.
+    answered_again: Cell<usize>,
+    /// How many paths were followed to see whose output they lead to ([`Ways`]), and how many directories on their way.
+    followed: Cell<(usize, usize)>,
+    /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
+    fresh: Cell<Option<SystemTime>>,
+    /// Whether a stamp was taken that was not among those remembered.
+    learned: Cell<bool>,
+    /// The kept looks for which it is known whether the rights in [`World::seen`] are of this user ([`World::rights_hold`]).
+    rights_of: Cell<Option<u64>>,
+    /// The answer to each [`Question::Load`], as the engine found it.
+    loads: RefCell<BTreeMap<String, Answer>>,
+    /// The questions about files that were there and not read when they were looked at, each with why ([`World::why_not_read`]).
+    not_read: RefCell<HashMap<Question, String>>,
+    /// The directories of which it is known whether they left their place ([`World::watch_way`]).
+    stays: RefCell<Stays>,
+    /// How the values of variables are hidden, once that is known.
+    hidden: OnceCell<Hidden>,
+    /// The variables that hold no secret, as the host says.
+    plain: Vec<String>,
+    /// What a status foresees at the places of outputs that a run would put back ([`World::foresee`]).
+    foreseen: RefCell<Foreseen>,
+    /// The directories of the host's own cache: a symbolic link into one of them, where an output has to be, is the host's
+    /// copy of a content and no result of a unit ([`World::checking_out`]).
+    checkouts: Vec<PathBuf>,
+}
+
+/// What was read of a file that somebody had open for writing.
+struct Held {
+    /// The stamp that it had.
+    stamp: Stamp,
+    /// [`World::moves`] when it was read.
+    moves: u64,
+    /// Its content, where the stamp was the same after the read and no longer a new one.
+    content: Option<String>,
+}
+
+/// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
+struct Looks {
+    /// No other looks of this process have this number. What is worked out from them holds as long as it is the same. It is
+    /// another one once an answer went ([`World::gone_since`]).
+    number: u64,
+    /// The number that they began with.
+    first: u64,
+    /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
+    at: Moment,
+    /// What `lstat` gave, and what `stat` gave, each with the time right before it looked. The key is the bytes of the path:
+    /// a path hashes and compares itself by its parts, which is far more work, and byte equality is the stricter of the two,
+    /// so a key that is not found can only cost a look and never give a wrong answer.
+    there: [Map<Vec<u8>, Look>; 2],
+    /// Where each link leads, by the bytes of the path.
+    links: Map<Vec<u8>, Option<PathBuf>>,
+    /// How each directory on the way of a path leads elsewhere ([`Ways`]), by the bytes of its path as [`Path::components`]
+    /// gives it. Each was worked out from the looks at paths and links above, and goes with any of them.
+    ways: Map<Vec<u8>, Option<Rc<Way>>>,
+    /// The answers, each with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]), and with
+    /// the time right before that where the question [`is_of_entries`].
+    answers: Map<Question, (Option<Answer>, u64, Option<SystemTime>)>,
+    /// The questions whose answers went while the others stayed, each with the number of the looks since then.
+    gone: Vec<(u64, Question)>,
+    /// Where the engine put an output while these looks stayed, each with the number of the looks since then.
+    put: Vec<(u64, PathBuf)>,
+    /// The looks by their paths, once an output was put.
+    by_path: Option<ByPath>,
+}
+
+/// The questions that were answered and the paths that were looked at, by path. It has those in the project and those above
+/// it, as every output is below the project.
+struct ByPath {
+    root: PathBuf,
+    /// By the bytes of the path without `.` and `..`, so that all below a directory lie side by side behind `directory/`.
+    paths: BTreeMap<OsString, Seen>,
+}
+
+/// What was found at one path.
+#[derive(Default)]
+struct Seen {
+    /// The paths that were looked at, as they were written.
+    paths: Vec<PathBuf>,
+    questions: Vec<Question>,
+}
+
+impl ByPath {
+    fn of(root: &Path, looks: &Looks) -> Self {
+        let mut all = Self { root: lexical(root), paths: BTreeMap::new() };
+        let paths = looks.there.iter().flat_map(Map::keys).chain(looks.links.keys());
+        paths.for_each(|path| all.add_path(Path::new(OsStr::from_bytes(path))));
+        looks.answers.keys().for_each(|question| all.add_question(question));
+        all
+    }
+
+    fn at(&mut self, path: &Path) -> Option<&mut Seen> {
+        let path = lexical(&self.root.join(path));
+        let is_near = path.starts_with(&self.root) || self.root.starts_with(&path);
+        is_near.then(|| self.paths.entry(path.into_os_string()).or_default())
+    }
+
+    fn add_path(&mut self, path: &Path) {
+        if let Some(seen) = self.at(path)
+            && !seen.paths.iter().any(|one| one == path)
+        {
+            seen.paths.push(path.to_owned());
+        }
+    }
+
+    fn add_question(&mut self, question: &Question) {
+        if let Some(seen) = path_of(question).and_then(|path| self.at(Path::new(path))) {
+            seen.questions.push(question.clone());
+        }
+    }
+
+    /// Takes out all that was found at this path, above it or below it: what a write there can change.
+    fn take(&mut self, path: &Path) -> Vec<Seen> {
+        let path = lexical(path);
+        let mut below = path.clone().into_os_string();
+        below.push("/");
+        let is_below = |one: &OsString| one.as_bytes().starts_with(below.as_bytes());
+        let below: Vec<OsString> =
+            self.paths.range(below.clone()..).map(|(one, _)| one.clone()).take_while(is_below).collect();
+        let above = path.ancestors().map(|above| above.as_os_str().to_owned());
+        above.chain(below).filter_map(|one| self.paths.remove(&one)).collect()
+    }
+}
+
+/// The path that a question asks about, where it asks about one.
+pub fn path_of(question: &Question) -> Option<&str> {
+    match question {
+        Question::File(path)
+        | Question::Link(path)
+        | Question::Dir(path)
+        | Question::DirWithout(path, _)
+        | Question::OthersIn(path, _)
+        | Question::May(path, _)
+        | Question::Tree(path) => Some(path),
+        // Each kind by its name: a new one that asks about a path and is not here would keep its look after an output was put
+        // back there.
+        Question::Variable(_)
+        | Question::Variables(())
+        | Question::Arguments(())
+        | Question::Host(_)
+        | Question::Accepted(_)
+        | Question::Program(_)
+        | Question::OnPath(_)
+        | Question::Place(_)
+        | Question::Output(..)
+        | Question::Made(())
+        | Question::Units(_)
+        | Question::Asks(_)
+        | Question::MayKeep(_)
+        | Question::View(_)
+        | Question::Own(..)
+        | Question::Load(_) => None,
+    }
+}
+
+/// How a path leads elsewhere than its text says. What a question about it asks is at the end, and each link on the way says
+/// where that is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// Where each link on the way lies, without a link before it and without `..`.
+    links: Vec<PathBuf>,
+    /// Where the path ends, without a link and without `..`.
+    end: PathBuf,
+}
+
+impl Way {
+    /// Where the path ends, without a link and without `..`.
+    pub fn end(&self) -> &Path {
+        &self.end
+    }
+}
+
+/// The path of a question, or of an output, with all that says what is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    /// The path from the root of the file system, as it is written.
+    path: PathBuf,
+    /// Whether the question asks about what is below that too.
+    has_below: bool,
+    /// How it leads there, or `None` where its text says it, as for most.
+    way: Option<Rc<Way>>,
+}
+
+impl At {
+    /// Each path at which a write changes what is asked about, and whether one below it does so too: nothing is below a
+    /// link.
+    pub fn places(&self) -> impl Iterator<Item = (&Path, bool)> {
+        let way = self.way.as_deref();
+        let end = way.map(|way| (way.end.as_path(), self.has_below));
+        let links = way.into_iter().flat_map(|way| &way.links).map(|link| (link.as_path(), false));
+        [(self.path.as_path(), self.has_below)].into_iter().chain(end).chain(links)
+    }
+
+    /// The path of an output as it is written, and where it is where that is not the same.
+    pub fn as_output(&self) -> impl Iterator<Item = &Path> {
+        [self.path.as_path()].into_iter().chain(self.way.as_deref().map(|way| way.end.as_path()))
+    }
+
+    /// The same question with what is below its path: a directory is there once something is in it.
+    pub fn with_below(self) -> Self {
+        Self { has_below: true, ..self }
+    }
+
+    /// Whether this is in that output, and no link that lies in the output leads out of it again.
+    pub fn is_in(&self, output: &Self) -> bool {
+        let is_at_or_above = |link: &PathBuf| output.as_output().any(|output| output.starts_with(link));
+        match &self.way {
+            None => output.as_output().any(|output| self.path.starts_with(output)),
+            Some(way) => {
+                let is_there = [&self.path, &way.end].into_iter().chain(&way.links).any(|path| {
+                    let goes_up = path.components().any(|part| part == Component::ParentDir);
+                    !goes_up && output.as_output().any(|output| path.starts_with(output))
+                });
+                is_there && way.links.iter().all(is_at_or_above)
+            }
+        }
+    }
+}
+
+/// Finds the ways of paths, that of each directory once: for all who use the looks that the world keeps, and where it keeps
+/// none, for this one alone. So it is for one moment.
+pub struct Ways<'w> {
+    world: &'w World,
+    dirs: Map<Vec<u8>, Option<Rc<Way>>>,
+    /// How many links the path that is followed now may still go through.
+    left: u32,
+}
+
+impl<'w> Ways<'w> {
+    /// By the looks that this world keeps, where it does.
+    pub fn new(world: &'w World) -> Self {
+        Self { world, dirs: Map::default(), left: LINKS }
+    }
+
+    /// Where this question asks, if it asks about a path.
+    pub fn of(&mut self, question: &Question) -> Option<At> {
+        let path = as_parts(self.world.place(path_of(question)?));
+        let way = self.way(&path, !matches!(question, Question::Link(_)));
+        // A right is one of the path itself, however much is written below it.
+        let has_below = !matches!(question, Question::File(_) | Question::Link(_) | Question::May(..));
+        Some(At { path, has_below, way })
+    }
+
+    /// How the directory with this path leads elsewhere, which is as [`Path::components`] gives it. An output in it that is
+    /// there by its name lies where this ends ([`Ways::of_output`]).
+    pub fn of_dir(&mut self, dir: &Path) -> Option<Rc<Way>> {
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths + 1, dirs));
+        self.left = LINKS;
+        self.dir(dir)
+    }
+
+    /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which
+    /// neither unit has as its output.
+    pub fn of_output(&mut self, path: PathBuf) -> At {
+        let path = as_parts(path);
+        let way = self.way(&path, false);
+        At { path, has_below: true, way }
+    }
+
+    fn way(&mut self, path: &Path, to_the_end: bool) -> Option<Rc<Way>> {
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths + 1, dirs));
+        self.left = LINKS;
+        self.follow(path, to_the_end)
+    }
+
+    /// The way of a path that is as [`Path::components`] gives it. A link at its end is followed where `to_the_end` says so.
+    fn follow(&mut self, path: &Path, to_the_end: bool) -> Option<Rc<Way>> {
+        let above = self.dir(path.parent()?);
+        let Some(Component::Normal(name)) = path.components().next_back() else {
+            // `..` leads up from where the way is by then, and not from the text before it.
+            let (links, end) = above.map_or_else(
+                || (Vec::new(), path.parent().unwrap_or(path).to_owned()),
+                |above| (above.links.clone(), above.end.clone()),
+            );
+            let end = end.parent().map(Path::to_owned).unwrap_or(end);
+            return Some(Rc::new(Way { links, end }));
+        };
+        let at = above.as_ref().map(|above| above.end.join(name));
+        let there = at.as_deref().unwrap_or(path);
+        let is_link =
+            to_the_end && self.left > 0 && self.world.there(there, false).is_ok_and(|there| there.is_symlink());
+        let to = if is_link { self.world.read_link(there) } else { None };
+        let mut links = above.map(|above| above.links.clone()).unwrap_or_default();
+        let Some(to) = to else { return at.map(|end| Rc::new(Way { links, end })) };
+        self.left -= 1;
+        links.push(there.to_owned());
+        let to: PathBuf = there.parent().unwrap_or(there).join(to).components().collect();
+        let end = match self.follow(&to, true).as_deref() {
+            None => to,
+            Some(rest) => {
+                links.extend(rest.links.iter().cloned());
+                rest.end.clone()
+            }
+        };
+        Some(Rc::new(Way { links, end }))
+    }
+
+    fn dir(&mut self, path: &Path) -> Option<Rc<Way>> {
+        if let Some(way) = self.world.way_of(path).or_else(|| self.dirs.get(bytes(path)).cloned()) {
+            return way;
+        }
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths, dirs + 1));
+        let way = self.follow(path, true);
+        // A path that ran out of links says nothing of its directories.
+        if self.left > 0 && !self.world.keep_way(path, &way) {
+            self.dirs.insert(bytes(path).to_vec(), way.clone());
+        }
+        way
+    }
+}
+
+/// What a look at a path found, with the time right before it, and the time right before the last look that found the same.
+type Look = (std::result::Result<Metadata, ErrorKind>, SystemTime, SystemTime);
+
+/// All that was looked at since [`World::keep_all`], but what [`Looks`] has now.
+#[derive(Default)]
+struct All {
+    /// What the last look at each path found, as in [`Looks::there`].
+    there: [Map<Vec<u8>, Look>; 2],
+    /// The last answer to each question that [`is_of_entries`], with the time right before it.
+    answers: Map<Question, (Option<Answer>, SystemTime)>,
+    /// The directories whose times said that no entry came or went.
+    listed: HashSet<PathBuf>,
+    /// Where a look or an answer was another one than the one before, with the time right before the last that was as that one.
+    other: Vec<(PathBuf, SystemTime)>,
+    /// The same for a directory of which only the entries were others. That counts where it is `listed`.
+    entries: Vec<(PathBuf, SystemTime)>,
+}
+
+impl All {
+    fn take(&mut self, looks: Looks, places: &Places) {
+        for (follow, theirs) in [false, true].into_iter().zip(looks.there) {
+            if self.there[usize::from(follow)].is_empty() {
+                self.there[usize::from(follow)] = theirs;
+            } else {
+                theirs.into_iter().for_each(|(path, look)| self.look(path, follow, look));
+            }
+        }
+        for (question, (answer, _, at)) in looks.answers {
+            if let Some(at) = at {
+                self.answer(question, answer, at, places);
+            }
+        }
+    }
+
+    fn look(&mut self, path: Vec<u8>, follow: bool, look: Look) {
+        match self.there[usize::from(follow)].entry(path) {
+            hash_map::Entry::Occupied(mut last) if is_same(&last.get().0, &look.0, true) => last.get_mut().2 = look.2,
+            hash_map::Entry::Occupied(mut last) => {
+                // A directory with another entry is another one only where its times are to say that none came or went.
+                let others = if is_same(&last.get().0, &look.0, false) { &mut self.entries } else { &mut self.other };
+                let path = Path::new(OsStr::from_bytes(last.key())).to_owned();
+                others.push((path, last.insert(look).2));
+            }
+            hash_map::Entry::Vacant(none) => drop(none.insert(look)),
+        }
+    }
+
+    /// The paths below this one that were looked at.
+    fn below(&self, path: &Path) -> Vec<PathBuf> {
+        let all = self.there.iter().flat_map(Map::keys).map(|one| Path::new(OsStr::from_bytes(one)));
+        all.filter(|one| one.starts_with(path) && *one != path).map(Path::to_owned).collect()
+    }
+
+    /// Takes what is at this path as left there by the engine, with all below it.
+    fn is_left(&mut self, path: &Path, is_first: bool) {
+        let look = look_at(path, false);
+        let is_dir = look.0.as_ref().is_ok_and(Metadata::is_dir);
+        let was = self.there[0].insert(bytes(path).to_vec(), look);
+        if is_first && (is_dir || was.is_some_and(|was| was.0.is_ok_and(|was| was.is_dir()))) {
+            for below in self.below(path) {
+                for there in &mut self.there {
+                    there.remove(bytes(&below));
+                }
+            }
+        }
+        if is_dir {
+            self.listed.insert(path.to_owned());
+            names(path).into_iter().flatten().for_each(|entry| self.is_left(&entry.path(), false));
+        }
+    }
+
+    fn answer(&mut self, question: Question, answer: Option<Answer>, at: SystemTime, places: &Places) {
+        let Some(path) = path_of(&question).map(|path| places.root().join(path)) else { return };
+        if let Some((was, then)) = self.answers.insert(question, (answer.clone(), at))
+            && was != answer
+        {
+            self.other.push((path, then));
+        }
+    }
+}
+
+/// What a write of the engine can change of all that was looked at: what is at these paths, and the answers to these questions
+/// ([`World::begins_to_write`]).
+#[derive(Default)]
+pub struct Write {
+    /// Where it writes.
+    places: Vec<PathBuf>,
+    /// The directories that a new entry there changes: each above, up to the first that is there already.
+    dirs: Vec<PathBuf>,
+    questions: Vec<Question>,
+}
+
+/// What is at a path now.
+fn look_at(path: &Path, follow: bool) -> Look {
+    let at = SystemTime::now();
+    let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
+    (found.map_err(|error| error.kind()), at, at)
+}
+
+/// Whether an error of a look says what is there: nothing, or something that this user may not look at. With each other one the
+/// engine could not look. That is no answer, and never a reason to keep something.
+pub(crate) fn is_answer(error: &io::Error) -> bool {
+    says_what_is_there(error.kind())
+}
+
+fn says_what_is_there(error: ErrorKind) -> bool {
+    matches!(error, ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied)
+}
+
+/// Whether a directory is at this path, or where a link there leads, or nobody could tell.
+fn can_be_dir(path: &Path) -> bool {
+    fs::metadata(path).map_or_else(|error| !is_answer(&error), |there| there.is_dir())
+}
+
+/// Whether what is at this path is on a file system that the kernel makes up, or nobody could tell.
+fn can_be_made_up(path: &Path) -> bool {
+    path.canonicalize().map_or(true, |real| is_made_up(&real))
+}
+
+/// Whether two looks found the same. Of a directory on the way only itself counts, and not that another entry is in it: a
+/// temporary directory gets one all the time. Where its entries count, `is_listed` says so.
+fn is_same(
+    then: &std::result::Result<Metadata, ErrorKind>,
+    now: &std::result::Result<Metadata, ErrorKind>,
+    is_listed: bool,
+) -> bool {
+    match (then, now) {
+        (Ok(then), Ok(now)) => {
+            let (was, is) = (Stamp::of(then), Stamp::of(now));
+            if then.is_dir() && now.is_dir() && !is_listed {
+                (was.file, was.mode) == (is.file, is.mode)
+            } else {
+                was == is || !then.is_dir() && was.holds(&is, now.nlink())
+            }
+        }
+        (Err(then), Err(now)) => then == now && says_what_is_there(*now),
+        _ => false,
+    }
+}
+
+/// Whether the answer to this question rests on which entries a directory has, or on more below it.
+fn is_of_entries(question: &Question) -> bool {
+    matches!(question, Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..) | Question::Tree(_))
+}
+
+/// While these stay the same, a file counts as unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// Its device and its inode.
+    pub file: (u64, u64),
+    /// Its size.
+    pub size: u64,
+    /// Its type and who may use it.
+    pub mode: u32,
+    /// The seconds and nanoseconds at which anything of it changed last.
+    pub changed: (i64, i64),
+    /// The seconds and nanoseconds at which its content changed last.
+    pub modified: (i64, i64),
+}
+
+/// What was found out about files, which holds as long as each has the same stamp.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stamps {
+    /// By path.
+    pub files: HashMap<PathBuf, Known>,
+    /// For whom and under which mounts each [`Known::may`] holds ([`whose_rights`]), or nothing where none is known.
+    pub whose: String,
+}
+
+/// What was found out about what is at a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    /// The stamp that it had.
+    pub stamp: Stamp,
+    /// The content of a file, where it was read.
+    pub content: Option<String>,
+    /// What the user may do with it: a bit for each right to which the kernel said "yes" ([`right_bit`]).
+    pub may: u8,
+}
+
+impl Known {
+    /// What was read of a file.
+    pub fn content(stamp: Stamp, content: String) -> Self {
+        Self { stamp, content: Some(content), may: 0 }
+    }
+}
+
+/// The bit of [`Known::may`] for a right that a question can be about ([`Question::May`]).
+fn right_bit(what: &str) -> Option<u8> {
+    ["read", "write", "run"].iter().position(|one| *one == what).map(|number| 1 << number)
+}
+
+impl Stamp {
+    pub(crate) fn of(there: &Metadata) -> Self {
+        Self {
+            file: (there.dev(), there.ino()),
+            size: there.size(),
+            mode: there.mode(),
+            changed: (there.ctime(), there.ctime_nsec()),
+            modified: (there.mtime(), there.mtime_nsec()),
+        }
+    }
+
+    /// Whether anything of it can have changed at or after this time. The other time says nothing, because anybody can set it.
+    fn since(&self, time: SystemTime) -> bool {
+        crate::clock::is_since(self.changed, time)
+    }
+
+    /// Reads something of what has this stamp, and says whether that may be kept for it ([`crate::clock::read_for`]).
+    fn read_for<T>(&self, path: &Path, read: impl FnOnce() -> T) -> (T, bool) {
+        crate::clock::read_for(path, self.changed, read)
+    }
+
+    /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
+    /// the same, or only the time of a change moved, of a file that nobody may write and that has more than one link. A link
+    /// that is made to it elsewhere moves that time: a cache that links its objects into several places. Named limit: who
+    /// gives the file the right to write, edits it, sets its times back and takes the right away again hides the edit.
+    pub(crate) fn holds(&self, now: &Self, links: u64) -> bool {
+        self == now || (links > 1 && now.mode & 0o222 == 0 && Self { changed: now.changed, ..*self } == *now)
+    }
+}
+
+/// A moment from which on something is watched.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    /// What changed before it has an earlier time in its file system.
+    time: SystemTime,
+    system: SystemTime,
+    clock: Instant,
+}
+
+impl Moment {
+    /// The moment that is now, for which the file system gives this time.
+    pub fn now(time: SystemTime) -> Self {
+        // The project can be on another file system than the one that gave this time, and that one's clock can be ahead.
+        let system = SystemTime::now();
+        Self { time: time.min(system), system, clock: Instant::now() }
+    }
+
+    /// The earlier of two.
+    pub fn min(self, other: Self) -> Self {
+        if self.clock <= other.clock { self } else { other }
+    }
+
+    /// The moment at `then`, which the system clock gave as `system_then`, where that is earlier: what changed at or after
+    /// `then` is a change since it. The steady clock does not count a time in which the machine slept, and the system clock
+    /// can be put forward, so the time for the files is the earlier of the two ways back. A file time can be up to a tick
+    /// behind the clock, so it goes back one tick more.
+    pub fn back_to(self, then: Instant, system_then: SystemTime) -> Self {
+        match self.clock.checked_duration_since(then) {
+            Some(back) if !back.is_zero() => {
+                let time = (self.time - back).min(system_then) - TICK;
+                Self { time, system: self.system - back, clock: then }
+            }
+            _ => self,
+        }
+    }
+
+    /// The moment that the system clock gives as this many nanoseconds, where that is past, before or after this one. A
+    /// file whose last change was at least [`crate::clock::TICK`] before it has not changed since.
+    pub fn as_of(self, nanos: u64) -> Option<Self> {
+        let system = SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        let tick = crate::clock::TICK;
+        // The clock of the files can be behind.
+        let behind = self.system.duration_since(self.time).ok().filter(|behind| *behind > tick);
+        (system <= SystemTime::now()).then(|| Self { time: system - tick - behind.unwrap_or_default(), ..self })
+    }
+
+    /// Whether it is later than this time, for the files.
+    pub(crate) fn is_after(&self, time: SystemTime) -> bool {
+        self.time > time
+    }
+
+    /// Whether it is earlier than this time, for the files.
+    pub(crate) fn is_before(&self, time: SystemTime) -> bool {
+        self.time < time
+    }
+
+    /// Whether what had these times changed at it or later.
+    pub(crate) fn is_changed(&self, stamp: &Stamp) -> bool {
+        stamp.since(self.time)
+    }
+
+    /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
+    fn is_lost(&self) -> bool {
+        // In this order a pause between the two looks like no clock that was put back.
+        let since = self.clock.elapsed();
+        SystemTime::now() + TICK < self.system + since
+    }
+}
+
+/// How many links a path can lead through.
+const LINKS: u32 = 40;
+
+/// How something is since a [`Moment`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Since {
+    /// It is the same, and was all the time.
+    Same,
+    /// Nobody can tell.
+    CannotTell,
+    /// It changed.
+    Changed,
+}
+
+/// Follows a path, and sees by the times of each part whether it led to another place since a moment.
+struct Walk<'a> {
+    world: &'a World,
+    moment: Moment,
+    /// Whether the answer to the question was looked up at that moment and is the same now. What came and went in between is
+    /// not seen by that.
+    is_known: bool,
+    links: u32,
+    is: Since,
+    /// Whether the directories on the way are only given to [`Stays::put`].
+    puts: bool,
+}
+
+impl Walk<'_> {
+    fn see(&mut self, is: Since) {
+        self.is = self.is.max(is);
+    }
+
+    /// Whether what is there changed since the moment. For a file that the process saw before it, a link to it that was made
+    /// or removed is no change ([`Stamp::holds`]).
+    fn changed(&self, there: &Metadata) -> bool {
+        Stamp::of(there).since(self.moment.time) && !(there.is_file() && self.world.held_since(there, self.moment.time))
+    }
+
+    /// Where the path ends, if something is there. A link at the end is followed where `to_the_end` says so.
+    fn follow(&mut self, mut at: PathBuf, path: &Path, to_the_end: bool) -> Option<PathBuf> {
+        let mut parts = path.components().peekable();
+        while let Some(part) = parts.next() {
+            let name = match part {
+                Component::Normal(name) => name,
+                Component::RootDir => {
+                    at = PathBuf::from("/");
+                    continue;
+                }
+                Component::ParentDir => {
+                    at.pop();
+                    continue;
+                }
+                Component::CurDir | Component::Prefix(_) => continue,
+            };
+            let is_made_up = is_made_up(&at);
+            let entries = is_made_up || self.world.there(&at, false).is_ok_and(|there| self.changed(&there));
+            at.push(name);
+            let there = match self.world.there(&at, false) {
+                Ok(there) => there,
+                Err(error) => {
+                    let is_absent = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+                    if !is_absent || entries && !(is_made_up && self.is_known) {
+                        self.see(Since::CannotTell);
+                    }
+                    return None;
+                }
+            };
+            if there.is_symlink() {
+                if self.changed(&there) && !is_made_up {
+                    self.see(Since::Changed);
+                }
+                if parts.peek().is_none() && !to_the_end {
+                    return Some(at);
+                }
+                let to = self.world.read_link(&at).filter(|_| self.links > 0);
+                let Some(to) = to else {
+                    self.see(Since::CannotTell);
+                    return None;
+                };
+                self.links -= 1;
+                at.pop();
+                at = self.follow(at, &to, true)?;
+            } else if self.puts {
+                if there.is_dir() && !is_made_up {
+                    self.world.stays.borrow_mut().put(&at);
+                }
+            } else if there.is_dir()
+                && !is_made_up
+                && self.changed(&there)
+                && !self.world.stays.borrow_mut().stayed(&at, &there, &self.moment)
+            {
+                // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
+                // entry after it gives it two equal ones again. So where its parent changed too, it may have been another
+                // directory for a while, whatever the answer is now.
+                if (there.ctime(), there.ctime_nsec()) != (there.mtime(), there.mtime_nsec()) {
+                    self.see(Since::Changed);
+                } else if entries {
+                    self.see(Since::CannotTell);
+                }
+            }
+        }
+        Some(at)
+    }
+
+    /// Looks at the content of what is at a place: a file, or a directory with all below it.
+    fn all(&mut self, at: &Path) {
+        let there = self.world.there(at, false);
+        let Ok(there) = there else { return self.see(Since::CannotTell) };
+        if self.changed(&there) {
+            return self.see(Since::Changed);
+        }
+        if there.is_dir() {
+            self.world.lists(at);
+            match names(at) {
+                Ok(entries) => entries.iter().for_each(|entry| self.all(&entry.path())),
+                Err(_) => self.see(Since::CannotTell),
+            }
+        }
+    }
+}
+
+impl World {
+    /// Paths that are not absolute are below `root`.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            places: Places::new(root.into()),
+            seen: RefCell::default(),
+            held: RefCell::default(),
+            moves: Cell::new(0),
+            is_after: Cell::new(false),
+            first: RefCell::default(),
+            accepted: Vec::new(),
+            given: None,
+            command: Vec::new(),
+            hosts: RefCell::default(),
+            looks: RefCell::default(),
+            all: RefCell::default(),
+            next: Cell::new(0),
+            shares: Cell::new(false),
+            looked: RefCell::default(),
+            device: OnceCell::new(),
+            answered_again: Cell::new(0),
+            followed: Cell::default(),
+            fresh: Cell::new(None),
+            learned: Cell::new(false),
+            rights_of: Cell::new(None),
+            loads: RefCell::default(),
+            not_read: RefCell::default(),
+            stays: RefCell::default(),
+            hidden: OnceCell::new(),
+            plain: Vec::new(),
+            foreseen: RefCell::default(),
+            checkouts: Vec::new(),
+        }
+    }
+
+    /// Sets the answer to the load with this name ([`Question::Load`]): it is the same for the whole run, until it is set
+    /// anew.
+    pub fn set_load(&self, name: &str, answer: Answer) {
+        self.loads.borrow_mut().insert(name.to_owned(), answer);
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            let question = Question::Load(name.to_owned());
+            looks.answers.remove(&question);
+            looks.number = self.next();
+            looks.gone.push((looks.number, question));
+        }
+    }
+
+    fn next(&self) -> u64 {
+        self.next.replace(self.next.get() + 1)
+    }
+
+    /// Lets [`World::begin_looks`] keep looks: the engine starts every unit itself, so it knows when one may write.
+    pub fn share_looks(&self) {
+        self.shares.set(true);
+        // A run begins, or a status. Each reads such a file itself, once.
+        self.held.borrow_mut().clear();
+    }
+
+    /// Whether [`World::share_looks`] was called and not ended.
+    pub fn shares_looks(&self) -> bool {
+        self.shares.get()
+    }
+
+    /// Ends [`World::share_looks`] and drops the looks that are kept: whoever goes on with this world can change files.
+    pub fn stop_sharing_looks(&self) {
+        self.shares.set(false);
+        self.moved();
+    }
+
+    /// Keeps each look from the moment `at` on, if [`World::share_looks`] allows it, and gives `at`. All that is decided with
+    /// them counts from `at`, which is before each of them. A look serves every later decision of the run until
+    /// [`World::moved`]: an edit that someone else makes in the meantime counts in the next run.
+    pub fn begin_looks(&self, at: Moment) -> Moment {
+        if self.shares.get() {
+            self.moved();
+            let (number, there) = (self.next(), [Map::default(), Map::default()]);
+            let (links, ways, answers) = (Map::default(), Map::default(), Map::default());
+            let (gone, put, by_path) = (Vec::new(), Vec::new(), None);
+            let looks = Looks { number, first: number, at, there, links, ways, answers, gone, put, by_path };
+            *self.looks.borrow_mut() = Some(looks);
+        }
+        at
+    }
+
+    /// The moment from which on the looks are kept, where they are.
+    pub fn looks_moment(&self) -> Option<Moment> {
+        self.looks.borrow().as_ref().map(|looks| looks.at)
+    }
+
+    /// The number of the looks that are kept. While it is the same, so is each answer of [`World::answer`], and whether what
+    /// it is about changed since a moment. `None` while no looks are kept: then each answer is one of its own moment.
+    pub fn looks_number(&self) -> Option<u64> {
+        self.looks.borrow().as_ref().map(|looks| looks.number)
+    }
+
+    /// How many looks were at a path that had been looked at before in this process.
+    pub fn looked_again(&self) -> usize {
+        self.looked.borrow().1
+    }
+
+    /// How many paths were looked at, each counted once.
+    pub fn paths_looked_at(&self) -> usize {
+        self.looked.borrow().0.len()
+    }
+
+    /// How many questions were asked of which the answer of the same looks was there already.
+    pub fn answered_again(&self) -> usize {
+        self.answered_again.get()
+    }
+
+    /// How many paths were followed by [`Ways`], each time that it was done.
+    pub fn followed(&self) -> usize {
+        self.followed.get().0
+    }
+
+    /// How many directories on the way of a path were followed by [`Ways`], each time that it was done.
+    pub fn dirs_followed(&self) -> usize {
+        self.followed.get().1
+    }
+
+    /// Forgets all looks, and keeps none until [`World::begin_looks`]: the run itself wrote or may write from now on, as a
+    /// unit that starts or that ended.
+    pub fn moved(&self) {
+        self.moves.set(self.moves.get() + 1);
+        let looks = self.looks.borrow_mut().take();
+        if let (Some(all), Some(looks)) = (&mut *self.all.borrow_mut(), looks) {
+            all.take(looks, &self.places);
+        }
+    }
+
+    /// From now on what the last look at each path found is kept, also where no decision makes use of it any more, until
+    /// [`World::found_another`] finds that one of them would be another one.
+    pub fn keep_all(&self) {
+        self.all.borrow_mut().get_or_insert_default();
+    }
+
+    /// Looks again at all that was looked at since [`World::keep_all`], and gives a path where something else is now, or was
+    /// in between. It says nothing of a path of which `is_known` that it became another one after that time, which is the one
+    /// right before the last look that found it as it was. The looks that are kept serve on.
+    pub fn found_another(&self, is_known: impl Fn(&Path, SystemTime) -> bool) -> Option<PathBuf> {
+        let mut all = self.all.borrow_mut().take()?;
+        // What is asked now is looked up anew, and no part of what is looked at again.
+        let kept = self.looks.borrow_mut().take();
+        let looks = |follow: bool| {
+            let kept = kept.iter().flat_map(move |looks| &looks.there[usize::from(follow)]);
+            all.there[usize::from(follow)].iter().chain(kept).map(move |(path, look)| (path, follow, look))
+        };
+        let looks: Vec<_> = looks(false).chain(looks(true)).collect();
+        let listed = &all.listed;
+        let others = |part: &[(&Vec<u8>, bool, &Look)]| -> Vec<(PathBuf, SystemTime)> {
+            let is_other = |path: &Path, follow: bool, then: &Look| {
+                let is_listed = listed.contains(path);
+                let now = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
+                // Nobody writes a file that the kernel makes up, and its times say nothing.
+                !is_made_up(path) && !is_same(&then.0, &now.map_err(|error| error.kind()), is_listed)
+            };
+            let paths = part.iter().map(|(path, follow, look)| (Path::new(OsStr::from_bytes(path)), *follow, *look));
+            let others = paths.filter(|(path, follow, look)| is_other(path, *follow, look));
+            others.map(|(path, _, look)| (path.to_owned(), look.2)).collect()
+        };
+        let others = &others;
+        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+        let others: Vec<(PathBuf, SystemTime)> = std::thread::scope(|scope| {
+            let parts = looks.chunks(looks.len().div_ceil(threads).max(1024));
+            let parts: Vec<_> = parts.map(|part| scope.spawn(move || others(part))).collect();
+            let unknown = |_| vec![("a path".into(), SystemTime::now())];
+            parts.into_iter().flat_map(|part| part.join().unwrap_or_else(unknown)).collect()
+        });
+        let entries = std::mem::take(&mut all.entries).into_iter().filter(|(path, _)| listed.contains(path));
+        let mut others = others.into_iter().chain(entries).chain(std::mem::take(&mut all.other));
+        let another = others.find(|(path, then)| !is_known(path, *then)).map(|(path, _)| path);
+        // What a directory holds is no part of a look at it. An answer from before an output in it was foreseen to be put back
+        // is another one now, although nothing changed: that costs time, and nothing is overlooked.
+        let another = another.or_else(|| {
+            let kept = kept.iter().flat_map(|looks| &looks.answers);
+            let kept = kept.filter_map(|(question, (answer, _, at))| Some((question, answer, (*at)?)));
+            let answers = all.answers.iter().map(|(question, (answer, at))| (question, answer, *at)).chain(kept);
+            let paths =
+                answers.filter_map(|(question, then, at)| Some((question, then, at, self.place(path_of(question)?))));
+            let paths = paths.filter(|(_, _, at, path)| !is_known(path, *at));
+            let mut others = paths.filter(|(question, then, ..)| self.answer(question) != **then);
+            others.next().map(|(.., path)| path)
+        });
+        if another.is_none() {
+            *self.all.borrow_mut() = Some(all);
+        }
+        *self.looks.borrow_mut() = kept;
+        another
+    }
+
+    /// Has to come right before the engine writes at these places, and [`World::wrote`] right after: then [`World::found_another`]
+    /// knows what the engine itself left there, and only what is another one than that is somebody else's write. What others
+    /// wrote there before is noted now, as nothing shows it later.
+    ///
+    /// Each answer about the entries of a directory in which the engine writes is found anew before and after each write. That
+    /// is nothing where nobody asked for the entries of a directory with outputs.
+    pub fn begins_to_write(&self, places: Vec<PathBuf>) -> Write {
+        let Some(mut all) = self.all.borrow_mut().take() else { return Write::default() };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for place in &places {
+            for dir in place.ancestors().skip(1) {
+                dirs.push(dir.to_owned());
+                if fs::symlink_metadata(dir).is_ok() {
+                    break;
+                }
+            }
+        }
+        let below: Vec<PathBuf> =
+            places.iter().filter(|place| can_be_dir(place)).flat_map(|place| all.below(place)).collect();
+        for path in places.iter().chain(&dirs).chain(&below) {
+            for follow in [false, true] {
+                if all.there[usize::from(follow)].contains_key(bytes(path)) {
+                    all.look(bytes(path).to_vec(), follow, look_at(path, follow));
+                }
+            }
+        }
+        let is_around = |question: &Question| {
+            let Some(path) = path_of(question).map(|path| self.place(path)) else { return false };
+            let is_of_tree = matches!(question, Question::Tree(_));
+            dirs.contains(&path)
+                || places.iter().any(|place| path.starts_with(place) || is_of_tree && place.starts_with(&path))
+        };
+        let questions: Vec<Question> = all.answers.keys().filter(|question| is_around(question)).cloned().collect();
+        for question in &questions {
+            let at = SystemTime::now();
+            all.answer(question.clone(), self.answer_alone(question), at, &self.places);
+        }
+        *self.all.borrow_mut() = Some(all);
+        Write { places, dirs, questions }
+    }
+
+    /// Takes what is there now as what the engine left there ([`World::begins_to_write`]).
+    pub fn wrote(&self, write: Write) {
+        let Some(mut all) = self.all.borrow_mut().take() else { return };
+        for path in write.places.iter().chain(&write.dirs) {
+            for follow in [false, true] {
+                if let Some(look) = all.there[usize::from(follow)].get_mut(bytes(path)) {
+                    *look = look_at(path, follow);
+                }
+            }
+        }
+        for place in &write.places {
+            all.is_left(place, true);
+        }
+        for question in write.questions {
+            let at = SystemTime::now();
+            let answer = self.answer_alone(&question);
+            all.answers.insert(question, (answer, at));
+        }
+        *self.all.borrow_mut() = Some(all);
+    }
+
+    /// The answer of now, for which no look that is kept serves, and which leaves none.
+    fn answer_alone(&self, question: &Question) -> Option<Answer> {
+        let looks = self.looks.borrow_mut().take();
+        let answer = self.answer_now(question);
+        *self.looks.borrow_mut() = looks;
+        answer
+    }
+
+    /// The engine puts an output at this path next, while no unit runs, and writes nothing else in the project. So of the
+    /// looks that are kept only those go that are at this path, above it or below it, and the others serve on.
+    ///
+    /// The path does not tell all: a link or a mount can lead to the output by another path. So whoever uses these looks
+    /// after this compares each answer once more before the result of the run stands ([`World::end_looks`]). And their moment
+    /// is from before the write, so what was put back is a change since then: they serve to keep units, and not one that runs.
+    pub fn puts(&self, at: &Path) {
+        let Some(looks) = &mut *self.looks.borrow_mut() else { return };
+        let all = &mut *self.all.borrow_mut();
+        let mut by_path = looks.by_path.take().unwrap_or_else(|| ByPath::of(self.root(), looks));
+        looks.number = self.next();
+        // One can lead through this path by a link, which its own path does not tell.
+        looks.ways.clear();
+        for Seen { paths, questions } in by_path.take(at) {
+            for path in paths {
+                for (follow, there) in [false, true].into_iter().zip(&mut looks.there) {
+                    if let Some(look) = there.remove(bytes(&path))
+                        && let Some(all) = &mut *all
+                    {
+                        all.look(bytes(&path).to_vec(), follow, look);
+                    }
+                }
+                looks.links.remove(bytes(&path));
+            }
+            for question in questions {
+                if let Some((answer, _, Some(at))) = looks.answers.remove(&question)
+                    && let Some(all) = &mut *all
+                {
+                    all.answer(question.clone(), answer, at, &self.places);
+                }
+                looks.gone.push((looks.number, question));
+            }
+        }
+        looks.by_path = Some(by_path);
+        looks.put.push((looks.number, at.to_owned()));
+    }
+
+    /// Whether the engine put an output in its place since the looks began that are kept.
+    pub fn has_put(&self) -> bool {
+        self.looks.borrow().as_ref().is_some_and(|looks| !looks.put.is_empty())
+    }
+
+    /// The questions whose answers went since the kept looks had this number, while each other answer stayed. `None` where
+    /// they never had it, so that nothing stayed.
+    pub fn gone_since(&self, number: u64) -> Option<Vec<Question>> {
+        let looks = self.looks.borrow();
+        let looks = looks.as_ref().filter(|looks| looks.first <= number)?;
+        Some(looks.gone.iter().filter(|(then, _)| *then > number).map(|(_, question)| question.clone()).collect())
+    }
+
+    /// Where the engine put outputs since the kept looks had this number, and wrote nothing else. `None` where they never had
+    /// it: then anything can have been written.
+    pub fn put_since(&self, number: u64) -> Option<Vec<PathBuf>> {
+        let looks = self.looks.borrow();
+        let looks = looks.as_ref().filter(|looks| looks.first <= number)?;
+        Some(looks.put.iter().filter(|(then, _)| *then > number).map(|(_, path)| path.clone()).collect())
+    }
+
+    /// Forgets all looks, as [`World::moved`]. Where they served on after an output was put back, gives each of their answers
+    /// about what the file system holds, to be compared with what is so now.
+    pub fn end_looks(&self) -> Vec<(Question, Option<Answer>)> {
+        let looks = self.looks.borrow_mut().take();
+        let is_on_disk = |question: &Question| {
+            path_of(question).is_some() || matches!(question, Question::Program(_) | Question::OnPath(_))
+        };
+        let answers = looks.iter().filter(|looks| !looks.put.is_empty()).flat_map(|looks| &looks.answers);
+        let answers = answers.filter(|(question, _)| is_on_disk(question));
+        let answers = answers.map(|(question, (answer, ..))| (question.clone(), answer.clone())).collect();
+        if let (Some(all), Some(looks)) = (&mut *self.all.borrow_mut(), looks) {
+            all.take(looks, &self.places);
+        }
+        answers
+    }
+
+    /// What is at a path, with a link at the end followed where `follow` says so.
+    fn there(&self, path: &Path, follow: bool) -> io::Result<Metadata> {
+        self.looked(path, follow).map(|(there, _)| there)
+    }
+
+    /// The same, with the time right before the look.
+    fn looked(&self, path: &Path, follow: bool) -> io::Result<(Metadata, SystemTime)> {
+        let fresh = self.fresh.get();
+        let mut is_kept = false;
+        if let Some(looks) = &*self.looks.borrow()
+            && let Some((kept, at, _)) = looks.there[usize::from(follow)].get(bytes(path))
+        {
+            if fresh.is_none_or(|fresh| *at >= fresh) {
+                return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
+            }
+            is_kept = true;
+        }
+        // A look at the path itself that found no link found what is there for one who follows links too.
+        if follow
+            && let Some(looks) = &*self.looks.borrow()
+            && let Some((kept, at, _)) = looks.there[0].get(bytes(path))
+            && fresh.is_none_or(|fresh| *at >= fresh)
+            && kept.as_ref().is_ok_and(|there| !there.is_symlink())
+        {
+            return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
+        }
+        let (once, again) = &mut *self.looked.borrow_mut();
+        if !once.insert(number_of(path, follow)) {
+            *again += 1;
+        }
+        let at = SystemTime::now();
+        let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
+        // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path.
+        let kept = || (found.as_ref().map(Clone::clone).map_err(io::Error::kind), at, at);
+        match &mut *self.looks.borrow_mut() {
+            Some(looks) if !is_kept => {
+                looks.there[usize::from(follow)].insert(bytes(path).to_vec(), kept());
+                if let Some(by_path) = &mut looks.by_path {
+                    by_path.add_path(path);
+                }
+            }
+            Some(_) => {}
+            None => {
+                if let Some(all) = &mut *self.all.borrow_mut() {
+                    all.look(bytes(path).to_vec(), follow, kept());
+                }
+            }
+        }
+        found.map(|there| (there, at))
+    }
+
+    /// Where a link leads.
+    fn read_link(&self, path: &Path) -> Option<PathBuf> {
+        let is_fresh = self.fresh.get().is_some();
+        if let Some(looks) = &*self.looks.borrow()
+            && let Some(kept) = looks.links.get(bytes(path))
+        {
+            if !is_fresh {
+                return kept.clone();
+            }
+            return read_link(path).ok();
+        }
+        let found = read_link(path).ok();
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.links.insert(bytes(path).to_vec(), found.clone());
+            if let Some(by_path) = &mut looks.by_path {
+                by_path.add_path(path);
+            }
+        }
+        found
+    }
+
+    /// The way of this directory by the looks that are kept, where it was worked out from them. Not where a look has to be
+    /// taken anew ([`World::anew_since`]).
+    fn way_of(&self, dir: &Path) -> Option<Option<Rc<Way>>> {
+        let looks = self.looks.borrow();
+        looks.as_ref().filter(|_| self.fresh.get().is_none())?.ways.get(bytes(dir)).cloned()
+    }
+
+    /// Keeps the way of this directory for as long as these looks. False where none are kept.
+    fn keep_way(&self, dir: &Path, way: &Option<Rc<Way>>) -> bool {
+        let mut looks = self.looks.borrow_mut();
+        let Some(looks) = looks.as_mut().filter(|_| self.fresh.get().is_none()) else { return false };
+        looks.ways.insert(bytes(dir).to_vec(), way.clone());
+        true
+    }
+
+    /// Runs `see` with each look that was kept from before `time` taken anew. What is kept for a later run, such as a layer,
+    /// pairs an answer of the plug-in with what the engine found of what that rests on: the plug-in read after it was asked,
+    /// so a look from before then shows nothing of an edit in between (contract, draft 29). `None` uses all kept looks.
+    pub fn anew_since<R>(&self, time: Option<SystemTime>, see: impl FnOnce() -> R) -> R {
+        let was = self.fresh.replace(time);
+        let seen = see();
+        self.fresh.set(was);
+        seen
+    }
+
+    /// Takes the places that a plug-in names.
+    pub fn name_places(&mut self, named: BTreeMap<String, String>) -> Result<()> {
+        self.places.name(named)
+    }
+
+    /// Where each place is.
+    pub fn places(&self) -> &Places {
+        &self.places
+    }
+
+    /// Says what the client accepts ([`Question::Accepted`]). A record that rests on something else that was accepted when it
+    /// was made does not hold.
+    pub fn accepting(mut self, accepted: Vec<String>) -> Self {
+        self.accepted = accepted;
+        self
+    }
+
+    /// Says how the plug-in is started: which variables it gets beside `PATH`, or `None` where it gets all, and its command.
+    pub fn starting(mut self, given: Option<Vec<String>>, command: Vec<OsString>) -> Self {
+        (self.given, self.command) = (given, command);
+        self
+    }
+
+    /// Says with which key the values of variables are hidden, where the host has one, and which of its own hold no secret.
+    /// An engine takes the key of its store where the host has none.
+    pub fn hiding(mut self, key: Option<Key>, plain: Vec<String>) -> Self {
+        self.hidden = key.map_or_else(OnceCell::new, |key| Hidden::new(key, plain.clone()).into());
+        self.plain = plain;
+        self
+    }
+
+    /// Names the directories of the host's own cache, into which it puts symbolic links in place of outputs that are files:
+    /// a checkout. Such a link is no result of a unit, and the engine puts its output back over it.
+    pub fn checking_out(mut self, dirs: Vec<PathBuf>) -> Self {
+        let real: Vec<PathBuf> = dirs.iter().filter_map(|dir| fs::canonicalize(dir).ok()).collect();
+        self.checkouts = dirs.into_iter().map(|dir| dir.components().collect()).chain(real).collect();
+        self
+    }
+
+    /// Takes this key where the host named none.
+    pub(crate) fn hide_with(&self, key: impl FnOnce() -> Result<Key>) -> Result<()> {
+        if self.hidden.get().is_none() {
+            let _ = self.hidden.set(Hidden::new(key()?, self.plain.clone()));
+        }
+        Ok(())
+    }
+
+    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments.
+    pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
+        let (Some(name), Answer::Found(value)) = (hidden::name_of(question), &answer) else { return Ok(answer) };
+        // Without an engine there is no store to have a key of, and nothing that it could be the same as.
+        self.hide_with(Key::random)?;
+        let hidden = self.hidden.get().map(|hidden| hidden.value(name, value));
+        Ok(hidden.map_or(Answer::Unknown, Answer::Found))
+    }
+
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    pub fn given(&self) -> Option<&[String]> {
+        self.given.as_deref()
+    }
+
+    /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
+    pub fn lock(&self) -> Result<File> {
+        let root = self.opened()?;
+        self.wait_for(|| root.try_lock())?;
+        Ok(root)
+    }
+
+    /// The same, but none where another engine is here now.
+    pub fn lock_if_alone(&self) -> Result<Option<File>> {
+        let root = self.opened()?;
+        Ok(self.is_free(root.try_lock())?.then_some(root))
+    }
+
+    /// Lets in those that take the lock in this way too: each asks for its units ([`crate::plugin::Plugin::claim`]). Where nobody
+    /// else is here, `alone` comes first, and nobody else comes in until it ends.
+    ///
+    /// The directory is opened once for both. A program that another thread starts has all that this process has open until it
+    /// runs its own code, so a lock that is let go by closing its file can live on there, and would keep out this engine too.
+    pub fn lock_beside<T>(&self, alone: impl FnOnce() -> Result<T>) -> Result<(File, Option<T>)> {
+        let root = self.opened()?;
+        self.wait_for(|| root.try_lock_shared())?;
+        let did = if self.is_free(root.try_lock())? { Some(alone()?) } else { None };
+        // Also where it could not be made stronger, since it can be lost then.
+        self.wait_for(|| root.try_lock_shared())?;
+        Ok((root, did))
+    }
+
+    fn opened(&self) -> Result<File> {
+        File::open(self.root()).on(self.root().display())
+    }
+
+    fn is_free(&self, lock: std::result::Result<(), TryLockError>) -> Result<bool> {
+        match lock {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error).on(self.root().display()),
+        }
+    }
+
+    /// An engine that was killed can still have its lock for a moment, in a program that it was just starting.
+    fn wait_for(&self, lock: impl Fn() -> std::result::Result<(), TryLockError>) -> Result<()> {
+        for pause in PAUSES {
+            if self.is_free(lock())? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        if self.is_free(lock())? {
+            return Ok(());
+        }
+        Err(Error::new(format!("another engine works in {}", self.root().display())))
+    }
+
+    /// Takes what an earlier engine saw, as the store has it.
+    pub fn remember(&self, stamps: Stamps) {
+        let mut seen = self.seen.borrow_mut();
+        // A store knows many files, and to put each into another map takes longer than to read them.
+        if seen.files.is_empty() {
+            seen.files = stamps.files;
+        } else {
+            seen.files.extend(stamps.files);
+        }
+        if !stamps.whose.is_empty() {
+            seen.whose = stamps.whose;
+        }
+    }
+
+    /// Takes what somebody else saw since then, which the store does not have.
+    pub fn learn(&self, stamps: Stamps) {
+        self.learned.set(true);
+        self.remember(stamps);
+    }
+
+    /// What this one saw, with what it took.
+    pub fn seen(&self) -> Ref<'_, Stamps> {
+        self.seen.borrow()
+    }
+
+    /// Whether this one took a stamp that it did not remember. Where not, [`World::seen`] is what the store has.
+    pub fn learned(&self) -> bool {
+        self.learned.get()
+    }
+
+    /// Where the path of a question is.
+    pub fn place(&self, path: &str) -> PathBuf {
+        self.root().join(path)
+    }
+
+    /// Whether this is one of these questions.
+    pub fn answers(question: &Question) -> bool {
+        !matches!(
+            question,
+            Question::Output(..)
+                | Question::Made(())
+                | Question::Units(_)
+                | Question::Asks(_)
+                | Question::MayKeep(_)
+                | Question::Own(..)
+                | Question::View(_)
+        )
+    }
+
+    /// Today's answer, or `None` where the question is not one of these.
+    pub fn answer(&self, question: &Question) -> Option<Answer> {
+        let _span = Span::new(Class::Look);
+        // It is as quick to find as an answer of these looks, and is the same for all of them.
+        if let Question::May(path, what) = question
+            && self.foreseen.borrow().is_empty()
+            && self.is_remembered(&self.place(path), what)
+        {
+            return Some(Answer::Found("yes".to_owned()));
+        }
+        let count = self.foreseen.borrow().count;
+        // An answer that is kept can rest on what was read of such a file before the last unit ended.
+        let is_anew = self.is_after.get() && !self.held.borrow().is_empty();
+        let looks = self.looks.borrow();
+        let kept = looks.as_ref().filter(|_| !is_anew).and_then(|looks| looks.answers.get(question).cloned());
+        drop(looks);
+        // An answer from before an output was foreseen to be put back holds where it is not about that output.
+        if let Some((kept, of, _)) = kept
+            && (of == count || !self.is_about_foreseen(question, of))
+        {
+            if of != count
+                && let Some(looks) = &mut *self.looks.borrow_mut()
+                && let Some(one) = looks.answers.get_mut(question)
+            {
+                one.1 = count;
+            }
+            self.answered_again.set(self.answered_again.get() + 1);
+            return kept;
+        }
+        // The answer to this one is found without a look that is kept.
+        if self.all.borrow().is_some()
+            && let Question::Link(path) = question
+        {
+            drop(self.there(&self.place(path), false));
+        }
+        let at = is_of_entries(question).then(SystemTime::now);
+        let found = self.answer_now(question);
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.answers.insert(question.clone(), (found.clone(), count, at));
+            if let Some(by_path) = &mut looks.by_path {
+                by_path.add_question(question);
+            }
+        } else if let (Some(all), Some(at)) = (&mut *self.all.borrow_mut(), at) {
+            all.answer(question.clone(), found.clone(), at, &self.places);
+        }
+        found
+    }
+
+    /// [`World::answer`], for a unit that ended: a file that somebody has open for writing is read once more, where that was not
+    /// done since the last unit ended. Its stamp does not say whether it holds what it held before that unit began.
+    pub fn answer_after(&self, question: &Question) -> Option<Answer> {
+        let before = self.is_after.replace(true);
+        let found = self.answer(question);
+        self.is_after.set(before);
+        found
+    }
+
+    /// The files that somebody had open for writing when they were read last, in this run or status.
+    pub fn held_open(&self) -> Vec<PathBuf> {
+        self.held.borrow().keys().cloned().collect()
+    }
+
+    fn answer_now(&self, question: &Question) -> Option<Answer> {
+        self.answer_through(question, LINKS)
+    }
+
+    /// [`World::answer_now`], where a link that the start of the run puts leads to the place that this question is about
+    /// again, as many as `links` times.
+    fn answer_through(&self, question: &Question, links: u32) -> Option<Answer> {
+        if !self.foreseen.borrow().is_empty() {
+            match self.foreseen_answer(question) {
+                Overlay::Disk => {}
+                Overlay::Is(answer) => return Some(answer),
+                // The kernel stops after as many links, and the question has no answer then.
+                Overlay::Again(_) if links == 0 => return Some(Answer::Unknown),
+                Overlay::Again(again) => return self.answer_through(&again, links - 1),
+                Overlay::Untold(unit) => {
+                    self.foreseen.borrow_mut().untell(question, unit.as_deref());
+                    return Some(Answer::Unknown);
+                }
+            }
+        }
+        let found = match question {
+            Question::File(path) => self.file(&self.place(path)),
+            Question::Link(path) => link(&self.place(path)),
+            Question::Dir(path) => dir(&self.place(path), &[]),
+            Question::DirWithout(path, names) => dir(&self.place(path), names),
+            Question::OthersIn(path, names) => match dir(&self.place(path), names) {
+                Err(error) if error.kind() == ErrorKind::NotFound => match fs::symlink_metadata(self.place(path)) {
+                    Ok(there) if there.is_symlink() => Err(error), // it leads nowhere, and is something
+                    Err(error) if !is_answer(&error) => Err(error),
+                    _ => Ok(digest(&[])),
+                },
+                found => found,
+            },
+            Question::May(path, what) => return Some(self.right(&self.place(path), what)),
+            Question::Tree(path) => {
+                let place = self.place(path);
+                // `content` reads a link in a tree as a link and follows none, so each file of it is on a made-up file
+                // system where the tree is. The time comes before each look at a file of it.
+                let is_made_up = can_be_made_up(&place);
+                let looked = SystemTime::now();
+                content_where(&place, &mut |object, there| self.member(object, there, looked, is_made_up))
+                    .map_err(|unread| unread.error)
+            }
+            Question::Variable(name) => {
+                return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
+            }
+            Question::Variables(()) => return Some(variables(&environment(self.given.as_deref(), self.root()))),
+            Question::Arguments(()) => {
+                return Some(self.hide(question, arguments(&self.command)).unwrap_or(Answer::Unknown));
+            }
+            Question::Host(name) => {
+                let now = host(name);
+                self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
+                return Some(now);
+            }
+            Question::Accepted(what) if accept::takes(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
+            Question::Accepted(_) => return Some(Answer::Absent),
+            Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
+            Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
+            Question::Program(name) => {
+                self.on_path(name).and_then(|at| Ok(format!("{} {}", at.display(), self.file(&at)?)))
+            }
+            Question::OnPath(name) => {
+                self.on_path(name).map(|at| at.strip_prefix(self.root()).unwrap_or(&at).display().to_string())
+            }
+            Question::Output(..)
+            | Question::Made(())
+            | Question::Units(_)
+            | Question::Asks(_)
+            | Question::MayKeep(_)
+            | Question::Own(..)
+            | Question::View(_) => return None,
+        };
+        Some(match found {
+            Ok(text) => Answer::Found(text),
+            Err(error) if error.kind() == ErrorKind::NotFound => Answer::Absent,
+            Err(error) if error.kind() == ErrorKind::NotADirectory => Answer::Found(NO_DIRECTORY.to_owned()),
+            // It is there, and whoever asks is refused. A tree or a program is refused where any part of it is, and then
+            // nothing would show that another part changed.
+            Err(error)
+                if error.kind() == ErrorKind::PermissionDenied
+                    && !matches!(question, Question::Tree(_) | Question::Program(_)) =>
+            {
+                Answer::Found(REFUSED.to_owned())
+            }
+            Err(error) => {
+                if error.kind() == ErrorKind::ResourceBusy {
+                    self.not_read.borrow_mut().insert(question.clone(), error.to_string());
+                }
+                Answer::Unknown
+            }
+        })
+    }
+
+    /// Why what this question asks about was there and not read when it was looked at, so that it has no answer.
+    pub fn why_not_read(&self, question: &Question) -> Option<String> {
+        self.not_read.borrow().get(question).cloned()
+    }
+
+    /// Foresees that `unit` puts back at the place `at` what `entries` say, each by its path below it: from now on until
+    /// [`World::forget_foreseen`], each answer about it is the one that the run finds after that. `false` where the place
+    /// is in, or goes through, another place that is foreseen, which this can't tell.
+    pub fn foresee(&self, at: &Path, unit: &str, entries: Vec<(PathBuf, Entry)>) -> bool {
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { return false };
+        let Reach::Disk(parent) = self.reach(parent, true) else { return false };
+        let at = parent.join(name);
+        if self.foreseen.borrow().root(&at).is_some() || self.foreseen.borrow().above(&at).next().is_some() {
+            return false;
+        }
+        self.foreseen.borrow_mut().add(at, unit, entries);
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.number = self.next();
+        }
+        true
+    }
+
+    /// Foresees what the start of a run writes before any unit ([`START`]), each at the path where its entry stands: from
+    /// now on until [`World::forget_foreseen`], each answer about such a place, about what is below it or about a directory
+    /// above it, is the one that the run finds after the start. A path below another one that is given is in what that one
+    /// leaves there, and one below a path that is gone is in a directory that the start makes there: so the start makes the
+    /// directories on the way to what it puts. The content of each file comes from the file that it is a copy of, as the
+    /// run finds it, which is there now; nothing that the host says of a content is taken.
+    ///
+    /// The run can also put things in each directory of `writable`, whose owner write bit the start sets: what is in it
+    /// stays as the start leaves it ([`World::foresee_writable`]).
+    ///
+    /// Fails where such a file can't be read, and where a place is in, or goes through, a place that is foreseen already:
+    /// nobody could say what lies there then.
+    pub fn foresee_start(&self, puts: Vec<(PathBuf, StartPut)>, writable: Vec<PathBuf>) -> Result<()> {
+        for dir in writable {
+            self.foresee_writable(dir);
+        }
+        let given: BTreeMap<PathBuf, StartPut> = puts.into_iter().collect();
+        // In the order of their parts, each path below a path comes right after it.
+        let mut roots: Vec<&Path> = Vec::new();
+        for path in given.keys() {
+            if !roots.last().is_some_and(|root| path.starts_with(root)) {
+                roots.push(path);
+            }
+        }
+        let looked = SystemTime::now();
+        for root in roots {
+            let mut entries = Vec::new();
+            self.start_entry(root, PathBuf::new(), &given, looked, &mut entries).on(root.display())?;
+            if !self.foresee(root, START, entries) {
+                return Err(Error::new(format!(
+                    "{}: what the start of the run writes there can't be foreseen: it is in a place that is foreseen \
+                     already",
+                    root.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds what the start leaves at `at` and below it to `entries`, by its path `below` the place of what it writes, and
+    /// gives its content as a list of a directory has it; `None` where nothing is there.
+    fn start_entry(
+        &self,
+        at: &Path,
+        below: PathBuf,
+        given: &BTreeMap<PathBuf, StartPut>,
+        looked: SystemTime,
+        entries: &mut Vec<(PathBuf, Entry)>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut names: Vec<&OsStr> = given
+            .range(at.to_owned()..)
+            .take_while(|(path, _)| path.starts_with(at))
+            .filter_map(|(path, _)| path.strip_prefix(at).ok()?.iter().next())
+            .collect();
+        names.dedup();
+        Ok(match given.get(at) {
+            Some(StartPut::File(from, runs)) => {
+                let there = fs::metadata(from)?;
+                let content = self.member(Object::File(from), &there, looked, false)? + if *runs { " x" } else { "" };
+                entries.push((below, Entry::File(content.clone())));
+                Some(content.into_bytes())
+            }
+            Some(StartPut::Link(to)) => {
+                entries.push((below, Entry::Link(to.clone())));
+                Some([LINK, to].concat())
+            }
+            Some(StartPut::Gone) if names.is_empty() => {
+                entries.push((below, Entry::Gone));
+                None
+            }
+            // A directory: one that the start puts, or makes on the way to what it puts.
+            Some(StartPut::Gone | StartPut::Dir) | None => {
+                let (mut list, mut kinds) = (Vec::new(), Vec::new());
+                for name in names {
+                    let inside = self.start_entry(&at.join(name), below.join(name), given, looked, entries)?;
+                    if let Some(content) = inside {
+                        add(&mut list, name.as_bytes());
+                        add(&mut list, &content);
+                        kinds.push((name.as_bytes().to_vec(), kind_in_list(&content)));
+                    }
+                }
+                let content = format!("tree {}", digest(&list));
+                entries.push((below, Entry::Tree(content.clone(), kinds)));
+                Some(content.into_bytes())
+            }
+        })
+    }
+
+    /// Foresees that the run makes this directory writable, as it puts back a file in it.
+    pub fn foresee_writable(&self, dir: PathBuf) {
+        self.foreseen.borrow_mut().writable.insert(dir);
+    }
+
+    /// The directories that the run is foreseen to make writable.
+    pub fn foreseen_writable(&self) -> BTreeSet<PathBuf> {
+        self.foreseen.borrow().writable.clone()
+    }
+
+    /// The unit whose output that is put back left the answer to this question untold, where one did.
+    pub fn untold(&self, question: &Question) -> Option<String> {
+        self.foreseen.borrow().untold.get(question).cloned()
+    }
+
+    /// Whether anything is foreseen to be put back now.
+    pub fn is_foreseeing(&self) -> bool {
+        !self.foreseen.borrow().is_empty()
+    }
+
+    /// The unit whose output, foreseen to be put back, the answer to this question rests on, where it does. Not the start of
+    /// the run: the host answers its own questions from what the start writes.
+    pub fn foreseen_by(&self, question: &Question) -> Option<String> {
+        self.foreseen_by_through(question, LINKS)
+    }
+
+    fn foreseen_by_through(&self, question: &Question, links: u32) -> Option<String> {
+        match self.foreseen_answer(question) {
+            Overlay::Disk => None,
+            Overlay::Untold(Some(unit)) if unit != START => Some(unit),
+            Overlay::Again(again) if links > 0 => self.foreseen_by_through(&again, links - 1),
+            Overlay::Is(_) | Overlay::Untold(_) | Overlay::Again(_) => {
+                let reach = match question {
+                    Question::Link(path) => self.reach(&self.place(path), false),
+                    Question::File(path)
+                    | Question::Dir(path)
+                    | Question::DirWithout(path, _)
+                    | Question::OthersIn(path, _)
+                    | Question::May(path, _)
+                    | Question::Tree(path) => self.reach(&self.place(path), true),
+                    _ => Reach::Untold,
+                };
+                self.foreseen.borrow().unit_besides_start(&reach).map(str::to_owned)
+            }
+        }
+    }
+
+    /// Forgets all that was foreseen, and each answer that rested on it.
+    pub fn forget_foreseen(&self) {
+        if self.foreseen.borrow().is_empty() {
+            *self.foreseen.borrow_mut() = Foreseen::default();
+            return;
+        }
+        let looks = self.looks.borrow();
+        let kept: Vec<Question> = looks.iter().flat_map(|looks| looks.answers.keys().cloned()).collect();
+        drop(looks);
+        let about: Vec<Question> = kept.into_iter().filter(|question| self.is_about_foreseen(question, 0)).collect();
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            about.iter().for_each(|question| drop(looks.answers.remove(question)));
+            looks.answers.values_mut().for_each(|answer| answer.1 = 0);
+            looks.number = self.next();
+        }
+        *self.foreseen.borrow_mut() = Foreseen::default();
+    }
+
+    /// Whether the answer to this question may rest on what is foreseen to be put back. `_from` is the count of what was
+    /// foreseen when it was found; each place is looked at again, which is no more than a look at the disk that is kept.
+    fn is_about_foreseen(&self, question: &Question, _from: u64) -> bool {
+        !matches!(self.foreseen_answer(question), Overlay::Disk)
+    }
+
+    /// The answer to a question as the run finds it once the outputs that are foreseen to be put back are there, and what the
+    /// start of the run writes.
+    fn foreseen_answer(&self, question: &Question) -> Overlay {
+        let (path, follow) = match question {
+            Question::File(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::May(path, _)
+            | Question::Tree(path) => (path, true),
+            Question::Link(path) => (path, false),
+            Question::Program(name) | Question::OnPath(name) => {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                for dir in std::env::split_paths(&path) {
+                    let reach = self.reach(&self.root().join(dir).join(name), true);
+                    let foreseen = self.foreseen.borrow();
+                    let is_disk = matches!(&reach, Reach::Disk(at) if foreseen.above(at).next().is_none());
+                    if !is_disk {
+                        return Overlay::Untold(foreseen.unit_of(&reach).map(str::to_owned));
+                    }
+                }
+                return Overlay::Disk;
+            }
+            _ => return Overlay::Disk,
+        };
+        let reach = self.reach(&self.place(path), follow);
+        let foreseen = self.foreseen.borrow();
+        let unit = || foreseen.unit_of(&reach).map(str::to_owned);
+        match &reach {
+            Reach::Untold => Overlay::Untold(None),
+            Reach::Below(root, names) => match foreseen.answer_below(question, root, names) {
+                Answered::Is(answer) => Overlay::Is(answer),
+                Answered::Untold => Overlay::Untold(unit()),
+                Answered::Again(to) => about(question, &to).map_or_else(|| Overlay::Untold(unit()), Overlay::Again),
+            },
+            Reach::Disk(at) if foreseen.above(at).next().is_none() => Overlay::Disk,
+            // A directory on the way to an output that is put back, which the run makes where it is not there, or one above
+            // what the start removes, which the start leaves as it is.
+            Reach::Disk(at) => {
+                let puts = foreseen.above(at).any(|(root, _, _)| !foreseen.is_gone(root));
+                // Where nobody could look, the disk is asked, and that has no answer either.
+                let can_be_there = || self.there(at, false).map_or_else(|error| !is_answer(&error), |_| true);
+                match question {
+                    // The run makes it, or makes it writable, to put something there.
+                    Question::May(..) if !puts => Overlay::Disk,
+                    Question::May(..) if !foreseen.writable.contains(at) && can_be_there() => Overlay::Disk,
+                    Question::May(..) => Overlay::Is(Answer::Found("yes".to_owned())),
+                    Question::File(_) | Question::Link(_) if !puts || can_be_there() => Overlay::Disk,
+                    Question::File(_) | Question::Link(_) => Overlay::Is(Answer::Found("directory".to_owned())),
+                    Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..) => {
+                        let without = match question {
+                            Question::DirWithout(_, without) | Question::OthersIn(_, without) => without.as_slice(),
+                            _ => &[],
+                        };
+                        let on_disk = match names(at) {
+                            Ok(entries) => entries
+                                .iter()
+                                .map(|entry| Ok((entry.file_name().into_vec(), kind(entry.file_type()?))))
+                                .collect::<io::Result<Vec<_>>>(),
+                            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+                            Err(error) => Err(error),
+                        };
+                        let Ok(on_disk) = on_disk else { return Overlay::Untold(unit()) };
+                        let put: Vec<_> = foreseen
+                            .above(at)
+                            .filter_map(|(root, _, name)| {
+                                let is_in = root.parent() == Some(at.as_path());
+                                match (is_in, foreseen.is_gone(root)) {
+                                    (true, true) => Some((name, None)),
+                                    (true, false) => Some((name, Some(foreseen.kind_at(root)))),
+                                    // What the start removes further below takes no directory on the way away.
+                                    (false, true) => None,
+                                    (false, false) => Some((name, Some("directory"))),
+                                }
+                            })
+                            .collect();
+                        Overlay::Is(listed_with(on_disk, &put, without))
+                    }
+                    // What only the start writes below it, which is all there before any unit.
+                    Question::Tree(_) if foreseen.above(at).all(|(root, _, _)| foreseen.is_start(root)) => {
+                        Overlay::Is(match self.tree_after_start(at, &foreseen) {
+                            Ok(content) => Answer::Found(content),
+                            Err(error) if error.kind() == ErrorKind::NotFound => Answer::Absent,
+                            Err(error) if error.kind() == ErrorKind::NotADirectory => {
+                                Answer::Found(NO_DIRECTORY.to_owned())
+                            }
+                            Err(_) => Answer::Unknown,
+                        })
+                    }
+                    _ => Overlay::Untold(unit()),
+                }
+            }
+        }
+    }
+
+    /// The content of the directory `dir` once the start of the run wrote what it writes below it, where nothing else is
+    /// foreseen below it: what the disk has, but where the start writes.
+    fn tree_after_start(&self, dir: &Path, foreseen: &Foreseen) -> io::Result<String> {
+        let looked = SystemTime::now();
+        let on_disk = match names(dir) {
+            // The start makes a directory on the way to what it puts.
+            Err(error)
+                if error.kind() == ErrorKind::NotFound
+                    && foreseen.above(dir).any(|(root, _, _)| !foreseen.is_gone(root)) =>
+            {
+                Vec::new()
+            }
+            found => found?,
+        };
+        let mut all: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        for entry in on_disk {
+            let path = entry.path();
+            if foreseen.root(&path).is_some() {
+                continue;
+            }
+            let content = if entry.file_type()?.is_symlink() {
+                [LINK, fs::read_link(&path)?.as_os_str().as_bytes()].concat()
+            } else if foreseen.above(&path).next().is_some() {
+                self.tree_after_start(&path, foreseen)?.into_bytes()
+            } else {
+                content_where(&path, &mut |object, there| self.member(object, there, looked, false))
+                    .map_err(|unread| unread.error)?
+                    .into_bytes()
+            };
+            all.insert(entry.file_name().into_vec(), content);
+        }
+        for (root, _, name) in foreseen.above(dir) {
+            if root.parent() == Some(dir) {
+                match foreseen.entry(root) {
+                    Some(Entry::File(content) | Entry::Tree(content, _)) => {
+                        all.insert(name.to_vec(), content.clone().into_bytes());
+                    }
+                    Some(Entry::Link(to)) => {
+                        all.insert(name.to_vec(), [LINK, to].concat());
+                    }
+                    Some(Entry::Gone) | None => {
+                        all.remove(name);
+                    }
+                }
+            } else if !all.contains_key(name) && !foreseen.is_gone(root) {
+                let path = dir.join(OsStr::from_bytes(name));
+                all.insert(name.to_vec(), self.tree_after_start(&path, foreseen)?.into_bytes());
+            }
+        }
+        let mut list = Vec::new();
+        for (name, content) in &all {
+            add(&mut list, name);
+            add(&mut list, content);
+        }
+        Ok(format!("tree {}", digest(&list)))
+    }
+
+    /// Where a path leads once the outputs that are foreseen to be put back are there, with a link at its end followed
+    /// where `follow` says so. Each link on the way is read as the disk has it now.
+    fn reach(&self, path: &Path, follow: bool) -> Reach {
+        let foreseen = self.foreseen.borrow();
+        let mut rest: std::collections::VecDeque<OsString> = parts(path).collect();
+        let (mut at, mut inside, mut links) = (PathBuf::from("/"), None::<(PathBuf, Vec<Vec<u8>>)>, LINKS);
+        while let Some(part) = rest.pop_front() {
+            if part == "/" {
+                (at, inside) = (PathBuf::from("/"), None);
+                continue;
+            }
+            if part == ".." {
+                if inside.is_some() {
+                    return Reach::Untold;
+                }
+                at.pop();
+                continue;
+            }
+            let next = at.join(&part);
+            if let Some((_, names)) = &mut inside {
+                names.push(part.into_vec());
+                at = next;
+                continue;
+            }
+            if foreseen.root(&next).is_some() {
+                (at, inside) = (next.clone(), Some((next, Vec::new())));
+                continue;
+            }
+            if foreseen.above(&next).next().is_some() || rest.is_empty() && !follow {
+                at = next;
+                continue;
+            }
+            match self.there(&next, false) {
+                Ok(there) if there.file_type().is_symlink() => {
+                    links -= 1;
+                    let Some(to) = self.read_link(&next).filter(|_| links > 0) else { return Reach::Untold };
+                    for part in parts(&to).collect::<Vec<_>>().into_iter().rev() {
+                        rest.push_front(part);
+                    }
+                }
+                Ok(_) => at = next,
+                // Nothing that is put back can be below what is not there.
+                Err(error) if is_answer(&error) => return Reach::Disk(next),
+                Err(_) => return Reach::Untold,
+            }
+        }
+        match inside {
+            Some((root, names)) => Reach::Below(root, names),
+            None => Reach::Disk(at),
+        }
+    }
+
+    /// Looks from now on after each directory on the way to what this question asks about, so that [`World::since`] can tell
+    /// one that only got an entry from one that was away for a while.
+    pub fn watch_way(&self, question: &Question, at: Moment) {
+        let (Question::Link(path)
+        | Question::File(path)
+        | Question::Dir(path)
+        | Question::DirWithout(path, _)
+        | Question::OthersIn(path, _)
+        | Question::May(path, _)
+        | Question::Tree(path)) = question
+        else {
+            return;
+        };
+        let place = self.place(path);
+        let is_in_a_dir = matches!(question, Question::Link(_) | Question::File(_) | Question::May(..));
+        let way = if is_in_a_dir { place.parent().unwrap_or(&place) } else { &place };
+        if self.stays.borrow().has_way(way) {
+            return;
+        }
+        let mut walk = Walk { world: self, moment: at, is_known: false, links: LINKS, is: Since::Same, puts: true };
+        if walk.follow(self.root().to_owned(), Path::new(path), true).is_some() {
+            self.stays.borrow_mut().put_way(way);
+        }
+    }
+
+    /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
+    /// same now. That shows no more than that: what was not there may have come and gone, and nobody can tell. For what the
+    /// kernel makes up when it is read it is all that can be known, and this then says [`Since::Same`].
+    pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
+        let _span = Span::new(Class::Look);
+        // Each of these is the same for as long as this process runs.
+        if let Question::Variable(_)
+        | Question::Variables(())
+        | Question::Arguments(())
+        | Question::Accepted(_)
+        | Question::Place(_)
+        | Question::Load(_) = question
+        {
+            return Since::Same;
+        }
+        // What is foreseen to be put back is not there yet: no answer to it stays for later, as a layer would.
+        if moment.is_lost() || !self.foreseen.borrow().is_empty() && self.is_about_foreseen(question, 0) {
+            return Since::CannotTell;
+        }
+        let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same, puts: false };
+        match question {
+            // An interface or a limit can change, and no time shows it.
+            Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
+            Question::Host(_) => walk.see(Since::Changed),
+            Question::Link(path) => {
+                let at = walk.follow(self.root().to_owned(), Path::new(path), false);
+                // What is no link now can have been one: another name, and so a new time for the directory above too. A
+                // directory was judged on the way.
+                let is_new = |at: &Path| {
+                    !self.there(at, false).is_ok_and(|at| at.is_symlink() || at.is_dir() || !walk.changed(&at))
+                        && at.parent().is_none_or(|above| !self.there(above, false).is_ok_and(|it| !walk.changed(&it)))
+                };
+                if at.is_some_and(|at| is_new(&at)) {
+                    walk.see(Since::CannotTell);
+                }
+            }
+            Question::File(path)
+            | Question::Dir(path)
+            | Question::DirWithout(path, _)
+            | Question::OthersIn(path, _)
+            | Question::May(path, _)
+            | Question::Tree(path) => {
+                if let Some(at) = walk.follow(self.root().to_owned(), Path::new(path), true) {
+                    self.look(question, &at, &mut walk);
+                }
+            }
+            Question::Program(name) | Question::OnPath(name) => {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                for dir in std::env::split_paths(&path) {
+                    walk.links = LINKS;
+                    let Some(at) = walk.follow(self.root().to_owned(), &dir.join(name), true) else { continue };
+                    self.look(question, &at, &mut walk);
+                    if self.there(&at, true).is_ok_and(|there| there.is_file() && runs(&there)) {
+                        break;
+                    }
+                }
+            }
+            _ => walk.see(Since::CannotTell),
+        }
+        walk.is
+    }
+
+    /// Whether what is at this very place is another one than at this moment, or something below it where `has_below` says so.
+    /// How a path leads there does not count.
+    pub(crate) fn is_new(&self, at: &Path, has_below: bool, moment: Moment) -> bool {
+        let mut walk = Walk { world: self, moment, is_known: false, links: LINKS, is: Since::Same, puts: false };
+        if has_below {
+            walk.all(at);
+            return walk.is == Since::Changed;
+        }
+        self.there(at, false).map_or_else(|error| !is_answer(&error), |there| walk.changed(&there))
+    }
+
+    /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
+    /// put into a directory, or taken out, changes no answer that only says that the directory is there.
+    pub fn came_since(&self, question: &Question, moment: Moment) -> bool {
+        let is_older = |path: &String| {
+            let there = fs::metadata(self.place(path)).ok().filter(Metadata::is_dir);
+            there.is_some_and(|there| there.created().is_ok_and(|created| created < moment.time))
+        };
+        self.since(question, moment, false) != Since::Same
+            && !matches!(question, Question::File(path) | Question::Link(path) | Question::May(path, _) if is_older(path))
+    }
+
+    /// Notes that the times of this directory say which entries it has, where that has to be so still later.
+    fn lists(&self, at: &Path) {
+        if let Some(all) = &mut *self.all.borrow_mut() {
+            all.listed.insert(at.to_owned());
+        }
+    }
+
+    fn look(&self, question: &Question, at: &Path, walk: &mut Walk) {
+        let Ok(there) = self.there(at, false) else { return walk.see(Since::CannotTell) };
+        if is_of_entries(question) {
+            self.lists(at);
+        }
+        if is_made_up(at) {
+            if !walk.is_known {
+                walk.see(Since::CannotTell);
+            }
+        } else if matches!(question, Question::Tree(_)) {
+            walk.all(at);
+        } else if walk.changed(&there) {
+            match question {
+                Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
+                Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
+                // A name that comes or goes moves the time of the content too, and another mode only the other time. Named
+                // limit: with a name after it, a right that was gone for a while and is back is not seen.
+                Question::May(..)
+                    if there.is_dir()
+                        && walk.is_known
+                        && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
+                Question::May(..) if there.is_dir() => walk.see(Since::CannotTell),
+                _ => walk.see(Since::Changed),
+            }
+        }
+    }
+
+    /// The root.
+    pub fn root(&self) -> &Path {
+        self.places.root()
+    }
+
+    /// The question to which the content of an output is the answer, where the output is now.
+    pub fn question(&self, output: &Below, content: &str) -> Question {
+        let at = self.places.at(output).unwrap_or_default();
+        question_of(&at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy(), content)
+    }
+
+    /// Whether this content is where the output has to be. Fails where what is there can't be read for another reason than
+    /// that it is not there, naming the part that can't be read: nobody can tell what would be put over it.
+    ///
+    /// A unit has many outputs and each is asked about more than once, so where a file is as it was when its digest was taken,
+    /// this says so from the stamp alone: the question itself, and its answer, are not put together then. Both ways give the
+    /// same, as both rest on that look at the file. An output that is a link is compared by where it leads, and not by the file
+    /// that is there. What is foreseen to be put back is not on the disk, so the stamp says
+    /// nothing of it.
+    pub fn has(&self, output: &Below, content: &str) -> std::result::Result<bool, Unread> {
+        if !matches!(kind_of(content).0, Kind::Tree | Kind::Link)
+            && self.foreseen.borrow().is_empty()
+            && let Some(at) = self.places.at(output)
+            && let Ok((there, _)) = self.looked(&at, true)
+            && there.is_file()
+            && let stamp = Stamp::of(&there)
+            && let Some(known) = self.seen.borrow().files.get(&at).filter(|known| known.stamp == stamp)
+            && let Some(seen) = &known.content
+        {
+            self.see_first(&stamp, there.nlink());
+            return Ok(seen == content);
+        }
+        match self.answer(&self.question(output, content)) {
+            Some(Answer::Found(found)) if found == content => return Ok(true),
+            Some(Answer::Found(found)) if found != REFUSED => return Ok(false),
+            Some(Answer::Absent) => return Ok(false),
+            _ => {}
+        }
+        // The answer keeps no error: it is read again, to name the part and say why.
+        let at = self.places.at(output).unwrap_or_default();
+        let found = match kind_of(content).0 {
+            Kind::Link => link(&at).map_err(unread(&at)),
+            _ => content_where(&at, &mut |object, _| object.read().map(|(digest, _)| digest)),
+        };
+        match found {
+            Ok(found) => Ok(found == content),
+            Err(unread) if is_gone(&unread.error) => Ok(false),
+            Err(unread) => Err(unread),
+        }
+    }
+
+    /// Whether a symbolic link is where this output has to be that is no checkout of the host ([`World::leads_into_checkout`]).
+    pub fn is_link_of_no_checkout(&self, output: &Below) -> bool {
+        let at = self.places.at(output).unwrap_or_default();
+        let question = Question::Link(at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy().into_owned());
+        let is_link = matches!(self.answer(&question), Some(Answer::Found(found)) if link_target(&found).is_some());
+        is_link && !self.leads_into_checkout(&at)
+    }
+
+    /// Whether a symbolic link is at this path that leads into a directory of [`World::checking_out`], as its text says or
+    /// where it ends: the host's copy of a content, which is kept as that content.
+    pub fn leads_into_checkout(&self, at: &Path) -> bool {
+        if self.checkouts.is_empty() || !fs::symlink_metadata(at).is_ok_and(|there| there.is_symlink()) {
+            return false;
+        }
+        let Ok(to) = fs::read_link(at) else { return false };
+        let leads: PathBuf = at.parent().unwrap_or(at).join(to).components().collect();
+        let real = fs::canonicalize(at).ok();
+        let is_in = |dir: &PathBuf| leads.starts_with(dir) || real.as_ref().is_some_and(|real| real.starts_with(dir));
+        self.checkouts.iter().any(is_in)
+    }
+
+    fn file(&self, path: &Path) -> io::Result<String> {
+        let (there, looked) = self.looked(path, true)?;
+        if !there.is_file() {
+            return Ok(kind(there.file_type()).to_owned());
+        }
+        let read = || {
+            let mut is_held = false;
+            let content = content(path, &mut |object| {
+                let (digest, is) = object.read()?;
+                is_held |= is;
+                Ok(digest)
+            })?;
+            Ok((content, is_held))
+        };
+        // What the kernel makes up lies on file systems of its own. So a file on that of the root is none of it, wherever its
+        // path leads.
+        let is_made_up = || Some(there.dev()) != self.device() && can_be_made_up(path);
+        self.known(path, &there, looked, read, is_made_up)
+    }
+
+    /// The content of the file at this path, which a look at the time `looked` found `there`: what was seen of it where its
+    /// stamp is the same, else what `read` gives, which is kept for later looks where it is of that same stamp. `read` says too
+    /// whether somebody had the file open for writing. Then it is kept for this run alone, so each run reads the file until one
+    /// finds that nobody has it open: who has it mapped can change it, and the stamp stays, also after it is closed.
+    fn known(
+        &self,
+        path: &Path,
+        there: &Metadata,
+        looked: SystemTime,
+        read: impl FnOnce() -> io::Result<(String, bool)>,
+        is_made_up: impl FnOnce() -> bool,
+    ) -> io::Result<String> {
+        let stamp = Stamp::of(there);
+        self.see_first(&stamp, there.nlink());
+        let mut may = 0;
+        if let Some(known) = self.seen.borrow().files.get(path).filter(|known| known.stamp == stamp) {
+            if let Some(content) = &known.content {
+                return Ok(content.clone());
+            }
+            may = known.may;
+        }
+        let is_good = |held: &&Held| {
+            held.stamp == stamp && self.shares.get() && (!self.is_after.get() || held.moves == self.moves.get())
+        };
+        if let Some(content) = self.held.borrow().get(path).filter(is_good).and_then(|held| held.content.clone()) {
+            return Ok(content);
+        }
+        let moves = self.moves.get();
+        let is_unsure = may_be_in_a_write(path, there, looked);
+        let (found, tells) = stamp.read_for(path, read);
+        let (content, is_held) = found?;
+        let is_steady = stamp == Stamp::of(&fs::metadata(path)?) && tells;
+        if is_held {
+            let held = Held { stamp, moves, content: is_steady.then(|| content.clone()) };
+            self.held.borrow_mut().insert(path.to_owned(), held);
+            return Ok(content);
+        }
+        self.held.borrow_mut().remove(path);
+        if is_steady && !is_unsure && !is_made_up() {
+            let known = Known { may, ..Known::content(stamp, content.clone()) };
+            self.seen.borrow_mut().files.insert(path.to_owned(), known);
+            self.learned.set(true);
+        }
+        Ok(content)
+    }
+
+    /// Whether this user may do this with what is at a path. Only the kernel says it, and [`World::is_remembered`] says how
+    /// long a "yes" of it holds.
+    fn right(&self, path: &Path, what: &str) -> Answer {
+        self.right_by(path, what, || may(path, what))
+    }
+
+    /// The same, where `may` asks the kernel.
+    fn right_by(&self, path: &Path, what: &str, may: impl FnOnce() -> Answer) -> Answer {
+        if self.is_remembered(path, what) {
+            return Answer::Found("yes".to_owned());
+        }
+        let (true, Some(bit), Ok((there, _))) =
+            (self.rights_hold() && !is_made_up(path), right_bit(what), self.looked(path, true))
+        else {
+            return may();
+        };
+        let stamp = Stamp::of(&there);
+        let (answer, tells) = stamp.read_for(path, may);
+        let is_same = || fs::metadata(path).is_ok_and(|there| Stamp::of(&there) == stamp);
+        if matches!(&answer, Answer::Found(text) if text == "yes") && tells && is_same() {
+            let mut seen = self.seen.borrow_mut();
+            let fresh = Known { stamp, content: None, may: 0 };
+            let known = seen.files.entry(path.to_owned()).or_insert_with(|| fresh.clone());
+            if known.stamp != stamp {
+                *known = fresh;
+            }
+            known.may |= bit;
+            self.learned.set(true);
+        }
+        answer
+    }
+
+    /// Whether the kernel said "yes" to this question, and that still holds: the stamp of what is there is the same, and so
+    /// are the user and the mounts. Another mode, owner or access list moves the time of a change, and where a directory on
+    /// the way lets this user through no more, the look finds no stamp.
+    ///
+    /// Named limit: a link on the way that leads to the same file by another mount from now on, one that may only be read.
+    fn is_remembered(&self, path: &Path, what: &str) -> bool {
+        let (true, Some(bit), Ok((there, _))) = (self.rights_hold(), right_bit(what), self.looked(path, true)) else {
+            return false;
+        };
+        let is_known = |known: &Known| known.may & bit != 0 && known.stamp == Stamp::of(&there);
+        self.seen.borrow().files.get(path).is_some_and(is_known)
+    }
+
+    /// Whether what is known of rights is of this user and these mounts, once what is not is forgotten. It is looked up once
+    /// for all looks that are kept, also where the engine puts outputs meanwhile, and while a unit may write nothing is known.
+    fn rights_hold(&self) -> bool {
+        let Some(number) = self.looks.borrow().as_ref().map(|looks| looks.first) else { return false };
+        if self.rights_of.replace(Some(number)) != Some(number) {
+            let whose = whose_rights().unwrap_or_default();
+            let mut seen = self.seen.borrow_mut();
+            if seen.whose != whose {
+                seen.files.values_mut().for_each(|known| known.may = 0);
+                seen.whose = whose;
+            }
+        }
+        !self.seen.borrow().whose.is_empty()
+    }
+
+    /// The file system of the root, where the root is no directory that the kernel makes up. It is the same for as long as
+    /// the root is there: another one that is put over it has another number.
+    fn device(&self) -> Option<u64> {
+        *self.device.get_or_init(|| {
+            let root = self.root().canonicalize().ok().filter(|root| !is_made_up(root))?;
+            fs::metadata(root).ok().map(|there| there.dev())
+        })
+    }
+
+    /// Notes this look at a file in [`World::first`].
+    fn see_first(&self, stamp: &Stamp, links: u64) {
+        if stamp.mode & 0o222 != 0 {
+            return;
+        }
+        let mut first = self.first.borrow_mut();
+        let (then, most) = first.entry(stamp.file).or_insert((*stamp, links));
+        *most = links.max(*most);
+        if !then.holds(stamp, *most) {
+            (*then, *most) = (*stamp, links);
+        }
+    }
+
+    /// Whether this process saw this file before the moment, and it still holds what it held then ([`Stamp::holds`]).
+    fn held_since(&self, there: &Metadata, moment: SystemTime) -> bool {
+        let now = Stamp::of(there);
+        self.first
+            .borrow()
+            .get(&now.file)
+            .is_some_and(|(then, most)| !then.since(moment) && then.holds(&now, there.nlink().max(*most)))
+    }
+
+    /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
+    /// where its stamp is the same, so that a look without a run keeps the digests of a directory's files too. `there` is
+    /// what the look at the directory found of the file, at a time after `looked`; whether it is on a made-up file system
+    /// the directory says. Whether the file is a program the directory's digest says itself.
+    fn member(&self, object: Object, there: &Metadata, looked: SystemTime, is_made_up: bool) -> io::Result<String> {
+        let Object::File(path) = object else { return object.digest() };
+        let read = || {
+            let (digest, is_held) = Object::File(path).read()?;
+            Ok((digest + if is_executable(there) { " x" } else { "" }, is_held))
+        };
+        let found = self.known(path, there, looked, read, || is_made_up)?;
+        Ok(found.strip_suffix(" x").map(str::to_owned).unwrap_or(found))
+    }
+
+    /// A variable as the plug-in has it: `PWD` names the root by its real path ([`environment`]).
+    fn variable(&self, name: &str) -> Answer {
+        let is_given = self.given.as_ref().is_none_or(|given| name == "PATH" || given.iter().any(|one| one == name));
+        let real = || self.root().canonicalize().unwrap_or_else(|_| self.root().to_owned()).into_os_string();
+        match std::env::var_os(name).filter(|_| is_given) {
+            None => Answer::Absent,
+            Some(value) => {
+                let value = if name == "PWD" { real() } else { value };
+                value.into_string().map_or(Answer::Unknown, Answer::Found)
+            }
+        }
+    }
+
+    /// The places whose location the values of these questions hold: the value of a variable, and the arguments with which
+    /// the plug-in started. Whoever has such a value can make a whole path of its own, so a result of such a unit holds in
+    /// that checkout alone. The paths of the questions themselves are [`Places::named_by`].
+    pub fn in_values<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {
+        let mut search = self.places.search();
+        for question in questions {
+            let value = match question {
+                Question::Variable(name) => self.variable(name),
+                Question::Arguments(()) => {
+                    let words: Vec<&str> = self.command.iter().filter_map(|word| word.to_str()).collect();
+                    Answer::Found(words.join(" "))
+                }
+                _ => continue,
+            };
+            if let Answer::Found(text) = value {
+                search.whole(text.as_bytes());
+            }
+        }
+        search.found()
+    }
+
+    fn on_path(&self, name: &str) -> io::Result<PathBuf> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        for at in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
+            match self.there(&at, true) {
+                Ok(there) if there.is_file() && runs(&there) => return Ok(at),
+                Err(error) if !is_answer(&error) => return Err(error), // it can be here
+                _ => {}
+            }
+        }
+        Err(ErrorKind::NotFound.into())
+    }
+}
+
+/// The bytes of a path, which is what a map of looks is keyed by.
+fn bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_bytes()
+}
+
+/// Whether [`Path::components`] gives this path as it is written.
+pub(crate) fn is_as_parts(path: &[u8]) -> bool {
+    !path.ends_with(b"/")
+        && !path.ends_with(b"/.")
+        && memmem::find(path, b"//").is_none()
+        && memmem::find(path, b"/./").is_none()
+}
+
+/// The path as [`Path::components`] gives it.
+fn as_parts(path: PathBuf) -> PathBuf {
+    if is_as_parts(bytes(&path)) { path } else { path.components().collect() }
+}
+
+/// A number for a path, to count which were looked at.
+fn number_of(path: &Path, follow: bool) -> u64 {
+    BuildHasherDefault::<Mix>::default().hash_one((bytes(path), follow))
+}
+
+/// The digest of these bytes, as the engine writes it.
+pub fn digest(bytes: &[u8]) -> String {
+    hex(Sha256::new_with_prefix(bytes))
+}
+
+pub(crate) fn hex(hash: Sha256) -> String {
+    hash.finalize().iter().fold(String::with_capacity(64), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+/// The files that this process never opens, in all its threads: the path of each, with its last part and that of the path
+/// that it leads to.
+static NEVER_OPENED: RwLock<Vec<(PathBuf, Vec<OsString>)>> = RwLock::new(Vec::new());
+
+/// Names a file that this process must not open from now on, so that a question about it has no answer. A host keeps a
+/// database open in the same process, and marks that by a lock of `fcntl(2)`. The process loses it as soon as it closes any
+/// handle of that file, also one that was opened only to read. The next process that opens the database then takes itself for
+/// the only one, and damages it.
+///
+/// One that is not there yet is a file that the host will make at this path.
+pub fn never_open(path: PathBuf) {
+    let leads_to = path.canonicalize().ok();
+    let names = [Some(&path), leads_to.as_ref()].into_iter().flatten().filter_map(|path| path.file_name());
+    let names = names.map(OsStr::to_owned).collect();
+    let mut held = NEVER_OPENED.write().unwrap_or_else(PoisonError::into_inner);
+    held.retain(|(one, _)| *one != path);
+    held.push((path, names));
+}
+
+/// By what the file is and not by its name, since a link can lead there.
+///
+/// A file with one hard link has one name, and a path to it that does not end with a symbolic link ends with that name. So
+/// what has one hard link and none of the names of the files that are never opened is none of them, wherever these are now.
+/// This takes nothing from an earlier look: it only needs no look at those files. A file system can take two names for one
+/// where only the case of a letter differs, so that does not make another name, and of letters beyond ASCII nobody can tell.
+/// One file alone can be mounted at a second place, with one hard link and another name. That is not seen here, and the lock
+/// is kept there by [`apart`] alone, which reads each file so that the host loses none.
+fn is_never_opened(path: &Path) -> bool {
+    let held = NEVER_OPENED.read().unwrap_or_else(PoisonError::into_inner);
+    if held.is_empty() {
+        return false;
+    }
+    let is_another = |name: &OsStr| {
+        let mut names = held.iter().flat_map(|(_, names)| names);
+        name.is_ascii() && names.all(|one| one.is_ascii() && !one.eq_ignore_ascii_case(name))
+    };
+    if path.file_name().is_some_and(is_another)
+        && fs::symlink_metadata(path).is_ok_and(|there| !there.is_symlink() && there.nlink() == 1)
+    {
+        return false;
+    }
+    let file = |path: &Path| fs::metadata(path).ok().map(|there| (there.dev(), there.ino()));
+    file(path).is_some_and(|this| held.iter().any(|(one, _)| file(one) == Some(this)))
+}
+
+/// What is said of a file that somebody had open for writing.
+pub const WRITTEN_TO: &str = "was open for writing when it was read, so what it holds later can be another thing";
+
+/// Whether the files whose content is read are noted in [`READ`].
+static IS_COUNTED: AtomicBool = AtomicBool::new(false);
+static READ: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The files whose content this process read since the last call, one entry for each time. The first call gives none, and
+/// from then on they are noted. A test of a host asks this, since nothing else in the host's process sees such a read.
+pub fn files_read() -> Vec<PathBuf> {
+    IS_COUNTED.store(true, Ordering::Relaxed);
+    std::mem::take(&mut READ.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Why nobody can tell whether a file is written to, where that was found first.
+static CANNOT_TELL: OnceLock<String> = OnceLock::new();
+
+/// How long to wait between looks, in milliseconds, where a program that is just being started may still have what the process
+/// that starts it has open.
+const PAUSES: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+/// The files that somebody still had open for writing after all pauses, so that each costs them once: by device and inode, and
+/// by when it was made, since a new file can get the inode of one that is gone.
+static HELD: Mutex<BTreeSet<(u64, u64, Option<SystemTime>)>> = Mutex::new(BTreeSet::new());
+/// So many files get all pauses. A server can really have many files open, and the others get only the short ones then.
+const HELD_AT_LENGTH: usize = 4;
+
+/// Whether somebody has this open file at this path open for writing too, now ([`open`]).
+fn is_written_to(path: &Path, file: &File) -> bool {
+    is_open_for_writing(file).unwrap_or_else(|error| {
+        if error != libc::EACCES {
+            let error = io::Error::from_raw_os_error(error);
+            CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+        }
+        false
+    })
+}
+
+/// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
+/// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
+/// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
+///
+/// A program that another thread starts has all that this process has open until it runs its own code, also a file that was
+/// just written and closed here. That lasts some milliseconds, on a busy machine up to about 150, and writes nothing. So a
+/// writer is looked for again before it counts. Nothing is read before the last look, so what is read is all that was there
+/// then.
+fn open(path: &Path) -> io::Result<(File, bool)> {
+    let file = File::open(path)?;
+    let is_written_to = || is_written_to(path, &file);
+    if !is_written_to() {
+        return Ok((file, false));
+    }
+    let of = file.metadata().map(|of| (of.dev(), of.ino(), of.created().ok()))?;
+    let held = || HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = held();
+    let pauses: &[u64] = match known.len() {
+        _ if known.contains(&of) => &[],
+        HELD_AT_LENGTH.. => &PAUSES[..4],
+        _ => &PAUSES,
+    };
+    drop(known);
+    for pause in pauses {
+        std::thread::sleep(Duration::from_millis(*pause));
+        if !is_written_to() {
+            return Ok((file, false));
+        }
+    }
+    held().insert(of);
+    Ok((file, true))
+}
+
+/// Whether somebody can be in the middle of the `write` that gave a file its time, so that it holds other bytes later under
+/// the same stamp. `looked` is from before the look that found it `there`. Whoever keeps what it reads for the stamp asks
+/// this before it reads. Where nobody can tell who has the file open, one that has just changed counts as written to.
+pub fn may_be_in_a_write(path: &Path, there: &Metadata, looked: SystemTime) -> bool {
+    let is_held = || File::open(path).map(|file| is_open_for_writing(&file).unwrap_or(true));
+    crate::clock::can_go_on((there.ctime(), there.ctime_nsec()), there.size(), looked)
+        && (is_never_opened(path) || apart(path, is_held).unwrap_or(true))
+}
+
+/// The digest of the file at a path, and whether somebody has it open for writing ([`Object::read`]). Then nothing may be kept for
+/// its stamp: who has it mapped can change it later, and the stamp stays.
+pub fn digest_and_held(path: &Path) -> io::Result<(String, bool)> {
+    Object::File(path).read()
+}
+
+/// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open
+/// ([`never_open`]).
+fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    static SAID: Once = Once::new();
+    let _span = Span::new(Class::Hash);
+    if IS_COUNTED.load(Ordering::Relaxed) {
+        READ.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_owned());
+    }
+    if is_never_opened(path) {
+        return Err(io::Error::new(ErrorKind::ResourceBusy, "is a file that the host has open and that is never read"));
+    }
+    let found = apart(path, read);
+    // The thread that reads has no error output.
+    if let Some(what) = CANNOT_TELL.get() {
+        SAID.call_once(|| {
+            crate::aside::tell(&format!("nobody can tell whether a file is written to while it is read: {what}"))
+        });
+    }
+    found
+}
+
+/// The digest of a file of the store, which is also copied to `to`. The store can share the file with the project.
+pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
+    reading(from, || copy_from(File::open(from)?, to, &mut |_| {}))
+}
+
+/// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
+/// its bytes.
+pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
+    reading(path, || {
+        let (file, is_written_to) = open(path)?;
+        Ok((copy_from(file, Some(to), see)?, is_written_to))
+    })
+}
+
+fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+    thread_local! {
+        /// Most files are small, and to have so much memory anew for each costs more than to read it.
+        static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    }
+    let mut to = to.map(File::create).transpose()?;
+    let mut hash = Sha256::new();
+    let mut part = PART.take();
+    part.resize(1 << 17, 0);
+    loop {
+        let size = from.read(&mut part)?;
+        if size == 0 {
+            PART.set(part);
+            return Ok(hex(hash));
+        }
+        profile::bytes(Class::Hash, size);
+        hash.update(&part[..size]);
+        see(&part[..size]);
+        if let Some(to) = &mut to {
+            to.write_all(&part[..size])?;
+        }
+    }
+}
+
+/// What a content is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A file.
+    File,
+    /// A file that may be executed.
+    Program,
+    /// A directory.
+    Tree,
+    /// A symbolic link, which the store has in the content itself ([`link_target`]).
+    Link,
+}
+
+/// What a content is of, and its digest. A link's has none: it is the content itself.
+pub fn kind_of(content: &str) -> (Kind, &str) {
+    if link_target(content).is_some() {
+        return (Kind::Link, content);
+    }
+    match (content.strip_prefix("tree "), content.strip_suffix(" x")) {
+        (Some(digest), _) => (Kind::Tree, digest),
+        (None, Some(digest)) => (Kind::Program, digest),
+        (None, None) => (Kind::File, content),
+    }
+}
+
+/// The question to which this content of a path is the answer.
+pub fn question_of(path: &str, content: &str) -> Question {
+    match kind_of(content).0 {
+        Kind::Tree => Question::Tree(path.to_owned()),
+        Kind::File | Kind::Program => Question::File(path.to_owned()),
+        Kind::Link => Question::Link(path.to_owned()),
+    }
+}
+
+/// What a digest in a content is of.
+pub enum Object<'a> {
+    /// A file, by its path.
+    File(&'a Path),
+    /// The list of a directory.
+    List(&'a [u8]),
+}
+
+impl Object<'_> {
+    /// Its digest. Fails with [`ErrorKind::ResourceBusy`] where somebody writes to the file, or can, and where this process has
+    /// it open and can't read it without a loss. The error says which.
+    pub fn digest(&self) -> io::Result<String> {
+        match self {
+            Self::File(path) => reading(path, || match open(path)? {
+                (_, true) => Err(io::Error::new(ErrorKind::ResourceBusy, WRITTEN_TO)),
+                (file, false) => copy_from(file, None, &mut |_| {}),
+            }),
+            Self::List(bytes) => Ok(digest(bytes)),
+        }
+    }
+
+    /// Its digest, and whether somebody has the file open for writing: then it is of what was there now, and the stamp of the
+    /// file does not say for how long. Nobody waits here for a program that is just being started ([`open`]): the digest is
+    /// right all the same, and costs one more read at most. Fails where this process may not open the file.
+    pub fn read(&self) -> io::Result<(String, bool)> {
+        match self {
+            Self::File(path) => reading(path, || {
+                let file = File::open(path)?;
+                // Before the first byte: a write that begins later moves the time.
+                let is_held = is_written_to(path, &file);
+                Ok((copy_from(file, None, &mut |_| {})?, is_held))
+            }),
+            Self::List(bytes) => Ok((digest(bytes), false)),
+        }
+    }
+}
+
+/// The content of the file or directory at a path. `digest` gives the digest of each part.
+pub fn content(path: &Path, digest: &mut dyn FnMut(Object) -> io::Result<String>) -> io::Result<String> {
+    content_where(path, &mut |object, _| digest(object)).map_err(|unread| unread.error)
+}
+
+/// A part of a file or directory that can't be read, and why.
+#[derive(Debug)]
+pub struct Unread {
+    /// The path of the part, as the error of the system names it.
+    pub path: PathBuf,
+    /// Why it can't be read.
+    pub error: io::Error,
+}
+
+/// [`content`], and where it fails, the part at which it does. `digest` gets with each object what the look at it found:
+/// a file's own, and a list's that of its directory.
+fn content_where(
+    path: &Path,
+    digest: &mut dyn FnMut(Object, &Metadata) -> io::Result<String>,
+) -> std::result::Result<String, Unread> {
+    let there = fs::metadata(path).map_err(unread(path))?;
+    if there.is_file() {
+        return Ok(
+            digest(Object::File(path), &there).map_err(unread(path))? + if is_executable(&there) { " x" } else { "" }
+        );
+    }
+    if !there.is_dir() {
+        return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
+    }
+    let mut list = Vec::new();
+    for entry in names(path).map_err(unread(path))? {
+        let part = entry.path();
+        let content = if entry.file_type().map_err(unread(&part))?.is_symlink() {
+            [LINK, fs::read_link(&part).map_err(unread(&part))?.as_os_str().as_bytes()].concat()
+        } else {
+            content_where(&part, digest)?.into_bytes()
+        };
+        add(&mut list, &entry.file_name().into_vec());
+        add(&mut list, &content);
+    }
+    Ok(format!("tree {}", digest(Object::List(&list), &there).map_err(unread(path))?))
+}
+
+/// The first part of what is at this path that can't be read, for another reason than that it is not there, if there is one.
+pub(crate) fn unread_at(path: &Path) -> Option<Unread> {
+    content_where(path, &mut |object, _| object.read().map(|(digest, _)| digest))
+        .err()
+        .filter(|unread| !is_gone(&unread.error))
+}
+
+fn is_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// Names the part where an error is.
+fn unread<'a>(path: &'a Path) -> impl FnOnce(io::Error) -> Unread + 'a {
+    move |error| Unread { path: path.to_owned(), error }
+}
+
+/// The name and the content of each entry of a list, or `None` where the bytes are no list.
+pub fn read_list(mut list: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    let mut entries = Vec::new();
+    while !list.is_empty() {
+        entries.push((take(&mut list)?, take(&mut list)?));
+    }
+    Some(entries)
+}
+
+fn add(list: &mut Vec<u8>, part: &[u8]) {
+    list.extend_from_slice(&(part.len() as u64).to_le_bytes());
+    list.extend_from_slice(part);
+}
+
+fn take(list: &mut &[u8]) -> Option<Vec<u8>> {
+    let (size, rest) = list.split_first_chunk::<8>()?;
+    let (part, rest) = rest.split_at_checked(usize::try_from(u64::from_le_bytes(*size)).ok()?)?;
+    *list = rest;
+    Some(part.to_vec())
+}
+
+/// The execute bit that a file's content counts with: its owner's, as git keeps it. The bits of the group and of the others
+/// differ between two checkouts of one commit.
+fn is_executable(there: &Metadata) -> bool {
+    there.permissions().mode() & 0o100 != 0
+}
+
+/// Whether somebody may run this file: what a search along `PATH` stops at.
+fn runs(there: &Metadata) -> bool {
+    there.permissions().mode() & 0o111 != 0
+}
+
+fn names(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+/// The parts of a path, each as a name, with `/` for the root and `..` for the directory above.
+fn parts(path: &Path) -> impl Iterator<Item = OsString> + '_ {
+    path.components().filter_map(|part| match part {
+        Component::RootDir => Some(OsString::from("/")),
+        Component::ParentDir => Some(OsString::from("..")),
+        Component::CurDir | Component::Prefix(_) => None,
+        Component::Normal(name) => Some(name.to_owned()),
+    })
+}
+
+/// How an answer is once the outputs that are foreseen to be put back are there.
+enum Overlay {
+    /// As the disk has it now.
+    Disk,
+    /// This one.
+    Is(Answer),
+    /// Nobody can tell, because of what this unit puts back, where that is known.
+    Untold(Option<String>),
+    /// That of this question: a link that the start of the run puts leads to the place that it is about.
+    Again(Question),
+}
+
+/// The same question about another path, where it is one about a path and the path is a text.
+fn about(question: &Question, path: &Path) -> Option<Question> {
+    let path = path.to_str()?.to_owned();
+    Some(match question {
+        Question::File(_) => Question::File(path),
+        Question::Link(_) => Question::Link(path),
+        Question::Dir(_) => Question::Dir(path),
+        Question::DirWithout(_, without) => Question::DirWithout(path, without.clone()),
+        Question::OthersIn(_, without) => Question::OthersIn(path, without.clone()),
+        Question::May(_, what) => Question::May(path, what.clone()),
+        Question::Tree(_) => Question::Tree(path),
+        _ => return None,
+    })
+}
+
+fn dir(path: &Path, without: &[String]) -> io::Result<String> {
+    let mut list = Vec::new();
+    for entry in names(path)? {
+        let name = entry.file_name().into_vec();
+        if without.iter().all(|other| other.as_bytes() != name) {
+            add(&mut list, &name);
+            add(&mut list, kind(entry.file_type()?).as_bytes());
+        }
+    }
+    Ok(digest(&list))
+}
+
+fn link(path: &Path) -> io::Result<String> {
+    let there = fs::symlink_metadata(path)?.file_type();
+    if !there.is_symlink() {
+        return Ok(kind(there).to_owned());
+    }
+    Ok(link_content(read_link(path)?.as_os_str().as_bytes()))
+}
+
+fn kind(there: FileType) -> &'static str {
+    match there {
+        _ if there.is_dir() => "directory",
+        _ if there.is_file() => "file",
+        _ if there.is_symlink() => "link",
+        _ if there.is_char_device() => "character device",
+        _ if there.is_block_device() => "block device",
+        _ if there.is_fifo() => "pipe",
+        _ => "socket",
+    }
+}
+
+/// Whether a path is in one of the trees that the kernel makes up. It forgets such a file when memory is short, and gives it
+/// a new time when somebody looks it up again.
+fn is_made_up(path: &Path) -> bool {
+    ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree))
+}
+
+/// For whom and where the kernel's answer about a right holds: the user with its groups and capabilities, and each mount
+/// with its options, as one digest. `None` where nobody can say.
+fn whose_rights() -> Option<String> {
+    let read = |name: &str| fs::read_to_string(Path::new("/proc/thread-self").join(name)).ok();
+    let status = read("status")?;
+    let is_of_user = |line: &&str| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|word| line.starts_with(word));
+    let user: Vec<&str> = status.lines().filter(is_of_user).collect();
+    // The numbers of a mount and of the one above it are others in each container.
+    let mounts = read("mountinfo")?;
+    let mounts: Vec<&str> = mounts.lines().filter_map(|line| line.splitn(3, ' ').nth(2)).collect();
+    let all = [user.join("\n"), read("uid_map")?, read("gid_map")?, mounts.join("\n")];
+    Some(digest(all.join("\n\n").as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apart::{Opens, set};
+    use crate::start::tests::NOBODY_TELLS;
+    use std::os::fd::AsRawFd as _;
+
+    /// A write can go on behind the time that the file got when it began. The kernel tells who writes only to the owner of a
+    /// file, so what is read of a file of somebody else that has just changed is no digest for its stamp.
+    ///
+    /// The kernel can write the page out to the disk at any moment, and the next letter moves the time then. That shows nothing, so
+    /// the scene starts over.
+    #[test]
+    fn a_file_that_has_just_changed_is_read_again_where_nobody_tells_who_writes_to_it() {
+        let shown = (0..10).any(|_| a_file_changes_behind_its_time_where_nobody_tells());
+        assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
+    }
+
+    fn a_file_changes_behind_its_time_where_nobody_tells() -> bool {
+        let root = std::env::temp_dir().join(format!("incremental-untold-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("file"), "a").unwrap();
+        let file = File::options().read(true).write(true).open(root.join("file")).unwrap();
+        let (rights, how) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        let map = unsafe { libc::mmap(std::ptr::null_mut(), 1, rights, how, file.as_raw_fd(), 0) };
+        assert_ne!(map, libc::MAP_FAILED);
+        // After the first letter the page can be written to, and no later one moves the time.
+        let put = |letter: u8| unsafe { map.cast::<u8>().write_volatile(letter) };
+        put(b'b');
+        std::thread::sleep(6 * TICK);
+        set(Opens::Here);
+        NOBODY_TELLS.set(true);
+        let world = World::new(&root);
+        let is = |letter: u8| Some(Answer::Found(digest(&[letter])));
+        let answer = || world.answer(&Question::File("file".to_owned()));
+        let before = Stamp::of(&file.metadata().unwrap());
+        assert_eq!(answer(), is(b'b'));
+        put(b'c');
+        let is_shown = Stamp::of(&file.metadata().unwrap()) == before;
+        if is_shown {
+            assert_eq!(answer(), is(b'c'), "what the file held before");
+        }
+        NOBODY_TELLS.set(false);
+        set(Opens::Apart);
+        assert_eq!(unsafe { libc::munmap(map, 1) }, 0);
+        fs::remove_dir_all(&root).unwrap();
+        is_shown
+    }
+
+    /// Whatever kind of look it was, and whether looks were kept then or not, what is another thing now is found: a run in
+    /// which a unit wrote where it does not say so rests on that.
+    #[test]
+    fn what_is_another_thing_now_is_found_however_it_was_looked_at() {
+        let root = std::env::temp_dir().join(format!("incremental-another-{}", std::process::id()));
+        let file = |path: &str| Question::File(path.to_owned());
+        let (dir, tree) = (Question::Dir("dir".to_owned()), Question::Tree("dir".to_owned()));
+        let of = |question: &Question| {
+            let question = question.clone();
+            Box::new(move |world: &World| drop(world.answer(&question))) as Box<dyn Fn(&World)>
+        };
+        let since = |question: &Question| {
+            let question = question.clone();
+            Box::new(move |world: &World| {
+                let now = Moment::now(SystemTime::now());
+                assert_eq!(world.since(&question, now, true), Since::Same, "{question:?}");
+            }) as Box<dyn Fn(&World)>
+        };
+        let write = |path: &'static str| {
+            let root = root.clone();
+            Box::new(move || fs::write(root.join(path), "another").unwrap()) as Box<dyn Fn()>
+        };
+        let mode = {
+            let root = root.clone();
+            Box::new(move || fs::set_permissions(root.join("a"), fs::Permissions::from_mode(0o600)).unwrap())
+        };
+        let leads = {
+            let link = root.join("link");
+            Box::new(move || {
+                fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink("dir", &link).unwrap();
+            })
+        };
+        type Case<'a> = (&'a str, Box<dyn Fn(&World)>, Box<dyn Fn()>, Option<&'a str>);
+        let cases: Vec<Case> = vec![
+            ("nothing", of(&file("a")), Box::new(|| ()), None),
+            ("a file", of(&file("a")), write("a"), Some("a")),
+            ("a file that was not there", of(&file("new")), write("new"), Some("new")),
+            ("a right", of(&Question::May("a".to_owned(), "write".to_owned())), mode, Some("a")),
+            ("where a link leads", of(&Question::Link("link".to_owned())), leads, Some("link")),
+            ("an entry", of(&dir), write("dir/new"), Some("dir")),
+            ("an entry, by the times", since(&dir), write("dir/new"), Some("dir")),
+            ("a file in a tree", of(&tree), write("dir/deep/file"), Some("dir")),
+            ("a file in a tree, by the times", since(&tree), write("dir/deep/file"), Some("dir/deep/file")),
+            ("an entry in a tree", of(&tree), write("dir/deep/new"), Some("dir")),
+            ("an entry in a tree, by the times", since(&tree), write("dir/deep/new"), Some("dir/deep")),
+            ("an entry on the way", of(&file("dir/deep/file")), write("dir/deep/new"), None),
+            ("an entry on the way, by the times", since(&file("dir/deep/file")), write("dir/deep/new"), None),
+        ];
+        for (name, look, edit, expected) in &cases {
+            for is_kept in [true, false] {
+                let _ = fs::remove_dir_all(&root);
+                fs::create_dir_all(root.join("dir/deep")).unwrap();
+                fs::write(root.join("a"), "1").unwrap();
+                fs::write(root.join("dir/deep/file"), "1").unwrap();
+                std::os::unix::fs::symlink("a", root.join("link")).unwrap();
+                std::thread::sleep(2 * TICK);
+                let began = || {
+                    let world = World::new(&root);
+                    world.keep_all();
+                    if is_kept {
+                        world.share_looks();
+                        world.begin_looks(Moment::now(SystemTime::now()));
+                    }
+                    world
+                };
+                let what = format!("{name}, looks kept: {is_kept}");
+                let expected = expected.map(|path| root.join(path));
+                let world = began();
+                look(&world);
+                assert_eq!(world.found_another(|_, _| false), None, "{what}: before the edit");
+                edit();
+                assert_eq!(world.found_another(|path, _| Some(path) == expected.as_deref()), None, "{what}: known");
+                assert_eq!(world.found_another(|_, _| false), expected, "{what}");
+                assert_eq!(world.found_another(|_, _| false), None, "{what}: it was told, and all begins anew");
+            }
+        }
+        // It was another one in between, when somebody asked too, and is now what it was at first.
+        for is_kept in [true, false] {
+            for question in [file("passing"), Question::Tree("dir".to_owned())] {
+                let world = World::new(&root);
+                world.keep_all();
+                let (passing, inner) = (root.join("passing"), root.join("dir/deep/file"));
+                fs::write(&inner, "1").unwrap();
+                for turn in 0..2 {
+                    if turn == 1 {
+                        fs::write(&passing, "2").unwrap();
+                        fs::write(&inner, "2").unwrap();
+                    }
+                    if is_kept {
+                        world.share_looks();
+                        world.begin_looks(Moment::now(SystemTime::now()));
+                    }
+                    world.answer(&question);
+                    world.moved();
+                }
+                fs::remove_file(&passing).unwrap();
+                fs::write(&inner, "1").unwrap();
+                world.answer(&question);
+                assert!(world.found_another(|_, _| false).is_some(), "{question:?}, looks kept: {is_kept}");
+            }
+        }
+        // A change that is known at a time says nothing of one after it, whether the look in between found another thing or not.
+        for is_kept in [true, false] {
+            for question in [file("known"), Question::Dir("known-dir".to_owned())] {
+                for (known, is_seen) in [("another", false), ("another", true), ("the same", false), ("the same", true)]
+                {
+                    let (path, dir) = (root.join("known"), root.join("known-dir"));
+                    let write = |text: &str| {
+                        let entry = if text == "1" { "one" } else { text };
+                        fs::write(&path, text).unwrap();
+                        fs::create_dir_all(dir.join(entry)).unwrap();
+                    };
+                    let _ = fs::remove_dir_all(&dir);
+                    write("1");
+                    std::thread::sleep(2 * TICK);
+                    let world = World::new(&root);
+                    world.keep_all();
+                    let look = || {
+                        if is_kept {
+                            world.share_looks();
+                            world.begin_looks(Moment::now(SystemTime::now()));
+                        }
+                        world.answer(&question);
+                        world.moved();
+                    };
+                    look();
+                    if known == "another" {
+                        write("2");
+                    }
+                    let ended = SystemTime::now();
+                    look();
+                    let what = format!("{question:?}, {known}, seen: {is_seen}, looks kept: {is_kept}");
+                    assert_eq!(world.found_another(|_, then| ended > then), None, "{what}");
+                    write("3");
+                    // Whoever looks then sees the change, and those who looked before did not.
+                    if is_seen {
+                        look();
+                    }
+                    assert!(world.found_another(|_, then| ended > then).is_some(), "{what}");
+                }
+            }
+        }
+        // The times of a directory said what it holds, and an entry came between two looks. Only one that came after what is
+        // known counts, and none does where the directory is only on the way.
+        for is_kept in [true, false] {
+            for (question, is_listed) in [(Question::Dir("times".to_owned()), true), (file("times/one"), false)] {
+                for is_known in [true, false] {
+                    let dir = root.join("times");
+                    let _ = fs::remove_dir_all(&dir);
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join("one"), "1").unwrap();
+                    std::thread::sleep(2 * TICK);
+                    let world = World::new(&root);
+                    world.keep_all();
+                    let look = || {
+                        if is_kept {
+                            world.share_looks();
+                            world.begin_looks(Moment::now(SystemTime::now()));
+                        }
+                        let now = Moment::now(SystemTime::now());
+                        assert_eq!(world.since(&question, now, true), Since::Same, "{question:?}");
+                        world.moved();
+                    };
+                    let before = SystemTime::now();
+                    look();
+                    fs::write(dir.join("two"), "2").unwrap();
+                    let ended = if is_known { SystemTime::now() } else { before };
+                    std::thread::sleep(2 * TICK);
+                    look();
+                    let what = format!("{question:?}, known: {is_known}, looks kept: {is_kept}");
+                    let expected = (is_listed && !is_known).then_some(dir);
+                    assert_eq!(world.found_another(|_, then| ended > then), expected, "{what}");
+                }
+            }
+        }
+        // An answer about a directory into which an output is put back next is another one by then, and no other one is.
+        for (question, is_other) in [(dir, true), (Question::Dir("beside".to_owned()), false)] {
+            fs::create_dir_all(root.join("beside")).unwrap();
+            std::thread::sleep(2 * TICK);
+            let world = World::new(&root);
+            world.keep_all();
+            world.answer(&question);
+            assert!(world.foresee(&root.join("dir/out"), "unit", vec![]));
+            assert_eq!(world.found_another(|_, _| false).is_some(), is_other, "{question:?}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A question asks about the output where its path is the output's, however it is written, or lies above or below it.
+    #[test]
+    fn an_output_that_is_put_ends_what_was_found_at_its_path_above_it_and_below_it() {
+        let root = std::env::temp_dir().join(format!("incremental-puts-{}", std::process::id()));
+        fs::create_dir_all(root.join("out/a")).unwrap();
+        let world = World::new(&root);
+        world.share_looks();
+        world.set_load("project", Answer::Absent);
+        world.begin_looks(Moment::now(SystemTime::now()));
+        let file = |path: &str| Question::File(path.to_owned());
+        let dir = |path: &str| Question::Dir(path.to_owned());
+        let gone = [
+            file("out/a"),
+            file("./out/a"),
+            file("lib/../out/a"),
+            file(&root.join("out/a").to_string_lossy()),
+            file("out/a/in/it"),
+            dir("out"),
+            dir(""),
+            Question::OthersIn("out".to_owned(), vec!["a".to_owned()]),
+            Question::Tree("out/a".to_owned()),
+            Question::Link("out".to_owned()),
+        ];
+        let stays = [file("out/ab"), file("out/a.b"), file("out/a-b/c"), file("outer"), file("lib/a"), dir("/usr")];
+        let of_load = Question::Load("project".to_owned());
+        let all = || gone.iter().chain(&stays).chain([&of_load]);
+        all().for_each(|question| drop(world.answer(question)));
+        let (before, was) = (world.looks_number().unwrap(), world.answered_again());
+        assert_eq!(
+            (world.has_put(), world.gone_since(before), world.put_since(before)),
+            (false, Some(vec![]), Some(vec![]))
+        );
+        // The second time, what is found after the first put is known by its path too.
+        for _ in 0..2 {
+            let number = world.looks_number().unwrap();
+            world.puts(&root.join("out/a"));
+            assert!(world.has_put() && world.looks_number() != Some(number));
+            let mut now: Vec<Question> = world.gone_since(number).unwrap();
+            let mut want = gone.to_vec();
+            now.sort();
+            want.sort();
+            assert_eq!(now, want);
+            assert_eq!(world.put_since(number), Some(vec![root.join("out/a")]));
+            all().for_each(|question| drop(world.answer(question)));
+        }
+        assert_eq!(world.answered_again() - was, 2 * (stays.len() + 1), "only what stays is not worked out anew");
+        // The load is no look, and its new answer is one too.
+        let number = world.looks_number().unwrap();
+        world.set_load("project", Answer::Unknown);
+        assert_eq!(world.gone_since(number), Some(vec![of_load.clone()]));
+        // Only what the file system holds is compared at the end.
+        assert_eq!(world.end_looks().len(), gone.len() + stays.len());
+        assert_eq!((world.gone_since(number), world.put_since(number)), (None, None));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_clock_that_was_put_back_hides_no_edit() {
+        let root = std::env::temp_dir().join(format!("incremental-clock-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        let world = World::new(&root);
+        let since = |moment| world.since(&Question::File("in".to_owned()), moment, false);
+        // The clock said this when the moment began, and is an hour behind that now.
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        let lost = since(Moment { time: ahead, system: ahead, clock: Instant::now() });
+        std::thread::sleep(2 * TICK);
+        let steady = since(Moment::now(SystemTime::now()));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((lost, steady), (Since::CannotTell, Since::Same));
+    }
+
+    /// The kernel takes no name as long as this one, and does not follow a link that leads to itself. So the engine did not look,
+    /// and that is another thing than that nothing is there.
+    #[test]
+    fn a_look_that_gave_no_answer_is_none() {
+        let root = std::env::temp_dir().join(format!("incremental-lost-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        let (world, long) = (World::new(&root), "x".repeat(300));
+        for (name, no_answer) in [("none", false), (&long, true)] {
+            let at = root.join(name);
+            for question in [Question::OnPath(name.to_owned()), Question::Program(name.to_owned())] {
+                let is = if no_answer { Answer::Unknown } else { Answer::Absent };
+                assert_eq!(world.answer(&question), Some(is), "{name}");
+            }
+            for follow in [false, true] {
+                let look = look_at(&at, follow).0;
+                assert_eq!(is_same(&look, &look, false), !no_answer, "{name}, {follow}");
+            }
+            assert_eq!(can_be_dir(&at), no_answer, "{name}");
+            assert_eq!(world.is_new(&at, false, Moment::now(SystemTime::now())), no_answer, "{name}");
+        }
+        let made_up = ["loop", ".", "/proc/self/stat"].map(|name| can_be_made_up(&root.join(name)));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(made_up, [true, false, true]);
+    }
+
+    #[test]
+    fn a_moment_taken_back_sees_an_edit_since_then_and_not_one_before() {
+        let root = std::env::temp_dir().join(format!("incremental-back-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("old"), "1").unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        let (then, system_then) = (Instant::now(), SystemTime::now());
+        std::thread::sleep(2 * TICK);
+        fs::write(root.join("in"), "2").unwrap();
+        std::thread::sleep(2 * TICK);
+        let world = World::new(&root);
+        let since = |path: &str, moment| world.since(&Question::File(path.to_owned()), moment, false);
+        let (now, back) = (Moment::now(SystemTime::now()), Moment::now(SystemTime::now()).back_to(then, system_then));
+        let seen = [since("in", now), since("in", back), since("old", back)];
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen, [Since::Same, Since::Changed, Since::Same]);
+    }
+
+    #[test]
+    fn a_moment_taken_back_keeps_an_edit_since_then_where_the_system_clock_went_forward() {
+        let (then, system_then) = (Instant::now(), SystemTime::now());
+        std::thread::sleep(TICK);
+        // The system clock was put forward by an hour since then, or the machine slept for an hour, which the steady clock
+        // does not count.
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        let back = Moment { time: ahead, system: ahead, clock: Instant::now() }.back_to(then, system_then);
+        assert!(back.time < system_then, "an edit after then has an earlier time than the moment taken back");
+    }
+
+    /// Whether something is there and what it is stays the same where only its content changed. Where it was put there, by
+    /// another name for what is there now, nobody knows what was there before.
+    #[test]
+    fn what_a_place_holds_is_another_thing_only_where_something_was_put_there() {
+        let root = std::env::temp_dir().join(format!("incremental-world-link-{}", std::process::id()));
+        fs::create_dir_all(root.join("d/sub")).unwrap();
+        fs::write(root.join("d/file"), "a").unwrap();
+        std::thread::sleep(TICK * 3);
+        let moment = Moment::now(SystemTime::now());
+        std::thread::sleep(TICK * 3);
+        let since = |path: &str| World::new(&root).since(&Question::Link(path.to_owned()), moment, false);
+        fs::write(root.join("d/sub/new"), "").unwrap();
+        fs::write(root.join("d/file"), "b").unwrap();
+        assert_eq!([since("d/sub"), since("d/file")], [Since::Same, Since::Same]);
+        fs::write(root.join("other"), "c").unwrap();
+        fs::rename(root.join("other"), root.join("d/file")).unwrap();
+        assert_eq!(since("d/file"), Since::CannotTell);
+        fs::create_dir(root.join("another")).unwrap();
+        fs::rename(root.join("d/sub"), root.join("gone")).unwrap();
+        fs::rename(root.join("another"), root.join("d/sub")).unwrap();
+        assert_ne!(since("d/sub"), Since::Same);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_fact_of_the_machine_that_is_another_one_than_at_first_has_changed() {
+        let (world, moment) = (World::new("/"), Moment::now(SystemTime::now()));
+        let question = Question::Host("identity".to_owned());
+        let since = || world.since(&question, moment, false);
+        assert!(world.answer(&question).is_some());
+        assert_eq!(since(), Since::Same);
+        world.hosts.borrow_mut().insert("identity".to_owned(), Answer::Found("somebody else".to_owned()));
+        assert_eq!(since(), Since::Changed);
+    }
+
+    /// The kernel is asked again as soon as anything is another one on which its last "yes" rests. The one that is remembered
+    /// here is wrong, since nobody may run the file, root neither. So the answer says from whom it is.
+    #[test]
+    fn a_right_holds_only_for_the_same_file_and_user_and_mounts() {
+        let root = std::env::temp_dir().join(format!("incremental-right-{}", std::process::id()));
+        let at = root.join("in");
+        let mode = |bits: u32| fs::set_permissions(&at, fs::Permissions::from_mode(bits)).unwrap();
+        // An access list in which one more user may read the file.
+        let list = || {
+            let entry = |tag: u16, may: u16, who: u32| {
+                [&tag.to_le_bytes()[..], &may.to_le_bytes(), &who.to_le_bytes()].concat()
+            };
+            let none = u32::MAX;
+            let all =
+                [entry(1, 6, none), entry(2, 4, 65534), entry(4, 4, none), entry(16, 4, none), entry(32, 4, none)];
+            let all = [2u32.to_le_bytes().to_vec(), all.concat()].concat();
+            let path = std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap();
+            let name = c"system.posix_acl_access".as_ptr();
+            let done = unsafe { libc::setxattr(path.as_ptr(), name, all.as_ptr().cast(), all.len(), 0) };
+            assert_eq!(done, 0, "UNKNOWN: this file system has no access lists: {}", io::Error::last_os_error());
+        };
+        let another_file = || {
+            fs::write(root.join("new"), "1").unwrap();
+            fs::rename(root.join("new"), &at).unwrap();
+        };
+        let written = || fs::write(&at, "2").unwrap();
+        let nothing = || ();
+        let mine = whose_rights().unwrap();
+        type Row<'a> = (&'a str, &'a dyn Fn(), &'a str, u8, bool, bool);
+        // What changes after the answer, for whom that was, which right it was, whether looks are kept, and who must answer.
+        let table: [Row; 9] = [
+            ("nothing", &nothing, &mine, 4, true, true),
+            ("another user, or another mount", &nothing, "another", 4, true, false),
+            ("nobody knows for whom it was", &nothing, "", 4, true, false),
+            ("it was about other rights", &nothing, &mine, 3, true, false),
+            ("a unit may write meanwhile", &nothing, &mine, 4, false, false),
+            ("another mode", &|| mode(0o600), &mine, 4, true, false),
+            ("another access list", &list, &mine, 4, true, false),
+            ("another content", &written, &mine, 4, true, false),
+            ("another file", &another_file, &mine, 4, true, false),
+        ];
+        let mut wrong = Vec::new();
+        for (what, change, whose, may, keeps_looks, is_remembered) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(&at, "1").unwrap();
+            mode(0o644);
+            let known = Known { stamp: Stamp::of(&fs::metadata(&at).unwrap()), content: None, may };
+            std::thread::sleep(2 * TICK);
+            change();
+            let world = World::new(&root);
+            world.remember(Stamps { files: HashMap::from([(at.clone(), known)]), whose: whose.to_owned() });
+            if keeps_looks {
+                world.share_looks();
+                world.begin_looks(Moment::now(SystemTime::now()));
+            }
+            let answer = world.answer(&Question::May("in".to_owned(), "run".to_owned()));
+            let is_yes = answer == Some(Answer::Found("yes".to_owned()));
+            if is_yes != is_remembered || !is_yes && answer != Some(Answer::Found("no".to_owned())) {
+                wrong.push(format!("{what}: {answer:?}"));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What an engine learns while it runs comes to what the store knew, and goes before it where both know a file.
+    #[test]
+    fn what_is_learned_is_beside_what_the_store_knew() {
+        let world = World::new("nowhere");
+        let stamp = Stamp::of(&fs::metadata("/").unwrap());
+        let files = |all: &[(&str, u8)]| {
+            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
+            all.iter().map(known).collect()
+        };
+        world.remember(Stamps { files: files(&[("old", 1), ("both", 1)]), whose: "mine".to_owned() });
+        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), whose: String::new() });
+        let seen = world.seen();
+        let mut all: Vec<(&Path, u8)> = seen.files.iter().map(|(path, known)| (path.as_path(), known.may)).collect();
+        all.sort_unstable();
+        assert_eq!(all, [("both", 2), ("new", 2), ("old", 1)].map(|(path, may)| (Path::new(path), may)));
+        assert_eq!(seen.whose, "mine");
+    }
+
+    /// To follow a path, it is looked at as itself, and where that finds no link the same look serves the answer about it. It
+    /// serves no longer than any other look: not after something was written there, and not whoever needs a later one.
+    #[test]
+    fn the_look_that_followed_a_path_serves_no_longer_than_another_one() {
+        type Then = fn(&World, &Path, &Question, SystemTime) -> Option<Answer>;
+        let root = std::env::temp_dir().join(format!("incremental-followed-{}", std::process::id()));
+        let (at, asked) = (root.join("in"), Question::File("in".to_owned()));
+        // Which look serves after the file was written anew.
+        let table: [(&str, bool, Then); 4] = [
+            ("nobody says that it was", false, |world, _, asked, _| world.answer(asked)),
+            ("the engine put it there", true, |world, at, asked, _| {
+                world.puts(at);
+                world.answer(asked)
+            }),
+            ("a unit ended", true, |world, _, asked, _| {
+                world.moved();
+                world.begin_looks(Moment::now(SystemTime::now()));
+                world.answer(asked)
+            }),
+            ("a later look is needed", true, |world, _, asked, time| {
+                world.anew_since(Some(time), || world.answer(asked))
+            }),
+        ];
+        let mut wrong = Vec::new();
+        for (what, is_new, then) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(&at, "1").unwrap();
+            std::thread::sleep(2 * TICK);
+            let before = World::new(&root);
+            let old = before.answer(&asked);
+            let world = World::new(&root);
+            world.remember(before.seen.take());
+            world.share_looks();
+            world.begin_looks(Moment::now(SystemTime::now()));
+            assert!(Ways::new(&world).of(&asked).is_some());
+            std::thread::sleep(2 * TICK);
+            let time = SystemTime::now();
+            fs::write(&at, "2").unwrap();
+            let new = World::new(&root).answer(&asked);
+            assert_ne!(old, new);
+            if then(&world, &at, &asked, time) != if is_new { new } else { old } {
+                wrong.push(what);
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "another look served where {wrong:?}");
+    }
+
+    /// The way of a directory is worked out once for all who ask, and serves no longer than the looks it was worked out from: not
+    /// after something was put on it, also where the path that is asked about leads there by a link and does not name it, and
+    /// not whoever needs a later look.
+    #[test]
+    fn the_way_of_a_directory_serves_no_longer_than_the_looks_do() {
+        type Then = fn(&World, &Path, SystemTime, &mut dyn FnMut());
+        let root = std::env::temp_dir().join(format!("incremental-way-of-{}", std::process::id()));
+        let table: [(&str, bool, Then); 4] = [
+            ("nobody says that it changed", false, |_, _, _, ask| ask()),
+            ("the engine put it there", true, |world, at, _, ask| {
+                world.puts(at);
+                ask();
+            }),
+            ("a unit ended", true, |world, _, _, ask| {
+                world.moved();
+                world.begin_looks(Moment::now(SystemTime::now()));
+                ask();
+            }),
+            ("a later look is needed", true, |world, _, time, ask| world.anew_since(Some(time), ask)),
+        ];
+        let mut wrong = Vec::new();
+        for asked in ["dir/in", "link/in"].map(|path| Question::File(path.to_owned())) {
+            for (what, is_new, then) in table {
+                let _ = fs::remove_dir_all(&root);
+                fs::create_dir_all(root.join("dir")).unwrap();
+                fs::create_dir_all(root.join("other")).unwrap();
+                std::os::unix::fs::symlink("dir", root.join("link")).unwrap();
+                let world = World::new(&root);
+                world.share_looks();
+                world.begin_looks(Moment::now(SystemTime::now()));
+                let old = Ways::new(&world).of(&asked);
+                let dirs = world.dirs_followed();
+                assert!(old == Ways::new(&world).of(&asked) && world.dirs_followed() == dirs, "worked out twice");
+                std::thread::sleep(2 * TICK);
+                let time = SystemTime::now();
+                fs::remove_dir(root.join("dir")).unwrap();
+                std::os::unix::fs::symlink("other", root.join("dir")).unwrap();
+                let new = Ways::new(&World::new(&root)).of(&asked);
+                assert_ne!(old, new);
+                let mut now = None;
+                then(&world, &root.join("dir"), time, &mut || now = Ways::new(&world).of(&asked));
+                if now != if is_new { new } else { old } {
+                    wrong.push(format!("{asked:?}: {what}"));
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "another way served where {wrong:#?}");
+    }
+
+    /// What the kernel said is asked once for as long as nothing changes, and only a "yes" is remembered.
+    #[test]
+    fn a_yes_of_the_kernel_is_remembered_with_the_stamp() {
+        let root = std::env::temp_dir().join(format!("incremental-yes-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("in"), "1").unwrap();
+        fs::write(root.join("late"), "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        let late = root.join("late");
+        let tried = (0..1000).find_map(|_| {
+            fs::write(&late, "2").unwrap();
+            let changed = Stamp::of(&fs::metadata(&late).unwrap());
+            let world = World::new(&root);
+            world.share_looks();
+            world.begin_looks(Moment::now(SystemTime::now()));
+            let ask = |path: &str, what: &str| world.answer(&Question::May(path.to_owned(), what.to_owned()));
+            let yes = Some(Answer::Found("yes".to_owned()));
+            assert_eq!([ask("late", "write"), ask("in", "write"), ask(".", "write")], [yes.clone(), yes.clone(), yes]);
+            // The look can come so late that the next change has another time. Only where that is not so even now, it was not.
+            let is_soon = !changed.read_for(&late, || ()).1;
+            assert_eq!(ask("in", "run"), Some(Answer::Found("no".to_owned())));
+            assert_eq!(ask("none", "write"), Some(Answer::Absent));
+            let may = |path: &str| world.seen().files.get(&root.join(path)).map(|known| known.may);
+            is_soon.then(|| [may("in"), may("late"), may("none")])
+        });
+        assert_eq!(tried, Some([Some(2), None, None]), "what changed just now can change again");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Who may write to a file can change right after the kernel said yes. A look after that finds the new stamp, and the yes is not
+    /// of it, however old it is by then.
+    #[test]
+    fn a_yes_of_the_kernel_is_not_kept_for_what_the_file_was_after_it() {
+        let root = std::env::temp_dir().join(format!("incremental-yes-then-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let at = root.join("in");
+        fs::write(&at, "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        let world = World::new(&root);
+        world.share_looks();
+        world.begin_looks(Moment::now(SystemTime::now()));
+        let yes = Answer::Found("yes".to_owned());
+        // A look is taken anew here, so none is kept from before the question.
+        let is_kept = world.anew_since(Some(SystemTime::now() + 20 * TICK), || {
+            let said = world.right_by(&at, "write", || {
+                fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).unwrap();
+                std::thread::sleep(2 * TICK);
+                yes.clone()
+            });
+            assert_eq!(said, yes);
+            world.is_remembered(&at, "write")
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!is_kept, "the file may not be written to any more");
+    }
+}
