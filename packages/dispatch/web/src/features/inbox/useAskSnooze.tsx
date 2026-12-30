@@ -2,6 +2,7 @@ import {
   partialMatchKey,
   type QueryClient,
   type QueryKey,
+  useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
 import {
@@ -19,7 +20,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, inboxQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -32,7 +33,10 @@ import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } 
 
 export type AskSnoozeState =
   | { readonly state: "loading" }
+  | { readonly state: "unlisted" }
   | { readonly state: "ready"; readonly until: string | null };
+
+const UNLISTED = { state: "unlisted" } as const;
 
 export function useAskSnoozeState(
   askId: string,
@@ -57,17 +61,35 @@ export function useAskSnoozeState(
   );
   const carried = useSyncExternalStore(subscribe, () => {
     if (!readsCache) return undefined;
-    let listed: null | undefined;
-    for (const [, rows] of client.getQueriesData<InboxRow[]>({ queryKey: inboxKey })) {
-      if (rows === undefined) continue;
+    let read = false;
+    for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
+      const rows = query.state.data as InboxRow[] | undefined;
+      if (rows === undefined) {
+        read ||= query.state.status === "error";
+        continue;
+      }
       const row = rows.find(({ id }) => id === askId);
       if (row !== undefined) return row.snoozed_until ?? null;
-      listed = null;
+      read = true;
     }
-    return listed;
+    return read ? UNLISTED : undefined;
+  });
+  const readsOwnList =
+    readsCache &&
+    !client
+      .getQueryCache()
+      .findAll({ queryKey: inboxKey })
+      .some(({ queryKey }) => queryKey.length > inboxKey.length);
+  useQueries({
+    queries: [{ ...inboxQuery(), refetchOnMount: false, retryOnMount: false }].filter(
+      () => readsOwnList
+    ),
   });
   if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
-  return carried === undefined ? { state: "loading" } : { state: "ready", until: carried };
+  if (carried === undefined) return { state: "loading" };
+  return typeof carried === "object" && carried !== null
+    ? UNLISTED
+    : { state: "ready", until: carried };
 }
 
 export interface AskSnoozeWrite {

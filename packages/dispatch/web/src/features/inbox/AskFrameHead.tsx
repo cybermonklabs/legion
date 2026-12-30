@@ -130,7 +130,7 @@ export function askHeadActs({
       sessionAuthor: sessionHandles(ask.author),
     },
     snooze:
-      actions?.snoozes !== true || ask.state !== "open"
+      actions?.snoozes !== true || ask.state !== "open" || snoozeState.state === "unlisted"
         ? undefined
         : snoozeState.state === "ready"
           ? {

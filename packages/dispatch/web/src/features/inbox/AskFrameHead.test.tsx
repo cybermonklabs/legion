@@ -7,7 +7,7 @@ import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
 import type { Ask, AskAnswer } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -71,9 +71,20 @@ function expectNoteOverHead(head: HTMLElement, alert: HTMLElement): void {
   expect(note.querySelector("[title]")).toBeNull();
 }
 
+function ownInboxHolding(ask: Ask): MyInboxRead {
+  return {
+    answer: {
+      counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+      items: [{ ask, at: ask.created_at, kind: "ask", type: "decision" }],
+      total: 1,
+    },
+    asOf: ask.created_at,
+  } as unknown as MyInboxRead;
+}
+
 function openHead(actions?: AskCardHead["actions"]) {
   const open = openAsk();
-  const client = signedInHolding([inboxQuery().queryKey, []]);
+  const client = signedInHolding([inboxQuery().queryKey, [open]]);
   const drawn = renderCard(headCard(open, "todo", actions), client);
   const head = drawn.view.container.querySelector<HTMLElement>("[data-ask-card-head]");
   if (head === null) throw new Error("the card drew no head band");
@@ -146,7 +157,8 @@ test("a Snooze Dispatch refuses says so with Retry and adds no row to the card h
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
     new ApiError(422, { error: "Dispatch refused this snooze." })
   );
-  const { head, view } = openHead();
+  const { head, open, view } = openHead();
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(ownInboxHolding(open));
   try {
     const parts = drawnHeadParts(head);
     await pickIn(user, () => within(head).getByLabelText(/^Snooze /u), "Tomorrow");
@@ -158,6 +170,7 @@ test("a Snooze Dispatch refuses says so with Retry and adds no row to the card h
   } finally {
     view.unmount();
     snoozeAsk.mockRestore();
+    getMyInbox.mockRestore();
   }
 });
 

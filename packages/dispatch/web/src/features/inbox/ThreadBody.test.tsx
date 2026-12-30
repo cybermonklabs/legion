@@ -15,6 +15,7 @@ import type {
   Agent,
   Ask,
   Comment,
+  InboxRow,
   IssueDetails,
   Message,
   MessageRead,
@@ -1333,12 +1334,13 @@ function threadCardHead(askId?: string): HTMLElement {
   return heads[0] as HTMLElement;
 }
 
-for (const { assigns, person, snoozes, state } of [
-  { assigns: true, person: "", snoozes: true, state: "open" },
-  { assigns: false, person: "bob", snoozes: true, state: "open" },
-  { assigns: false, person: "", snoozes: false, state: "answered" },
+for (const { assigns, listed, person, snoozes, state } of [
+  { assigns: false, listed: true, person: "alice", snoozes: true, state: "open" },
+  { assigns: true, listed: false, person: "", snoozes: false, state: "open" },
+  { assigns: false, listed: false, person: "bob", snoozes: false, state: "open" },
+  { assigns: false, listed: false, person: "", snoozes: false, state: "answered" },
 ] as const) {
-  test(`the thread card of an ${state} ask ${person === "" ? "nobody has" : `${person} has`} offers ${snoozes ? "Snooze" : "no Snooze"} and ${assigns ? "Assign to me" : "no Assign to me"} in its head`, async () => {
+  test(`the thread card of an ${state} ask ${person === "" ? "nobody has" : `${person} has`}, ${listed ? "which the reader's Inbox list holds" : "which the read Inbox list lacks"}, offers ${snoozes ? "Snooze" : "no Snooze"} and ${assigns ? "Assign to me" : "no Assign to me"} in its head`, async () => {
     const facts = { issue_key: "CORE-1", waiting_on: "human", waiting_on_person: person } as const;
     const ask = state === "open" ? openAsk(facts) : answeredAsk(facts);
     spy("getAsk", { ...askRead(ask), replies: [] });
@@ -1347,7 +1349,7 @@ for (const { assigns, person, snoozes, state } of [
     const client = renderCard(
       commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
     );
-    act(() => client.setQueryData(inboxQuery().queryKey, []));
+    act(() => client.setQueryData(inboxQuery().queryKey, listed ? [ask as InboxRow] : []));
 
     const head = within(await waitFor(() => threadCardHead(ask.id)));
     await head.findByRole("button", { name: /^More for CORE-1/u });

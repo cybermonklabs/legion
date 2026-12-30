@@ -281,8 +281,10 @@ by. Open the band to see when each ask comes back and to end a snooze early. A s
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
 count toward the sidebar's **Inbox** number or **Blocked on you**. A comment thread, a message
 thread and an agent message cannot be snoozed: each is read or it is not. The thread of an ask
-you replied to offers **Snooze** while the ask is open. It snoozes the ask, and the thread's own
-row stays where it is until you dismiss it.
+you replied to offers **Snooze** while the ask is open and listed: it waits on you, or the
+**Assignee** filter shows it. It snoozes the ask, and the thread's own row stays where it is
+until you dismiss it. The thread of an ask that waits on somebody else or on nobody, and that the
+filter does not show, offers no **Snooze**.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
 column is showing (on the focused row where there is no second column). A bar appears over the

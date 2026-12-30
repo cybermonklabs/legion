@@ -497,14 +497,14 @@ const HEAD_PARTS = [
 ];
 
 for (const width of [1440, 1024, 390]) {
-  // SLOW(>=2s): an open question nobody has with the reader's reply, a comment thread and an agent message seeded, each head read in the drawer, then the question snoozed and taken.
-  test(`at ${width} px the drawer's card of an open question the reader replied to offers Snooze in its one head and Assign to me in the head's More, which stands still when the question's read lands, and no other thread's card does${width < 1024 ? " @phone" : ""}`, async ({
+  // SLOW(>=2s): an open question that waits on the reader with the reader's reply, a comment thread and an agent message seeded, each head read in the drawer, then the question snoozed.
+  test(`at ${width} px the drawer's card of an open question that waits on the reader, who replied to it, offers Snooze in its one head and not Assign to me, stands still when the question's read lands, and no other thread's card offers either${width < 1024 ? " @phone" : ""}`, async ({
     browser,
   }) => {
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Lease mirror" });
-    await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+    await sql(`UPDATE issues SET assignee = 'alice' WHERE key = ${sqlLiteral(issue.key)}`);
     const ask = await createAsk(
       issue.key,
       { options: [{ label: "Yes" }, { label: "No" }], question: "Hand the lease back?" },
@@ -557,7 +557,6 @@ for (const width of [1440, 1024, 390]) {
 
       const snooze = listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`));
       const name = `Assign ${issue.key} to me`;
-      const assign = thread.getByRole("menuitem", { exact: true, name });
       await expect(snooze, "the question's Snooze").toBeVisible();
       await expect(
         head.getByRole("button", { exact: true, name }),
@@ -590,11 +589,86 @@ for (const width of [1440, 1024, 390]) {
         head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}\\b`) }),
         "the thread's row stays, and its head brings the question back"
       ).toBeVisible();
-      await thread.locator("[data-ask-more]").click();
-      await assign.click();
-      await expect.poll(async () => (await getIssue(issue.key)).assignee).toBe("alice");
     } finally {
       await context.close();
     }
   });
 }
+
+// SLOW(>=2s): three open questions with the reader's reply seeded, one waiting on the reader, one on another person and one on nobody, each head read in the drawer, then the last one taken.
+test("at 1440 px the drawer's card of an open question that waits on another person or on nobody offers no Snooze in its head or its More, and the one nobody has offers Assign to me in its More", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const seeded: Record<"mine" | "nobody" | "theirs", { askId: string; key: string }> = {
+    mine: { askId: "", key: "" },
+    nobody: { askId: "", key: "" },
+    theirs: { askId: "", key: "" },
+  };
+  for (const [who, assignee] of [
+    ["mine", "alice"],
+    ["theirs", "bob"],
+    ["nobody", ""],
+  ] as const) {
+    const issue = await createIssue({ project: "CORE", title: `Lease mirror ${who}` });
+    await sql(
+      `UPDATE issues SET assignee = ${sqlLiteral(assignee)} WHERE key = ${sqlLiteral(issue.key)}`
+    );
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Yes" }, { label: "No" }], question: `Hand the ${who} lease back?` },
+      asSession()
+    );
+    await createComment(issue.key, { ask_id: ask.id, body: "Is it measured?" }, { login: "alice" });
+    await createComment(issue.key, { ask_id: ask.id, body: "Yes, 23 minutes." }, asSession());
+    seeded[who] = { askId: ask.id, key: issue.key };
+  }
+
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
+    await openInboxDrawer(page);
+    const card = (who: keyof typeof seeded) =>
+      drawer(page).locator(
+        `[data-inbox-row="${replyRowId(seeded[who].askId)}"] [data-inbox-thread-card]`
+      );
+    const head = (who: keyof typeof seeded) => card(who).locator("[data-ask-card-head]");
+    for (const who of ["mine", "theirs", "nobody"] as const) {
+      await expect(card(who).getByRole("status", { name: "Opening the thread" })).toHaveCount(0);
+    }
+    await expect(
+      listTrigger(head("mine"), new RegExp(`^Snooze ${seeded.mine.key}\\b`)),
+      "the question that waits on the reader offers Snooze once the Inbox is read"
+    ).toBeVisible();
+    for (const who of ["theirs", "nobody"] as const) {
+      await expect(
+        head(who).locator("[data-inbox-snooze]"),
+        `${who}: no Snooze in the head`
+      ).toHaveCount(0);
+      const more = card(who).locator("[data-ask-more]");
+      await more.click();
+      await expect(card(who).getByRole("menuitem").first(), `${who}: More is open`).toBeVisible();
+      await expect(
+        card(who).getByRole("menuitem", { name: /Snooze/ }),
+        `${who}: no Snooze in More`
+      ).toHaveCount(0);
+      const assign = card(who).getByRole("menuitem", {
+        exact: true,
+        name: `Assign ${seeded[who].key} to me`,
+      });
+      if (who === "theirs") {
+        await expect(assign, "another person's question offers no Assign to me").toHaveCount(0);
+        await page.keyboard.press("Escape");
+        await expect(card(who).getByRole("menuitem")).toHaveCount(0);
+      } else {
+        await assign.click();
+        await expect.poll(async () => (await getIssue(seeded.nobody.key)).assignee).toBe("alice");
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
