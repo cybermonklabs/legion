@@ -5702,7 +5702,7 @@ func (s failingVersionedStore) LoadForEdit(ctx context.Context, room string, cli
 		return LoadedDocument{}, s.loadErr
 	}
 	if s.loadUpdate != nil {
-		doc, err := editDocument(memoryUpdates(ctx, [][]byte{s.loadUpdate}), client, maxUpdateItems)
+		doc, err := editDocument(ctx, memoryUpdates([][]byte{s.loadUpdate}), client, maxUpdateItems)
 		return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, err
 	}
 	return s.VersionedStore.LoadForEdit(ctx, room, client)

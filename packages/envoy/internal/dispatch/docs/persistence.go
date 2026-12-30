@@ -138,7 +138,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 			*sink = guarded
 			return nil
 		}
-		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+		update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
 		return err
 	})
 	if err != nil {
@@ -512,7 +512,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
+	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(tx, room, version, cuts), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +520,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+	update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +579,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	}
 	kept, guarded, err := splitGuardedBlob(state, markers)
 	if err == nil {
-		state, err = stateWithGuarded(kept, guarded, p.maxPendingItems)
+		state, err = stateWithGuarded(ctx, kept, guarded, p.maxPendingItems)
 	}
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("read a guarded document snapshot: %w", err)
@@ -620,9 +620,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		return err
 	}
 	defer release()
-	lock := &pgx.Batch{}
-	lockRoom(lock, room, true)
-	if err := conn.SendBatch(ctx, lock).Close(); err != nil {
+	if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	if err := p.pruneTransactions(ctx, conn, room, held, target, rolledBack); err != nil {
@@ -896,12 +894,7 @@ const tryLockRoomTxStatement = `select pg_try_advisory_xact_lock(hashtext($1))`
 
 const unlockRoomSessionStatement = `select pg_advisory_unlock(hashtext($1))`
 
-func lockRoom(opening *pgx.Batch, room string, session bool) {
-	if session {
-		opening.Queue(store.LiftDefaultStatementTimeout)
-		opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		return
-	}
+func queueRoomLock(opening *store.LockBatch, room string) {
 	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
 }
 
@@ -921,16 +914,16 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 		return err
 	}
 	defer release()
-	opening := &pgx.Batch{}
+	opening := &store.LockBatch{}
 	opening.Queue(`begin`)
 	locked := true
 	if wait {
-		lockRoom(opening, room, false)
+		queueRoomLock(opening, room)
 	} else {
 		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
 	}
 	tx := &roomTx{roomConn: conn.Conn()}
-	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, opening); err != nil {
 		tx.end()
 		return fmt.Errorf("lock document room: %w", err)
 	}
@@ -959,7 +952,8 @@ func (tx *roomTx) Begin(context.Context) (pgx.Tx, error) {
 
 // Commit ends the transaction, as pgx's own does: a COMMIT the database answers with ROLLBACK -
 // a transaction already aborted - is reported as pgx.ErrTxCommitRollback rather than taken for a
-// commit. A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
+// commit. A COMMIT that the database answers with COMMIT is stored, whatever error follows that
+// answer (store.Commit). A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
 // document's lock, for its writer's rollback to end (end); any other failure ended the
 // transaction or the connection.
 func (tx *roomTx) Commit(ctx context.Context) error {
@@ -968,6 +962,9 @@ func (tx *roomTx) Commit(ctx context.Context) error {
 	}
 	tag, err := tx.Exec(ctx, `commit`)
 	tx.closed = err == nil || !pgconn.SafeToRetry(err)
+	if store.AnsweredCommit(tag) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

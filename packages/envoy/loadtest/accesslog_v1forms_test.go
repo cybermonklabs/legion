@@ -324,6 +324,9 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	if !strings.Contains(out, "The shared pool has 51 connections.\n") {
 		t.Errorf("the report does not name the 51 connections of the process that served the step:\n%s", out)
 	}
+	if connections, err := sharedPoolOf(path("dispatch.log"), from.Add(-90*time.Second)); err != nil || connections != 42 {
+		t.Errorf("a process of every role whose setting is 48 reads as a shared pool of %d connections, %v; want 42, the setting less the index builds' 6", connections, err)
+	}
 	if out, err := accessLogOutput(t, []string{"-log", path("dispatch.log"), "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
 		!strings.Contains(out, "the shared pool's 51 connections |") {
 		t.Errorf("the issue list's report does not name the 51 connections of the process that served the step: %v\n%s", err, out)

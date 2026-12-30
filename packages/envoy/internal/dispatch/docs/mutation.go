@@ -585,7 +585,11 @@ func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument
 	return markdown, offsets, nil, err
 }
 
-func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record map[string]any) error {
+func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record MarkRecord) error {
+	plain, err := toPlain(record)
+	if err != nil {
+		return err
+	}
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
@@ -599,7 +603,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 			}
 		}
 		again = true
-		return s.runMargin(&op, markID, record)
+		return s.runMargin(&op, markID, plain)
 	})
 	if err != nil {
 		return err
@@ -607,7 +611,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	return s.recordLiveOperation(ctx, &op, actor, rendered, false, publishedRendering{})
 }
 
-func (s *Service) runMargin(op *liveOperation, markID string, record map[string]any) (renderedTree, error) {
+func (s *Service) runMargin(op *liveOperation, markID string, plain any) (renderedTree, error) {
 	rendered, reused := s.reuseRendering(op.write, op.fork, "margin")
 	var outsideSchema error
 	if !reused {
@@ -626,7 +630,7 @@ func (s *Service) runMargin(op *liveOperation, markID string, record map[string]
 	margin, err := op.change(func() error {
 		marks := op.fork.GetMap(marksMapName)
 		op.fork.Transact(func(txn *crdt.Transaction) {
-			marks.Set(txn, markID, record)
+			marks.Set(txn, markID, plain)
 		})
 		return nil
 	})
@@ -2036,7 +2040,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 					return
 				}
 			}
-			_, stamped := stampAskBlockIDs(tree, nil)
+			stamped := stampAskBlockIDs(tree)
 			var unguarded []model.EditBlockPrecondition
 			if write.batch, unguarded, err = applyGuardedBatch(start, ops, *precondition, before, working); err != nil {
 				mutationErr = err
@@ -2169,7 +2173,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
-		_, stamped := stampAskBlockIDs(tree, nil)
+		stamped := stampAskBlockIDs(tree)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
 		}

@@ -1364,7 +1364,7 @@ func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact fu
 		if at != nil {
 			at()
 		}
-		minted, stamped = stampAskBlockIDs(live, mint)
+		minted, stamped = stampAskBlockIDsWith(live, mint)
 		return minted > 0
 	}, writeJudged, transact)
 	return tree, minted, stamped, err
@@ -1521,7 +1521,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
-		if !exposedRepair && store.CommitWasNotSent(err) {
+		if !exposedRepair && store.CommitStoredNothing(err) {
 			return false, err
 		}
 		if advanced {

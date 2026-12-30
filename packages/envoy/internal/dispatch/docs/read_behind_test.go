@@ -219,7 +219,7 @@ func wholeHistory(t *testing.T, rows []storedRow) *crdt.Doc {
 			guarded = append(guarded, cut)
 		}
 	}
-	doc, err := documentThrough(t.Context(), nil, "the whole history", persistence.Version(len(rows)), memoryUpdates(t.Context(), kept), maxUpdateItems)
+	doc, err := documentThrough(t.Context(), nil, "the whole history", persistence.Version(len(rows)), memoryUpdates(kept), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the whole history: %v", err)
 	}
