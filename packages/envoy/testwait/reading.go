@@ -1,0 +1,310 @@
+package testwait
+
+import (
+	"cmp"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const descriptionLimit = 4 << 10
+
+const descriptionCut = "<the reading is cut here, at 4 KiB>"
+
+func Describe(value any) string {
+	if value == nil {
+		return "<nil>"
+	}
+	d := describer{path: map[place]bool{}}
+	d.top(reflect.ValueOf(value))
+	return string(d.out)
+}
+
+type describer struct {
+	out     []byte
+	printed int
+	cut     bool
+	path    map[place]bool
+}
+
+type place struct {
+	typ     reflect.Type
+	address uintptr
+	length  int
+}
+
+func (d *describer) text(s string) {
+	if d.cut {
+		return
+	}
+	if len(s) <= descriptionLimit-d.printed {
+		if size := printedSize(s); d.printed+size <= descriptionLimit {
+			d.out = append(d.out, s...)
+			d.printed += size
+			return
+		}
+	}
+	keep := descriptionLimit - len(descriptionCut)
+	if d.printed > keep {
+		for d.printed > keep {
+			_, n := utf8.DecodeLastRune(d.out)
+			d.printed -= printedSize(string(d.out[len(d.out)-n:]))
+			d.out = d.out[:len(d.out)-n]
+		}
+	} else {
+		n := 0
+		for n < len(s) {
+			_, size := utf8.DecodeRuneInString(s[n:])
+			width := printedSize(s[n : n+size])
+			if d.printed+width > keep {
+				break
+			}
+			d.printed += width
+			n += size
+		}
+		d.out = append(d.out, s[:n]...)
+	}
+	d.out = append(d.out, descriptionCut...)
+	d.printed += len(descriptionCut)
+	d.cut = true
+}
+
+func printedSize(text string) int {
+	return len(text) + strings.Count(text, "\n") + strings.Count(text, "\r")
+}
+
+func (d *describer) top(v reflect.Value) {
+	if v.Kind() != reflect.Pointer {
+		d.value(v, false)
+		return
+	}
+	switch {
+	case printsByMethod(v):
+		d.text(fmt.Sprintf("%+v", v.Interface()))
+	case v.IsNil():
+		d.text("<nil>")
+	default:
+		switch v.Elem().Kind() {
+		case reflect.Struct, reflect.Array, reflect.Slice, reflect.Map:
+			d.text("&")
+			d.value(v.Elem(), false)
+		default:
+			d.text(fmt.Sprintf("0x%x", v.Pointer()))
+		}
+	}
+}
+
+func (d *describer) value(v reflect.Value, private bool) {
+	if d.cut {
+		return
+	}
+	private = private || !v.CanInterface()
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			d.text("<nil>")
+			return
+		}
+	}
+	if !private && printsByMethod(v) {
+		d.text(fmt.Sprintf("%+v", v.Interface()))
+		return
+	}
+	switch v.Kind() {
+	case reflect.String:
+		d.text(v.String())
+	case reflect.Interface:
+		d.value(v.Elem(), private)
+	case reflect.Pointer:
+		if !private && basic(v.Elem().Kind()) {
+			d.value(v.Elem(), private)
+			return
+		}
+		d.text(fmt.Sprintf("0x%x", v.Pointer()))
+	case reflect.Struct:
+		d.text("{")
+		for i := range v.NumField() {
+			if d.cut {
+				return
+			}
+			if i > 0 {
+				d.text(" ")
+			}
+			d.text(v.Type().Field(i).Name + ":")
+			d.value(v.Field(i), private)
+		}
+		d.text("}")
+	case reflect.Array:
+		d.elements(v, private)
+	case reflect.Slice:
+		d.within(v, func() { d.elements(v, private) })
+	case reflect.Map:
+		d.within(v, func() { d.entries(v, private) })
+	case reflect.Bool:
+		d.text(fmt.Sprintf("%+v", v.Bool()))
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		d.text(fmt.Sprintf("%+v", v.Int()))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		d.text(fmt.Sprintf("%+v", v.Uint()))
+	case reflect.Float32:
+		d.text(fmt.Sprintf("%+v", float32(v.Float())))
+	case reflect.Float64:
+		d.text(fmt.Sprintf("%+v", v.Float()))
+	case reflect.Complex64:
+		d.text(fmt.Sprintf("%+v", complex64(v.Complex())))
+	case reflect.Complex128:
+		d.text(fmt.Sprintf("%+v", v.Complex()))
+	case reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		if v.IsNil() {
+			d.text("<nil>")
+		} else {
+			d.text(fmt.Sprintf("0x%x", v.Pointer()))
+		}
+	case reflect.Invalid:
+		d.text("<invalid reflect.Value>")
+	}
+}
+
+func (d *describer) elements(v reflect.Value, private bool) {
+	d.text("[")
+	for i := range v.Len() {
+		if d.cut {
+			return
+		}
+		if i > 0 {
+			d.text(" ")
+		}
+		d.value(v.Index(i), private)
+	}
+	d.text("]")
+}
+
+func (d *describer) entries(v reflect.Value, private bool) {
+	d.text("map[")
+	if d.cut {
+		return
+	}
+	type entry struct{ key, value reflect.Value }
+	entries := make([]entry, 0, v.Len())
+	for key, value := range v.Seq2() {
+		entries = append(entries, entry{key, value})
+	}
+	slices.SortStableFunc(entries, func(a, b entry) int { return compareKeys(a.key, b.key) })
+	for i, e := range entries {
+		if d.cut {
+			return
+		}
+		if i > 0 {
+			d.text(" ")
+		}
+		d.value(e.key, private)
+		d.text(":")
+		d.value(e.value, private)
+	}
+	d.text("]")
+}
+
+func (d *describer) within(v reflect.Value, print func()) {
+	if v.Len() == 0 {
+		print()
+		return
+	}
+	at := place{typ: v.Type(), address: v.Pointer()}
+	if v.Kind() == reflect.Slice {
+		at.length = v.Len()
+	}
+	if d.path[at] {
+		d.text("<cycle>")
+		return
+	}
+	d.path[at] = true
+	defer delete(d.path, at)
+	print()
+}
+
+func printsByMethod(v reflect.Value) bool {
+	if !v.CanInterface() {
+		return false
+	}
+	typ := v.Type()
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return false
+		}
+		typ = v.Elem().Type()
+	}
+	return typ.Implements(reflect.TypeFor[fmt.Formatter]()) ||
+		typ.Implements(reflect.TypeFor[error]()) ||
+		typ.Implements(reflect.TypeFor[fmt.Stringer]())
+}
+
+func basic(kind reflect.Kind) bool {
+	switch kind {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128, reflect.String:
+		return true
+	default:
+		return false
+	}
+}
+
+func compareKeys(a, b reflect.Value) int {
+	switch a.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return cmp.Compare(a.Int(), b.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return cmp.Compare(a.Uint(), b.Uint())
+	case reflect.String:
+		return cmp.Compare(a.String(), b.String())
+	case reflect.Float32, reflect.Float64:
+		return cmp.Compare(a.Float(), b.Float())
+	case reflect.Complex64, reflect.Complex128:
+		if c := cmp.Compare(real(a.Complex()), real(b.Complex())); c != 0 {
+			return c
+		}
+		return cmp.Compare(imag(a.Complex()), imag(b.Complex()))
+	case reflect.Bool:
+		switch {
+		case a.Bool() == b.Bool():
+			return 0
+		case a.Bool():
+			return 1
+		default:
+			return -1
+		}
+	case reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
+		return cmp.Compare(a.Pointer(), b.Pointer())
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if c := compareKeys(a.Field(i), b.Field(i)); c != 0 {
+				return c
+			}
+		}
+		return 0
+	case reflect.Array:
+		for i := range a.Len() {
+			if c := compareKeys(a.Index(i), b.Index(i)); c != 0 {
+				return c
+			}
+		}
+		return 0
+	case reflect.Interface:
+		switch {
+		case a.IsNil() && b.IsNil():
+			return 0
+		case a.IsNil():
+			return -1
+		case b.IsNil():
+			return 1
+		}
+		if c := cmp.Compare(reflect.ValueOf(a.Elem().Type()).Pointer(), reflect.ValueOf(b.Elem().Type()).Pointer()); c != 0 {
+			return c
+		}
+		return compareKeys(a.Elem(), b.Elem())
+	default:
+		return 0
+	}
+}

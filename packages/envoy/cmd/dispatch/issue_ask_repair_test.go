@@ -1,0 +1,300 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Store) (*events.Broker, string) {
+	t.Helper()
+	for _, query := range []string{
+		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, closed_at) values ('TEST-1', 'TEST', 1, 'Closed issue', 'done', '{"kind":"user","id":"alice"}', 'U', now() - interval '1 hour')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, query); err != nil {
+			t.Fatalf("seed the closed issue: %v", err)
+		}
+	}
+	var ask string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, state) values ('TEST-1', '{"kind":"session","id":"planner"}', 'Still open?', 'open') returning id::text
+	`).Scan(&ask); err != nil {
+		t.Fatalf("seed the open ask: %v", err)
+	}
+	broker := events.NewBroker()
+	issueKey := "TEST-1"
+	closer := model.Actor{Kind: "user", ID: "alice"}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	opened := model.NewAskEventPayload(model.Ask{
+		ID: ask, IssueKey: &issueKey, Author: model.Actor{Kind: "session", ID: "planner"}, Question: "Still open?", State: "open",
+	}, model.ReferenceChanges{}, "")
+	for _, event := range []model.Event{
+		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{Kind: "session", ID: "planner"}, Payload: opened},
+		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issueKey, Status: "done"}}},
+	} {
+		if _, err := broker.Append(ctx, tx, event); err != nil {
+			t.Fatalf("append %s: %v", event.Type, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return broker, ask
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	database := storetest.Open(t)
+	broker, ask := seedClosedBootRepair(t, ctx, database)
+	issueKey := "TEST-1"
+	closer := model.Actor{Kind: "user", ID: "alice"}
+	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
+
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.RunIssueAskRepair(loop, core.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry, 0)
+	}()
+	testwait.Eventually(t, "the first repair's summary", func() bool {
+		return strings.Contains(logs.String(), "repaired the asks of closed and reopened issues")
+	})
+	cancel()
+	testwait.Receive(t, "the repair loop to stop", stopped)
+
+	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 left_resolved=0") {
+		t.Errorf("logged, want the counts withdrawn=1 restored=0 left_resolved=0:\n%s", out)
+	}
+	var state, kind, actor string
+	if err := database.Pool.QueryRow(ctx, `
+		select state, resolution->>'kind', resolution->'actor'->>'id' from asks where issue_key = $1
+	`, issueKey).Scan(&state, &kind, &actor); err != nil {
+		t.Fatalf("read the ask: %v", err)
+	}
+	if state != "resolved" || kind != "withdrawn" || actor != closer.ID {
+		t.Errorf("the ask = %s %s by %s, want resolved withdrawn by %s", state, kind, actor, closer.ID)
+	}
+	if count := 0; database.Pool.QueryRow(ctx, `select count(*) from events where type = 'ask.resolved' and payload->>'id' = $1`, ask).Scan(&count) != nil || count != 1 {
+		t.Errorf("the ask has %d ask.resolved events, want 1", count)
+	}
+}
+
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
+func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	slog.Info("unrelated background record")
+	failure := errors.New("storage diagnostic detail")
+	if logBootRepair(context.Background(), "boot task failed", "boot task finished", failure, "changed", 2) {
+		t.Error("the failed repair reported success")
+	}
+	var records []slog.Record
+	for _, record := range logs.Records() {
+		if record.Message == "boot task failed" {
+			records = append(records, record)
+		}
+	}
+	if len(records) != 1 {
+		t.Fatalf("logged %d boot task records, want one", len(records))
+	}
+	fields := map[string]slog.Value{}
+	records[0].Attrs(func(attribute slog.Attr) bool {
+		fields[attribute.Key] = attribute.Value
+		return true
+	})
+	if logged, ok := fields["error"].Any().(error); !ok || logged != failure {
+		t.Errorf("non-document boot diagnostic changed: %s", fields["error"])
+	}
+	if records[0].Level != slog.LevelError || fields["changed"].Int64() != 2 {
+		t.Errorf("boot task lost its failure message, level or counts: %+v %v", records[0], fields)
+	}
+}
+
+var askRepairLine = logLine("dispatch: repaired the asks of closed and reopened issues")
+
+func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	databaseURL := database.Pool.Config().ConnString()
+	options := dispatchOptions{Env: map[string]string{"DISPATCH_SPEC_ROOTS": "ACME-1"}}
+	first := startDispatchProcessWith(t, databaseURL, options)
+	first.waitHealthy(t)
+	first.createProject(t, "ACME", "Acme")
+	if root, _ := first.createIssueIn(t, "ACME", "The root of The Spec", "# The Spec\n\nThe design of the written account.\n"); root != "ACME-1" {
+		t.Fatalf("the first issue of ACME is %s, want ACME-1", root)
+	}
+	broken := first.withdrawnRequestUnderTheRoot(t, "A broken request",
+		"Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.")
+	clean := first.withdrawnRequestUnderTheRoot(t, "A clean request", "Dispatch stores each comment.")
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+
+	reopener := model.Actor{Kind: "session", ID: "session-reopener"}
+	for _, request := range []withdrawnRequest{broken, clean} {
+		reopenAsAnOlderRelease(t, database, request.issue, reopener)
+	}
+	second := startDispatchProcessWith(t, databaseURL, options)
+	second.waitHealthy(t)
+	second.awaitLoggedLine(t, askRepairLine)
+	second.awaitLinesQueuedSoFar(t)
+
+	if lines := second.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
+	}
+	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
+		"- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\n" +
+		"Fix each text, then request approval again."
+	if got := second.readRepairedAsk(t, broken.ask); got.State != "resolved" || got.Resolution == nil ||
+		got.Resolution.Kind != "resolved" || got.Resolution.Reason != wantReason || got.Resolution.Actor.ID != reopener.ID {
+		t.Errorf("the broken request reads %s with resolution %+v, want it left resolved by %s with the reason\n%s",
+			got.State, got.Resolution, reopener.ID, wantReason)
+	}
+	if got := second.readRepairedAsk(t, clean.ask); got.State != "open" || got.Resolution != nil {
+		t.Errorf("the clean request reads %s with resolution %+v, want it restored open", got.State, got.Resolution)
+	}
+}
+
+func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	databaseURL := database.Pool.Config().ConnString()
+	options := dispatchOptions{Env: map[string]string{"DISPATCH_SPEC_ROOTS": "ACME-1"}}
+	first := startDispatchProcessWith(t, databaseURL, options)
+	first.waitHealthy(t)
+	first.createProject(t, "ACME", "Acme")
+	if root, _ := first.createIssueIn(t, "ACME", "The root of The Spec", "# The Spec\n\nThe design of the written account.\n"); root != "ACME-1" {
+		t.Fatalf("the first issue of ACME is %s, want ACME-1", root)
+	}
+	uploaded := first.call(t, http.MethodPost, "/api/v1/issues/ACME-1/artifacts",
+		`{"name":"terms.md","content":"# Terms\n\n- **session**: One conversation of an agent, with its id, in which the agent does its work.\n"}`,
+		http.StatusCreated)
+	var terms struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(uploaded, &terms); err != nil || terms.Artifact.ID == "" {
+		t.Fatalf("upload terms.md: %s (%v), want the document's id", uploaded, err)
+	}
+	first.call(t, http.MethodPost, "/api/v1/artifacts/"+terms.Artifact.ID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	second := first.withdrawnSpecUnderTheRoot(t, "Defines session again", "# Spec\n\n## Terms\n\n- **session**: The record of one agent process in Envoy.\n")
+	clean := first.withdrawnSpecUnderTheRoot(t, "Defines lease", "# Spec\n\n## Terms\n\n- **lease**: The right of one session to one work unit for a time.\n")
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+
+	reopener := model.Actor{Kind: "session", ID: "session-reopener"}
+	for _, request := range []withdrawnRequest{second, clean} {
+		reopenAsAnOlderRelease(t, database, request.issue, reopener)
+	}
+	restarted := startDispatchProcessWith(t, databaseURL, options)
+	restarted.waitHealthy(t)
+	restarted.awaitLoggedLine(t, askRepairLine)
+	restarted.awaitLinesQueuedSoFar(t)
+
+	if lines := restarted.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
+	}
+	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
+		"- definition session in spec.md version 1: terms.md version 1 of ACME-1 already defines this term. " +
+		"Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first.\n" +
+		"Fix each text, then request approval again."
+	if got := restarted.readRepairedAsk(t, second.ask); got.State != "resolved" || got.Resolution == nil ||
+		got.Resolution.Kind != "resolved" || got.Resolution.Reason != wantReason || got.Resolution.Actor.ID != reopener.ID {
+		t.Errorf("the request with a second definition reads %s with resolution %+v, want it left resolved by %s with the reason\n%s",
+			got.State, got.Resolution, reopener.ID, wantReason)
+	}
+	if got := restarted.readRepairedAsk(t, clean.ask); got.State != "open" || got.Resolution != nil {
+		t.Errorf("the request with a new term reads %s with resolution %+v, want it restored open", got.State, got.Resolution)
+	}
+}
+
+type withdrawnRequest struct{ issue, ask string }
+
+func (p *dispatchProcess) withdrawnRequestUnderTheRoot(t *testing.T, title, statement string) withdrawnRequest {
+	t.Helper()
+	return p.withdrawnSpecUnderTheRoot(t, title, "# Spec\n\n:::requirement{#store-comment}\n"+statement+"\n:::\n")
+}
+
+func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec string) withdrawnRequest {
+	t.Helper()
+	key, artifactID := p.createIssueIn(t, "ACME", title, spec)
+	answer := p.send(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
+		`{"actor":{"kind":"session","id":"session-0123456789abcdef"}}`,
+		http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+	var opened struct {
+		Ask struct {
+			ID string `json:"id"`
+		} `json:"ask"`
+	}
+	if err := json.Unmarshal(answer.body, &opened); answer.status != http.StatusCreated || err != nil || opened.Ask.ID == "" {
+		t.Fatalf("request approval of %s: %s (%v), want 201 with the ask", key, answer, err)
+	}
+	p.call(t, http.MethodPatch, "/api/v1/issues/"+key, `{"parent":"ACME-1"}`, http.StatusOK)
+	p.call(t, http.MethodPatch, "/api/v1/issues/"+key, `{"status":"done"}`, http.StatusOK)
+	return withdrawnRequest{issue: key, ask: opened.Ask.ID}
+}
+
+func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, actor model.Actor) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reopen of %s: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null, updated_at = now() where key = $1`, issue); err != nil {
+		t.Fatalf("reopen %s: %v", issue, err)
+	}
+	event := model.Event{IssueKey: &issue, Type: "issue.updated", Actor: actor, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "todo"}}}
+	if _, err := events.NewBroker().Append(ctx, tx, event); err != nil {
+		t.Fatalf("append the issue.updated event of %s: %v", issue, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the reopen of %s: %v", issue, err)
+	}
+}
+
+func (p *dispatchProcess) readRepairedAsk(t *testing.T, askID string) model.Ask {
+	t.Helper()
+	answer := p.call(t, http.MethodGet, "/api/v1/asks/"+askID, "", http.StatusOK)
+	var read struct {
+		Ask model.Ask `json:"ask"`
+	}
+	if err := json.Unmarshal(answer, &read); err != nil {
+		t.Fatalf("decode ask %s: %v: %s", askID, err, answer)
+	}
+	return read.Ask
+}

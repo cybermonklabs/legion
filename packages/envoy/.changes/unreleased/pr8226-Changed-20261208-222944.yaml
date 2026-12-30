@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `internal/dispatch/api/as_of_answer.go` no longer imports `testing` or calls `testing.Testing()`
+  in production code. The production build fails closed without panicking on a misnamed
+  absent-fields member, and a build with `-tags testhooks` panics on one.
+time: 2026-12-08T22:29:44Z
+custom:
+    Issue: pr8226

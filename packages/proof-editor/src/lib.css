@@ -1,0 +1,405 @@
+/*
+ * Standalone Proof editor library styles.
+ * Host applications import this file alongside the browser entry point.
+ */
+@import "./outliner.css";
+@import "./nesting-room.css";
+
+.proof-editor {
+  --font-size: 16px;
+  --line-height: 1.6;
+  --heading-weight: bold;
+  --heading-align: left;
+  --text-align: left;
+}
+
+.proof-editor {
+  font-family: var(--font-family);
+  font-size: var(--font-size);
+  background: var(--bg-color);
+  color: var(--text-color);
+}
+
+/* Milkdown editor styles */
+.milkdown {
+  outline: none;
+  position: relative;
+}
+
+.proof-editor-menu-trigger {
+  position: absolute;
+  transform: translateY(-50%);
+}
+
+.proof-editor-menu {
+  position: absolute;
+  z-index: var(--layer-popup);
+  width: max-content;
+  max-width: 100%;
+}
+
+@media (any-pointer: coarse) {
+  .proof-editor-menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
+
+.proof-link-box {
+  position: fixed;
+  z-index: var(--layer-popup);
+  top: 30%;
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+  padding: 16px;
+  transform: translateX(-50%);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 8px 32px var(--color-contents-shadow);
+}
+
+.proof-link-box > .proof-link-field {
+  flex: 1 1 100%;
+}
+
+@media (any-pointer: coarse) and (min-width: 48rem) {
+  .proof-link-box {
+    row-gap: 16px;
+  }
+}
+
+.milkdown .editor {
+  outline: none;
+  min-height: 400px;
+  line-height: var(--line-height);
+  text-align: var(--text-align);
+}
+
+/* Required ProseMirror baseline styles. Missing white-space causes cursor
+       and selection weirdness in some browsers/webviews (and ProseMirror will
+       warn loudly on input). */
+.milkdown .editor.ProseMirror {
+  position: relative;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: pre-wrap fallback for browsers without break-spaces */
+  white-space: break-spaces;
+  -webkit-font-variant-ligatures: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0;
+}
+
+.milkdown .editor.ProseMirror pre {
+  white-space: pre-wrap;
+}
+
+/* Empty editor placeholder */
+.milkdown .editor.ProseMirror > p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--color-ink-muted);
+  pointer-events: none;
+  height: 0;
+  font-style: italic;
+}
+
+.proof-task-checkbox {
+  margin-right: calc(var(--spacing) * 2);
+  transform: translateY(0.08em);
+  pointer-events: auto;
+}
+.milkdown li.proof-task-item {
+  list-style: none;
+}
+.milkdown li.proof-task-item > p {
+  display: inline;
+  margin: 0;
+}
+.milkdown li.proof-task-item.proof-task-item-checked > p {
+  opacity: 0.9;
+}
+.milkdown li.proof-task-item > p + * {
+  margin-top: calc(var(--spacing) * 2);
+}
+
+/*
+ * The task form's comment, `<!-- -->` alone in a task's first paragraph
+ * (./task-form-comment-plugin.ts): its box stays in the line as a caret target on each side,
+ * with its text clipped away, and its node and value stay in the document and in its element.
+ * A box in the layout stays in the accessibility tree, so the plugin also sets
+ * `aria-hidden="true"` on the element.
+ */
+.dispatch-task-form-comment {
+  display: inline-block;
+  width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+/*
+ * A hidden form's comment that the selection covers, as a node selection of it or a text
+ * selection over it (./task-form-comment-plugin.ts): a box of zero width shows no selection, and
+ * the next key replaces the comment, so the box draws a mark as wide as a caret over its line, a
+ * 1 px outline on each side, 2 px in all. Only an editable view draws it (ProseMirror writes the
+ * view's `contenteditable` from its `editable` prop): in a view that takes no edit no key replaces
+ * the comment, and a reader's selection there draws nothing for it. An outline changes no layout
+ * and stays drawn in forced colours, where a box shadow is dropped; the box keeps its width and
+ * its text clipped, so no glyph of the comment shows. The mark is `Highlight`, the colour the
+ * browser draws the editor's selected text in, so it reads as a selection rather than as the
+ * caret, which is drawn in the text's colour, and it follows the page's colour scheme, light or
+ * dark, as a selection does.
+ */
+.ProseMirror[contenteditable="true"] .dispatch-task-form-comment-selected {
+  outline: 1px solid Highlight;
+}
+
+/* Default Theme Typography */
+.milkdown :is(h1, h2, h3) {
+  margin-bottom: calc(var(--spacing) * 2);
+  font-weight: var(--heading-weight);
+  text-align: var(--heading-align);
+}
+.milkdown p {
+  margin-bottom: calc(var(--spacing) * 4);
+  line-height: var(--line-height);
+}
+.milkdown ul,
+.milkdown ol {
+  margin-bottom: calc(var(--spacing) * 4);
+  /* biome-ignore lint/plugin: a list's numbers grow with the text, and so must their indent. */
+  padding-left: 1.5em;
+}
+.milkdown li {
+  margin-bottom: var(--spacing);
+}
+.milkdown code {
+  background: var(--code-bg);
+  padding: 1px 4px;
+  border-radius: 2px;
+  font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
+}
+.milkdown pre {
+  background: var(--pre-bg);
+  color: var(--pre-color);
+  padding: 16px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin-bottom: calc(var(--spacing) * 4);
+}
+.milkdown pre.ProseMirror-selectednode {
+  background: var(--pre-bg) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+.milkdown pre code {
+  background: none;
+  padding: 0;
+  color: inherit;
+  font-size: var(--text-xs);
+}
+.proof-code-token {
+  color: var(--code-dark);
+}
+.proof-code-block {
+  margin-bottom: calc(var(--spacing) * 4);
+}
+.proof-code-block .proof-code-block-pre {
+  margin-bottom: 0;
+}
+.proof-mermaid-block {
+  border: 1px solid color-mix(in srgb, var(--text-color) 10%, var(--bg-color));
+  border-radius: 8px;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      circle at top left,
+      color-mix(in srgb, var(--text-color) 5%, var(--bg-color)),
+      transparent 48%
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--text-color) 2%, var(--bg-color)),
+      var(--bg-color)
+    );
+}
+.proof-mermaid-preview {
+  overflow-x: auto;
+  padding: 24px;
+}
+.proof-mermaid-status {
+  padding: 16px 16px 0;
+  color: var(--color-page-failed);
+  font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+.proof-mermaid-source {
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 10%, var(--bg-color));
+  background: color-mix(in srgb, var(--text-color) 2%, var(--bg-color));
+}
+.proof-mermaid-source-summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 12px 16px;
+  font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+  color: color-mix(in srgb, var(--text-color) 62%, var(--bg-color));
+  user-select: none;
+}
+.proof-mermaid-source-summary::-webkit-details-marker {
+  display: none;
+}
+.proof-mermaid-source-summary::before {
+  content: "Show ";
+  margin-right: calc(var(--spacing) * 2);
+  color: color-mix(in srgb, var(--text-color) 45%, var(--bg-color));
+}
+.proof-mermaid-source[open] > .proof-mermaid-source-summary::before {
+  content: "Hide ";
+}
+.proof-mermaid-source .proof-code-block-pre {
+  border-radius: 0;
+}
+@media (max-width: 720px) {
+  .proof-mermaid-preview {
+    padding: 16px;
+  }
+}
+.milkdown blockquote {
+  border-left: 4px solid var(--blockquote-border);
+  padding-left: 16px;
+  margin-left: 0;
+  color: var(--blockquote-color);
+}
+.milkdown a {
+  text-decoration: none;
+}
+.milkdown a:hover {
+  text-decoration: underline;
+}
+.milkdown hr {
+  border: none;
+  border-top: 1px solid var(--color-prose-hr);
+  margin: calc(var(--spacing) * 8) 0;
+}
+
+.milkdown :where(.not-prose) :is(p, ul, ol, pre) {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin-bottom: 1em;
+}
+.milkdown :where(.not-prose) :is(h1, h2, h3) {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin-bottom: 0.5em;
+}
+.milkdown :where(.not-prose) li {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin-bottom: 0.25em;
+}
+.milkdown :where(.not-prose) hr {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
+  margin: 2em 0;
+}
+.milkdown .not-prose code {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its code is measured from it. */
+  font-size: 0.9em;
+}
+
+/*
+ * @sjawhar/proof-editor additions.
+ * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
+ * dispatchAsk mark span (see ../dispatch-marks.ts), and the transient
+ * focusMark() pulse.
+ */
+
+.dispatch-action-bar {
+  position: fixed;
+  z-index: var(--layer-popup);
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  background: var(--color-selection-bar);
+  color: var(--color-selection-bar-ink);
+  /* biome-ignore lint/plugin: the theme has no variable for a full round. */
+  border-radius: 9999px;
+  border: 1px solid var(--color-selection-bar-tint);
+  box-shadow: 0 6px 18px var(--color-contents-shadow);
+  font-size: 12px;
+}
+
+.dispatch-action-bar[data-touch="true"] {
+  left: 50%;
+  top: auto;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+}
+
+span[data-dispatch="ask"] {
+  background-color: color-mix(in oklab, var(--color-page-decision) 18%, transparent);
+  border-bottom: 2px dashed var(--color-page-decision);
+}
+
+@keyframes dispatch-mark-pulse {
+  0% {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-page-decision) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+.dispatch-mark-pulse {
+  animation: dispatch-mark-pulse 1.2s ease-out;
+  border-radius: 2px;
+}
+
+/*
+ * A reference drawn as its target's title (see ../reference-decorations.ts). The stored text
+ * stays in the document and is only hidden while its title stands in its place, so the title
+ * takes one line however long it is: a paragraph a reference sits in must not reflow around a
+ * document's name, and a title too long for the line is cut with an ellipsis. It is never wider
+ * than the block it sits in, so a narrow column (a phone) cuts it there rather than scroll. In a
+ * table cell the cap is 24em alone: a cell's width comes from what it holds, so a percentage of
+ * it is ignored while the column is sized, which would size the column to the whole title.
+ */
+.dispatch-reference-text {
+  display: none;
+}
+
+.dispatch-reference {
+  display: inline-block;
+  max-width: min(24em, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  cursor: pointer;
+}
+
+:is(td, th) .dispatch-reference {
+  max-width: 24em;
+}
+
+/*
+ * A collaborator's caret label that would pass the end of the box it scrolls in hangs back from
+ * the caret toward the line's start (see ../collab-cursor-plugin.ts). Upstream's rule puts the
+ * label's start at the middle of the caret's 2 px bar (`left: -1px`); this one puts its end
+ * there, and changes nothing else of its look. Two classes, so it wins over upstream's rule,
+ * whose sheet the editor appends to the page's head after this one.
+ */
+.proof-collab-cursor__label.proof-collab-cursor__label--inward {
+  left: auto;
+  right: 1px;
+}
+
+/* A title whose target opens no page - a person, whom no page shows - is drawn as a span, no
+   link, and points like the words around it. */
+span.dispatch-reference {
+  cursor: default;
+}

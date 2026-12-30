@@ -1,0 +1,188 @@
+//go:build linux
+
+package helper
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollRestricted = true
+	srv, sess := enrollRefusedOnce(t, f, "", "", "RESTRICTED_MEMBER_ENROLLS_NOTHING")
+	st := sess.snapshot()
+	if signed := srv.notEnrolled(st); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "refuses to enroll this session") ||
+		!strings.Contains(signed.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("sign of the refused session: %+v; want NOT_ENROLLED naming the refusal", signed)
+	}
+
+	replied := make(chan Response, 1)
+	go func() { replied <- srv.registerReply(sess, time.Hour) }()
+	reg := testwait.Receive(t, "the answer to a register given an hour's wait, which only the refusal can end", replied)
+	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("register --wait of the refused session: %+v; want state refused naming RESTRICTED_MEMBER_ENROLLS_NOTHING", reg)
+	}
+
+	if !srv.Broker.drop(srv.Broker.cred.Load(), dropRefused, "code", "LAUNCHER_INVALID") {
+		t.Fatal("drop the helper's launcher credential")
+	}
+	if reg := srv.registerReply(sess, 0); !reg.OK || reg.State != "refused" || reg.Code == CodeNoCredential ||
+		!strings.Contains(reg.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("register of the refused session with no launcher credential held: %+v; want state refused naming RESTRICTED_MEMBER_ENROLLS_NOTHING", reg)
+	}
+	if signed := srv.notEnrolled(sess.snapshot()); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("sign of the refused session with no launcher credential held: %+v; want NOT_ENROLLED naming the refusal", signed)
+	}
+}
+
+// The broker refuses a session's name (400 SESSION_INVALID) again on every ask until the session
+// takes another name, so the helper asks once, as for a restricted member, and the refusal it
+// keeps says what to do instead, in the words agent-secrets register prints: the command that
+// starts the session again under another name.
+func TestASessionNameTheBrokerRefusesIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollBadName = true
+	srv, sess := enrollRefusedOnce(t, f, "ada.devbox", "", "SESSION_INVALID")
+	const printed = "start the session again under a session id the broker's rule takes: agent-secrets register --session-id <name> --exec -- <agent>"
+	if !strings.HasSuffix(sess.snapshot().LastError, "; "+printed) {
+		t.Fatalf("the refused session's last error is %q; want it to end: %s", sess.snapshot().LastError, printed)
+	}
+	reg := srv.registerReply(sess, time.Hour)
+	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "SESSION_INVALID") || !strings.Contains(reg.Error, printed) {
+		t.Fatalf("register --wait of the refused session: %+v; want state refused naming SESSION_INVALID and what to do", reg)
+	}
+	if signed := srv.notEnrolled(sess.snapshot()); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "refuses to enroll this session") ||
+		!strings.Contains(signed.Error, printed) {
+		t.Fatalf("sign of the refused session: %+v; want NOT_ENROLLED naming the refusal and what to do", signed)
+	}
+}
+
+// A name that opens pod/ is the broker's name for a person's pod, which it refuses for an
+// enrolment (400 SESSION_RESERVED) on every ask, as final as a name it refuses by its rule: the
+// helper asks once, and the refusal it keeps says what to do instead.
+func TestAReservedSessionNameIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollReservedName = true
+	srv, sess := enrollRefusedOnce(t, f, "pod/ada", "", "SESSION_RESERVED")
+	reg := srv.registerReply(sess, time.Hour)
+	if !reg.OK || reg.State != "refused" || !strings.Contains(reg.Error, "SESSION_RESERVED") || !strings.Contains(reg.Error, sessionNameRemedy) {
+		t.Fatalf("register --wait of the refused session: %+v; want state refused naming SESSION_RESERVED and what to do", reg)
+	}
+}
+
+// A session that came back holding the enrollment its record kept, which the broker no longer
+// honours, enrolls afresh. Where the broker refuses that enrollment for good, the session keeps no
+// enrollment id: it signs nothing under the old one, so register's "no secrets access" is true.
+// Its saved record holds none either, so a helper started again does not give the old one back
+// to it (Recover).
+func TestARefusedSessionThatCameBackKeepsNoEnrollment(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollRestricted = true
+	f.refuseRenewNext = 1
+	srv, sess := enrollRefusedOnce(t, f, testSessionID, "enr-kept", "RESTRICTED_MEMBER_ENROLLS_NOTHING")
+	if id := sess.identity().EnrollmentID; id != "" {
+		t.Fatalf("the refused session signs under the enrollment %q; want none", id)
+	}
+	if signed := srv.notEnrolled(sess.snapshot()); signed.Code != CodeNotEnrolled || !strings.Contains(signed.Error, "RESTRICTED_MEMBER_ENROLLS_NOTHING") {
+		t.Fatalf("sign of the refused session: %+v; want NOT_ENROLLED naming the refusal", signed)
+	}
+	recs, err := LoadRecords(srv.Registry.path)
+	if err != nil {
+		t.Fatalf("read the saved records: %v", err)
+	}
+	if len(recs) != 1 || recs[0].RuntimeID != sess.RuntimeID() || recs[0].EnrollmentID != "" {
+		held := make([]string, len(recs))
+		for i, rec := range recs {
+			held[i] = rec.RuntimeID + " enrollment " + strconv.Quote(rec.EnrollmentID)
+		}
+		t.Fatalf("the saved records read %v; want the refused session's alone, holding no enrollment for a restarted helper to give back", held)
+	}
+}
+
+// enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none), holding the
+// enrollment inherited as one its record kept ("" for none), with its record saved, against f,
+// which refuses each enrollment with code, and fails t unless the loop asks the broker once and
+// ends, leaving the session refused, with no enrollment and the refusal as its last error.
+func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code string) (*Server, *Session) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	srv := &Server{
+		Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),
+		Broker: &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
+			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())},
+		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second, Clock: clocktest.New(time.Now()),
+	}
+	t.Cleanup(srv.Broker.Close)
+	if _, err := srv.Broker.Login(context.Background(), "testhost"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	fireFirstPoll(t, srv.Broker)
+	waitFor(t, func() bool { return srv.Broker.LoginStatus().State == "issued" })
+
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := newSession(os.Getpid(), 1, "testhost:1:1", sessionID, key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inherited != "" {
+		sess.inherit(inherited)
+	}
+	srv.Registry.Add(sess)
+	srv.save()
+	sess.wakeEnroll()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() {
+		srv.enrollLoop(ctx, sess)
+		close(done)
+	}()
+	arrivals := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.enrollArrivals
+	}
+	returned := func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	testwait.Until(t, "the enroll loop to return, or to make a second enroll call", func() (string, bool) {
+		ended, n := returned(), arrivals()
+		return fmt.Sprintf("%d enroll calls; the loop returned: %t", n, ended), ended || n >= 2
+	})
+	if !returned() {
+		t.Fatalf("the enroll loop is still retrying a session the broker refused %s: the broker received %d enroll calls, want one and the loop ended", code, arrivals())
+	}
+	if n := arrivals(); n != 1 {
+		t.Fatalf("the broker received %d enroll calls for the refused session; want exactly one", n)
+	}
+	if st := sess.snapshot(); st.State != "refused" || st.EnrollmentID != "" || !strings.Contains(st.LastError, code) {
+		t.Fatalf("the refused session reads %+v; want state refused, no enrollment, and the broker's refusal %s as its last error", st, code)
+	}
+	return srv, sess
+}

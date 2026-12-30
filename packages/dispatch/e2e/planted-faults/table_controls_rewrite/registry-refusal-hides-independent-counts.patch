@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/project/IssuesTable.tsx b/packages/dispatch/web/src/features/project/IssuesTable.tsx
+--- a/packages/dispatch/web/src/features/project/IssuesTable.tsx
++++ b/packages/dispatch/web/src/features/project/IssuesTable.tsx
+@@ -620,7 +620,10 @@
+   // not decide draws: every other column, and Claimed by's Nobody.
+   const registryPending = wantsFree && !registry.known && !registry.isError;
+   const filterCounted = (column: string, value: string) =>
+-    counted && !registryPending && (column !== "claim" || value === NOBODY_FACET || registry.known);
++    counted &&
++    !registryPending &&
++    !registry.isError &&
++    (column !== "claim" || value === NOBODY_FACET || registry.known);
+   const visibleColumns = table.getVisibleLeafColumns().length + (rowActions ? 1 : 0);
+   // A column filter's panel hangs off its header and goes with the table: it is closed then, as
+   // a panel whose anchor has left the page closes (`AnchoredPanel`), so the table coming back

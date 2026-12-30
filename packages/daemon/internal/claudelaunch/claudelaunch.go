@@ -1,0 +1,337 @@
+package claudelaunch
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+type Paths struct {
+	Legion, Claude, PluginDir string
+}
+
+const MCPServer = "legion"
+
+var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
+
+func RolePluginDirs(pluginDir string, row claim.Role) []string {
+	dirs := make([]string, len(rolePlugins))
+	for i, plugin := range rolePlugins {
+		dirs[i] = rolePluginDir(pluginDir, row, plugin)
+	}
+	return dirs
+}
+
+func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
+	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
+}
+
+func PluginFiles() []string {
+	files := []string{"dist/envoy-channel.js"}
+	for _, role := range claim.Roles {
+		for _, dir := range RolePluginDirs("", role) {
+			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
+		}
+	}
+	return files
+}
+
+type Args struct {
+	Role       claim.Role
+	MCPConfig  string
+	Session    string
+	Resume     bool
+	PromptFile string
+	Model      string
+}
+
+func Argv(paths Paths, args Args) []string {
+	command, _ := argv(paths, args, false)
+	return command
+}
+
+type Layout struct {
+	Argv     []string
+	Manifest string
+}
+
+func Layouts(paths Paths, args Args) (current, legacy Layout) {
+	var currentDir, legacyDir string
+	current.Argv, currentDir = argv(paths, args, false)
+	current.Manifest = filepath.Join(currentDir, ".claude-plugin", "plugin.json")
+	legacy.Argv, legacyDir = argv(paths, args, true)
+	legacy.Manifest = filepath.Join(legacyDir, ".claude-plugin", "plugin.json")
+	return current, legacy
+}
+
+func argv(paths Paths, args Args, legacy bool) ([]string, string) {
+	flag := "--session-id"
+	if args.Resume {
+		flag = "--resume"
+	}
+	argv := []string{
+		paths.Legion, "claude-bridge", "--", paths.Claude,
+		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--replay-user-messages",
+		"--thinking-display", "summarized",
+		"--permission-mode", "bypassPermissions",
+		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
+		"--plugin-dir", paths.PluginDir,
+	}
+	var legionDir string
+	if legacy {
+		legionDir = filepath.Join(paths.PluginDir, "legion")
+		argv = append(argv, "--plugin-dir", legionDir)
+	} else {
+		for _, plugin := range rolePlugins {
+			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
+			if plugin == "legion" {
+				legionDir = dir
+			}
+			argv = append(argv, "--plugin-dir", dir)
+		}
+	}
+	if args.Model != "" {
+		argv = append(argv, "--model", args.Model)
+	}
+	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile), legionDir
+}
+
+// Server is a tool server of the agent: the command that runs it, and its whole environment.
+type Server struct {
+	Args    []string          `json:"args"`
+	Command string            `json:"command"`
+	Env     map[string]string `json:"env"`
+}
+
+// MCPServers are the tool servers of a Claude Code run, by name. A launcher that runs the program
+// itself takes them from here, and a run of today's way reads them from the document MCPConfig
+// writes.
+func MCPServers(bun, pluginDir, configDir string) map[string]Server {
+	return map[string]Server{MCPServer: {
+		Args:    []string{filepath.Join(pluginDir, "dist", "envoy-channel.js")},
+		Command: bun,
+		Env:     map[string]string{"CLAUDE_PLUGIN_DATA": filepath.Join(configDir, "envoy-plugin-data")},
+	}}
+}
+
+func MCPConfig(bun, pluginDir, configDir string) ([]byte, error) {
+	return json.Marshal(map[string]any{"mcpServers": MCPServers(bun, pluginDir, configDir)})
+}
+
+func Environment(configDir string) []string {
+	env := make([]string, 0, 1+len(runtime.ClaudeDisabledFeatures))
+	env = append(env, runtime.ClaudeConfigDirVariable+"="+configDir)
+	for _, feature := range runtime.ClaudeDisabledFeatures {
+		env = append(env, feature+"=1")
+	}
+	return env
+}
+
+const providerManagedByHost = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
+const fetchDebugEnv = "BUN_CONFIG_VERBOSE_FETCH"
+const environmentKeySettings = `{"env":{"` + fetchDebugEnv + `":"0"}}`
+
+// HoldModelRoute returns env with Claude Code told that its host manages its model route, where env holds the
+// role's key: Claude Code then takes the address, a proxy and the key from env and from no settings file.
+// It runs no apiKeyHelper then, so an env without a key stays as it is: the role may have only the helper.
+func HoldModelRoute(env []string) []string {
+	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") == "" {
+		return env
+	}
+	return append(slices.Clone(env), providerManagedByHost+"=1")
+}
+
+// ModelRouteSettings carries either an inline settings argument or a launch-owned file.
+type ModelRouteSettings struct {
+	Inline string
+	File   string
+}
+
+// PrepareModelRoute returns the launch settings argument and the native process environment.
+// The caller removes any launch-owned settings file after Claude Code exits.
+// The host-auth marker keeps the native helper enabled while filtering model-routing variables from settings.
+// Command-line settings keep the proxy and TLS trust tied to the host environment and system defaults.
+// When system CA paths are absent, empty SSL paths block repository overrides and Claude Code still loads its bundled roots.
+// An absent proxy alias takes the host's other spelling so clients that prefer lowercase use the host proxy.
+// The helper subprocess receives the original host proxy and trust environment.
+func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, []string, error) {
+	caFiles := []string{
+		"/etc/ssl/cert.pem", "/usr/lib/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
+		"/etc/pki/tls/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+	}
+	return prepareModelRoute(ctx, env, caFiles, []string{"/etc/ssl/certs", "/etc/pki/tls/certs"})
+}
+
+func prepareModelRoute(ctx context.Context, env, caFiles, caDirectories []string) (ModelRouteSettings, []string, error) {
+	path := shimwire.EnvValue(env, runtime.ClaudeModelKeyCommandFileVariable)
+	if path != "" {
+		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)
+	}
+	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") != "" {
+		return ModelRouteSettings{Inline: environmentKeySettings}, HoldModelRoute(env), nil
+	}
+	if path == "" {
+		return ModelRouteSettings{}, env, nil
+	}
+	if err := checkModelKeyCommand(ctx, path, env); err != nil {
+		return ModelRouteSettings{}, nil, err
+	}
+	routeEnv := map[string]string{fetchDebugEnv: "0"}
+	var unsetEnv []string
+	setHostValue := func(name, fallback string) {
+		value := shimwire.EnvValue(env, name)
+		if value == "" && !slices.Contains(env, name+"=") {
+			value = fallback
+			unsetEnv = append(unsetEnv, name)
+		}
+		routeEnv[name] = value
+	}
+	for _, pair := range helperProxyPairs {
+		setHostValue(pair[0], shimwire.EnvValue(env, pair[1]))
+		setHostValue(pair[1], shimwire.EnvValue(env, pair[0]))
+	}
+	setHostValue("CLAUDE_CODE_HTTP_PROXY", "")
+	setHostValue("CLAUDE_CODE_HTTPS_PROXY", "")
+	for name, fallback := range modelTrustDefaults(caFiles, caDirectories) {
+		setHostValue(name, fallback)
+	}
+	const ttl = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"
+	routeEnv[ttl] = shimwire.EnvValue(env, ttl)
+	if routeEnv[ttl] == "" {
+		routeEnv[ttl] = "300000"
+	}
+	command := "key=$(PATH=" + shellprefix.Literal(shimwire.EnvValue(env, "PATH")) +
+		" ENV= BASH_ENV= /bin/sh " + shellprefix.Literal(path) + " 2>/dev/null) || exit \"$?\"; printf '%s\\n' \"$key\""
+	if len(unsetEnv) > 0 {
+		slices.Sort(unsetEnv)
+		command = "unset " + strings.Join(unsetEnv, " ") + "; " + command
+	}
+	settings := map[string]any{"apiKeyHelper": command, "env": routeEnv, "model": ""}
+	file, err := os.CreateTemp(shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable), ".legion-model-route-*.json")
+	if err != nil {
+		return ModelRouteSettings{}, nil, fmt.Errorf("create Claude Code launch settings: %w", err)
+	}
+	if err := errors.Join(json.NewEncoder(file).Encode(settings), file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return ModelRouteSettings{}, nil, fmt.Errorf("write Claude Code launch settings: %w", err)
+	}
+	env = shimwire.WithoutEnv(env, providerManagedByHost)
+	env = append(env, "CLAUDE_CODE_HOST_AUTH_ENV_VAR=ANTHROPIC_API_KEY")
+	return ModelRouteSettings{File: file.Name()}, env, nil
+}
+
+var helperProxyPairs = [][2]string{
+	{"HTTP_PROXY", "http_proxy"},
+	{"HTTPS_PROXY", "https_proxy"},
+	{"ALL_PROXY", "all_proxy"},
+	{"NO_PROXY", "no_proxy"},
+	{"NPM_CONFIG_PROXY", "npm_config_proxy"},
+	{"NPM_CONFIG_HTTP_PROXY", "npm_config_http_proxy"},
+	{"NPM_CONFIG_HTTPS_PROXY", "npm_config_https_proxy"},
+}
+
+func modelTrustDefaults(caFiles, caDirectories []string) map[string]string {
+	caFile := firstSystemCAPath(false, caFiles...)
+	caDir := firstSystemCAPath(true, caDirectories...)
+	return map[string]string{
+		"SSL_CERT_FILE":                     caFile,
+		"SSL_CERT_DIR":                      caDir,
+		"CLAUDE_CODE_CERT_STORE":            "bundled,system",
+		"NODE_TLS_REJECT_UNAUTHORIZED":      "1",
+		"NODE_EXTRA_CA_CERTS":               "",
+		"BUN_TLS_REFUSE_DISTRUSTED_KEYS":    "",
+		"CLAUDE_CODE_CLIENT_CERT":           "",
+		"CLAUDE_CODE_CLIENT_KEY":            "",
+		"CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": "",
+	}
+}
+
+func firstSystemCAPath(directory bool, paths ...string) string {
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err == nil && (directory && info.IsDir() || !directory && info.Mode().IsRegular()) {
+			return path
+		}
+	}
+	return ""
+}
+
+func checkModelKeyCommand(ctx context.Context, path string, env []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", path)
+	cmd.Env = runtime.WithoutNATSSeeds(env)
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = 2 * time.Second
+	output, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("model_key_command did not finish: %w", ctx.Err())
+		}
+		return fmt.Errorf("model_key_command failed (%v)", err)
+	}
+	if len(bytes.TrimSpace(output)) == 0 {
+		return errors.New("model_key_command produced empty output")
+	}
+	return nil
+}
+
+const SessionVariable = "LEGION_CLAUDE_SESSION_ID"
+
+func NewSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+const sessionID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+
+var transcript = regexp.MustCompile(`^(` + sessionID + `)\.jsonl$`)
+
+var isSessionID = regexp.MustCompile(`^` + sessionID + `$`)
+
+func IsSessionID(id string) bool {
+	return isSessionID.MatchString(id)
+}
+
+func Transcript(file string) (session string, ok bool) {
+	if filepath.Base(filepath.Dir(filepath.Dir(file))) != "projects" {
+		return "", false
+	}
+	match := transcript.FindStringSubmatch(filepath.Base(file))
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
+func ResumeSession(configDir, file string) (string, error) {
+	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
+		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
+	}
+	session, ok := Transcript(file)
+	if !ok {
+		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
+	}
+	return session, nil
+}

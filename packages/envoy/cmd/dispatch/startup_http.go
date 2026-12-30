@@ -1,0 +1,415 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/listenfd"
+)
+
+func (state *startupState) startAccessLines() func() {
+	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
+	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	accesslog.SetOutput(state.accessLines)
+	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
+}
+
+func (state *startupState) listenWhileStarting() {
+	if !state.boot.MigrateStep {
+		return
+	}
+	listener, err := state.listen()
+	if err != nil {
+		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
+		state.exit(1)
+	}
+	state.listener = listener
+	state.gate = newReadinessGate(state.met.Handler())
+	state.observer = accesslog.NewObserver(state.met, nil)
+	state.server = newHTTPServer(state.gate, time.Now, state.observer)
+	state.server.Handler = recordRequestStarts(state.server.Handler)
+	state.serveErr = startServing(state.ctx, state.cancel, state.server, listener)
+}
+
+func (state *startupState) stopEarlyHTTP() {
+	if state.gate != nil && state.gate.served.Load() == nil {
+		drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
+		defer stop()
+		_ = state.server.Shutdown(drain)
+		_ = state.listener.Close()
+	}
+}
+
+func (state *startupState) exitBoot() {
+	state.cancel()
+	state.stopEarlyHTTP()
+	if state.registration != nil {
+		deregisterAfterDrain(state.registration)()
+	}
+	closeAccessLines(state.accessLines, accessDrainBound)
+	if state.boot.MigrateStep && state.signals.Err() != nil {
+		slog.Info("dispatch: stopped before opening application routes")
+		state.exit(0)
+	}
+	state.exit(1)
+}
+
+func (state *startupState) registerBeforeLoops() bool {
+	if !state.boot.MigrateStep {
+		return true
+	}
+	registration, err := state.joinProcessRegistry()
+	if err != nil {
+		if state.signals.Err() != nil {
+			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+			return false
+		}
+		slog.Error("dispatch: register this server process", "error", err)
+		state.exitBoot()
+	}
+	state.registration = registration
+	return true
+}
+
+func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
+	return joinRegistry(state.ctx, state.database, processes.Instance{
+		Commit:             buildCommit,
+		DashboardBuild:     state.release.DashboardBuild,
+		SigningKeys:        state.signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   state.embedderIdentity(),
+		FileStore:          state.fileStore != nil,
+		MergeableReadSince: state.mergeableReadSince,
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
+}
+
+func (state *startupState) embedderIdentity() string {
+	if state.embedder == nil {
+		return ""
+	}
+	return state.embedder.Identity()
+}
+
+func (state *startupState) prepareServer() {
+	ctx, database, appCtx := state.ctx, state.database, state.appCtx
+	boot, natsClient := state.boot, state.natsClient
+	cancel := state.cancel
+	waitIntakes, waitCancel := state.waitIntakes, state.waitCancel
+	leases, runner, shares := state.leases, &state.runner, state.shares
+	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
+	var announcements startup.Publisher
+	if natsClient != nil {
+		announcements = natsClient
+	}
+	announcer := startup.New(startup.Deps{
+		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
+		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
+	})
+
+	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
+	if boot.Roles.Has(dispatchroles.API) {
+		if err := background.PrepareOpenAPI(); err != nil {
+			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+			cancel()
+			waitIntakes()
+			state.stopGitHubRate()
+			state.exitBoot()
+		}
+	}
+	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	serving := state.serving
+	var fillStopped <-chan struct{}
+	if runner.allows(jobKeywordFill) {
+		if boot.SearchFillOff {
+			bounds := searchFillBounds(boot.SearchFillLockTimeout)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
+			}
+			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
+				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+		} else {
+			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
+				if err := textversions.Run(ctx, textversions.Config{
+					Leases:         leases.keywordFill,
+					Horizon:        background.EventHorizon(),
+					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
+					PauseBackends:  boot.TextFillPauseBackends,
+					Serving:        serving,
+					Events:         textVersionsEventsWake,
+					Released:       textVersionsReleasedWake,
+					StandbyRetry:   boot.SearchFillStandbyRetry,
+					ShortTestHold:  boot.SearchFillShortHold,
+					ReleaseTimeout: boot.SearchFillReleaseTimeout,
+				}); err != nil {
+					slog.Error("dispatch: start the keyword fill", "error", err)
+				}
+			})
+		}
+	}
+	waitFill := func() { waitForJob(fillStopped) }
+	applyCoverageSettings(boot)
+	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
+		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	})
+	upkeepRecountStopped := runner.startTrackedJob(jobSearchUpkeepRecount, func() {
+		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	})
+	waitCounts := func() {
+		waitForJob(countsStopped)
+		waitForJob(upkeepRecountStopped)
+	}
+	waitPush := state.startPush()
+	runner.startShares(ctx, shares)
+	var keepWarmStopped <-chan struct{}
+	if state.keepWarm != nil {
+		keepWarmStopped = runner.startTrackedJob(jobEmbedderKeepWarm, func() {
+			embed.KeepWarm(ctx, clock.Real(), boot.Embedder.KeepWarmInterval, state.keepWarm, slog.Default())
+		})
+	}
+	waitKeepWarm := func() { waitForJob(keepWarmStopped) }
+	exitAfterIntakes := func() {
+		cancel()
+		waitIntakes()
+		waitFill()
+		waitCounts()
+		waitCancel()
+		state.waitMergeReads()
+		waitPush()
+		state.stopGitHubRate()
+		state.exitBoot()
+	}
+	state.announcer = announcer
+	state.background = background
+	state.routesHandler = routesHandler
+	state.waitFill = waitFill
+	state.waitCounts = waitCounts
+	state.waitPush = waitPush
+	state.waitKeepWarm = waitKeepWarm
+	state.exitAfterIntakes = exitAfterIntakes
+}
+
+func (r *jobRunner) startShares(ctx context.Context, shares *accesslog.Shares) {
+	r.startJob(jobCallerShares, func() { shares.Run(context.WithoutCancel(ctx)) })
+}
+
+func (state *startupState) serve() {
+	ctx, cancel, database := state.ctx, state.cancel, state.database
+	boot, routesHandler, met := state.boot, state.routesHandler, state.met
+	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
+	announcer, issuerHealth, signIn := state.announcer, state.issuerHealth, state.signIn
+	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
+	documentService, appCtx := state.documentService, state.appCtx
+	registered, ciInstance := &state.registered, state.ciInstance
+	serving, background := state.serving, state.background
+	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitCancel := state.waitCancel
+	waitKeepWarm := state.waitKeepWarm
+	outboxStopped := state.outboxStopped
+	sweeper := state.sweeper
+	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
+	decisionStep := state.decisionStep
+	var reads *gitHubReads
+	if gitHubReadCopy != nil {
+		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
+			githubreads.WebhookRedelivery:  sweeper != nil,
+			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
+			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
+		}, ciReconcileActive: state.ciPollingActive.Load}
+	}
+	var release *readiness.Build
+	if !boot.MigrateStep {
+		release = &state.release
+	}
+	var outbox outboxStatus
+	if state.replyPath != nil {
+		outbox = state.replyPath
+	}
+	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, outbox: outbox, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+		// kept for one release: decisions-step
+		decisionStep,
+		issuerHealth, reads)
+	if !boot.MigrateStep {
+		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
+		state.server.Handler = recordRequestStarts(state.server.Handler)
+		var err error
+		if state.listener, err = state.listen(); err != nil {
+			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
+			exitAfterIntakes()
+		}
+		if state.registration, err = state.joinProcessRegistry(); err != nil {
+			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
+				waitIntakes()
+				waitFill()
+				waitCounts()
+				waitKeepWarm()
+				waitCancel()
+				state.waitMergeReads()
+				state.waitPush()
+				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+				return
+			}
+			slog.Error("dispatch: register this server process", "error", err)
+			exitAfterIntakes()
+		}
+	}
+	registration := state.registration
+	registered.Store(registration)
+	refreshRegistrySchema(ctx, registration)
+	registerPoolMetrics(met, database.Pool, registration)
+	ciInstance.set(registration.ID)
+	embeddingStopped := state.startEmbeddingQueue()
+	runner.startJob(jobSearchCoverageReport, func() {
+		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
+			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
+			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+			Log: state.log,
+		})
+	})
+	runner.startJob(jobRegistryPrune, func() {
+		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
+	})
+	if !boot.MigrateStep {
+		state.startAnnouncer()
+	}
+	state.awaitPrivateProjects()
+	if boot.MigrateStep {
+		state.observer.Mount(mountedMethods())
+		if !state.gate.openAfterRegistration(ctx, handler) {
+			cancel()
+			waitForJob(embeddingStopped)
+			exitAfterIntakes()
+		}
+		slog.Info("dispatch: readiness gate opened")
+		state.startEventStoreMigrations()
+		state.startSearchIndexBuildOnceReady()
+		if !boot.TextTreeFillOff {
+			state.startTextTreeFill()
+		}
+		state.startMeaningVectorIndexBuild()
+		state.startAnnouncer()
+		// kept for one release: decisions-step
+		if !boot.HoldDecisionsStep {
+			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
+		}
+	}
+	var repairWorkers sync.WaitGroup
+	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
+		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
+		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
+		repairParentStatuses: boot.MigrateStep,
+	})
+	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-serving:
+		}
+		upkeep.Run(ctx, upkeep.Config{Leases: leases.upkeep, Wake: state.wakes.upkeep, ReleaseTimeout: boot.SearchFillReleaseTimeout})
+	})
+	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
+	close(serving)
+	waitBackground := func() {
+		background.Wait()
+		repairWorkers.Wait()
+		appCtx.Architecture().Close()
+		waitFill()
+		waitCounts()
+		waitKeepWarm()
+		waitCancel()
+		state.waitMergeReads()
+		waitForJob(upkeepStopped)
+		waitForJob(embeddingStopped)
+		state.waitPush()
+	}
+	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
+	if !boot.MigrateStep {
+		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
+	}
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, state.beginStop, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
+	state.exitDeadline = exitDeadline
+	if err != nil {
+		slog.Error("dispatch: serve", "error", err)
+		state.stopGitHubRate()
+		state.exit(1)
+	}
+}
+
+func (state *startupState) startEmbeddingQueue() <-chan struct{} {
+	if !state.runner.allows(jobEmbeddingQueue) {
+		return nil
+	}
+	if state.embedder != nil {
+		slog.Info("dispatch: starting embedding queue")
+	}
+	return state.runner.startTrackedJob(jobEmbeddingQueue, func() {
+		embedqueue.Run(state.ctx, embedqueue.Deps{
+			Store: state.database, Embedder: state.embedder, Leases: state.leases.embeddingQueue,
+			Wake: state.wakes.embeddings, ReleaseTimeout: state.boot.SearchFillReleaseTimeout,
+		}.Paced())
+	})
+}
+
+const (
+	defaultListenPort = "8766"
+	defaultEnvoyURL   = "http://127.0.0.1:9020"
+	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 650 * time.Second
+)
+
+func listenDispatch(boot bootConfig) (net.Listener, error) {
+	if boot.ListenSocket != nil {
+		return listenfd.Adopt(*boot.ListenSocket)
+	}
+	return net.Listen("tcp", boot.ListenAddr)
+}
+
+func (state *startupState) listen() (net.Listener, error) {
+	listener, err := listenDispatch(state.boot)
+	if err == nil && state.serveFailure {
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGUSR2)
+		go func() {
+			<-received
+			_ = listener.Close()
+		}()
+	}
+	return listener, err
+}
+
+const announcerStartLine = "dispatch: starting the build announcer"
+
+func (state *startupState) startAnnouncer() {
+	slog.Info(announcerStartLine)
+	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
+}

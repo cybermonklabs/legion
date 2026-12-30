@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Envoy's Go tests run only as Bazel test targets that the build graph selects: CI's
+  native envoy-go and envoy-go-race-docs jobs, which ran every package with
+  `go test -count=1` on every call, are gone. A target that reads Postgres or S3 starts
+  its own server (`services`), so Bazel reuses its passing result until one of its
+  inputs changes; the document service's tests keep the race and cleanup detectors.
+  A test whose subject is compiling, listing or vetting Go source runs the declared Go SDK
+  in a tree of its declared files (the `source_tree` and `source_tree_git` tools), in the
+  sandbox. The tests that judge xid gaps alone run in the sandbox too.
+time: 2026-12-15T20:13:00Z
+custom:
+  Issue: INFRA-8754

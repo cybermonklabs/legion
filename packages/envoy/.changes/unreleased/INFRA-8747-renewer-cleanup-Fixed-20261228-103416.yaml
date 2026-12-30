@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The agent-secrets tests that write a sign-in no longer leave a sign-in renewer that can add files
+  to the test's directories while they are removed. The fixture's cleanup takes the sign-in's
+  renewal lock, sending `SIGTERM` to each renewer that the renewal directory notes while another
+  process holds the lock, and removes that directory before it lets the lock go, so no renewer adds
+  to that directory while the test's directories are removed.
+time: 2026-12-28T10:34:16Z
+custom:
+  Issue: INFRA-8747

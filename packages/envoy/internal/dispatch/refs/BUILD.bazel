@@ -1,0 +1,374 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+# keep
+MEASUREMENTS = [
+    "TestExcerptStatementPlans",
+    "TestStatementTimings",
+]
+
+# The references page's and count's access guards, in parts of size small, since CI runs only
+# small tests before a merge; refs_test skips them.
+# keep
+COUNT_DOCUMENT_PROJECT = [
+    "TestEverySourceKindOfTheListAnswersTheAccessRule",
+    "TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead",
+]
+
+# keep
+COUNT_DELETED_DOCUMENT = [
+    "TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold",
+]
+
+go_library(
+    name = "refs",
+    srcs = [
+        "ask_block_nodes.go",
+        "ask_blocks.go",
+        "backlink_counts.go",
+        "block_containers.go",
+        "block_nodes.go",
+        "block_stand.go",
+        "block_texts.go",
+        "blocks.go",
+        "blocks_respelled.go",
+        "catalogue_nodes.go",
+        "closure.go",
+        "comment_nodes.go",
+        "comment_scopes.go",
+        "decision_nodes.go",
+        "decisions_document.go",
+        "documents.go",
+        "event_post_marks.go",
+        "excerpts.go",
+        "external_ref.go",
+        "graph.go",
+        "heads.go",
+        "held_document_blocks.go",
+        "interaction_nodes.go",
+        "issue_backlink_counts.go",
+        "issues.go",
+        "item_block_nodes.go",
+        "item_blocks.go",
+        "kept_counts.go",
+        "kept_counts_worker.go",
+        "nohooks_reindex.go",
+        "one_source_seed.go",
+        "pending.go",
+        "prefix.go",
+        "project_repositories.go",
+        "question_blocks_cache.go",
+        "question_map.go",
+        "question_source.go",
+        "reader_access.go",
+        "reasoning_nodes.go",
+        "rebuild.go",
+        "referenced_by.go",
+        "refs.go",
+        "reply_blocks.go",
+        "reply_blocks_of.go",
+        "repos.go",
+        "resolver.go",
+        "result_nodes.go",
+        "retired_document.go",
+        "role_document.go",
+        "scope.go",
+        "scope_column.go",
+        "scope_evidence.go",
+        "short_card_sources.go",
+        "source_access.go",
+        "stale_lenses.go",
+        "status_comments.go",
+        "target_prefixes.go",
+        "target_texts.go",
+        "testhooks_reindex.go",
+        "typed_facts.go",
+        "version_nodes.go",
+        "version_texts.go",
+        "visibility.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/blockwire",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/reponame",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/versions",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "refs_test",
+    size = "large",  # keep
+    timeout = "long",  # keep
+    srcs = [
+        "ask_anchor_artifact_test.go",
+        "ask_anchor_spelling_test.go",
+        "ask_answer_cases_test.go",
+        "ask_block_held_hooks_test.go",
+        "ask_block_held_test.go",
+        "ask_blocks_test.go",
+        "author_private_reads_test.go",
+        "backlink_comment_blocks_cost_test.go",
+        "backlink_comment_cost_test.go",
+        "backlink_count_statement_test.go",
+        "backlink_counts_test.go",
+        "backlink_reasoning_test.go",
+        "base_attribute_event_test.go",
+        "block_changed_version_test.go",
+        "block_link_held_test.go",
+        "block_parent_test.go",
+        "block_ref_target_bound_test.go",
+        "block_stale_links_test.go",
+        "block_text_reads_test.go",
+        "block_text_store_test.go",
+        "blocks_test.go",
+        "caused_lock_steps_test.go",
+        "changed_by_run_edges_test.go",
+        "closure_hidden_nodes_test.go",
+        "closure_in_cost_test.go",
+        "closure_in_readers_test.go",
+        "closure_in_rows_test.go",
+        "closure_in_targets_test.go",
+        "closure_link_kinds_test.go",
+        "closure_moved_lens_test.go",
+        "closure_oracle_test.go",
+        "closure_planted_test.go",
+        "closure_shape_fixture_test.go",
+        "closure_test.go",
+        "decision_nodes_test.go",
+        "decisions_document_test.go",
+        "derived_test.go",
+        "document_windows_owed_test.go",
+        "edges_block_ref_probe_test.go",
+        "edges_six_readers_test.go",
+        "event_post_marks_test.go",
+        "excerpt_marking_test.go",
+        "excerpt_oracle_classes_test.go",
+        "excerpt_oracle_test.go",
+        "excerpt_owed_test.go",
+        "excerpt_statement_plans_test.go",
+        "excerpt_window_test.go",
+        "excerpt_writes_test.go",
+        "excerpts_database_clock_test.go",
+        "excerpts_test.go",
+        "external_ref_test.go",
+        "fence_cases_test.go",
+        "github_repository_names_test.go",
+        "gone_block_pointers_test.go",
+        "grammar_reindex_xid_window_test.go",
+        "graph_test.go",
+        "heads_test.go",
+        "held_document_plan_test.go",
+        "issues_test.go",
+        "item_block_nodes_test.go",
+        "item_blocks_test.go",
+        "item_windows_marker_test.go",
+        "item_windows_owed_test.go",
+        "kept_counts_cases_test.go",
+        "kept_counts_test.go",
+        "kept_counts_worker_test.go",
+        "loader_read_cost_test.go",
+        "loaders_main_c38ec898_test.go",
+        "lock_waits_test.go",
+        "moment_seams_test.go",
+        "node_access_test.go",
+        "node_loads_one_trip_test.go",
+        "one_hop_fixture_test.go",
+        "outgoing_rows_test.go",
+        "owner_lock_test.go",
+        "prefix_test.go",
+        "preview_tuple_count_test.go",
+        "project_repositories_test.go",
+        "question_blocks_cache_test.go",
+        "question_blocks_schema_install_test.go",
+        "reader_access_test.go",
+        "rebuild_race_test.go",
+        "referenced_by_access_test.go",
+        "referenced_by_builders_test.go",
+        "referenced_by_check_test.go",
+        "referenced_by_count_probe_test.go",
+        "referenced_by_count_test.go",
+        "referenced_by_fixture_test.go",
+        "referenced_by_kinds_test.go",
+        "referenced_by_oracle_test.go",
+        "referenced_by_schema_kinds_test.go",
+        "referenced_by_test.go",
+        "refs_decisions_forms_owed_test.go",
+        "refs_forms_owed_test.go",
+        "refs_grammar_owed_test.go",
+        "refs_one_source_indexer_oracle_test.go",
+        "refs_one_source_owed_test.go",
+        "refs_one_source_predicate_test.go",
+        "refs_one_source_seed_test.go",
+        "refs_result_forms_owed_test.go",
+        "refs_store_forms_owed_test.go",
+        "refs_test.go",
+        "reindex_schema_install_test.go",
+        "reply_blocks_cost_test.go",
+        "resolver_test.go",
+        "restated_block_state_test.go",
+        "scope_evidence_test.go",
+        "scope_sources_seed_test.go",
+        "scope_test.go",
+        "short_card_sources_test.go",
+        "source_access_test.go",
+        "statement_access_test.go",
+        "statement_bounds_test.go",
+        "statement_reads_test.go",
+        "statement_timing_test.go",
+        "target_of_test.go",
+        "version_texts_test.go",
+        "visibility_census_author_test.go",
+        "visibility_census_seed_test.go",
+        "visibility_census_test.go",
+        "visibility_comparison_test.go",
+        "window_enqueue_test.go",
+        "windows_owed_backfill_test.go",
+        "withheld_names_test.go",
+        "writes_mention_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(MEASUREMENTS + COUNT_DOCUMENT_PROJECT + COUNT_DELETED_DOCUMENT),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
+    ],
+    embed = [":refs"],
+    embedsrcs = [
+        "testdata/enqueue_each_window.sql",
+        "testdata/refs_one_source_seed_sample.sql",
+        "testdata/unbatched_one_source_seed.sql",
+    ],
+    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    # The kept count's restore cases dump and restore the database with the postgresql tool's
+    # pg_dump and pg_restore, of the test server's major version.
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/blockwire",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
+        "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/text/mentions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/xidwindowtest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# keep
+go_test_by_hand(
+    name = "refs_measurements",
+    of = "refs_test",
+    tests = MEASUREMENTS,
+)
+
+# keep
+go_test_part(
+    name = "refs_count_document_project_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DOCUMENT_PROJECT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "refs_count_deleted_document_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DELETED_DOCUMENT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# The file the Bun tests of //packages/contracts read by relative path
+# (src/github-repository-names.test.ts holds the TypeScript table to it), named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["testdata/github-repository-names.json"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The shapes of production's links that web/src/features/refs/referenced-by-source-keys.test.ts and
+# the e2e tests of //packages/dispatch read, through e2e/referenced-by-source-shapes.ts and
+# e2e/preview-links-seed/production-shapes.ts.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/referenced-by-source-shapes.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/github-repository-names.json"],
+    visibility = ["//packages/envoy/internal/dispatch/githubapi:__pkg__"],
+)

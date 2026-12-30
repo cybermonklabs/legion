@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The event store's reader, Redpanda Connect, has a second configuration, `telemetry.ReaderNkeyConfig`,
+  for a hub that admits the reader as a static nkey user: it reads the path of the file holding the
+  user's nkey seed from `LEGION_READER_NATS_NKEY_FILE`, in place of `LEGION_READER_NATS_USER` and
+  `LEGION_READER_NATS_PASSWORD`. The configuration the envoy image ships, which connects as a user
+  and password, is unchanged. The schema login's grants and the grants of the reader's role
+  `legion_bus_writer` are exported as `telemetry.SchemaGrants` and `telemetry.BusWriterGrants`, with
+  the three role names, so a deployment grants its logins the same list the store's tests do.
+time: 2026-12-22T06:23:22Z
+custom:
+  Issue: INFRA-979
