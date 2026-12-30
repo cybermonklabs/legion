@@ -1,4 +1,4 @@
-// Package githubapptest builds the githubapp clients that tests alone need.
+// Package githubapptest holds the options of a githubapp client that only tests set.
 package githubapptest
 
 import (

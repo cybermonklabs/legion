@@ -594,8 +594,7 @@ func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Lo
 	})
 }
 
-// HandlerFunc is HandlerOn for a handler function with a nil clock and a nil logger, which is how
-// every Dispatch route is written.
+// HandlerFunc is HandlerFuncOn with a nil clock and a nil logger.
 func HandlerFunc(route string, next http.HandlerFunc, shares *Shares) http.HandlerFunc {
 	return HandlerFuncOn(route, next, nil, nil, shares)
 }
