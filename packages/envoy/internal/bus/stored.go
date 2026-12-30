@@ -282,7 +282,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
-	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
+	if err := AnsweredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	return info, nil

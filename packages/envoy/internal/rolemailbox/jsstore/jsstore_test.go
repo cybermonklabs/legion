@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -273,7 +272,7 @@ func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
 		"read what no get found": func(ctx context.Context) (any, error) { return store.Read(ctx, box+".2") },
 		"read the identity":      func(ctx context.Context) (any, error) { return store.Identity(ctx) },
 	} {
-		if got, err := answered(testwait.Context(t)); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		if got, err := answered(testwait.Context(t)); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrNotFromLeader) {
 			t.Errorf("%s: %v, %v; the leader did not answer", call, got, err)
 		}
 	}
@@ -286,28 +285,22 @@ func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
 	}
 }
 
-func TestAnAnswerOfAnotherCopyDoesNotEmptyAMailbox(t *testing.T) {
+// Such a member had a write error, and answers until its server is restarted.
+func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	t.Parallel()
-	const stream, box, copied = "FOLLOWED", "followed.ACME.reviewer", "test.another-copy"
+	const stream, subject = "LEADERLESS", "leaderless.ACME.reviewer.1"
 	_, url := testnats.Start(t)
-	conn := connect(t, url)
-	testnats.CreateStreamOn(t, conn, streamConfig(stream, "followed.", 1))
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+stream)
-	store := jsstore.New(connect(t, relay.URL()), stream)
-	if err := store.Put(testwait.Context(t), box+".1", nil, []byte("mail")); err != nil {
-		t.Fatal(err)
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(stream, "leaderless.", 1))
+	store := jsstore.New(connect(t, testnats.StartLeaderlessMember(t, url, stream).URL()), stream)
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("mail")); err != nil {
+		t.Fatalf("store the mail: %v", err)
 	}
-	if _, err := conn.Subscribe(copied, func(m *nats.Msg) {
-		_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `","num_replicas":3},"state":{},"cluster":{"leader":"other","leader_since":"2026-01-01T00:00:00Z","replicas":[{"name":"other","current":true}]}}`))
-	}); err != nil {
-		t.Fatal(err)
+	stored, err := store.Read(testwait.Context(t), subject)
+	if err != nil || string(stored.Body) != "mail" {
+		t.Errorf("read the mail: %+v, %v", stored, err)
 	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	relay.Misdirect(0, math.MaxInt, copied)
-	if got, err := store.Subjects(testwait.Context(t), box); !errors.Is(err, rolemailbox.ErrTryAgain) || !strings.Contains(err.Error(), "does not lead") {
-		t.Errorf("list the mailbox: %v, %v; want an error that says that the leader did not answer", got, err)
+	if got, err := store.Subjects(testwait.Context(t), ""); err != nil || !slices.Equal(got, []string{subject}) {
+		t.Errorf("list the mail: %v, %v", got, err)
 	}
 }
 
