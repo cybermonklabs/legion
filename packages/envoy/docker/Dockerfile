@@ -45,7 +45,7 @@ COPY packages/design/src packages/design/src
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
-RUN bun run gen:go
+RUN bun run gen:go:envoy-web
 WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
