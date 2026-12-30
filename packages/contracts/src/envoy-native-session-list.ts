@@ -25,17 +25,7 @@ import {
 import { isContextId, isNativeSessionId } from "./envoy-native-subjects";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
 
-/**
- * The call `list`, by which a session says what it follows, on `envoy.catchup.v1.list.session.<session>.<context>`
- * (`sessionServiceSubject`). The Go twin is `session_list.go` of `packages/envoy/listenerwire/native`, and
- * both run `fixtures/envoy-native/session-list.json`. It follows the rules of `envoy-native-session-mail.ts`:
- * a decoder passes over a field that it does not know, and an encoder refuses what its decoder refuses.
- *
- * A topic is any text here. The service judges each one and answers a wrong one in `refused`, so one wrong
- * topic does not cost a session its whole list.
- */
 export const SESSION_LIST_VERB = "list";
-/** The most replaced sessions that one request names. */
 export const SESSION_LIST_MAX_REPLACES = 1000;
 export const SESSION_PATH_CHANGE_SAVED_MAX_BYTES = 256;
 export const SESSION_PATH_CHANGE_SAVED_PATTERN = new RegExp(
@@ -44,7 +34,6 @@ export const SESSION_PATH_CHANGE_SAVED_PATTERN = new RegExp(
 
 export const SESSION_LIST_STATUSES = ["stored", "changed", "no_list", "ended"] as const;
 export type SessionListStatus = (typeof SESSION_LIST_STATUSES)[number];
-/** Why a topic is not followed. A session gives its host a later release's word as it stands. */
 export const SESSION_TOPIC_REASONS = [
   "not_a_topic",
   "private_lane",
@@ -57,7 +46,6 @@ export const SESSION_TOPIC_REASONS = [
   "no_right",
   "list_full",
 ] as const;
-/** What a followed topic does not bring. A later release can have more words. */
 export const SESSION_TOPIC_GAPS = [
   "private_projects",
   "github_events",
@@ -65,7 +53,6 @@ export const SESSION_TOPIC_GAPS = [
   "ci_events",
   "direct_mail",
 ] as const;
-/** What became of a replaced session. A session keeps a later release's word as it stands. */
 export const SESSION_REPLACED_STATUSES = [
   "taken",
   "later",
@@ -74,49 +61,18 @@ export const SESSION_REPLACED_STATUSES = [
   "try_again",
 ] as const;
 
-/**
- * A list's log identity, first-writing number and 32-lowercase-hex id, saved together with the list and
- * its gap. A base from before recovery can still count if the log kept that list.
- */
 export interface SessionListBase {
   readonly log_id: string;
   readonly list_seq: bigint;
   readonly write: string;
 }
 
-/**
- * A change of what the session follows. `base` is the list on which it rests, kept after `no_list` and an own
- * end, or null for none. `add` and `remove` are the topics whose change was never answered. With `whole`,
- * only beside `start` after `no_list`, `add` is the list saved under that base, unless `no_list.came_by`
- * differs from the saved list's: then it is what the agent follows now. Unanswered changes follow it.
- * A whole list, and no other, has `last_write` and `came_by`: those of the `no_list` that it answers, each null
- * where that named none. The service takes the list only while both still hold, so a late one undoes no end and
- * counts for no other stay on the path.
- * `start` is true for a program's first list, which has the `presence` of the session.
- * `saved` are the topics of an earlier answer that the host has saved now.
- * `new_session` is true from a program that starts the session for the
- * first time, on an empty conversation and with no earlier start in its record, whoever made the session's
- * id. `replaces` are the sessions that this one replaced, the newest first and at most
- * `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and without it where the session names one again
- * after `try_again`. An empty one is not the same as none: only a request that has it gets `replaced` in its
- * answer.
- * `path_change` is the number of the session's newest move between its two paths, as its sign-in named it,
- * and 0 if it never moved. It is left out where the sign-in named none, and stands only beside `start`. So
- * does `path_change_saved`, the newest one of an answer that the host has saved, sent back as it came.
- * After `changed` to a whole-list call, or to a start while the host still records that whole-list request,
- * the library adds what it alone has if its base was null, in another log, or higher in the same log.
- * After any other call only a higher base in the same log leads to that. A base over 1,000,000 above the
- * service's highest known number counts as null; an answer below such a base is taken on null too.
- */
-export interface SessionListChange {
+interface ListChange {
   readonly request_id: string;
   readonly start: boolean;
   readonly base: SessionListBase | null;
   readonly add: readonly string[];
   readonly remove: readonly string[];
-  readonly whole: boolean;
-  readonly last_write?: string | null;
-  readonly came_by?: bigint | null;
   readonly saved: readonly string[];
   readonly new_session: boolean;
   readonly replaces?: readonly string[];
@@ -125,7 +81,16 @@ export interface SessionListChange {
   readonly path_change_saved?: string;
 }
 
-/** The end of the session's list for good, by the id of its last sign-in. */
+export type SessionListChange = ListChange &
+  (
+    | {
+        readonly whole: true;
+        readonly last_write: string | null;
+        readonly came_by: bigint | null;
+      }
+    | { readonly whole: false; readonly last_write?: never; readonly came_by?: never }
+  );
+
 export interface SessionListEnd {
   readonly request_id: string;
   readonly end: true;
@@ -134,21 +99,11 @@ export interface SessionListEnd {
 
 export type SessionListRequest = SessionListChange | SessionListEnd;
 
-/** What a followed topic leaves out, each a word of `SESSION_TOPIC_GAPS` or of a later release. */
 export interface SessionTopicGap {
   readonly topic: string;
   readonly what: readonly string[];
 }
 
-/**
- * The list in force. `write` is new for each list taken, but survives renewal, a rewrite after loss and a
- * handover; `list_seq` can change while it stays. `list_id` is new at each sign-in. `taken_off` has, by reason,
- * the topics taken off that the host has not saved yet. `left_out` counts replaced sessions no longer
- * counted. Where nonzero, `left_out_since` is when the newest of them was replaced, in milliseconds;
- * both are absent otherwise. `came_by` is the move that began this stay on the path, absent if the
- * session never moved. Only lists with equal `came_by`, including both absent, are compared for topics
- * taken on and off.
- */
 export interface SessionList extends SessionListBase {
   readonly list_id: string;
   readonly topics: readonly string[];
@@ -159,58 +114,28 @@ export interface SessionList extends SessionListBase {
   readonly came_by?: bigint;
 }
 
-/**
- * The projects whose mail was not copied for a time and that the caller may see, including lists between
- * `base` and this one. `others` names missing mail beyond those projects too. The whole value is absent
- * where nothing was left out, and before the first list after a move. The host saves both with the list
- * and tells its agent once, from its newest saved time for those rights or its first connection on this path.
- */
 export interface SessionListLacks {
   readonly projects: readonly string[];
   readonly others: boolean;
 }
 
-/**
- * A topic of the request, or of the path before, that is not followed, and the one to follow in its place,
- * where there is one.
- */
 export interface SessionTopicRefusal {
   readonly topic: string;
   readonly reason: string;
   readonly instead?: string;
 }
 
-/** Topics of the request, or of the path before, that cannot be judged now. */
 export interface SessionTopicsLater {
   readonly topics: readonly string[];
   readonly retry_after_ms: number;
 }
 
-/**
- * What became of a session that the request named in `replaces`: `status` is a word of
- * `SESSION_REPLACED_STATUSES` or of a later release. `held` has `by`, the session to which its mail leads, and
- * `try_again` has `retry_after_ms`.
- */
 export interface SessionReplaced {
   readonly status: string;
   readonly by?: string;
   readonly retry_after_ms?: number;
 }
 
-/**
- * `stored` says that the change stands, `changed` that another change came first, and `no_list` that the
- * service has no list on which the request could rest. `added` are topics that the path before had and
- * the request did not name. `replaced` has a word on each session of the request's `replaces`, and is absent
- * where the request had none. `path_change_saved` says to the service alone which move the answer covers: the
- * host saves it with the answer, and nobody else reads it. `context_id` of `changed` is the hash of the rights
- * under which its list was stored, which can be other ones than the caller's.
- * `gap` is present only in `stored` and `changed`, where the base list was found lost or the stored whole
- * list ends a request to restore it. The host saves it with the list and its base, and tells its agent
- * once for each list taken with that gap, even if a page already showed it. `came_by` of `no_list` is the
- * move of the next list, absent if the session never moved. A different one from the saved list means
- * the whole list must come from what the agent follows now, not that saved list. `last_write` names the
- * session's last entry in the log, or is null where it has none.
- */
 export type SessionListResult =
   | {
       readonly status: "stored";
@@ -245,8 +170,8 @@ function readBase(reader: RecordReader): SessionListBase {
   };
 }
 
-function orNull(value: string | null): string {
-  return value === null ? "null" : quoted(value);
+function orNull<T>(value: T | null, text: (value: T) => string): string {
+  return value === null ? "null" : text(value);
 }
 
 function baseTexts(base: SessionListBase): Field[] {
@@ -313,8 +238,7 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
     base,
     add: texts(reader, "add"),
     remove: texts(reader, "remove"),
-    whole,
-    ...(whole ? { ...readLastWrite(reader), ...readStay(reader) } : {}),
+    ...(whole ? { whole, ...readLastWrite(reader), ...readStay(reader) } : { whole }),
     saved: texts(reader, "saved"),
     new_session: reader.boolean("new_session"),
     ...readReplaces(reader),
@@ -339,8 +263,8 @@ export function encodeSessionListRequest(request: SessionListRequest): string {
           ["add", textsText(request.add)],
           ["remove", textsText(request.remove)],
           ["whole", String(request.whole)],
-          ...present("last_write", request.last_write, orNull),
-          ...present("came_by", request.came_by, String),
+          ...present("last_write", request.last_write, (write) => orNull(write, quoted)),
+          ...present("came_by", request.came_by, (move) => orNull(move, number)),
           ["saved", textsText(request.saved)],
           ["new_session", String(request.new_session)],
           ...present("replaces", request.replaces, textsText),
@@ -516,16 +440,40 @@ function laterTexts(later: SessionTopicsLater | undefined): Field[] {
   ];
 }
 
+type ResultField<Result> = Result extends unknown ? Exclude<keyof Result, "status"> : never;
+
+const RESULT_FIELDS: Readonly<
+  Record<ResultField<SessionListResult>, readonly SessionListStatus[]>
+> = {
+  list: ["stored", "changed"],
+  context_id: ["changed"],
+  lacks: ["changed", "no_list"],
+  came_by: ["no_list"],
+  gap: ["stored", "changed"],
+  last_write: ["no_list"],
+  added: ["stored"],
+  refused: ["stored"],
+  later: ["stored"],
+  replaced: ["stored"],
+  path_change_saved: ["stored"],
+};
+
 function resultText(result: SessionListResult): string {
-  const status = result.status;
-  if (status !== "stored" && status !== "changed" && "gap" in result && result.gap !== undefined) {
-    throw new Error(`gap beside the status ${status}`);
+  const given: { readonly [field: string]: unknown } = result;
+  for (const [field, statuses] of Object.entries(RESULT_FIELDS)) {
+    if (given[field] !== undefined && !statuses.includes(result.status)) {
+      throw new Error(`${field} beside the status ${result.status}`);
+    }
   }
   return objectText([
     ["status", quoted(result.status)],
-    ...("list" in result ? ([["list", listText(result.list)]] as const) : []),
+    ...("list" in result && result.list !== undefined
+      ? ([["list", listText(result.list)]] as const)
+      : []),
     ...(result.status === "changed" ? ([["context_id", quoted(result.context_id)]] as const) : []),
-    ...(result.status === "no_list" ? ([["last_write", orNull(result.last_write)]] as const) : []),
+    ...(result.status === "no_list"
+      ? ([["last_write", orNull(result.last_write, quoted)]] as const)
+      : []),
     ...("lacks" in result ? lacksTexts(result.lacks) : []),
     ...(result.status === "no_list" ? present("came_by", result.came_by, number) : []),
     ...(result.status === "stored"

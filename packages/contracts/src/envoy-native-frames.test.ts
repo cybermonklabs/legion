@@ -4,7 +4,9 @@ import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import { gapLossRecordKey, SEQUENCE_MAX } from "./envoy-native-digest";
 import {
+  buildFanoutCopyHeader,
   buildFanoutMarkerHeader,
+  buildRoleCopyHeader,
   buildServiceFrame,
   type CatchupGap,
   copyHeaderFits,
@@ -21,6 +23,7 @@ import {
   fanoutCopyHeaderMaxBytes,
   fanoutMarkerId,
   formatNatsTimeStamp,
+  formatSequence,
   headerBlockBytes,
   isGapContextHeader,
   isGapLossHeader,
@@ -48,6 +51,7 @@ import {
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   mailboxFenceSubject,
+  roleMailboxSubject,
   sessionMailboxSubject,
 } from "./envoy-native-subjects";
 import { SUBJECT_MAX_BYTES } from "./subject";
@@ -911,6 +915,84 @@ describe("a frame built from a stored copy", () => {
       "Envoy-Keep-For",
     ]) {
       expect(built.value.map(([header]) => header)).not.toContain(name);
+    }
+  });
+});
+
+describe("a sequence is written from a bigint alone", () => {
+  const context = "f".repeat(64);
+  const mailbox = {
+    mailboxSubject: sessionMailboxSubject("ses_a", context),
+    mailboxStreamId: "m",
+    fencePartition: 7n,
+    fenceSeq: 7n,
+  };
+  const publication = {
+    sender: "",
+    publicationId: { kind: "msg_id", text: "id" },
+    originProject: "",
+    mailboxStreamId: "m",
+  };
+  const fanoutCopy = (other: object) =>
+    buildFanoutCopyHeader({
+      ...publication,
+      ...mailbox,
+      sourceSubject: "notifications.a",
+      sourceStreamId: "s",
+      sourceSeq: 7n,
+      sessionContexts: [context],
+      contextCap: 1,
+      ...other,
+    } as never);
+  const registration = (other: object) =>
+    buildFanoutMarkerHeader({
+      ...mailbox,
+      kind: "registration",
+      sourceStreamId: "s",
+      sourceSeq: 7n,
+      registrationOrigin: "o",
+      registrationRevision: 7n,
+      notificationsStreamId: "n",
+      ...other,
+    } as never);
+  const vector = frames.builds.find((candidate) => candidate.refused === undefined);
+  if (vector === undefined) throw new Error("no build vector of a frame that is built");
+  const service = serviceFrameInput(vector);
+  const writers: Record<string, (value: unknown) => unknown> = {
+    formatSequence: (seq) => formatSequence(seq as never),
+    "a fan-out writer's fence sequence": (fenceSeq) => fanoutCopy({ fenceSeq }),
+    "a fan-out writer's fence partition": (fencePartition) => fanoutCopy({ fencePartition }),
+    "a fan-out copy's source": (sourceSeq) => fanoutCopy({ sourceSeq }),
+    "a registration marker's source": (sourceSeq) => registration({ sourceSeq }),
+    "a registration marker's revision": (registrationRevision) =>
+      registration({ registrationRevision }),
+    "a gap marker's first sequence": (gapFirstSeq) =>
+      fanoutMarkerId({ ...mailbox, kind: "retention", gapStreamId: "g", gapFirstSeq } as never),
+    "a role copy's last sequence": (expectedLastSubjectSequence) =>
+      buildRoleCopyHeader({
+        ...publication,
+        originSubject: "notifications.a",
+        mailboxSubject: roleMailboxSubject("INFRA", "legion"),
+        expectedLastSubjectSequence,
+      } as never),
+    "a service frame's sequence": (sequence) =>
+      buildServiceFrame({ ...service, stored: { ...service.stored, sequence } } as never),
+    "a service frame's last sequence": (lastSequence) =>
+      buildServiceFrame({ ...service, lastSequence } as never),
+  };
+  for (const [field, write] of Object.entries(writers)) {
+    test(`${field} of 7n`, () => {
+      expect(() => write(7n)).not.toThrow();
+    });
+    for (const value of ["7", "", true]) {
+      test(`${field} of ${JSON.stringify(value)}`, () => {
+        expect(() => write(value)).toThrow();
+      });
+    }
+  }
+  test("what is no bigint is refused with a TypeError", () => {
+    for (const value of ["7", "", true, 7]) {
+      expect(() => formatSequence(value as never)).toThrow(TypeError);
     }
   });
 });

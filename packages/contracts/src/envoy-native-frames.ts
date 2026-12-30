@@ -157,6 +157,9 @@ function isRoleMailboxSubject(subject: string): boolean {
 }
 
 export function formatSequence(seq: bigint): string {
+  if (typeof seq !== "bigint") {
+    throw new TypeError(`a value of type ${typeof seq} is not a sequence`);
+  }
   if (seq < 0n || seq > SEQUENCE_MAX) throw new RangeError(`${seq} is not a sequence`);
   return seq.toString();
 }
@@ -588,7 +591,14 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
       );
     }
   } else if (isSessionGapKind(input.kind)) {
-    if (!isStreamId(gapStreamId) || gapFirstSeq < 1n || registration || rebuild || loss) {
+    if (
+      !isStreamId(gapStreamId) ||
+      typeof gapFirstSeq !== "bigint" ||
+      gapFirstSeq < 1n ||
+      registration ||
+      rebuild ||
+      loss
+    ) {
       throw new TypeError(
         "a gap marker names its stream identity and a first sequence above 0, and no registration record, recovery or loss"
       );

@@ -2,6 +2,7 @@ import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { bodyText, RecordReader } from "./envoy-native-record-reader";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
 import { roleMailboxSubject } from "./envoy-native-subjects";
+import { checkedNumber } from "./envoy-native-text";
 
 /** The protocol version of a lease read's request and answer; a decoder refuses any other. */
 export const ROLE_LEASE_READ_PROTOCOL = 1;
@@ -72,10 +73,12 @@ function writeRoleLeaseReadRequest(request: RoleLeaseReadRequest): string {
   return `{"protocol":${ROLE_LEASE_READ_PROTOCOL},"role":${JSON.stringify(request.role)},"project":${JSON.stringify(request.project)}}`;
 }
 
-/** The JSON text of `holder`, whatever its values: an encoder that writes it reads its text back, as
- *  `encodeRoleLeaseRead` does, to refuse a holder `readRoleLeaseHolder` refuses. */
+/** The JSON text of `holder`. Throws a TypeError for a `last_seen` that is no number, and checks no other
+ *  value: an encoder that writes it reads its text back, as `encodeRoleLeaseRead` does, to refuse a holder
+ *  `readRoleLeaseHolder` refuses. */
 export function roleLeaseHolderText(holder: RoleLeaseHolder): string {
-  return `{"session":${JSON.stringify(holder.session)},"client_instance_id":${JSON.stringify(holder.client_instance_id)},"holder_state":${JSON.stringify(holder.holder_state)},"last_seen":${holder.last_seen},"handed_back":${holder.handed_back}}`;
+  const lastSeen = holder.last_seen === null ? null : checkedNumber(holder.last_seen);
+  return `{"session":${JSON.stringify(holder.session)},"client_instance_id":${JSON.stringify(holder.client_instance_id)},"holder_state":${JSON.stringify(holder.holder_state)},"last_seen":${lastSeen},"handed_back":${holder.handed_back}}`;
 }
 
 function writeRoleLeaseRead(read: RoleLeaseRead): string {
@@ -83,10 +86,10 @@ function writeRoleLeaseRead(read: RoleLeaseRead): string {
   switch (read.result) {
     case "lease": {
       const holder = read.holder === null ? "null" : roleLeaseHolderText(read.holder);
-      return `${head},"holder":${holder},"holder_epoch":${read.holder_epoch}}`;
+      return `${head},"holder":${holder},"holder_epoch":${checkedNumber(read.holder_epoch)}}`;
     }
     case "unavailable":
-      return `${head},"retry_after_ms":${read.retry_after_ms}}`;
+      return `${head},"retry_after_ms":${checkedNumber(read.retry_after_ms)}}`;
     default:
       return `${head}}`;
   }

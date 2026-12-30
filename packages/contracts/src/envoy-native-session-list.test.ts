@@ -75,13 +75,20 @@ test("an encoder refuses what its decoder refuses", () => {
     new_session: false,
   };
   const refused = (other: Partial<lists.SessionListChange>) =>
-    refusalOf(() => lists.encodeSessionListRequest({ ...change, ...other }));
+    refusalOf(() =>
+      lists.encodeSessionListRequest({ ...change, ...other } as lists.SessionListChange)
+    );
   expect(refused({})).toBeUndefined();
   expect(refused({ replaces: ["ses_b"] })).toBeUndefined();
   expect(refused({ start: true })).toContain("only one of start and presence");
   expect(refused({ whole: true })).toContain("without start");
   expect(refused({ last_write: null })).toContain("only one of whole and last_write");
   expect(refused({ came_by: null })).toContain("only one of whole and came_by");
+  // @ts-expect-error a whole list names the last entry and the stay of the answer that asked for it
+  const nameless: lists.SessionListChange = { ...change, start: true, whole: true };
+  expect(refusalOf(() => lists.encodeSessionListRequest(nameless))).toContain(
+    "only one of whole and last_write"
+  );
   expect(refused({ base: { log_id: "", list_seq: 1n, write: "4f".repeat(16) } })).toContain(
     "log_id"
   );
@@ -271,4 +278,131 @@ test("list answers carry only their own gap and move fields", () => {
       result: { status: "no_list", last_write: null, came_by: 0n },
     })
   ).toThrow(/came_by/);
+});
+
+describe("an answer carries the fields of its own status alone", () => {
+  const list: lists.SessionList = {
+    log_id: "l",
+    list_seq: 1n,
+    write: "4f".repeat(16),
+    list_id: "s1",
+    topics: [],
+    leaves_out: [],
+    taken_off: new Map(),
+  };
+  const context_id = "5e".repeat(32);
+  const gap = {
+    gap_id: "7c".repeat(16),
+    kind: "lost",
+    session: "ses_a",
+    mailbox_id: "m",
+    since: 1,
+  };
+  const fields = {
+    list,
+    context_id,
+    lacks: { projects: ["ALPHA"], others: false },
+    came_by: 1n,
+    gap,
+    last_write: "4f".repeat(16),
+    added: ["a"],
+    refused: [{ topic: "b", reason: "no_right" }],
+    later: { topics: ["c"], retry_after_ms: 1 },
+    replaced: new Map([["ses_b", { status: "taken" }]]),
+    path_change_saved: "7.m",
+  };
+  const statuses: Record<
+    lists.SessionListStatus,
+    { readonly result: object; readonly takes: readonly string[] }
+  > = {
+    stored: {
+      result: { list, added: [], refused: [] },
+      takes: ["list", "gap", "added", "refused", "later", "replaced", "path_change_saved"],
+    },
+    changed: { result: { list, context_id }, takes: ["list", "context_id", "lacks", "gap"] },
+    no_list: { result: { last_write: null }, takes: ["lacks", "came_by", "last_write"] },
+    ended: { result: {}, takes: [] },
+  };
+  const refusal = (status: string, result: object) =>
+    refusalOf(() =>
+      lists.encodeSessionListAnswer({
+        request_id: "0".repeat(32),
+        result: { status, ...result } as never,
+      })
+    );
+  for (const [status, { result, takes }] of Object.entries(statuses)) {
+    for (const [field, value] of Object.entries(fields)) {
+      const taken = takes.includes(field);
+      test(`${field} beside ${status} is ${taken ? "written" : "refused"}`, () => {
+        expect(refusal(status, { ...result, [field]: value })).toBe(
+          taken ? undefined : `${field} beside the status ${status}`
+        );
+        expect(refusal(status, { [field]: undefined, ...result })).toBeUndefined();
+      });
+    }
+  }
+  test("a last entry of null beside stored is refused", () => {
+    expect(refusal("stored", { ...statuses.stored.result, last_write: null })).toBe(
+      "last_write beside the status stored"
+    );
+  });
+});
+
+describe("a number is written from a number alone", () => {
+  const request_id = "0".repeat(32);
+  const list = {
+    log_id: "l",
+    list_seq: 1n,
+    write: "4f".repeat(16),
+    list_id: "s1",
+    topics: [],
+    leaves_out: [],
+    taken_off: new Map(),
+  };
+  const start = {
+    request_id,
+    start: true,
+    base: null,
+    add: [],
+    remove: [],
+    whole: true,
+    last_write: null,
+    came_by: null,
+    saved: [],
+    new_session: false,
+    presence: {
+      protocol: 1,
+      session_id: "ses_a",
+      client_instance_id: "i1",
+      instance_missing: false,
+      plugin: "p",
+      plugin_version: "1",
+      machine_id: "",
+      host: "",
+      dir: "",
+      title: "",
+      capabilities: [],
+    },
+  };
+  const request = (other: object) =>
+    lists.encodeSessionListRequest({ ...start, ...other } as never);
+  const answer = (result: object) =>
+    lists.encodeSessionListAnswer({ request_id, result: result as never });
+  const writers: Record<string, (value: unknown) => string> = {
+    "came_by of a whole list": (came_by) => request({ came_by }),
+    "path_change of a start": (path_change) => request({ path_change }),
+    "came_by of a list": (came_by) =>
+      answer({ status: "changed", list: { ...list, came_by }, context_id: "5e".repeat(32) }),
+    "came_by of no_list": (came_by) => answer({ status: "no_list", last_write: null, came_by }),
+  };
+  for (const [field, write] of Object.entries(writers)) {
+    test(`${field} of 7`, () => {
+      expect(write(7n)).toMatch(/"(came_by|path_change)":7[,}]/);
+    });
+    for (const value of ["7", "", true]) {
+      test(`${field} of ${JSON.stringify(value)}`, () => {
+        expect(() => write(value)).toThrow(TypeError);
+      });
+    }
+  }
 });

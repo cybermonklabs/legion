@@ -69,6 +69,9 @@ type DigestInput =
   | { readonly raw: Uint8Array };
 
 function checkSeq(seq: bigint, what: string): void {
+  if (typeof seq !== "bigint") {
+    throw new TypeError(`${what} of type ${typeof seq} is not an unsigned 64-bit sequence`);
+  }
   if (seq < 0n || seq > SEQUENCE_MAX) {
     throw new RangeError(`${what} ${seq} is not an unsigned 64-bit sequence`);
   }

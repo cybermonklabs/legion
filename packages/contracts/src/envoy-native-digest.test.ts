@@ -10,6 +10,7 @@ import {
   type PublicationIdKind,
   positionPublicationId,
   publicationDigest,
+  registrationMarkerDigest,
 } from "./envoy-native-digest";
 import {
   buildFanoutCopyHeader,
@@ -207,6 +208,24 @@ describe("publicationDigest", () => {
         publicationDigest("", { kind: kind as PublicationIdKind, text: "" }, "")
       ).toThrow(TypeError);
     });
+  }
+});
+
+describe("a sequence is taken from a bigint alone", () => {
+  const takers: Record<string, (value: never) => unknown> = {
+    "a position": (seq) => positionPublicationId("s", seq),
+    "a registration's revision": (seq) => registrationMarkerDigest("o", seq, "p", 7n, "n", "m"),
+    "a registration's source": (seq) => registrationMarkerDigest("o", 7n, "p", seq, "n", "m"),
+  };
+  for (const [field, take] of Object.entries(takers)) {
+    test(`${field} of 7n`, () => {
+      expect(() => take(7n as never)).not.toThrow();
+    });
+    for (const value of ["7", "", true]) {
+      test(`${field} of ${JSON.stringify(value)}`, () => {
+        expect(() => take(value as never)).toThrow(TypeError);
+      });
+    }
   }
 });
 

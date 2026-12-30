@@ -127,6 +127,22 @@ describe("decodeRoleLeaseRead", () => {
     }
   });
 
+  const numbers: Record<string, (value: never) => string> = {
+    holder_epoch: (holder_epoch) => encodeRoleLeaseRead({ ...lease, holder_epoch }),
+    last_seen: (last_seen) => encodeRoleLeaseRead({ ...lease, holder: { ...holder, last_seen } }),
+    retry_after_ms: (retry_after_ms) =>
+      encodeRoleLeaseRead({ result: "unavailable", retry_after_ms }),
+    "last_seen of another codec's holder": (last_seen) =>
+      roleLeaseHolderText({ ...holder, last_seen }),
+  };
+  for (const [field, write] of Object.entries(numbers)) {
+    for (const value of ["7", "", true]) {
+      test(`the encoder refuses ${JSON.stringify(value)} as ${field}`, () => {
+        expect(() => write(value as never)).toThrow(TypeError);
+      });
+    }
+  }
+
   test("the encoder refuses a read that carries a field of another result", () => {
     const noLease = { result: "no_lease" } as const;
     const notAllowed = { result: "not_allowed" } as const;

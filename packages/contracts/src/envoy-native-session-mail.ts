@@ -42,6 +42,7 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 
 export {
   SESSION_CALL_REFUSALS,
+  SESSION_MAIL_GAP_KINDS,
   SESSION_MAX_MAILBOXES,
   SESSION_STORE_ID_MAX_BYTES,
   SESSION_STORE_ID_PATTERN,
@@ -52,30 +53,10 @@ export {
   type SessionMailPageGap,
 } from "./envoy-native-session-call";
 
-/**
- * The three calls by which a session reads its mail and says what it has handled, each on
- * `envoy.catchup.v1.<verb>.session.<session>.<context>` (`sessionServiceSubject`): one request and one answer,
- * each one JSON object. A live copy of the same mail has headers and a body. The Go twin is `session_mail.go`
- * of `packages/envoy/listenerwire/native`, and both run `fixtures/envoy-native/session-mail.json`.
- *
- * Every decoder passes over a field that it does not know, since the other side can be a later release.
- * Every encoder writes one text for one value, the members of a map in the order of their names' bytes,
- * and refuses a value that its decoder refuses.
- *
- * Three numbers count in different places. `seq`, `before`, `after`, `reach` and `last_lost` count the
- * copies of a mailbox and compare only under one `mailbox_id`. `log_seq` and `list_seq` count in the log
- * of all messages and compare only under one `log_id`. After a restore of that log a mailbox still holds
- * copies from the log before, so a place, a copy and the handled copy each have a `log_id`: the text has
- * it only where it is not the one of the whole page or receipt, and a decoder gives it always.
- */
 export const SESSION_CALL_VERBS = ["mail", "receipt", "refuse"] as const;
 export type SessionCallVerb = (typeof SESSION_CALL_VERBS)[number];
-/** What a copy holds: a message, fan-out's word in place of a text that was too large, or the word that the
- * session may no longer see a project. */
 export const SESSION_MAIL_COPY_KINDS = ["message", "too_large", "project_removed"] as const;
-/** The kind of a live copy that stands for mail that may be missing. A page names such mail in `gaps`. */
 export const SESSION_LIVE_GAP = "gap";
-/** The headers of a live copy beside `Nats-Sequence`, which is its `seq`. */
 export const SESSION_LIVE_HEADERS = {
   mailbox_id: "Envoy-Mailbox-Id",
   before: "Envoy-Mailbox-Before",
@@ -85,50 +66,26 @@ export const SESSION_LIVE_HEADERS = {
   message_id: "Envoy-Message-Id",
   kind: "Envoy-Kind",
 } as const;
-/**
- * What a gap tells: that mail may be `lost`, that a replaced session `went_back` to its old path and gets its
- * mail itself, or that mail `went_to` another session. A session shows and confirms a gap of a later release's
- * kind like `lost`.
- */
-export const SESSION_MAIL_GAP_KINDS = ["lost", "went_back", "went_to"] as const;
-/** Whether another session has handled a copy already. Another word is read as `maybe`. */
 export const SESSION_HANDLED_ELSEWHERE = ["no", "yes", "maybe"] as const;
 export type SessionHandledElsewhere = (typeof SESSION_HANDLED_ELSEWHERE)[number];
-/** What became of a refusal. Another word is read as `not_here`. */
 export const SESSION_REFUSE_STATUSES = ["refused", "not_here"] as const;
 export type SessionRefuseStatus = (typeof SESSION_REFUSE_STATUSES)[number];
-/** The kind of a refusal by a library that is older than the copy. */
 export const SESSION_REFUSE_NEWER_FORMAT = "newer_format";
-/**
- * Why a session can never take a copy, and with all but the first word why the holder of a role cannot. A
- * service stores another word as it stands, and the sender hears no reason then.
- */
 export const REFUSE_KINDS = [
   SESSION_REFUSE_NEWER_FORMAT,
   "unreadable",
   AGENT_INPUT_REFUSED,
   "host_refused",
 ] as const;
-/** The most copies, gaps and copies given again of one page. */
 export const SESSION_MAIL_PAGE_MAX_COPIES = 100;
 export const SESSION_MAIL_PAGE_MAX_GAPS = 32;
 export const SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN = 16;
-/**
- * How far a mailbox is read or handled. Both numbers are 0 before its first copy. `log_seq` alone is 0 behind a gap
- * that names no message of the log, where no copy came before it.
- */
 export interface SessionPlace {
   readonly seq: bigint;
   readonly log_id: string;
   readonly log_seq: bigint;
 }
 
-/**
- * Reads the next page. `after` has, for each mailbox, the last copy that this connection got, and a
- * mailbox that it does not name is read from the session's place. `reach` is the highest number that the
- * session has heard of in its own mailbox. `mailbox_id` is the mailbox in which they count, and is
- * written and read only beside a number.
- */
 export interface SessionMailRequest {
   readonly request_id: string;
   readonly mailbox_id?: string;
@@ -136,10 +93,6 @@ export interface SessionMailRequest {
   readonly reach?: bigint;
 }
 
-/**
- * What a session has to know of a copy to be done with it: `session` and `seq` name it in a refusal, and
- * the others in a receipt.
- */
 export interface SessionCopyId {
   readonly session: string;
   readonly seq: bigint;
@@ -148,20 +101,11 @@ export interface SessionCopyId {
   readonly message_id: string;
 }
 
-/**
- * What names a copy, whatever its kind. `before` is the number of the copy before it, and a page is not
- * checked for it.
- */
 export interface SessionCopyName extends SessionCopyId {
   readonly before: bigint;
   readonly list_seq: bigint;
 }
 
-/**
- * `body` is the text of the message's envelope, and `first_at` is in milliseconds. For `too_large`, `body`
- * is an envelope of `envoy` that says so, and every other field is the message's own. `handled_elsewhere` is
- * absent in a live copy, since only a page knows it.
- */
 export interface SessionMessageCopy extends SessionCopyName {
   readonly kind: "message" | "too_large";
   readonly handled_elsewhere?: SessionHandledElsewhere;
@@ -174,7 +118,6 @@ export interface SessionMessageCopy extends SessionCopyName {
   readonly body: string;
 }
 
-/** The word that the session may no longer see the project `origin_project`. */
 export interface SessionProjectRemoved extends SessionCopyName {
   readonly kind: "project_removed";
   readonly handled_elsewhere?: SessionHandledElsewhere;
@@ -182,17 +125,11 @@ export interface SessionProjectRemoved extends SessionCopyName {
   readonly origin_project: string;
 }
 
-/** A copy whose kind, `word`, comes from a later release. A session refuses it as a newer format. */
 export interface SessionNewerCopy extends SessionCopyName {
   readonly kind: typeof SESSION_REFUSE_NEWER_FORMAT;
   readonly word: string;
 }
 
-/**
- * A copy that could be named and not read, and why. A session refuses it alone, but for a live copy with a
- * wrong header (`decodeSessionLiveCopy`), and for one of `given_again`, which a receipt names. `word` is its
- * kind where that could be read. `before` and `list_seq` are absent where they could not.
- */
 export interface SessionUnreadableCopy extends SessionCopyId {
   readonly before?: bigint;
   readonly list_seq?: bigint;
@@ -207,49 +144,34 @@ export type SessionMailCopy =
   | SessionNewerCopy
   | SessionUnreadableCopy;
 
-/** What names a copy given again in a receipt. `given_at` is when it was given, in milliseconds. */
 export interface SessionGivenId {
   readonly given_at: number;
   readonly session: string;
   readonly seq: bigint;
 }
 
-/** A copy that a page gives again. A host shows it once for each pair of `message_id` and `given_at`. */
 export type SessionGivenCopy = SessionMailCopy & SessionGivenId;
 
-/** A live copy that says that mail may be missing. Its number stands in no page. */
 export interface SessionLiveGap {
   readonly kind: typeof SESSION_LIVE_GAP;
   readonly seq: bigint;
 }
 
-/** What fan-out sends of a copy: all but its number, which NATS gives it once it is stored. */
 export type SessionSentCopy =
   | Omit<SessionMessageCopy, "seq" | "handled_elsewhere">
   | Omit<SessionProjectRemoved, "seq" | "handled_elsewhere">;
 
-/** A copy as it reaches a session, in the mailbox `mailbox_id`. */
 export interface SessionLiveCopy {
   readonly mailbox_id: string;
   readonly copy: SessionMailCopy | SessionLiveGap;
 }
 
-/** A copy that a host handled, by its message and its number in a log. */
 export interface SessionHandled {
   readonly log_id: string;
   readonly log_seq: bigint;
   readonly message_id: string;
 }
 
-/**
- * One page. `through` is how far it reaches in each mailbox, with the copies that it passed over, and is
- * the `after` of the next request. `more_mailboxes` stands where more mailboxes than `through` can name are not
- * finished, and says how many more: then one that it does not name can still be unfinished. `retry_after_ms`
- * stands before an unjudgeable copy, while older mail is fetched, or where a gap cannot fit, never beside
- * `more`. `gaps_full` means the record has no room for another gap: the library takes and confirms the gaps
- * alone, regardless of the other page fields. `given_again` numbers move no place and nobody compares their
- * `before`. `host_handled` is the last host-handled copy in an answer with no `after`, where there is one.
- */
 export interface SessionMailPage {
   readonly mailbox_id: string;
   readonly log_id: string;
@@ -264,13 +186,6 @@ export interface SessionMailPage {
   readonly copies: readonly SessionMailCopy[];
 }
 
-/**
- * Says how far all is handled. `places` has, for each mailbox, the last copy up to which every copy is
- * handled. `handled` is the highest copy that the host itself handled, or null for nothing new. `gaps`
- * name those the host saved by `session` and `gap_id` alone; an unknown id ends nothing and is no error.
- * A receipt after `gaps_full` has those gaps alone, empty `places` and null `handled`.
- * `given_again` names copies shown again, or confirmed without showing them.
- */
 export interface SessionReceiptRequest {
   readonly request_id: string;
   readonly mailbox_id: string;
@@ -281,25 +196,18 @@ export interface SessionReceiptRequest {
   readonly given_again: readonly SessionGivenId[];
 }
 
-/** The places that stand now, for every mailbox that the session still reads. */
 export interface SessionPlaces {
   readonly mailbox_id: string;
   readonly log_id: string;
   readonly places: ReadonlyMap<string, SessionPlace>;
 }
 
-/**
- * `kind` is a word of `REFUSE_KINDS` or of a later release. `case` stands beside `AGENT_INPUT_REFUSED`
- * alone, one of `AGENT_INPUT_REFUSAL_CASES` or a later one. `format` is the number of the copy's format,
- * where it has one, and stands beside `SESSION_REFUSE_NEWER_FORMAT` alone.
- */
 export interface SessionRefuseReason {
   readonly kind: string;
   readonly case?: string;
   readonly format?: number;
 }
 
-/** Says that the host can never take one copy. */
 export interface SessionRefuseRequest {
   readonly request_id: string;
   readonly mailbox_id: string;
@@ -614,24 +522,12 @@ function pageText(page: SessionMailPage): string {
   ]);
 }
 
-/**
- * Reads the answer to a session's read of its mail. Two faults only the session can see, since they
- * rest on its request: `more` with no `through` above its `after`, and a page that does not name the
- * session's own mailbox and has neither `more` nor a wait. A copy that cannot be read takes nothing from
- * the others: it is a `SessionUnreadableCopy`. The whole answer is refused for a text that is no strict JSON,
- * as one with a lone surrogate, for a copy without its session, its numbers or its ids, which no refusal could
- * name, and for one given again without `given_at`, which no receipt could name.
- */
 export function decodeSessionMailAnswer(
   body: string | Uint8Array
 ): SessionCallAnswer<SessionMailPage> {
   return readAnswer("session mail answer", body, readPage);
 }
 
-/**
- * The text of a page or a refusal. A copy that could not be read, or whose kind this release does not know,
- * is written by its name and its kind alone, so that a session refuses that one and gets the others.
- */
 export function encodeSessionMailAnswer(answer: SessionCallAnswer<SessionMailPage>): string {
   return checked(answerText(answer, pageText), (text) => {
     const read = decodeSessionMailAnswer(text);
@@ -645,13 +541,6 @@ export function encodeSessionMailAnswer(answer: SessionCallAnswer<SessionMailPag
   });
 }
 
-/**
- * Reads a live copy of the mail of `session`. Its headers and its body together are a copy of a page, no
- * field stands in both, and other headers are passed over. A copy that its headers do not name is a fault of
- * the whole, and any other fault gives a `SessionUnreadableCopy`. After a fault of a header, `list_seq` or
- * `word` is absent: a session drops that copy, keeps its number as `reach` and reads it from a page. With both
- * there the body is at fault, and a session refuses the copy.
- */
 export function decodeSessionLiveCopy(
   session: string,
   headers: NativeHeaders,
@@ -709,10 +598,6 @@ export function decodeSessionLiveCopy(
   return { mailbox_id, copy };
 }
 
-/**
- * The headers and the body of a live copy in the mailbox `mailbox_id`. A copy that a session could not read
- * is refused, also one with a field that only a page has.
- */
 export function encodeSessionLiveCopy(
   mailbox_id: string,
   copy: SessionSentCopy

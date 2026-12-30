@@ -1089,7 +1089,7 @@
     },
     {
       "name": "a list with everything",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\",\"notifications.>\",\"notifications.slack.>\"],\"leaves_out\":[{\"topic\":\"notifications.>\",\"what\":[\"private_projects\",\"no_project\",\"direct_mail\",\"later_word\"]}],\"taken_off\":{\"10\":[\"a\"],\"9\":[],\"private_project\":[\"notifications.dispatch.acme.>\"]},\"left_out\":2,\"left_out_since\":1798387100000,\"came_by\":7},\"added\":[\"notifications.slack.>\"],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":\"notifications.github.acme.api.ci.>\"},{\"topic\":\"\",\"reason\":\"later_word\"}],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000}}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\",\"notifications.>\",\"notifications.slack.>\"],\"leaves_out\":[{\"topic\":\"notifications.>\",\"what\":[\"private_projects\",\"no_project\",\"direct_mail\",\"later_word\"]}],\"taken_off\":{\"10\":[\"a\"],\"9\":[],\"private_project\":[\"notifications.dispatch.acme.>\"]},\"left_out\":2,\"left_out_since\":1798387100000,\"came_by\":7},\"added\":[\"notifications.slack.>\"],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":\"notifications.github.acme.api.ci.>\"},{\"topic\":\"\",\"reason\":\"later_word\"}],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000},\"path_change_saved\":\"7.m0f3_A-z\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1135,7 +1135,8 @@
           "later": {
             "topics": ["notifications.dispatch.acme.issue.ACME-1"],
             "retry_after_ms": 3000
-          }
+          },
+          "path_change_saved": "7.m0f3_A-z"
         }
       }
     },
@@ -1356,7 +1357,7 @@
     },
     {
       "name": "each word on a replaced session, between the topics for later and a move",
-      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000},\"replaced\":{\"ses_b\":{\"status\":\"taken\"},\"ses_c\":{\"status\":\"held\",\"by\":\"ses_d\"},\"ses_e\":{\"status\":\"later\"},\"ses_f\":{\"status\":\"unknown\"},\"ses_g\":{\"status\":\"try_again\",\"retry_after_ms\":5000}},\"path_change_saved\":\"7.m0f3_A-z\"}}",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"write\":\"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f\",\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"came_by\":7},\"added\":[],\"refused\":[],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000},\"replaced\":{\"ses_b\":{\"status\":\"taken\"},\"ses_c\":{\"status\":\"held\",\"by\":\"ses_d\"},\"ses_e\":{\"status\":\"later\"},\"ses_f\":{\"status\":\"unknown\"},\"ses_g\":{\"status\":\"try_again\",\"retry_after_ms\":5000}},\"path_change_saved\":\"7.m0f3_A-z\"}}",
       "decoded": {
         "request_id": "0123456789abcdef0123456789abcdef",
         "result": {
@@ -1371,7 +1372,8 @@
               "notifications.dispatch.acme.issue.ACME-1"
             ],
             "leaves_out": [],
-            "taken_off": {}
+            "taken_off": {},
+            "came_by": 7
           },
           "added": [],
           "refused": [],

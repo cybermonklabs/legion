@@ -86,8 +86,15 @@ export function isWholeNumber(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }
 
+export function checkedNumber(value: bigint | number): bigint | number {
+  if (typeof value !== "bigint" && typeof value !== "number") {
+    throw new TypeError(`a value of type ${typeof value} is not a number`);
+  }
+  return value;
+}
+
 export function wholeNumberText(value: bigint | number, max: number): string {
-  const big = BigInt(value);
+  const big = BigInt(checkedNumber(value));
   if (big < 0n || big > BigInt(max)) {
     throw new RangeError(`${value} is not a whole number from 0 to ${max}`);
   }

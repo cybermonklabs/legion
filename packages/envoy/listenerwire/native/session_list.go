@@ -36,10 +36,6 @@ type SessionListBase struct {
 // its two paths, as its sign-in named it, and 0 if it never moved. It is nil where the sign-in named none, and
 // stands only beside Start. So does PathChangeSaved, the newest one of an answer that the host has saved, sent
 // back as it came, and empty where there is none.
-// After changed to Whole, or to Start while the host still records that whole-list request, the library adds
-// what it alone has if Base was nil, in another log or higher in the same log. After any other call only a
-// higher Base in the same log leads to that. A Base over 1,000,000 above the service's highest known number
-// counts as nil, and an answer below such a Base is taken on nil too.
 //
 // End is the id of the session's last sign-in, and a request with it has nothing else.
 //

@@ -178,8 +178,10 @@ test("mail encoders refuse faults and fields of the other state", () => {
   expect(() => answer({ ...known, retry_after_ms: 1 } as HeartbeatMail)).toThrow();
   expect(() => answer({ ...known, newest: new Map([["bad.session", 0n]]) })).toThrow();
   expect(() => answer({ ...known, newest: new Map([["ses_a", -1n]]) })).toThrow();
-  expect(() => answer({ ...known, list_seq: 0n })).toThrow();
+  expect(() => answer({ ...known, list_seq: 0n, list_write: "4f".repeat(16) })).toThrow(/list_seq/);
+  // @ts-expect-error the number and the write of a list are null together
   expect(() => answer({ ...known, list_write: "4f".repeat(16) })).toThrow(/only one/);
+  // @ts-expect-error the number and the write of a list are null together
   expect(() => answer({ ...known, list_seq: 1n })).toThrow(/only one/);
   expect(() => answer({ ...known, list_seq: 1n, list_write: "4F".repeat(16) })).toThrow(
     /list_write/

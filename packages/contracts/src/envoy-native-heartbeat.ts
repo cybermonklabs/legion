@@ -24,40 +24,30 @@ import { number, objectText, quoted } from "./envoy-native-text";
 
 export const HEARTBEAT_ANSWER_WAIT_MS = 10_000;
 export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
-/** The service's wait after unreadable request mail; the valid presence is still stored. */
 export const HEARTBEAT_MAIL_RETRY_MS = 60_000;
 
 export const HEARTBEAT_MAIL_STATES = ["known", "unknown"] as const;
 
-/** The highest copy at the host in each own or replaced mailbox, or neither field before the first copy. */
 export type HeartbeatMailRequest =
   | { readonly mailbox_id?: never; readonly at_host?: never }
   | { readonly mailbox_id: string; readonly at_host: ReadonlyMap<string, bigint> };
 
-/**
- * Mail is read apart from presence. Unreadable mail, including a later release's state, gives
- * `mail_fault` instead; the library treats it as unknown and waits for its next regular heartbeat.
- * A mailbox absent from `known.newest` is no longer read; the library forgets its number and drops
- * its copies that the host does not have yet. `list_write` is the id of the list in `list_seq`; both are
- * null when no list is in force. A number or id different from the library's own is a reason for `list`.
- * `list_read` says fan-out read that number and id; only with the library's own list and `gaps` false does
- * this heartbeat confirm the list stood when sent. `unknown.gaps_full` means the record has no room for
- * another gap, so the library can read and confirm its recorded gaps before its list is answered.
- */
+type HeartbeatList =
+  | { readonly list_seq: bigint; readonly list_write: string }
+  | { readonly list_seq: null; readonly list_write: null };
+
 export type HeartbeatMail =
-  | {
+  | (HeartbeatList & {
       readonly state: "known";
       readonly mailbox_id: string;
       readonly log_id: string;
-      readonly list_seq: bigint | null;
-      readonly list_write: string | null;
       readonly list_read: boolean;
       readonly newest: ReadonlyMap<string, bigint>;
       readonly taken_off: ReadonlyMap<string, readonly string[]>;
       readonly gaps: boolean;
       readonly given_again: boolean;
       readonly replaces_wanted: boolean;
-    }
+    })
   | { readonly state: "unknown"; readonly retry_after_ms: number; readonly gaps_full?: true };
 
 export const HEARTBEAT_PRESENCES = ["stands", "ended"] as const;
@@ -114,6 +104,16 @@ function readMailRequest(reader: RecordReader): HeartbeatMailRequest {
   return { mailbox_id, at_host };
 }
 
+function readList(reader: RecordReader): HeartbeatList {
+  const list_seq = reader.isNull("list_seq") ? null : count(reader, "list_seq");
+  const list_write = reader.isNull("list_write") ? null : hexId(reader, "list_write");
+  if (list_seq !== null && list_write !== null) return { list_seq, list_write };
+  if (list_seq !== null || list_write !== null) {
+    reader.fail("only one of list_seq and list_write is null");
+  }
+  return { list_seq: null, list_write: null };
+}
+
 function readMail(reader: RecordReader): HeartbeatMail {
   const state = word(reader, "state");
   if (state === "unknown")
@@ -121,17 +121,13 @@ function readMail(reader: RecordReader): HeartbeatMail {
   if (state !== "known") reader.fail(`state ${quoted(state)} is none of known, unknown`);
   const mailbox_id = storeId(reader, "mailbox_id");
   const log_id = storeId(reader, "log_id");
-  const list_seq = reader.isNull("list_seq") ? null : count(reader, "list_seq");
-  const list_write = reader.isNull("list_write") ? null : hexId(reader, "list_write");
-  if ((list_seq === null) !== (list_write === null))
-    reader.fail("only one of list_seq and list_write is null");
+  const listed = readList(reader);
   const newest = mailboxes(reader, "newest", (members, session) => count(members, session, 0));
   return {
     state,
     mailbox_id,
     log_id,
-    list_seq,
-    list_write,
+    ...listed,
     list_read: reader.boolean("list_read"),
     newest,
     taken_off: takenOff(reader),
