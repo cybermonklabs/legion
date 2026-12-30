@@ -104,13 +104,13 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	}
 	retroRecordsOf(t, pool, records).openRetroAfterClose(retro, mustClaimToken(t, retro.Key, claim.RoleImplementer))
 
-	leaves, err := runner.bootLeaves(ctx, stop)
+	forecast, err := runner.bootLeaves(ctx, stop)
 	if err != nil {
 		t.Fatalf("read which claims the next boot leaves: %v", err)
 	}
 	for _, c := range stop {
-		if leaves[c.Token] == starts[c.Token] {
-			t.Errorf("bootLeaves leaves the claim of %s (%s): %t, want %t", c.Token, of[c.Token], leaves[c.Token], !starts[c.Token])
+		if got, unknown := forecast.starts(c.Token); got != starts[c.Token] || unknown != "" {
+			t.Errorf("the forecast starts the claim of %s (%s): %t (%q), want %t", c.Token, of[c.Token], got, unknown, starts[c.Token])
 		}
 	}
 	saysEach := func(t *testing.T, lines []api.ReleasedClaim) {
@@ -289,13 +289,13 @@ func TestTheBootsStartOfARetrosAgentNamesTheTaskOfItsOpenRetro(t *testing.T) {
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
-	leaves, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
+	forecast, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
 		Role: claim.RoleImplementer, Session: retroAgentSession, State: supervise.StateWorking}})
 	if err != nil {
 		t.Fatalf("read which claims the next boot leaves: %v", err)
 	}
-	if leaves[token] {
-		t.Fatal("the release says the next boot leaves the retro's agent stopped, want it started")
+	if starts, unknown := forecast.starts(token); !starts || unknown != "" {
+		t.Fatalf("the release says the next boot starts the retro's agent: %t (%q), want it started", starts, unknown)
 	}
 	rows, err := r.runner.listDue(r.ctx, closed.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
 	if err != nil {
@@ -439,13 +439,13 @@ func TestTheNextBootStartsTheCheckerAProjectReleaseStoppedOnAnOpenLookOnlyWhereT
 			if err != nil {
 				t.Fatalf("list the issue's rows: %v", err)
 			}
-			leaves, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
+			forecast, err := r.runner.bootLeaves(r.ctx, []store.ProjectReleaseClaim{{Token: token, Tree: closed.Tree, Issue: closed.Key,
 				Role: claim.RoleImplementer, Session: retroAgentSession, State: supervise.StateWorking}})
 			if err != nil {
 				t.Fatalf("read which claims the next boot leaves: %v", err)
 			}
-			if leaves[token] == tc.starts {
-				t.Fatalf("the release says the next boot leaves the implementer stopped: %t, want %t", leaves[token], !tc.starts)
+			if starts, unknown := forecast.starts(token); starts != tc.starts || unknown != "" {
+				t.Fatalf("the release says the next boot starts the implementer: %t (%q), want %t", starts, unknown, tc.starts)
 			}
 			if !tc.starts {
 				if len(rows) != 0 {
