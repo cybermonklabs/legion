@@ -245,7 +245,7 @@ func TestTheScrubReplacesAConversationThatProductionHides(t *testing.T) {
 	}
 	var public []publicRows
 	for _, set := range sets {
-		text := "select jsonb_build_array(" + set.key + ", to_jsonb(t))::text from " + quoteIdent(set.table) + " t where " + set.key + " = any($1::text[])"
+		text := "select jsonb_build_array(" + set.key + ", " + rowBesideKeys(set.table) + ")::text from " + quoteIdent(set.table) + " t where " + set.key + " = any($1::text[])"
 		rows := texts(text, set.public)
 		if len(rows) != len(set.public) {
 			t.Fatalf("%s holds %d public rows, want one under each literal key %q", set.table, len(rows), set.public)
@@ -254,7 +254,7 @@ func TestTheScrubReplacesAConversationThatProductionHides(t *testing.T) {
 	}
 	for _, more := range []publicRows{
 		{text: `select to_jsonb(t)::text from graph_tuples t where t.from_kind || ':' || t.from_id = any($1::text[])`, keys: shownNodes},
-		{text: `select to_jsonb(t)::text from session_owners t where t.session_id = any($1::text[])`, keys: []string{"ses-larchwood"}},
+		{text: `select ` + rowBesideKeys("session_owners") + `::text from session_owners t where t.session_id = any($1::text[])`, keys: []string{"ses-larchwood"}},
 		{text: `select to_jsonb(t)::text from session_projects t where t.session_id = any($1::text[])`, keys: []string{"ses-larchwood"}},
 	} {
 		more.rows = texts(more.text, more.keys)

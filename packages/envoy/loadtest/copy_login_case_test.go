@@ -554,6 +554,13 @@ func TestARowTheServerWritesBesideAnAuthorProvesNoLoginPublic(t *testing.T) {
 		word, _, _ := strings.Cut(image, "@")
 		held := c.holders([]string{word})[word]
 		for _, column := range source[name] {
+			table, stored, _ := strings.Cut(column, ".")
+			if slices.Contains(copyEmptyOf(table), stored) {
+				if left := c.read(`select count(` + quoteIdent(stored) + `)::text from ` + quoteIdent(table)); left != "0" {
+					t.Errorf("the copy holds %s values in %s, where the source holds the login of %s, want none", left, column, name)
+				}
+				continue
+			}
 			if column != "events.payload" && !slices.Contains(held, column) {
 				t.Errorf("the copy holds the made-up name of %s in %v, not in %s, where the source holds the login", name, held, column)
 			}
