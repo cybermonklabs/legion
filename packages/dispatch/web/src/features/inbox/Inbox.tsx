@@ -3003,7 +3003,7 @@ function InboxBody({
       effect: "moves the reader",
       id: "open",
       keys: "o",
-      label: "Open the row's issue, document or thread",
+      label: "Open the row's ask or thread on its own page",
       run: () => {
         const owner = inHand("[data-inbox-owner]");
         const row = handRow();
