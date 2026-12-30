@@ -770,12 +770,15 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 	}
 	own := released(1, 2*time.Hour)
 	own["phase"], own["effective_phase"], own["hold_id"] = "held", "held", "backup"
-	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+	endedByBound := func(age time.Duration) answer {
 		ended := maps.Clone(own)
 		ended["effective_phase"], ended["effective_reason"], ended["effective_at"] = "released", "bound", wtime().Add(-age).Format(time.RFC3339Nano)
-		cases = append(cases, window{"bound " + age.String(), answer{200, ended}, answer{}, "", ReasonHoldUnreadable})
+		return answer{200, ended}
 	}
-	cases = append(cases, window{"own hold ends by its bound", answer{200, own}, cases[len(cases)-1].before, "backup", ReasonHoldUnreadable})
+	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+		cases = append(cases, window{"bound " + age.String(), endedByBound(age), answer{}, "", ReasonHoldUnreadable})
+	}
+	cases = append(cases, window{"own hold ends by its bound", answer{200, own}, endedByBound(70 * time.Second), "backup", ReasonHoldUnreadable})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
@@ -847,35 +850,6 @@ func holdOwnRowIn(t *testing.T, w *startWorld, phase string) {
 	w.fixture.SetHoldResponse(http.StatusOK, body)
 }
 
-func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
-	for _, build := range []struct{ name, from, to, version, commit string }{
-		{"stock build", `"gitCommit":"abc1234"`, `"gitCommit":""`, "2.15.4", ""},
-		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
-		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
-	} {
-		for _, phase := range []string{"no hold id", "prepare", "held", "released"} {
-			t.Run(build.name+", "+phase, func(t *testing.T) {
-				w := newStartWorld(t)
-				if phase != "no hold id" {
-					holdOwnRowIn(t, w, phase)
-				}
-				w.fixture.SetLog(framed(replaced(t, fixtureBody(t), build.from, build.to)))
-				result := w.run(t)
-				w.requireNoJobLeft(t)
-				if phase == "no hold id" {
-					require.NotNil(t, result.Reading, "%+v", result.NoReading)
-					after := result.Reading.Servers[0].VarzAfter
-					require.Equal(t, []string{build.version, build.commit}, []string{after.Version, after.GitCommit})
-					return
-				}
-				noReading(t, result, ReasonServerBuild)
-				require.Equal(t, "server hub-2 build "+build.version+" at commit "+build.commit+" does not carry fix-closed-client-teardown", result.NoReading.Message)
-				require.True(t, result.Health["hub-2"].OK)
-			})
-		}
-	}
-}
-
 func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 	for _, tc := range []struct {
 		name, file string
@@ -940,6 +914,7 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
 		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
 		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), true, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
+		{"second server on an unmarked build with no hold id", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), false, settled(2, 2), settled(2, 2), "", ""},
 		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

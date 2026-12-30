@@ -130,6 +130,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
         "//packages/envoy/eventline",

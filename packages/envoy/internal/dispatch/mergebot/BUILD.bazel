@@ -93,6 +93,7 @@ go_test(
         "check_producers_test.go",
         "consumer_export_test.go",
         "consumer_lines_test.go",
+        "consumer_own_deliveries_test.go",
         "consumer_parking_test.go",
         "consumer_stream_test.go",
         "consumer_test.go",
