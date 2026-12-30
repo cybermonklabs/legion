@@ -44,7 +44,6 @@ PUBLISH_ORDER = {
 KNOWN_FAILURES = {
     '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/dispatch:e2e_cross_build_previous_store',
-    '//packages/dispatch:stub_recordings_test',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//scripts:parent_waits_held_boot_listing_test',
@@ -59,10 +58,6 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
     '//scripts:sub_architect_test',
-    '//scripts:verification_results_attribution_test',
-    '//scripts:verification_results_bases_test',
-    '//scripts:verification_results_quoted_evidence_test',
-    '//scripts/e2e/lib:typecheck',
 }
 
 
