@@ -1451,3 +1451,68 @@ test("a composer's prepared Send that cannot retire the earlier try says so, and
     writesOf(client).clear();
   }
 });
+
+test.each(["Retry", "new Send", "prepared Send"] as const)(
+  "a composer's %s whose words say the earlier try is kept gives way to the refusal of a later Retry from Pending changes",
+  async (how) => {
+    const client = signedIn();
+    const name = composeSendKey("draft", "planner-session");
+    const later = new ApiError(403, { code: "FORBIDDEN", error: "a later, different refusal" });
+    const bodies: string[] = [];
+    let refuseWith = verdict;
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      (_session, input) => {
+        bodies.push(input.body);
+        return Promise.reject(refuseWith);
+      }
+    );
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const composer = renderHook(
+      () => useComposerSend(name, { landed: () => {}, refused: () => {} }),
+      { wrapper }
+    );
+    let restore = () => {};
+    try {
+      act(() =>
+        composer.result.current.send(() => ({ ...agentSend, sendKey: keyMinted(Date.now()) }))
+      );
+      await waitFor(() => expect(heldSends(client).get(name)?.status).toBe("refused"));
+      restore = installRefusingCloses();
+      const next = () => ({ ...newText, sendKey: keyMinted(Date.now() + 1) });
+      act(() => {
+        if (how === "Retry") composer.result.current.retry();
+        else if (how === "new Send") composer.result.current.send(next);
+        else composer.result.current.send(next, undefined, async (prepared) => prepared);
+      });
+      await waitFor(() =>
+        expect(composer.result.current.refusal).toBeInstanceOf(EarlierTryKeptError)
+      );
+      expect(bodies).toEqual(["Status please"]);
+      restore();
+      restore = () => {};
+      const row = heldSends(client).get(name);
+      refuseWith = later;
+      let retried = false;
+      act(() => {
+        retried = writesOf(client).retry(row?.id ?? 0);
+      });
+      expect(retried).toBe(true);
+      await waitFor(() => expect(heldSends(client).get(name)).toMatchObject({ refusal: later }));
+      expect({
+        bodies: bodies.length,
+        row: heldSends(client).get(name),
+        shown: apiErrorMessage(composer.result.current.refusal, "none"),
+      }).toMatchObject({
+        bodies: 2,
+        row: { id: row?.id, status: "refused" },
+        shown: apiErrorMessage(later, "none"),
+      });
+    } finally {
+      restore();
+      composer.unmount();
+      createAgentMessage.mockRestore();
+      writesOf(client).clear();
+    }
+  }
+);

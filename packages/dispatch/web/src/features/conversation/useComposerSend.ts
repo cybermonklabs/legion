@@ -16,6 +16,7 @@ type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
 interface PreparingSend {
   readonly focus: WritePress;
   readonly mutationKey: MutationKey;
+  readonly over: Error | undefined;
   readonly prepare: PrepareSend;
   readonly request: SentRequest;
   readonly visibleDraft: SentDraft | undefined;
@@ -72,13 +73,22 @@ export function useComposerSend(
   });
   const preparation = useMutation(preparationOptions);
   const [kept, setKept] = useState<
-    { readonly error: EarlierTryKeptError; readonly id: number | undefined } | undefined
+    | {
+        readonly error: EarlierTryKeptError;
+        readonly id: number | undefined;
+        readonly over: Error | undefined;
+      }
+    | undefined
   >(undefined);
   const held = useHeldSend(key, composeAddress);
   const refusedHeld = held?.status === "refused" ? held : undefined;
-  const keptNow = kept !== undefined && refusedHeld?.id === kept.id ? kept.error : undefined;
+  const keptNow =
+    kept !== undefined && refusedHeld?.id === kept.id && refusedHeld?.refusal === kept.over
+      ? kept.error
+      : undefined;
   const prepared =
-    preparation.error instanceof EarlierTryKeptError && refusedHeld === undefined
+    preparation.error instanceof EarlierTryKeptError &&
+    (refusedHeld === undefined || refusedHeld.refusal !== preparation.variables?.over)
       ? null
       : preparation.error;
   const preparingFocus = useKeyedMutationState({
@@ -113,7 +123,9 @@ export function useComposerSend(
     refusal: prepared ?? keptNow ?? refusedHeld?.refusal,
     retry: () => {
       setKept(
-        store.retry(key) ? undefined : { error: new EarlierTryKeptError(), id: refusedHeld?.id }
+        store.retry(key)
+          ? undefined
+          : { error: new EarlierTryKeptError(), id: refusedHeld?.id, over: refusedHeld?.refusal }
       );
     },
     send: (build, visibleDraft, prepare) => {
@@ -126,12 +138,13 @@ export function useComposerSend(
           store.send(key, request, visibleDraft);
         } catch (error) {
           if (!(error instanceof EarlierTryKeptError)) throw error;
-          setKept({ error, id: refusedHeld?.id });
+          setKept({ error, id: refusedHeld?.id, over: refusedHeld?.refusal });
         }
       } else {
         preparation.mutate({
           focus: pressOfWrite(),
           mutationKey: key,
+          over: refusedHeld?.refusal,
           prepare,
           request,
           visibleDraft,
