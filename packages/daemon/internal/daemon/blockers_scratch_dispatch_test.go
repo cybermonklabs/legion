@@ -192,9 +192,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		gate := s.Issues[free].DesignGate
 		return gate != nil && gate.ApprovedVersion != nil
 	})
-	// The line puts the work that came back, as free's first phase, before every new root, and a pass
-	// that has no Dispatch answer for free stops there. So a root that takes a slot after the gate opened
-	// was admitted by a pass that judged free's first phase against Dispatch's eligibility.
+	// The line puts free's first phase, work that came back, before every new root, so the pass that admits
+	// a root made after the gate opened has come to free first.
 	behind := createBlockersIssue(t, baseURL, cfg.Project, "Cache warmup job", "", nil)
 	setDispatchStatus(t, baseURL, behind, "todo")
 	state, body = settled(t, d, "admit "+behind+" behind "+free+"'s first phase", func(s api.State) bool {
