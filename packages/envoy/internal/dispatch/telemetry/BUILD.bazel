@@ -203,7 +203,11 @@ CONTAINER_PARTS = {
         "TestTheLinearViewsGiveTheQuadraticViewsRows",
     ],
     "telemetry_containers_linear_views_claims_test": [
-        "TestTheRefreshStoresIssuesOfTenThousandClaimChanges",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects",
+        "TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes",
     ],
     "telemetry_containers_claim_visits_tl_test": [
         "TestStageVisitsMatchTheFormerViewOnTL",
