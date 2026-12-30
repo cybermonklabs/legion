@@ -43,6 +43,7 @@ go_test(
         "cases_rights_test.go",
         "clock_test.go",
         "close_test.go",
+        "dial_test.go",
         "forms_test.go",
         "holder_test.go",
         "nats_live_test.go",

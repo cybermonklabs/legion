@@ -4,14 +4,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "natsdial",
-    srcs = [
-        "attempt.go",
-        "natsdial.go",
-    ],
+    srcs = ["natsdial.go"],
     importpath = "github.com/sjawhar/envoy/natsdial",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsurl",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -21,15 +17,11 @@ go_library(
 go_test(
     name = "natsdial_test",
     size = "small",
-    srcs = [
-        "attempt_test.go",
-        "natsdial_test.go",
-    ],
+    srcs = ["natsdial_test.go"],
     deadline = 60,  # keep
-    embed = [":natsdial"],
     tagged = "natslive",  # keep
     deps = [
-        "//packages/envoy/clock/clocktest",
+        ":natsdial",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

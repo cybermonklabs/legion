@@ -646,11 +646,11 @@ func (h liveHub) DialContext(_ context.Context, _, address string) (net.Conn, er
 	return h.reach(address)
 }
 
-func liveSimulated(t *testing.T, c *clocktest.Fake, uri string, hub liveHub) <-chan error {
-	dial := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{uri}, Session: mySession, Name: "host", Clock: c, Resolver: hub, Dialer: hub})
+func liveSimulated(ctx context.Context, uri string, hub liveHub) <-chan error {
+	dial := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{uri}, Session: mySession, Name: "host", Resolver: hub, Dialer: hub})
 	ended := make(chan error, 1)
 	go func() {
-		_, err := dial(t.Context(), rights("full"), nativeclient.Events{})
+		_, err := dial(ctx, rights("full"), nativeclient.Events{})
 		ended <- err
 	}()
 	synctest.Wait()
@@ -674,13 +674,15 @@ func TestNATSALookupAndTwoAddressesThatHangEndAtOneLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const uri = "nats://someone:secret@hub.example:4222"
-		limit := nativeclient.DefaultTimes().Dial
+		const limit = time.Minute
 		hang := limit * 2 / 5
 		c := clocktest.New(time.Now())
+		ctx, cancel := c.WithTimeout(t.Context(), limit)
+		defer cancel()
 		late, far := net.Pipe()
 		defer far.Close()
 		var reached []string
-		ended := liveSimulated(t, c, uri, liveHub{
+		ended := liveSimulated(ctx, uri, liveHub{
 			lookUp: func() []string {
 				_ = c.Sleep(t.Context(), hang)
 				return []string{"192.0.2.1", "192.0.2.2"}
@@ -720,8 +722,8 @@ func TestNATSAServerThatClosesEarlyFailsTheDialAtOnce(t *testing.T) {
 		const uri = "nats://someone:secret@192.0.2.1:4222"
 		near, far := net.Pipe()
 		_ = far.Close()
-		ended := liveSimulated(t, clocktest.New(time.Now()), uri, liveHub{reach: func(string) (net.Conn, error) { return near, nil }})
-		liveWantFailed(t, "while its clock stands", uri, ended)
+		ended := liveSimulated(t.Context(), uri, liveHub{reach: func(string) (net.Conn, error) { return near, nil }})
+		liveWantFailed(t, "while time stands", uri, ended)
 	})
 }
 
