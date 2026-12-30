@@ -268,7 +268,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Sto
 	if !held || prepared.markdown != stored.Markdown {
 		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, stored.Markdown), prepared.schemaVersion, prepared.taskRuns)
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns)
 }
 
 type pendingRoom struct {
@@ -1088,14 +1088,6 @@ func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID strin
 	written.taskRuns = runs
 	l.wholeTexts[artifactID] = written
 	return nil
-}
-
-func (l *Ledger) wholeTextOf(artifactID string) (wholeText, bool) {
-	if l == nil {
-		return wholeText{}, false
-	}
-	written, held := l.wholeTexts[artifactID]
-	return written, held
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {
