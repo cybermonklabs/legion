@@ -240,7 +240,11 @@ export function subjectProject(subject: string): SubjectProject {
   return exception && !read.ok ? { project: NO_PROJECT, repo: "", ok: true } : read;
 }
 
-function unwrap(subject: string): { topic?: string; project?: string; exception: boolean } {
+function unwrap(subject: string): {
+  topic?: string;
+  project: string | undefined;
+  exception: boolean;
+} {
   let topic = subject;
   let project: string | undefined;
   let exception = false;

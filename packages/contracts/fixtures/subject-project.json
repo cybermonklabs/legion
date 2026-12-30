@@ -467,6 +467,12 @@
       "ok": true
     },
     {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.github.sjawhar.legion.pull.1",
+      "project": "ACME",
+      "repo": "sjawhar/legion",
+      "ok": true
+    },
+    {
       "subject": "notifications.envoy.kept.role.legion-priv-priv-1-architect",
       "project": "PRIV",
       "repo": "",
