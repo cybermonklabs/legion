@@ -105,7 +105,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
 	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the waits for the block index and for the reference forms, which settle together, end at that count")
-	fs.StringVar(&f.only, "only", "", "wait without other seed work: meaning_vectors (fill, partitions and graphs), vectors (block indexes, windows and vectors), or, with -image-migrated, server_work (live-schema work including residency and both counts)")
+	fs.StringVar(&f.only, "only", "", "wait without other seed work: search_upkeep (the search upkeep's first count), meaning_vectors (fill, partitions and graphs), vectors (that first count, block indexes, windows and vectors), or, with -image-migrated, server_work (that first count and live-schema work including residency and both counts)")
 	fs.BoolVar(&f.imageMigrated, "image-migrated", false, "the image migrated this dump: use live-schema vector, search-index, count and retirement waits; full seed-finish leaves residency to graph-walkable")
 }
 
@@ -167,12 +167,14 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>] | -only meaning_vectors]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>] | -only meaning_vectors | -only search_upkeep]")
 		_, _ = fmt.Fprintln(fs.Output(), "With -image-migrated, live-schema waits replace this binary's meaning-vector, search-index and index-retirement rules.")
 		_, _ = fmt.Fprintln(fs.Output(), "The full seed-finish leaves residency to graph-walkable. -only meaning_vectors includes current-start residency;")
 		_, _ = fmt.Fprintln(fs.Output(), "-only server_work includes it, search indexes, retirement and both counts. Missing tables are reported absent, not measured as zero.")
 		_, _ = fmt.Fprintln(fs.Output(), "A paused image-mode fill remains owed until resumed. cluster.sh resumes it after migration using the restored backup reference.")
-		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
+		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the search upkeep's first count, which a server makes once")
+		_, _ = fmt.Fprintln(fs.Output(), "before it embeds, and stops after the second start of it that has no end; for the outbox to publish every seed")
+		_, _ = fmt.Fprintln(fs.Output(), "event; for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
 		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
@@ -181,6 +183,8 @@ func runSeedFinish(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
+		_, _ = fmt.Fprintln(fs.Output(), "With -only search_upkeep, it waits for that first count alone. Each wait for it logs a line, search_upkeep count:,")
+		_, _ = fmt.Fprintln(fs.Output(), "with the times of the starts it saw and of the end.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -only meaning_vectors, it waits, bounded by -timeout, for the meaning-vector boot work alone (each")
 		_, _ = fmt.Fprintln(fs.Output(), "project's partition and graph, which a server run with NATS disabled builds while its outbox publishes")
 		_, _ = fmt.Fprintln(fs.Output(), "nothing) and does nothing else above. It refuses at once (exit 1) a meaning-vector fill that is paused, which")
@@ -221,6 +225,9 @@ func runSeedFinish(args []string) error {
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if f.only != "" {
 		return f.waitOnly(ctx, db)
+	}
+	if err := f.waitUpkeep(ctx, db); err != nil {
+		return err
 	}
 	f.lg.Print("waiting for the outbox to publish every seed event")
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
@@ -377,6 +384,7 @@ const seedFinishVectors = "vectors"
 var seedFinishOnly = map[string]func(context.Context, pgSession) error{
 	"meaning_vectors": refusePausedMeaningVectorFill,
 	seedFinishVectors: nil,
+	seedFinishUpkeep:  nil,
 }
 
 const seedFinishDocuments = "block_index_documents"
@@ -387,11 +395,14 @@ var seedFinishRefForms = []string{"refs_forms_owed", "refs_decisions_forms_owed"
 	"refs_result_forms_owed", "refs_one_source_owed", "refs_one_source_seed_owed"}
 
 var seedFinishVectorWorks = []string{seedFinishDocuments, "comment_block_index", "message_block_index", "ask_block_index",
-	"document_windows", "comment_windows", "message_windows", "ask_windows"}
+	"document_windows", "comment_windows", "message_windows", "ask_windows", "search_upkeep_marks"}
 
 const sqlVectorsOwed = `select count(*) from public.embedding_queue where not dead`
 
 func (f seedFinisher) waitVectors(ctx context.Context, db pgSession) error {
+	if err := f.waitUpkeep(ctx, db); err != nil {
+		return err
+	}
 	for _, name := range seedFinishVectorWorks {
 		work, ok := bootWorkNamed(name)
 		if !ok {
@@ -411,6 +422,15 @@ func (f seedFinisher) waitVectors(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitOnly(ctx context.Context, db pgSession) error {
+	if f.only == seedFinishUpkeep || f.only == "server_work" {
+		if err := f.waitUpkeep(ctx, db); err != nil {
+			return err
+		}
+	}
+	if f.only == seedFinishUpkeep {
+		f.lg.Print("done")
+		return nil
+	}
 	if f.imageMigrated && (f.only == "server_work" || f.only == "meaning_vectors") {
 		return f.waitImageServerWork(ctx, db, f.only == "meaning_vectors")
 	}

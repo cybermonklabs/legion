@@ -50,6 +50,7 @@ var bootWorks = map[string]string{
 	"startStoreLoops: api.RunSearchWordCountsFill":                 "search_word_projects",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild": "meaning_vectors",
 	"prepareServer: textversions.Run":                              "search_text_versions_fill",
+	"serve: upkeep.Run":                                            "search_upkeep",
 }
 
 var bootOut = map[string]string{
@@ -158,6 +159,8 @@ var bootOut = map[string]string{
 	"Run: m.reader.Run":              mergeStateHold,
 	"prepareServer: embedqueue.RunCounts": "the recount and the folds of the search coverage counts, which every process repeats on its timer for as long as rows are written; the changes it folds are " +
 		"search_coverage_deltas's, which that Work reads (internal/dispatch/embedqueue/counts.go)",
+	"prepareServer: embedqueue.RunUpkeepRecount": "the daily recount of the search upkeep's counts, which every process repeats on its timer for as long as rows are written; the changes its " +
+		"repairs leave are search_upkeep_marks's, which that Work reads (internal/dispatch/embedqueue/upkeep_recount.go)",
 	"startLateBackgroundLoops: background.StartHorizonObserver": "observes the safe horizon of the event log on a timer and keeps the last one in event_horizon, which a process without it reads the log for " +
 		"(internal/dispatch/api/metrics_horizon.go, internal/dispatch/events/horizon.go)",
 	"startStoreLoops: core.RunMeaningVectorPrewarm": "reads the meaning graphs into memory on its timer and records which it read; each start of the database server empties that memory, so nothing it " +
@@ -243,7 +246,7 @@ var tablesOut = map[string]string{
 		"which asks GitHub, and expired once too old (internal/dispatch/delivery/owed_deliveries.go)",
 	"doc_compaction_owed":        "the documents owed a compaction, each due an hour after its room let it go, which the sweep folds on its schedule (internal/dispatch/docs/compaction_sweep.go)",
 	"doc_conditional_edit_queue": "each process's admitted conditional edits of a document, which owe no work (internal/dispatch/docs/conditional_edit_queue.go)",
-	"embeddings": "the embedding queue's rows, which only an embedder clears; seed-finish waits for them through the coverage report, and a server with no embedder embeds nothing " +
+	"embedding_queue": "the embedding queue, which only an embedder clears; seed-finish waits for it through the coverage report, and a server with no embedder embeds nothing " +
 		"(internal/dispatch/embedqueue/coverage.go)",
 	"events":                    "the outbox's record of what each event owes, which only a server with NATS publishes (cmd/dispatch/startup_outbox.go)",
 	"legion_fences":             "each project's Legion fence, which only a daemon's request raises and each daemon write reads (internal/dispatch/api/legion_fence.go, internal/dispatch/legion/fence.go)",
@@ -365,9 +368,10 @@ var tablesOut = map[string]string{
 	"duty_holds":                      schemaState("live process leases that expire instead of draining", "20261101143201_duty_holds.up.sql"),
 	"duty_passes":                     schemaState("last-run boundaries that pace scheduled duties", "0115_duty_passes.up.sql"),
 	"embedder_active":                 schemaState("the active embedder identity, not embedding work", "20261101030538_embedder_active.up.sql"),
-	"embedding_issue_sources":         schemaState("chosen source text for issue embeddings; embeddings carries pending model calls", "20261118011345_embedding_issue_sources.up.sql"),
+	"embedding_issue_sources":         schemaState("chosen source text for issue embeddings; embedding_queue carries pending model calls", "20261118011345_embedding_issue_sources.up.sql"),
 	"embedding_window_states": "the block state each owner's search windows were last written at, which the windows' own write stamps; the windows still owed are the document_windows " +
 		"and item windows Works' debt (internal/dispatch/refs/blocks.go)",
+	"embeddings":            "the stored vectors; embedding_queue carries pending model calls (internal/dispatch/embedqueue/coverage.go)",
 	"embeddings_rate_limit": schemaState("the embedder token bucket that refills with time, not a fill cursor", "0078_embeddings_rate_limit.up.sql"),
 	"embeddings_write_counts": schemaState("counts of the committed writes to embeddings by class and hour, which triggers append inside each write and the maintenance sweep folds "+
 		"and prunes, not a queue", "20261224022140_embeddings_write_counts.up.sql"),
@@ -555,11 +559,18 @@ var tablesOut = map[string]string{
 	"search_term_totals":                  schemaState("stored term totals; the timed search_term_queue refresh updates them", "0139_related_checks.up.sql"),
 	"search_text_versions":                schemaState("stored keyword text history; search_text_versions_fill carries the event cursor", "20261120021308_search_text_versions.up.sql"),
 	"search_text_versions_spec":           schemaState("recorded spec vectors of indexed keyword versions, not a separate fill cursor", "20261202072449_search_text_versions_spec.up.sql"),
+	"search_upkeep_counts":                schemaState("the search upkeep's coverage totals; search_upkeep_marks carries their update debt", "20261224030000_search_upkeep_tables.up.sql"),
+	"search_upkeep_enqueues":              "what each owed write queued to embed, kept as a record for seven days (internal/dispatch/upkeep/batch.go)",
+	"search_upkeep_issues":                schemaState("each issue's last applied coverage class; search_upkeep_marks carries its update debt", "20261224030000_search_upkeep_tables.up.sql"),
+	"search_upkeep_mark_texts":            "the replaced markdown an unapplied mark still names, which goes with its mark (internal/dispatch/upkeep/batch.go)",
+	"search_upkeep_window_ages":           "the age of each stored window's text, which the triggers keep inside each write; its boot fill is part of the activation, which search_upkeep's Work reads (internal/dispatch/upkeep/activate.go)",
+	"search_upkeep_window_slots":          schemaState("a fixed set of lock rows that writers of one window take in order, not a queue", "20261224030000_search_upkeep_tables.up.sql"),
 	"server_build_announcements":          schemaState("live build announcements published only with the message transport", "0135_server_processes.up.sql"),
 	"server_process_fence_protocols":      "the Legion fence protocol each live process checks, written and removed with its registration (internal/dispatch/processes/processes.go)",
 	"server_process_keyword_spec_vectors": schemaState("capabilities of live server processes, removed by registry expiry", "20261206134926_server_process_registrations.up.sql"),
 	"server_process_mergeable_barriers":   schemaState("mergeability-read barriers of live processes, removed by registry expiry", "20261210080924_server_process_mergeable_barriers.up.sql"),
 	"server_process_rank_lock_order":      schemaState("rank-lock ordering capabilities of live processes, removed by registry expiry", "20261217112819_server_process_rank_lock_order.up.sql"),
+	"server_process_search_upkeep":        "which live processes keep the search upkeep's marks, removed with their registrations (internal/dispatch/processes/processes.go)",
 	"server_process_version_forms":        schemaState("the version forms live processes read, removed with their registrations", "20261222010750_server_processes_version_forms.up.sql"),
 	"server_processes":                    schemaState("live process registrations and heartbeats, not work that drains", "0135_server_processes.up.sql"),
 	"session_moves":                       schemaState("each box session's move onto a Sandbox, which a request reserves and another consumes, not a queue", "20261221201232_session_moves.up.sql"),
