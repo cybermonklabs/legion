@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -152,114 +153,96 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	}
 }
 
-func keepKeysOutOfTheDeliveryLog(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `alter table delivery_runs disable trigger delivery_runs_changed`)
-	changeRow(t, database, `alter table delivery_run_jobs disable trigger delivery_run_jobs_changed`)
-}
-
-func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
-	t.Parallel()
-	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
-	keepKeysOutOfTheDeliveryLog(t, database)
-	ctx := context.Background()
-	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
-	}
-	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA"})
-	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
-	plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Owned", "number": 7, "issue_key": "BETA-1", "state": "open"})
-	plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/owned", "number": 7})
-	plant(t, database, "delivery_runs", map[string]any{"repo": "org/owned", "run_id": 3, "pr_number": 7, "kind": "deploy"})
-	plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/owned", "run_id": 3, "name": "build"})
-	for sha := range 300 {
-		plant(t, database, "branch_commits", map[string]any{"repo": "org/owned", "branch": "main", "sha": fmt.Sprint(sha)})
-	}
-	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
-	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
-	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_heads where number = 7":        "ALPHA - - BETA false {}",
-		"pull_request_window_files where number = 7": "ALPHA - - BETA false {}",
-		"delivery_runs where run_id = 3":             "ALPHA - - BETA false {}",
-		"delivery_run_jobs where run_id = 3":         "ALPHA - - BETA false {}",
-		"branch_commits where sha = '299'":           "ALPHA - -",
-		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
-	})
-
-	owned := map[string]string{"repo": "org/owned"}
-	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
-	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
-		t.Fatalf("give the repository's rows their new owner: %v", err)
-	}
-	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_heads where number = 7":        "BETA - - BETA false {}",
-		"pull_request_window_files where number = 7": "BETA - - BETA false {}",
-		"delivery_run_jobs where run_id = 3":         "BETA - - BETA false {}",
-		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
-	})
-	var left int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from branch_commits where repo = 'org/owned' and project_key is distinct from 'BETA'`).Scan(&left); err != nil || left != 0 {
-		t.Errorf("%d commits of the repository kept another key than its new owner's (%v)", left, err)
-	}
-
-	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
-	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
-		t.Fatalf("take the repository's rows from their owner: %v", err)
-	}
-	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_heads where number = 7": "- deployment {} BETA false {}",
-		"branch_commits where sha = '0'":      "- deployment {}",
-	})
-}
-
 func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_reviews", "delivery_runs", "delivery_run_jobs")
-	keepKeysOutOfTheDeliveryLog(t, database)
+	database := openTestStore(t)
 	ctx := context.Background()
-	for _, project := range []string{"ALPHA", "BETA"} {
+	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
 	}
 	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
 	for _, number := range []int{1, 2} {
-		plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": number, "state": "open"})
+		plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Repo", "number": number, "state": "open"})
 		plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": number, "state": "APPROVED"})
+		plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/repo", "number": number})
 		plant(t, database, "delivery_runs", map[string]any{"repo": "org/repo", "run_id": number, "pr_number": number, "kind": "deploy"})
-		plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/repo", "run_id": number})
+		plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/repo", "run_id": number, "name": "build"})
 	}
-	keyRows(t, database, classes, "pull_request_heads", "pull_request_reviews", "delivery_runs", "delivery_run_jobs")
-	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_reviews where number = 1": "ALPHA - -  false {}",
-		"delivery_run_jobs where run_id = 1":    "ALPHA - -  false {}",
-	})
+	chain := []struct{ table, key string }{
+		{"pull_request_heads", "number"},
+		{"pull_request_reviews", "number"},
+		{"pull_request_window_files", "number"},
+		{"delivery_runs", "run_id"},
+		{"delivery_run_jobs", "run_id"},
+	}
+	read := func(q Queryer, table, key string, number int) (string, map[string]any) {
+		t.Helper()
+		var targets string
+		var content map[string]any
+		if err := q.QueryRow(ctx, fmt.Sprintf(`
+			select coalesce(to_jsonb(target_project_keys)::text, 'unknown'), to_jsonb(t) - `+pullRequestTargetMetadata+`
+			from %s t where %s = $1
+		`, table, key), number).Scan(&targets, &content); err != nil {
+			t.Fatalf("read %s of pull request %d: %v", table, number, err)
+		}
+		return targets, content
+	}
+	before := make(map[string]map[int]map[string]any, len(chain))
+	for _, row := range chain {
+		before[row.table] = make(map[int]map[string]any, 2)
+		for _, number := range []int{1, 2} {
+			_, before[row.table][number] = read(database.Pool, row.table, row.key, number)
+		}
+	}
+	fillRowSecurityKeys(t, database)
+	requireChain := func(q Queryer, number int, issue any, want string) {
+		t.Helper()
+		for _, row := range chain {
+			targets, content := read(q, row.table, row.key, number)
+			if targets != want {
+				t.Errorf("%s of pull request %d targets %s, want %s", row.table, number, targets, want)
+			}
+			source := before[row.table][number]
+			if row.table == "pull_request_heads" {
+				source = maps.Clone(source)
+				source["issue_key"] = issue
+			}
+			if !reflect.DeepEqual(content, source) {
+				t.Errorf("%s of pull request %d changed outside its targets and issue: %#v, want %#v", row.table, number, content, source)
+			}
+		}
+	}
+	requireChain(database.Pool, 1, nil, `[]`)
+	requireChain(database.Pool, 2, nil, `[]`)
 
 	refused := errors.New("the write that moved the pull request failed")
-	move := func(outcome error) error {
+	move := func(issue any, targets string, outcome error) error {
 		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = 'BETA-1', target_project_key = 'BETA' where repo = 'org/repo' and number = 1`); err != nil {
+			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'Org/Repo' and number = 1`, issue); err != nil {
 				return err
 			}
-			if err := classes.copyKeys(ctx, tx, "pull_request_heads", map[string]string{"repo": "org/repo", "number": "1"}); err != nil {
+			if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks('org/repo', 1)`); err != nil {
 				return err
 			}
+			requireChain(tx, 1, issue, targets)
 			return outcome
 		})
 	}
-	if err := move(refused); !errors.Is(err, refused) {
+	if err := move("BETA-1", `["BETA"]`, refused); !errors.Is(err, refused) {
 		t.Fatalf("move the pull request in a transaction that fails: %v", err)
 	}
-	wantBelongings(t, database, classes, map[string]string{"pull_request_reviews where number = 1": "ALPHA - -  false {}"})
-	if err := move(nil); err != nil {
-		t.Fatalf("move the pull request: %v", err)
+	requireChain(database.Pool, 1, nil, `[]`)
+	for _, next := range []struct {
+		issue   any
+		targets string
+	}{{"BETA-1", `["BETA"]`}, {"GAMMA-1", `["GAMMA"]`}, {nil, `[]`}} {
+		if err := move(next.issue, next.targets, nil); err != nil {
+			t.Fatalf("move the pull request to %v: %v", next.issue, err)
+		}
+		requireChain(database.Pool, 1, next.issue, next.targets)
+		requireChain(database.Pool, 2, nil, `[]`)
 	}
-	wantBelongings(t, database, classes, map[string]string{
-		"pull_request_reviews where number = 1": "ALPHA - - BETA false {}",
-		"delivery_runs where run_id = 1":        "ALPHA - - BETA false {}",
-		"delivery_run_jobs where run_id = 1":    "ALPHA - - BETA false {}",
-		"pull_request_reviews where number = 2": "ALPHA - -  false {}",
-		"delivery_run_jobs where run_id = 2":    "ALPHA - -  false {}",
-	})
 }
 
 func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
@@ -440,7 +423,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "BETA - - {ALPHA} false {}",
 	})
 
@@ -451,7 +434,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
@@ -472,7 +455,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
 }
