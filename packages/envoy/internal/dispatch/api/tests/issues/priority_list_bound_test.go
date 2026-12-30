@@ -54,6 +54,7 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 				reading := readingOf(readings)
 				t.Logf("EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) of the %d statements of %s (plan_cache_mode = %s, jit = %s; %.0f shared buffers sending their rows):\n%s",
 					len(reads), request.name, reading.mode, reading.jit, reading.serialized, reading.plan)
+				t.Errorf("measured: %s", request.name)
 				if over := request.runViolations(t, corpus, reads, readings, listed); len(over) != 0 {
 					t.Errorf("%s reads more than its shape allows:\n%s", request.name, strings.Join(over, "\n"))
 				}
