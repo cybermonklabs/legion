@@ -46,11 +46,6 @@ func resolveThenLock[R, T any](
 }
 
 func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, route model.Route, delivery string) deliveryTarget {
-	if s.deps.Envoy == nil {
-		return deliveryTarget{resolveError: listenerNotConfiguredText}
-	}
-	var target dispatchenvoy.Session
-	var err error
 	var role legionRole
 	var known bool
 	if route.Kind == "role" {
@@ -65,6 +60,13 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 		if !reached {
 			return deliveryTarget{resolveError: listenerwire.NoRoleHolderError(route.ID), reachHeld: true}
 		}
+	}
+	if s.deps.Envoy == nil {
+		return deliveryTarget{resolveError: listenerNotConfiguredText}
+	}
+	var target dispatchenvoy.Session
+	var err error
+	if route.Kind == "role" {
 		target, err = s.deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
 			return s.unheldRoleTarget(ctx, role, known, deliveryTarget{resolveError: deliveryErrorText(err)}, dispatchenvoy.RoleAnswers(err))

@@ -185,3 +185,42 @@ func TestAPostTheWriterRuleRefusesDoesNotReachTheRoleService(t *testing.T) {
 		t.Errorf("the role service was asked %+v, want bob's two asks and none of carol's", asked)
 	}
 }
+
+// A server with a role service and no listener still holds a post the writer rule refuses: the rule
+// is read before Dispatch finds it has no listener to ask, so the refusal carries its mark, where
+// the missing listener's own failure does not. The control, sent first: bob, who owns PRIV, writes
+// to the reviewer of PRIV-1, and the role service takes his message and his mention and keeps each.
+// Carol's message and mention fail with the no-holder text and reach the role service not at all.
+func TestAPostTheWriterRuleRefusesDoesNotReachTheRoleServiceWithNoListener(t *testing.T) {
+	t.Parallel()
+	sender := &toldRoleSender{}
+	handler, database, deps := newTestServer(t, testServerOptions{roleSender: sender})
+	seedRestrictedCarol(t, handler, database, deps)
+	refused := listenerwire.NoRoleHolderError(privateReachRole)
+	sender.tell(rolesend.Answer{Outcome: rolesend.Stored}, rolesend.Answer{Outcome: rolesend.Stored})
+
+	_, bobs := messageRole(t, handler, database, "TEST-1", privateReachRole, "bob")
+	if bobs.State != model.DeliveryStateQueued || deref(bobs.Error) != "" || len(sender.requests()) != 1 {
+		t.Fatalf("bob's message to role:%s is %s (error %q) and the role service was asked %d times, want it queued by one ask",
+			privateReachRole, bobs.State, deref(bobs.Error), len(sender.requests()))
+	}
+	_, bobsMention := mentionRole(t, handler, database, "TEST-1", privateReachRole, "bob")
+	if bobsMention.State != model.DeliveryStateQueued || deref(bobsMention.Error) != "" || len(sender.requests()) != 2 {
+		t.Fatalf("bob's mention of role:%s is %s (error %q) and the role service was asked %d times in all, want it queued by a second ask",
+			privateReachRole, bobsMention.State, deref(bobsMention.Error), len(sender.requests()))
+	}
+
+	_, message := messageRole(t, handler, database, "TEST-1", privateReachRole, restrictedCarol)
+	if message.State != model.DeliveryStateFailed || deref(message.Error) != refused || message.EnvelopeID != nil {
+		t.Errorf("carol's message to role:%s is %s (error %q, envelope %q), want it failed %q with nothing kept",
+			privateReachRole, message.State, deref(message.Error), deref(message.EnvelopeID), refused)
+	}
+	_, mention := mentionRole(t, handler, database, "TEST-1", privateReachRole, restrictedCarol)
+	if mention.State != model.DeliveryStateFailed || deref(mention.Error) != refused || mention.EnvelopeID != nil {
+		t.Errorf("carol's mention of role:%s is %s (error %q, envelope %q), want it failed %q with nothing kept",
+			privateReachRole, mention.State, deref(mention.Error), deref(mention.EnvelopeID), refused)
+	}
+	if asked := sender.requests(); len(asked) != 2 {
+		t.Errorf("the role service was asked %+v, want bob's two asks and none of carol's", asked)
+	}
+}
