@@ -63,6 +63,10 @@ _RUNNER_PROJECTS = {
     ],
     "e2e/going-carry-ci.sh": ["chromium"],
     "e2e/going-choices-ci.sh": ["chromium"],
+    "e2e/going-edits-ci.sh": [
+        "chromium",
+        "iphone",
+    ],
     "e2e/going-follow-ci.sh": [
         "chromium",
         "iphone",
@@ -71,6 +75,11 @@ _RUNNER_PROJECTS = {
         "chromium",
         "iphone",
     ],
+    "e2e/going-new-issue-ci.sh": [
+        "chromium",
+        "iphone",
+    ],
+    "e2e/going-page-context-ci.sh": ["chromium"],
     "e2e/going-phone-ci.sh": [
         "chromium",
         "iphone",
