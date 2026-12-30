@@ -42,6 +42,11 @@ func newQueryProcessesTo(t *testing.T, logger *slog.Logger, serviceClock clock.C
 	return pair
 }
 
+func askOthers(ctx context.Context, service *Service, q store.Queryer, room, kind string) (answers []roomAnswer, others bool, err error) {
+	asked, err := service.roomQueries.askMembers(ctx, q, room, kind)
+	return asked.answers, len(asked.others) > 0, err
+}
+
 func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, updates ...[]byte) string {
 	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
@@ -84,7 +89,7 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	}
 	returned := make(chan flushed, 1)
 	go func() {
-		answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryFlush)
+		answers, asked, err := askOthers(context.Background(), pair.taskA, pair.database.Pool, pair.artifactID, roomQueryFlush)
 		returned <- flushed{answers, asked, err}
 	}()
 	testwait.UntilBeforeAnswer(t, "task B's room to wait on its held append for the flush", "task A's flush", returned, func() (int, bool) {
@@ -121,7 +126,7 @@ func TestARoomQueryGoesOnWhenItsSendDoesNotGetOut(t *testing.T) {
 	}
 	returned := make(chan asked, 1)
 	go func() {
-		answers, others, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryFlush)
+		answers, others, err := askOthers(context.Background(), pair.taskA, pair.database.Pool, pair.artifactID, roomQueryFlush)
 		returned <- asked{answers, others, err}
 	}()
 	got := testwait.Receive(t, "the query to go on without the answers it could not ask for", returned)
@@ -137,7 +142,7 @@ func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
 
-	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
+	answers, asked, err := askOthers(testwait.Context(t), pair.taskA, pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
@@ -219,7 +224,7 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	editAsPeer(t, pair.taskB, pair.artifactID, appendBlocks(t, "Bob's second paragraph.\n"))
 
 	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
+	answers, asked, err := askOthers(context.Background(), pair.taskA, pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
@@ -257,7 +262,7 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, strings.Repeat("Bob's huge paragraph. ", 4000)+"\n"))
 	mark := logs.Len()
 
-	answers, _, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
+	answers, _, err := askOthers(context.Background(), pair.taskA, pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil {
 		t.Fatalf("task A's share: %v", err)
 	}
@@ -309,7 +314,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	for _, kind := range []string{roomQueryHolds, roomQueryFlush, roomQueryShare} {
 		returned := make(chan asked, 1)
 		go func() {
-			answers, members, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, kind)
+			answers, members, err := askOthers(context.Background(), pair.taskA, pair.database.Pool, pair.artifactID, kind)
 			returned <- asked{answers, members, err}
 		}()
 		fake.AwaitArmedAt(t, kind+"'s wait for the members' answers", fake.Now().Add(roomQueryWait))
@@ -363,7 +368,7 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 		t.Error("a flush under the document's lock was sent and waited for the members' answers")
 		return 0
 	}
-	answers, _, err := pair.taskA.roomQueries.ask(ctx, tx, pair.artifactID, roomQueryFlush)
+	answers, _, err := askOthers(ctx, pair.taskA, tx, pair.artifactID, roomQueryFlush)
 	if err != nil || len(answers) != 0 {
 		t.Fatalf("a flush under the lock = %+v, %v; want it skipped", answers, err)
 	}
@@ -448,39 +453,72 @@ func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(
 	}
 }
 
-func TestALossStaysUnknownWhenTheQuestionAfterTheCommitDoesNotGetOut(t *testing.T) {
+func TestALossStaysUnknownWhenAProcessCannotBeAskedAfterTheCommit(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
-	taskA, artifactID := pair.taskA, pair.artifactID
-	edit := startEditInFlight(t, taskA, artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
-	if err := edit.ledger.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the agent's edit: %v", err)
-	}
-	if lost, known := edit.ledger.LostOps(artifactID); !known || len(lost) != 0 {
-		t.Fatalf("with every process answering, the verdict = %v (known %t), want nothing lost", lost, known)
-	}
-	judged := func(answers bool) (lost []int, known bool) {
-		write := edit.ledger.liveWriteFor(artifactID)
-		write.lost, write.lostVerdict = nil, false
-		if !answers {
-			taskA.roomSyncSender.turn <- struct{}{}
-			defer func() { <-taskA.roomSyncSender.turn }()
-		}
-		taskA.recordPublishedLoss(write, nil)
-		return edit.ledger.LostOps(artifactID)
-	}
-	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutFirstTopLevelBlock)
+	for _, test := range []struct {
+		name string
+		cut  func(t *testing.T, pair processPair, stopB func()) (undo func())
+	}{
+		{"the question does not get out", func(_ *testing.T, pair processPair, _ func()) func() {
+			pair.taskA.roomSyncSender.turn <- struct{}{}
+			return func() { <-pair.taskA.roomSyncSender.turn }
+		}},
+		{"the process that answered the edit is listed no more, beside a silent one", func(t *testing.T, pair processPair, stopB func()) func() {
+			stopB()
+			testwait.Until(t, "task B to leave the members once its listener stopped", func() ([]string, bool) {
+				members, err := roomSyncMembers(context.Background(), pair.database.Pool)
+				if err != nil {
+					t.Fatalf("read the members: %v", err)
+				}
+				return members, !slices.Contains(members, pair.taskB.ProcessID())
+			})
+			silent, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+uuid.NewString())
+			if err != nil {
+				t.Fatalf("connect a member that never answers: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = silent.Close(context.Background()) })
+			pair.taskA.roomQueries.waitEach = func() time.Duration { return time.Millisecond }
+			return func() {}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newSeededProcessPair(t, lostEditDocument)
+			runRoomSync(t, newRoomSync(pair.taskA))
+			stopB := runRoomSync(t, newRoomSync(pair.taskB))
+			if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+				t.Fatalf("load task B's room: %v", err)
+			}
+			edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
+			if err := edit.ledger.Commit(context.Background()); err != nil {
+				t.Fatalf("commit the agent's edit: %v", err)
+			}
+			if lost, known := edit.ledger.LostOps(pair.artifactID); !known || len(lost) != 0 {
+				t.Fatalf("with every process answering, the verdict = %v (known %t), want nothing lost", lost, known)
+			}
+			judged := func() (lost []int, known bool) {
+				write := edit.ledger.liveWriteFor(pair.artifactID)
+				write.lost, write.lostVerdict = nil, false
+				pair.taskA.recordPublishedLoss(write, nil)
+				return edit.ledger.LostOps(pair.artifactID)
+			}
+			pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutFirstTopLevelBlock)
 
-	if lost, known := judged(false); known {
-		t.Errorf("while task B holds bob's delete and the question does not get out, the verdict = %v, want none", lost)
-	}
+			undo := test.cut(t, pair, stopB)
+			if lost, known := judged(); known {
+				t.Errorf("while task B holds bob's delete and cannot be asked for it, the verdict = %v, want none", lost)
+			}
 
-	pair.gateB.release()
-	waitForLandedAppends(t, pair.taskB, artifactID)
-	for _, answers := range []bool{false, true} {
-		if lost, known := judged(answers); !known || !reflect.DeepEqual(lost, []int{0}) {
-			t.Errorf("with bob's delete stored and the question out %t, the verdict = %v (known %t), want [0]", answers, lost, known)
-		}
+			pair.gateB.release()
+			waitForLandedAppends(t, pair.taskB, pair.artifactID)
+			if lost, known := judged(); !known || !reflect.DeepEqual(lost, []int{0}) {
+				t.Errorf("with bob's delete stored and task B not asked, the verdict = %v (known %t), want [0]", lost, known)
+			}
+			undo()
+			if lost, known := judged(); !known || !reflect.DeepEqual(lost, []int{0}) {
+				t.Errorf("with bob's delete stored and the question free to go out, the verdict = %v (known %t), want [0]", lost, known)
+			}
+		})
 	}
 }
 

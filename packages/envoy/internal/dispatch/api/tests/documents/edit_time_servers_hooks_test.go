@@ -260,11 +260,6 @@ func (h *heldPage) deletes(t *testing.T, gone string) {
 	}, func(text string) bool { return !strings.Contains(text, gone) })
 }
 
-func answerAfter[A any](t *testing.T, h *heldPage, send func() A, afterTheCopy func()) A {
-	t.Helper()
-	return answerAfterTheWait(t, h, send, func(copied <-chan error) error { return <-copied }, afterTheCopy)
-}
-
 func answerAfterTheWait[A any](t *testing.T, h *heldPage, send func() A, wait func(copied <-chan error) error, afterTheCopy func()) A {
 	t.Helper()
 	documents, document := h.rig.documents, h.document.id
@@ -307,10 +302,10 @@ func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 	t.Run("deleted after the edit's copy", func(t *testing.T) {
 		held := openHeldPage(t)
 		rig, document := held.rig, held.document
-		refused := answerAfter(t, held, func() error {
+		refused := answerAfterTheWait(t, held, func() error {
 			_, err := rig.try(t, document, editRequest{ops: replaces("The first place.", "The first place, changed by an agent.")})
 			return err
-		}, func() { held.deletes(t, "The first place.") })
+		}, func(copied <-chan error) error { return <-copied }, func() { held.deletes(t, "The first place.") })
 		requireEditRefused(t, "the edit of the text that the page deleted", refused, apicode.EditLostToConcurrentChange)
 
 		rig.edit(t, document, editRequest{ops: replaces("The second place.", "The second place, changed by an agent.")})

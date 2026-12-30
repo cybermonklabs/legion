@@ -126,16 +126,6 @@ func scanRoomQueryMembers(row pgx.Row) (roomMembersRead, error) {
 	return read, nil
 }
 
-func (r *roomQueries) ask(ctx context.Context, q store.Queryer, room, kind string) (answers []roomAnswer, asked bool, err error) {
-	result, err := r.askMembers(ctx, q, room, kind)
-	return result.answers, r.othersIn(result.members), err
-}
-
-func (r *roomQueries) othersIn(members []string) bool {
-	self := r.service.processID
-	return slices.ContainsFunc(members, func(member string) bool { return member != self })
-}
-
 func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kind string) (roomQueryResult, error) {
 	read, err := readRoomQueryMembers(ctx, q, room, kind == roomQueryFlush)
 	if err != nil {
@@ -147,6 +137,7 @@ func (r *roomQueries) askMembers(ctx context.Context, q store.Queryer, room, kin
 type roomQueryResult struct {
 	answers    []roomAnswer
 	members    []string
+	others     []string
 	unanswered []string
 	sent       bool
 }
@@ -155,10 +146,10 @@ func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, k
 	self := r.service.processID
 	members := read.members
 	others := slices.DeleteFunc(slices.Clone(members), func(member string) bool { return member == self })
+	result := roomQueryResult{members: members, others: others, unanswered: others}
 	if len(others) == 0 {
-		return roomQueryResult{members: members}, nil
+		return result, nil
 	}
-	result := roomQueryResult{members: members, unanswered: others}
 	if read.locked {
 		r.service.log().Error("dispatch: a document room flush was asked for while holding the document's advisory lock, which every other process's append waits on; the flush is skipped",
 			"room", room)

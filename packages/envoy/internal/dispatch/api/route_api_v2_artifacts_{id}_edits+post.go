@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with advice. 409 PRECONDITION_FAILED for a precondition the document no " +
 			"longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text " +
 			"a concurrent change removed first, if every Dispatch server answers in time (a loss that Dispatch detects only " +
-			"after commit answers 200 with the lost operation indexes in lost_ops, which is null if Dispatch cannot tell), " +
+			"after commit answers 200 with the lost operation indexes in lost_ops, which is null if Dispatch could not ask the other servers or read the document), " +
 			"409 TARGET_AMBIGUOUS for a quote found in several " +
 			"places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +

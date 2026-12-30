@@ -32,16 +32,19 @@ func (s *Service) askBeforeLock(ctx context.Context, artifactID string) error {
 	return err
 }
 
-func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) (silent bool, err error) {
+func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) (answered []string, silent bool, err error) {
 	// kept for one release: stored-ask-state
 	read, ahead := ledger.takeMembersAhead(artifactID)
 	if !ahead {
 		if read, err = readRoomQueryMembers(ctx, ledger.tx, artifactID, true); err != nil {
-			return false, err
+			return nil, false, err
 		}
 	}
 	asked, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
-	return len(asked.unanswered) > 0 && !read.locked, err
+	for _, answer := range asked.answers {
+		answered = append(answered, answer.process)
+	}
+	return answered, len(asked.unanswered) > 0 && !read.locked, err
 }
 
 func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
@@ -89,7 +92,8 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 		return
 	}
 	asked, err := s.roomQueries.askMembers(ctx, rooms, write.artifactID, roomQueryFlush)
-	others := s.roomQueries.othersIn(asked.members)
+	left := slices.ContainsFunc(write.answered, func(process string) bool { return !slices.Contains(asked.others, process) })
+	others := len(asked.others) > 0 || left
 	if err != nil {
 		s.log().Warn("dispatch: ask the other processes to store their rooms' updates before judging a published write's text",
 			"room", write.artifactID, "error", err)
@@ -100,7 +104,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
 	}
-	if others && !asked.sent && len(lost) == 0 {
+	if others && (left || !asked.sent) && len(lost) == 0 {
 		return
 	}
 	write.lost, write.lostVerdict = lost, true
