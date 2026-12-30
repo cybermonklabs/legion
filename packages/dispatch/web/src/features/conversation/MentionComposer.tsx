@@ -1683,7 +1683,7 @@ function OutlineControls({
             onKindChange={onKindChange}
           />
           {}
-          <div className="ml-1 flex max-md:-my-[4px] max-[761px]:group-focus-within:my-0">
+          <div className="ml-1 flex max-md:-my-1 max-[761px]:group-focus-within:my-0">
             <PageSend
               busy={controls.sendBusy}
               mark={controls.sendMark}

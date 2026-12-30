@@ -156,7 +156,7 @@ export function MessageBox({
           value={body}
         />
         <div className={pageComposer.controls}>
-          <div className="ml-1 flex max-md:not-any-pointer-coarse:-my-[4px]">
+          <div className="ml-1 flex max-md:not-any-pointer-coarse:-my-1">
             <PageSend
               busy={held ? ANSWER_LINES.sending : undefined}
               mark={pageChrome}
