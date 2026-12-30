@@ -55,3 +55,19 @@ func TestMergeBotStagingPushesUnderItsTestersPrefix(t *testing.T) {
 		})
 	}
 }
+
+// The bot set to start each staging with the build-service tester records its first push under that
+// tester's prefix, and the worker gets that ref with the staging commit.
+func TestMergeBotStagingConfiguredBuildTesterSendsUnderItsPrefix(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, _, _, _ := testerBuildStaging(t)
+	r.step(t)
+	s := r.first(t)
+	want := "automation/merge-bot-build/" + s.ID.String() + "/1"
+	r.builder.mu.Lock()
+	defer r.builder.mu.Unlock()
+	if s.Tester != mergebot.TesterBuild || len(s.Pushes) != 1 || s.Pushes[0].Ref != want ||
+		len(r.builder.sent) != 1 || r.builder.sent[0].Ref != want || r.builder.sent[0].ExpectSHA != s.SHA {
+		t.Fatalf("staging %+v, sent %+v; want one push of %s to %s", s, r.builder.sent, s.SHA, want)
+	}
+}

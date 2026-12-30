@@ -1,6 +1,8 @@
 package mergebot_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -154,46 +156,81 @@ func TestMergeBotRecoveryACancelledRequiredJobIsNoPassInASuccessfulRun(t *testin
 		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 	r.step(t)
 	s := r.first(t)
-	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 || s.Cancels["workflow"] != 0 {
+	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 || len(s.Cancels) != 1 {
 		t.Fatalf("a cancelled job in a successful run did not restart on a new push: %+v", s)
 	}
 }
 
+// unreadableRunJobs is GitHub refusing the job list of one run, as for a workflow that never started.
+type unreadableRunJobs struct {
+	mergebot.StagingReads
+	run int64
+}
+
+func (g unreadableRunJobs) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	if run == g.run {
+		return nil, errors.New("the jobs of a run that never started are unreadable")
+	}
+	return g.StagingReads.RunJobs(ctx, repo, run)
+}
+
+func runCauses(t *testing.T, r *stagingRig) int {
+	t.Helper()
+	var causes int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_run_causes where repo=$1`, stagingRepo).Scan(&causes); err != nil {
+		t.Fatal(err)
+	}
+	return causes
+}
+
 // A GitHub run that ends cancelled, stale or startup_failure is not a result (spec R5). The bot
 // keeps every member and tests the same commit again at once, under the next ref, at most twice;
-// the third such end ends the group with that cause and blames no member.
+// the third such end, whatever names it, ends the group with that end's cause and blames no member.
 func TestMergeBotRecoveryNotAResult(t *testing.T) {
 	t.Parallel()
-	// end makes GitHub end run with conclusion: over jobs that each passed, or over no job at all
-	// for a workflow that never started.
-	end := func(r *stagingRig, run int64, conclusion string) {
+	// end makes GitHub end run with conclusion. A cancelled run's jobs each passed, or one of them
+	// was cancelled when cancelledJob; a stale run holds a test that failed in its groups step; a
+	// run that never started has no job, and GitHub refuses to list its jobs. The caller sets the
+	// bot up before end, which gives it the refusal.
+	end := func(r *stagingRig, run int64, conclusion string, cancelledJob bool) {
 		if r.d.ended == nil {
 			r.d.ended = map[int64]string{}
 		}
 		r.d.ended[run] = conclusion
-		r.g.jobs[run] = []mergebot.RunJob{}
-		if conclusion != "startup_failure" {
-			r.g.jobs[run] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		switch conclusion {
+		case "cancelled":
+			jobs := []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
 				{Name: mergebot.PrivateNamesCheck, Status: "completed", Conclusion: "success"},
 				{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
+			if cancelledJob {
+				jobs[2].Conclusion = "cancelled"
+			}
+			r.g.jobs[run] = jobs
+		case "stale":
+			r.g.jobs[run] = pushRedJobs()
+		case "startup_failure":
+			r.g.jobs[run] = []mergebot.RunJob{}
+			r.b.StagingGitHub = unreadableRunJobs{StagingReads: r.g, run: run}
 		}
 	}
 	once := func(t *testing.T, conclusion string) (*stagingRig, mergebot.Staging) {
 		t.Helper()
 		r := newStagingRig(t)
 		holdRecoveryPushes(r)
-		end(r, 100, conclusion)
+		end(r, 100, conclusion, false)
 		r.step(t)
 		return r, r.first(t)
 	}
+	// thrice ends three runs of one staging, each in another way and each read by a new bot: a
+	// cancel that names its job, a stale run with a failed test, and a run that never started.
 	thrice := func(t *testing.T) (*stagingRig, mergebot.Staging) {
 		t.Helper()
 		r := newStagingRig(t)
 		holdRecoveryPushes(r)
 		r.step(t)
 		for i, conclusion := range []string{"cancelled", "stale", "startup_failure"} {
-			end(r, int64(i+1)*100, conclusion)
 			restartStagingBot(r)
+			end(r, int64(i+1)*100, conclusion, true)
 			r.step(t)
 		}
 		return r, r.first(t)
@@ -202,11 +239,11 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 		t.Run(conclusion, func(t *testing.T) {
 			t.Parallel()
 			r, s := once(t, conclusion)
-			if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels["workflow"] != 1 || len(s.Members) != 4 {
+			if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels["workflow ("+conclusion+")"] != 1 || len(s.Members) != 4 {
 				t.Fatalf("a %s run was read as a result: %+v", conclusion, s)
 			}
-			if left := recoveryLeft(t, r); len(left) != 0 {
-				t.Fatalf("a %s run removed members: %+v", conclusion, left)
+			if left := recoveryLeft(t, r); len(left) != 0 || runCauses(t, r) != 0 {
+				t.Fatalf("a %s run removed members or recorded a cause: %+v", conclusion, left)
 			}
 		})
 	}
@@ -225,7 +262,8 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 	t.Run("third_end_ends_group", func(t *testing.T) {
 		t.Parallel()
 		r, s := thrice(t)
-		if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Cancels["workflow"] != 3 {
+		if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 ||
+			s.Cancels["test-arm64 (1)"] != 1 || s.Cancels["workflow (stale)"] != 1 || s.Cancels["workflow (startup_failure)"] != 1 {
 			t.Fatalf("the third run with no result did not end the group: %+v", s)
 		}
 		r.builder.mu.Lock()
@@ -238,12 +276,12 @@ func TestMergeBotRecoveryNotAResult(t *testing.T) {
 		t.Parallel()
 		r, s := thrice(t)
 		left := recoveryLeft(t, r)
-		if len(left) != len(s.Members) || len(s.Halves) != 0 {
+		if len(left) != len(s.Members) || len(s.Halves) != 0 || runCauses(t, r) != 0 {
 			t.Fatalf("the group's end did not release each member alike: staging=%+v left=%+v", s, left)
 		}
 		for _, row := range left {
-			if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow" {
-				t.Fatalf("a member was blamed for a run with no result: %+v", row)
+			if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != "workflow (startup_failure)" {
+				t.Fatalf("a member was blamed for a run with no result, or lost the third end's cause: %+v", row)
 			}
 		}
 	})

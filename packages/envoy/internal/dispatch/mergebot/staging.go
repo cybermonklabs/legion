@@ -431,8 +431,17 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 		return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 	}
+	// GitHub ended the run with no result (spec R5): no job of it blames a member, and an
+	// unreadable job list does not hold its next push.
+	noResult := completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
+	lost := func() (bool, error) {
+		return b.cancelStaging(ctx, s, push, []string{"workflow (" + pushRun.Conclusion + ")"}, PushOutsideCancel)
+	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
+		if noResult {
+			return lost()
+		}
 		return false, errors.Join(completionErr, err)
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
@@ -442,6 +451,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, evidenceRun, cache)
 		if err != nil {
+			if noResult {
+				return lost()
+			}
 			return false, err
 		}
 		failedJobs = failures.Jobs
@@ -452,18 +464,16 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
 	}
+	if noResult {
+		return lost()
+	}
 	state := judgeRun(jobs, s.SHA)
-	noResult := pushRun.Completed && noResultRun(pushRun.Conclusion)
-	switch class := cievidence.Conclusion(pushRun.Conclusion).Class(); {
-	case noResult:
-		if state == RunGreen {
-			state = RunIncomplete
-		}
-	case class == cievidence.ClassFail:
+	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
+	case cievidence.ClassFail:
 		if pushRun.Completed {
 			state = RunRed
 		}
-	case class == cievidence.ClassPass:
+	case cievidence.ClassPass:
 	default:
 		if state == RunGreen {
 			state = RunIncomplete
@@ -486,9 +496,6 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if !ready {
 			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
 		}
-	}
-	if noResult && state != RunRed {
-		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
@@ -619,17 +626,26 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	if !ok {
 		return true, nil
 	}
-	for _, count := range counts {
-		if count < CancelLimit {
-			continue
+	ended := slices.ContainsFunc(slices.Collect(maps.Values(counts)), func(count int) bool { return count >= CancelLimit })
+	if reason == PushOutsideCancel {
+		// Each push sent again after a lost run is one end with no result (spec R5), whatever
+		// work named it, so the third such end stops the staging when no one work was lost thrice.
+		lost := 1
+		for _, p := range s.Pushes {
+			if p.N <= push.N && p.Reason == PushOutsideCancel {
+				lost++
+			}
 		}
-		numbers := make([]int, len(s.Members))
-		for i, m := range s.Members {
-			numbers[i] = m.Number
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
+		ended = ended || lost >= CancelLimit
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	if !ended {
+		return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	}
+	numbers := make([]int, len(s.Members))
+	for i, m := range s.Members {
+		numbers[i] = m.Number
+	}
+	return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

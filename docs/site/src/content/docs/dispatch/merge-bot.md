@@ -587,9 +587,13 @@ if the later attribution read cannot read its annotations. Without an observed t
 check-run ID or unreadable annotations leave the job cancelled and produce a fallback log.
 Ordinary queue reads keep their existing classification.
 
+A run that GitHub ends `cancelled`, `stale` or `startup_failure` is no result, even when a job of it
+failed or GitHub cannot list its jobs: no member is blamed, and where no job explains the end the
+work is `workflow (<conclusion>)`, such as `workflow (startup_failure)`.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**
-observation for any work ends `cancelled_three_times` and records the affected work names for all
+observation for any work, or the third of the staging's pushes to end with no result whatever
+work named each end, ends `cancelled_three_times` and records that end's work names for all
 members. This does not create an own-failure exclusion, but it starts an infrastructure cooldown.
 If no matching run appears more than **10 database-time minutes** after a sent push, the same
 counter is advanced for the work `start`. A selected run that disappears from a successfully
