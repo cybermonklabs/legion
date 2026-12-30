@@ -487,10 +487,6 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 // summary names, and only where the notice it carries is that notice but for its count of copies. The
 // copy takes the kept notice and its proof: nothing is read from Dispatch or from the child's
 // ancestry as it stands now. The count is the marks' (closedChildCopiesMarked), not the sender's.
-//
-// An exception that queues a copy is taken for 72 hours from the last publish: the way back of 20261228153522
-// waits that long for a kept proof and no longer. A stored notice of an end queues nothing, so it is matched for
-// as long as the key is kept.
 func (r *outbox) closedChildException(ctx context.Context, exception listenerwire.RoleLaneException, reported reportedNotice, row int64, createdAt time.Time) (reportedNotice, bool, error) {
 	if createdAt.IsZero() {
 		return reportedNotice{}, false, nil

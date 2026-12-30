@@ -486,27 +486,42 @@ func (c *publishedCatchUp) rollsBackAndForward() {
 // What it forgot comes back at the first end alone, whatever happens before the message ends again.
 func TestWhatACopyForgotComesBackWhenItsCatchUpEndsUnread(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		newer, isLate bool
-	}{{name: "it forgot all"}, {name: "it forgot a part", newer: true}, {name: "a later catch-up told a later answer before the end", isLate: true}} {
+	for name, tc := range map[string]struct {
+		beforeTheCopy func(*publishedCatchUp) (answer record.ParkedDecision, untold int)
+		afterTheCopy  func(*publishedCatchUp)
+	}{
+		"it forgot all": {},
+		"it forgot a part": {beforeTheCopy: func(c *publishedCatchUp) (record.ParkedDecision, int) {
+			newer := c.newerAnswer()
+			c.keeps(newer)
+			return newer, 1
+		}},
+		"a later catch-up told a later answer before the end": {afterTheCopy: func(c *publishedCatchUp) {
+			later := c.answer
+			later.Ref, later.At = "dispatch://INFRA-12/ask/ask-2", c.answer.At.Add(2*time.Hour)
+			c.keeps(later)
+			c.tellsWhatIsOwedAgain()
+		}},
+	} {
 		for _, reason := range keptUnreadReasons {
-			t.Run(tc.name+", then "+reason, func(t *testing.T) {
+			t.Run(name+", then "+reason, func(t *testing.T) {
 				t.Parallel()
-				whatACopyForgotComesBack(t, reason, tc.newer, tc.isLate)
+				whatACopyForgotComesBack(t, reason, tc.beforeTheCopy, tc.afterTheCopy)
 			})
 		}
 	}
 }
 
-func whatACopyForgotComesBack(t *testing.T, reason string, newer, isLate bool) {
+func (c *publishedCatchUp) keeps(decision record.ParkedDecision) {
+	c.t.Helper()
+	c.write("keep an answer", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.records.AddParkedDecision(ctx, tx, decision)
+	})
+}
+
+func whatACopyForgotComesBack(t *testing.T, reason string, beforeTheCopy func(*publishedCatchUp) (record.ParkedDecision, int), afterTheCopy func(*publishedCatchUp)) {
 	t.Helper()
 	c := newPublishedCatchUp(t)
-	keep := func(decision record.ParkedDecision) {
-		c.write("keep an answer", func(ctx context.Context, tx pgx.Tx) error {
-			return c.runner.records.AddParkedDecision(ctx, tx, decision)
-		})
-	}
 	c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
 	copied := *c
 	rows := catchUpRows(t, c.pool, "INFRA-12")
@@ -518,9 +533,8 @@ func whatACopyForgotComesBack(t *testing.T, reason string, newer, isLate bool) {
 		t.Fatalf("let the copy be due: %v", err)
 	}
 	answer, untold := c.answer, 0
-	if newer {
-		answer, untold = c.newerAnswer(), 1
-		keep(answer)
+	if beforeTheCopy != nil {
+		answer, untold = beforeTheCopy(c)
 	}
 	for range 2 {
 		copied.sendsUnfinished(notify.Published{}, nil)
@@ -530,11 +544,8 @@ func whatACopyForgotComesBack(t *testing.T, reason string, newer, isLate bool) {
 	if owed := keptDecisions(t, c.pool, c.runner.records, "INFRA-12"); len(owed) != untold {
 		t.Fatalf("UNKNOWN: the root owes %+v once the copy told it, want %d decisions", owed, untold)
 	}
-	if isLate {
-		later := c.answer
-		later.Ref, later.At = "dispatch://INFRA-12/ask/ask-2", c.answer.At.Add(2*time.Hour)
-		keep(later)
-		c.tellsWhatIsOwedAgain()
+	if afterTheCopy != nil {
+		afterTheCopy(c)
 	}
 	c.ends(reason)
 	c.owes(reason, c.approval, answer, c.review)
