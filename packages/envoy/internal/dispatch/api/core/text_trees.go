@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -185,6 +187,28 @@ func (r *DisplayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 }
 
 func (r *DisplayTreeReader) Resolve() {
+	r.resolve(r.storedTrees)
+}
+
+// ResolveInSnapshot reads the registered keys on the caller's connection. The savepoint keeps a
+// failed cache lookup from ending the snapshot used by the rest of the response.
+func (r *DisplayTreeReader) ResolveInSnapshot(tx pgx.Tx) {
+	r.resolve(func(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
+		var stored map[texttrees.Key]json.RawMessage
+		err := pgx.BeginFunc(r.ctx, tx, func(cache pgx.Tx) error {
+			var err error
+			stored, err = texttrees.ReadKeysOn(r.ctx, cache, keys)
+			return err
+		})
+		if err != nil {
+			slog.Warn("dispatch: read display trees in the caller's snapshot failed", "texts", len(keys), "error", err)
+			return nil
+		}
+		return stored
+	})
+}
+
+func (r *DisplayTreeReader) resolve(readStored func([]texttrees.Key) map[texttrees.Key]json.RawMessage) {
 	if r == nil || len(r.texts) == 0 {
 		return
 	}
@@ -202,7 +226,7 @@ func (r *DisplayTreeReader) Resolve() {
 	}
 	missing := make([]int, 0, len(ask))
 	if len(ask) > 0 {
-		stored := r.storedTrees(ask)
+		stored := readStored(ask)
 		for index := range r.texts {
 			slot := &r.texts[index]
 			if slot.tree != nil {

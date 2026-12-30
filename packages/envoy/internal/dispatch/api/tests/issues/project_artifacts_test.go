@@ -249,7 +249,7 @@ func TestAProjectArtifactListKeepsDeepHistoriesAndGzip(t *testing.T) {
 		), history as (
 			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 			select id, n, '# An earlier edition', jsonb_build_array(created_by), '2000-01-02'::timestamptz
-			from first cross join generate_series(2, 701) n
+			from first cross join generate_series(2, 2177) n
 		)
 		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select ('e9100000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
@@ -269,8 +269,8 @@ func TestAProjectArtifactListKeepsDeepHistoriesAndGzip(t *testing.T) {
 		t.Fatalf("the list must contain the deep and following documents around all 160 tied rows, got %d rows", len(artifacts))
 	}
 	history := artifacts[0]
-	if len(history.Versions) != 701 || history.Approval == nil || history.Approval.State != "draft" || history.Approval.LatestVersion != 701 {
-		t.Fatalf("the deep document must have all 701 versions and their newest approval state, got %d versions and approval %+v", len(history.Versions), history.Approval)
+	if len(history.Versions) != 2177 || history.Approval == nil || history.Approval.State != "draft" || history.Approval.LatestVersion != 2177 {
+		t.Fatalf("the deep document must have all 2177 versions and their newest approval state, got %d versions and approval %+v", len(history.Versions), history.Approval)
 	}
 	for index, version := range history.Versions {
 		if version.Number != index+1 {
@@ -299,5 +299,5 @@ func TestAProjectArtifactListKeepsDeepHistoriesAndGzip(t *testing.T) {
 	if decoded := apitest.Gunzip(t, compressed.Body.Bytes()); !bytes.Equal(decoded, plain.Body.Bytes()) {
 		t.Fatalf("gzip decoded %d bytes, with a different body than the %d identity bytes", len(decoded), plain.Body.Len())
 	}
-	t.Logf("project artifacts with 701 versions: gzip %d bytes, identity %d bytes", compressed.Body.Len(), plain.Body.Len())
+	t.Logf("project artifacts with 2177 versions: gzip %d bytes, identity %d bytes", compressed.Body.Len(), plain.Body.Len())
 }

@@ -14,33 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
-	projectArtifactBlock  = 50
-	projectVersionPage    = 128
-	projectArtifactBuffer = 16 << 10
-	projectArtifactCursor = "project_artifact_stream"
-	projectVersionCursor  = "project_artifact_versions"
+	projectArtifactFirstBlock = 50
+	projectArtifactBlock      = 4000
+	projectVersionFirstPage   = 128
+	projectVersionPage        = 2048
+	projectArtifactBuffer     = 16 << 10
+	projectArtifactCursor     = "project_artifact_stream"
 )
-
-var projectArtifactVersionsSQL = `declare ` + projectVersionCursor + ` no scroll cursor for
-	select v.*, (block.ordinal - 1)::int
-	from unnest($1::uuid[]) with ordinality as block(id, ordinal)
-	cross join lateral (
-		select ` + core.VersionColumns + ` from artifact_versions v
-		where v.artifact_id = block.id order by v.number offset 0
-	) v
-	order by block.ordinal, v.number`
-
-const projectArtifactNewestVersionsSQL = `
-	select artifacts.id::text, greatest(0, (
-		select v.number from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
-	)) from artifacts where artifacts.id = any($1::uuid[])`
 
 type projectArtifactStream struct {
 	ctx          context.Context
@@ -50,7 +35,7 @@ type projectArtifactStream struct {
 	body         *bufio.Writer
 	artifactJSON bytes.Buffer
 	versionJSON  bytes.Buffer
-	versionRows  [projectVersionPage]projectArtifactVersion
+	versionRows  []projectArtifactVersion
 	nextObject   byte
 	began        bool
 	writeFailed  bool
@@ -117,33 +102,34 @@ func (s *server) readProjectArtifactStream(stream *projectArtifactStream, query,
 		fmt.Sprintf("%dms", wholeMilliseconds(DefaultIssueStreamBound)))
 	store.QueueExec(batch, "declare the project artifact cursor",
 		"declare "+projectArtifactCursor+" no scroll cursor for "+query, project)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-
-	for {
-		fetch := fmt.Sprintf("fetch forward %d from %s", projectArtifactBlock, projectArtifactCursor)
-		rows, err := tx.Query(ctx, fetch, pgx.QueryExecModeExec)
+	blockSize := projectArtifactFirstBlock
+	for first := true; ; first = false {
+		var artifacts []model.Artifact
+		fetch := fmt.Sprintf("fetch forward %d from %s", blockSize, projectArtifactCursor)
+		batch.Queue(fetch).Query(func(rows pgx.Rows) error {
+			var err error
+			artifacts, err = core.CollectArtifacts(rows)
+			return err
+		})
+		err := tx.SendBatch(ctx, batch).Close()
+		stream.line.Fetched()
 		if err != nil {
 			return fmt.Errorf("fetch project artifacts: %w", err)
 		}
-		artifacts, err := core.CollectArtifacts(rows)
-		stream.line.Fetched()
-		if err != nil {
-			return fmt.Errorf("scan project artifacts: %w", err)
-		}
 		if len(artifacts) > 0 {
 			stream.line.RowsAfterFirstByte()
-			if err := s.writeProjectArtifactBlock(stream, tx, artifacts, trees); err != nil {
+			if err := s.writeProjectArtifactBlock(stream, tx, artifacts, trees, first); err != nil {
 				return err
 			}
 		}
-		if len(artifacts) < projectArtifactBlock {
+		if len(artifacts) < blockSize {
 			break
 		}
 		if err := stream.flushProgress(); err != nil {
 			return err
 		}
+		blockSize = projectArtifactBlock
+		batch = &pgx.Batch{}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the project artifact snapshot: %w", err)
@@ -151,52 +137,30 @@ func (s *server) readProjectArtifactStream(stream *projectArtifactStream, query,
 	return nil
 }
 
-func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx.Tx, artifacts []model.Artifact, trees bool) error {
+func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx.Tx, artifacts []model.Artifact, trees, firstBlock bool) error {
 	ctx := stream.ctx
-	ids := make([]string, len(artifacts))
-	docs := make([]string, 0, len(artifacts))
-	for i, artifact := range artifacts {
-		ids[i] = artifact.ID
-		if artifact.Kind == "doc" {
-			docs = append(docs, artifact.ID)
-		}
-	}
 	batch := &pgx.Batch{}
-	store.QueueExec(batch, "declare the project artifact version cursor", projectArtifactVersionsSQL, ids)
-	newest := make(map[string]int, len(docs))
-	if len(docs) != 0 {
-		batch.Queue(projectArtifactNewestVersionsSQL, docs).Query(func(rows pgx.Rows) error {
-			for rows.Next() {
-				var id string
-				var number int
-				if err := rows.Scan(&id, &number); err != nil {
-					return err
-				}
-				newest[id] = number
-			}
-			return rows.Err()
-		})
+	applyApprovals := core.QueueArtifactVersionStream(ctx, batch, artifacts, firstBlock)
+	firstPage := projectVersionPage
+	if firstBlock {
+		firstPage = projectVersionFirstPage
 	}
-	applyApprovals := core.QueueApprovals(ctx, batch, core.ArtifactPointers(artifacts), func(artifact *model.Artifact) int {
-		return newest[artifact.ID]
+	var versions []projectArtifactVersion
+	batch.Queue(core.FetchArtifactVersionPage(firstPage)).Query(func(rows pgx.Rows) error {
+		var err error
+		versions, err = stream.collectVersions(rows, artifacts)
+		return err
 	})
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("read project artifact approvals: %w", err)
+		return fmt.Errorf("read project artifact approvals and versions: %w", err)
 	}
 	applyApprovals()
 
 	reader := s.ReadDisplayTrees(ctx, trees)
 	reads := core.ArtifactReads(ctx, artifacts, reader)
-	if reader != nil {
-		s.primeProjectArtifactTrees(ctx, tx, reader, reads)
-	}
-	reader.Resolve()
+	reader.ResolveInSnapshot(tx)
 
-	versions, err := stream.fetchVersions(tx, artifacts)
-	if err != nil {
-		return err
-	}
-	lastPage := len(versions) < projectVersionPage
+	lastPage := len(versions) < firstPage
 	artifactEncoder := json.NewEncoder(&stream.artifactJSON)
 	for i := range reads {
 		read := &reads[i]
@@ -207,12 +171,11 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 		}
 		encoded := stream.artifactJSON.Bytes()
 		encoded = encoded[:len(encoded)-1]
-		const emptyVersions = `,"versions":[]`
-		at := bytes.Index(encoded, []byte(emptyVersions))
-		if at < 0 {
-			return fmt.Errorf("project artifact %s has no versions array to stream", read.ID)
+		start, end, found := core.TopLevelMember(encoded, "versions")
+		if !found || string(encoded[start:end]) != "[]" {
+			return fmt.Errorf("project artifact %s has no empty versions array to stream", read.ID)
 		}
-		split := at + len(emptyVersions) - 1
+		split := end - 1
 		if err := stream.body.WriteByte(stream.nextObject); err != nil {
 			return err
 		}
@@ -226,10 +189,11 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 				if err := stream.flushProgress(); err != nil {
 					return err
 				}
-				versions, err = stream.fetchVersions(tx, artifacts)
+				page, err := stream.fetchVersions(tx, artifacts)
 				if err != nil {
 					return err
 				}
+				versions = page
 				lastPage = len(versions) < projectVersionPage
 			}
 			if len(versions) == 0 || versions[0].artifact != i {
@@ -251,40 +215,7 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, "close "+projectVersionCursor); err != nil {
-		return fmt.Errorf("close the project artifact version cursor: %w", err)
-	}
 	return nil
-}
-
-func (s *server) primeProjectArtifactTrees(ctx context.Context, tx pgx.Tx, reader *core.DisplayTreeReader, reads []core.ArtifactRead) {
-	var keys []texttrees.Key
-	seen := make(map[texttrees.Key]bool)
-	for _, read := range reads {
-		if read.Approval == nil || read.Approval.Reason == nil || *read.Approval.Reason == "" {
-			continue
-		}
-		key := texttrees.Key{Sum: pmdoc.TextSum(*read.Approval.Reason), Mode: pmdoc.DisplayLatest}
-		if _, held := pmdoc.HeldDisplayTree(key.Sum, key.Mode); held || seen[key] {
-			continue
-		}
-		seen[key] = true
-		keys = append(keys, key)
-	}
-	if len(keys) == 0 {
-		return
-	}
-	var stored map[texttrees.Key]json.RawMessage
-	err := pgx.BeginFunc(ctx, tx, func(cache pgx.Tx) error {
-		var err error
-		stored, err = texttrees.ReadKeysOn(ctx, cache, keys)
-		return err
-	})
-	if err != nil {
-		s.Log().Warn("dispatch: read project artifact approval trees failed", "error", err)
-		return
-	}
-	reader.PrimeDisplayTrees(stored)
 }
 
 type projectArtifactVersion struct {
@@ -292,26 +223,24 @@ type projectArtifactVersion struct {
 }
 
 func (stream *projectArtifactStream) fetchVersions(tx pgx.Tx, artifacts []model.Artifact) ([]projectArtifactVersion, error) {
-	fetch := fmt.Sprintf("fetch forward %d from %s", projectVersionPage, projectVersionCursor)
-	rows, err := tx.Query(stream.ctx, fetch, pgx.QueryExecModeExec)
+	rows, err := tx.Query(stream.ctx, core.FetchArtifactVersionPage(projectVersionPage), pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("fetch project artifact versions: %w", err)
 	}
+	return stream.collectVersions(rows, artifacts)
+}
+
+func (stream *projectArtifactStream) collectVersions(rows pgx.Rows, artifacts []model.Artifact) ([]projectArtifactVersion, error) {
 	authors := core.VersionAuthors{}
 	stream.versionJSON.Reset()
 	encoder := json.NewEncoder(&stream.versionJSON)
 	versions, err := pgx.AppendRows(stream.versionRows[:0], rows, func(row pgx.CollectableRow) (projectArtifactVersion, error) {
-		var item projectArtifactVersion
-		version, err := core.ScanVersion(row, authors, &item.artifact)
+		index, version, err := core.ScanStreamedArtifactVersion(stream.ctx, row, authors, artifacts)
 		if err != nil {
-			return item, err
+			return projectArtifactVersion{}, err
 		}
-		artifact := &artifacts[item.artifact]
-		version.Authors = core.VisibleVersionAuthors(stream.ctx, artifact.Project, version.Authors)
-		kept := []model.Version{version}
-		model.StateFileTokens(artifact.Kind, kept)
-		item.start = stream.versionJSON.Len()
-		if err := encoder.Encode(kept[0]); err != nil {
+		item := projectArtifactVersion{artifact: index, start: stream.versionJSON.Len()}
+		if err := encoder.Encode(version); err != nil {
 			return item, err
 		}
 		item.end = stream.versionJSON.Len() - 1
@@ -321,6 +250,7 @@ func (stream *projectArtifactStream) fetchVersions(tx pgx.Tx, artifacts []model.
 	if err != nil {
 		return nil, fmt.Errorf("shape project artifact versions: %w", err)
 	}
+	stream.versionRows = versions
 	if len(versions) > 0 {
 		stream.line.RowsAfterFirstByte()
 	}
