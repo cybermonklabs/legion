@@ -613,9 +613,6 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
-            "TestMergeBotOneJobLandRead",
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
             "TestMergeBotResultsReadsRuntime",
             "TestMergeBotStagingRuntime",
         ],
@@ -623,6 +620,27 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
         ) | _MERGE_BOT_RUNTIME,
+    ),
+    dict(
+        cases = ["TestMergeBotOneJobLandRead"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_one_job_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+    ),
+    dict(
+        cases = [
+            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
+            "TestMergeGroupCIAndDispatchResultsAreIndependent",
+        ],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_results_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
