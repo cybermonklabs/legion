@@ -16,6 +16,7 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { pickFromList } from "./filters";
 import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -423,7 +424,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
     await expect(model).toBeEnabled();
 
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await mode.selectOption("btw");
+    await pickFromList(mode, "BTW");
     await model.selectOption("anthropic/model-a");
     await expect(status).toHaveText("Switching model to anthropic/model-a…");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(2);
@@ -433,7 +434,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
       mode: "steer",
       target: id,
     });
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
   } finally {
     await context.close();
   }
