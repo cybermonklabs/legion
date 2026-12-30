@@ -872,9 +872,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
 	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		apitest.SeedExec(t, database, "the log", statement, args...)
 	}
 	now := apitest.DatabaseClock(t, database)
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
