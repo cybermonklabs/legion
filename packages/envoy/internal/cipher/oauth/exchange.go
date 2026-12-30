@@ -226,9 +226,10 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 // lastExpiry is the last second of the year 9999 in UTC, the last that RFC 3339 text in UTC can name.
 const lastExpiry = 253402300799
 
-// endless reports whether claims name an exp outside the range that the exchange takes: null, one that is
-// read as 0, or one after lastExpiry. An exp that is absent, that is no number or that has passed
-// is left to the checks that follow.
+// endless reports whether claims name an exp that the exchange refuses before it looks for a key. That is
+// one that is null, that becomes 0 in whole seconds (as 0.5 does) or that is read as a time after
+// lastExpiry. An exp that is absent, that is no number or that has passed is left to the checks that
+// follow. So is a number such as 1e19 that overflows to a negative time, as it can on amd64.
 func endless(claims jwt.MapClaims) bool {
 	_, named := claims["exp"]
 	exp, err := claims.GetExpirationTime()
