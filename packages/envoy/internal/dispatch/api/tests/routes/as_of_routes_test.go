@@ -4,14 +4,6 @@ package routes_test
 
 import (
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -20,8 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
 )
 
 func asOfNotServedMessage(name string) string {
@@ -128,6 +128,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
+		Register:               callerfixture.RegisterGitHubRoutes,
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
@@ -148,7 +149,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range callerfixture.ComposedTable(true) {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
@@ -228,10 +229,10 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: callerfixture.RegisterGitHubRoutes})
 	const name = "GET /api/v1/issues/{key}"
 	var route core.ApiRouteForTest
-	for _, row := range testserver.ReadOnlyTable() {
+	for _, row := range callerfixture.ComposedTable(true) {
 		if row.Method+" "+row.Pattern == name {
 			route = row
 		}

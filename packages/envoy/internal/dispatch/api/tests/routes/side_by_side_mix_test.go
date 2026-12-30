@@ -6,25 +6,24 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 const mixRequests = 20
 
-func (w sideBySideWorld) mixes() bool { return !w.server.hooks && !w.server.issueCreateScope }
+func (w sideBySideWorld) mixes() bool { return !w.server.Hooks && !w.server.IssueCreateScope }
 
 type mixWriter struct {
 	as, own string
@@ -47,22 +46,22 @@ var mixWriters = map[string]mixWriter{
 	"PATCH /api/v1/priorities/{id}": {as: callerSessionOfPerson},
 }
 
-func (w *callerWorld) writesAsSession(t *testing.T, mount callerMount, writer mixWriter, kind capturedCaller, built callerBuilt) (capturedCaller, callerBuilt) {
+func callerWorldWritesAsSession(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, writer mixWriter, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt) (callerfixture.CapturedCaller, callerfixture.CallerBuilt) {
 	t.Helper()
 	if writer.as != "" {
 		kind = sideBySideCaller(t, writer.as)
 	}
-	session := cmp.Or(built.target.session, w.session)
+	session := cmp.Or(built.Target.Session, w.Session)
 	if writer.own != "" {
 		actor, err := json.Marshal(model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			t.Fatalf("encode the actor of %s: %v", session, err)
 		}
-		named := mount.pathValues(built.send.target)
-		apitest.SeedExec(t, w.database, "what "+mount.Name()+" writes given to "+session, writer.own, cmp.Or(named["id"], named["key"]), string(actor))
+		named := mount.PathValues(built.Send.Target)
+		apitest.SeedExec(t, w.Database, "what "+mount.Name()+" writes given to "+session, writer.own, cmp.Or(named["id"], named["key"]), string(actor))
 	}
 	if writer.body != nil {
-		built.send.body, built.send.raw, built.send.contentType = writer.body(session), nil, ""
+		built.Send.Body, built.Send.Raw, built.Send.ContentType = writer.body(session), nil, ""
 	}
 	return kind, built
 }
@@ -72,7 +71,7 @@ var mixItems = map[string]struct {
 	of   []string
 }{
 	"issues/{key}":   {list: `select key from issues order by created_at, key`},
-	"projects/{key}": {list: `select key from projects where key <> '` + callerOtherProject + `' order by created_at, key`},
+	"projects/{key}": {list: `select key from projects where key <> '` + callerfixture.CallerOtherProject + `' order by created_at, key`},
 	"artifacts/{id}": {list: `select id::text from artifacts where issue_key is not null or project_key is not null order by created_at, id`},
 	"asks/{id}":      {list: `select id::text from asks order by created_at, id`},
 	"comments/{id}":  {list: `select id::text from comments order by created_at, id`},
@@ -111,7 +110,7 @@ var mixUnlisted = map[string]string{
 
 const anyRepository = "the seed holds no repositories, since the worlds' GitHub fake answers for any name, so every rank names the valid request's"
 
-func (w *callerWorld) itemsOf(t *testing.T, pattern, hole string, named map[string]string) (items []string, known bool) {
+func callerWorldItemsOf(w *callerfixture.CallerWorld, t *testing.T, pattern, hole string, named map[string]string) (items []string, known bool) {
 	t.Helper()
 	before, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(pattern, "/api/v1/"), "/api/v2/"), "{"+hole+"}")
 	items = []string{named[hole]}
@@ -123,7 +122,7 @@ func (w *callerWorld) itemsOf(t *testing.T, pattern, hole string, named map[stri
 	for k, name := range list.of {
 		args[k] = named[name]
 	}
-	rows, err := w.database.Pool.Query(t.Context(), list.list, args...)
+	rows, err := w.Database.Pool.Query(t.Context(), list.list, args...)
 	if err != nil {
 		t.Fatalf("list the seed's items of %s{%s}: %v", before, hole, err)
 	}
@@ -137,28 +136,28 @@ func (w *callerWorld) itemsOf(t *testing.T, pattern, hole string, named map[stri
 	return append(items, slices.DeleteFunc(held, func(item string) bool { return item == named[hole] })...), true
 }
 
-func (w *callerWorld) mixedTarget(t *testing.T, mount callerMount, target string, ranks map[string]int) string {
+func callerWorldMixedTarget(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, target string, ranks map[string]int) string {
 	t.Helper()
 	path, query, asks := strings.Cut(target, "?")
-	named := mount.pathValues(path)
-	for _, hole := range routing.PatternWildcards(mount.pattern) {
+	named := mount.PathValues(path)
+	for _, hole := range routing.PatternWildcards(mount.Pattern) {
 		if rank, ranked := ranks[hole]; ranked {
-			items, _ := w.itemsOf(t, mount.pattern, hole, named)
+			items, _ := callerWorldItemsOf(w, t, mount.Pattern, hole, named)
 			named[hole] = items[rank%len(items)]
 		}
 	}
-	filled := callerFilled(t, mount.pattern, named, nil)
+	filled := callerfixture.CallerFilled(t, mount.Pattern, named, nil)
 	if asks {
 		filled += "?" + query
 	}
 	return filled
 }
 
-func mixCaller(t *testing.T, kind string, answers map[string]sidebyside.Answer) (caller capturedCaller, admitted, known bool) {
+func mixCaller(t *testing.T, kind string, answers map[string]sidebyside.Answer) (caller callerfixture.CapturedCaller, admitted, known bool) {
 	t.Helper()
 	callers := sidebyside.MixCallers[kind]
 	if len(callers) == 0 {
-		return capturedCaller{}, false, false
+		return callerfixture.CapturedCaller{}, false, false
 	}
 	for _, id := range callers {
 		if answer, sent := answers[id]; sent && answer.Status/100 == 2 {
@@ -170,12 +169,12 @@ func mixCaller(t *testing.T, kind string, answers map[string]sidebyside.Answer) 
 
 var mixSessions = []string{"session", "broker-token", "shared-token"}
 
-func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, route sidebyside.PlanRoute, answers map[string]sidebyside.Answer) {
+func (rec *sideBySideRecording) mix(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, request callerfixture.CallerRequest, route sidebyside.PlanRoute, answers map[string]sidebyside.Answer) {
 	t.Helper()
 	rec.kind, rec.detail = sidebyside.KindMix, ""
-	build := w.builds(request(t, w, mount))
-	targets := map[string]callerBuilt{}
-	targetOf := func(planned sidebyside.PlannedRequest, at int) callerBuilt {
+	build := callerWorldBuilds(w, request(t, w, mount))
+	targets := map[string]callerfixture.CallerBuilt{}
+	targetOf := func(planned sidebyside.PlannedRequest, at int) callerfixture.CallerBuilt {
 		key := ""
 		if mount.Writes() {
 			key = fmt.Sprint(at)
@@ -189,16 +188,16 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 			built = build(t)
 			targets[key] = built
 		}
-		built.send = built.send.rekeyed()
+		built.Send = callerSendRekeyed(built.Send)
 		if !mount.Writes() {
-			built.send.target = w.mixedTarget(t, mount, built.send.target, planned.Ranks)
+			built.Send.Target = callerWorldMixedTarget(w, t, mount, built.Send.Target, planned.Ranks)
 		}
 		return built
 	}
 	type tagged struct {
-		built  callerBuilt
+		built  callerfixture.CallerBuilt
 		caller string
-		kind   capturedCaller
+		kind   callerfixture.CapturedCaller
 		tag    string
 	}
 	var tags []tagged
@@ -212,15 +211,15 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 		}
 		built := targetOf(planned, at)
 		if writer, held := mixWriters[mount.Name()]; held && !admitted && slices.Contains(mixSessions, planned.Caller) {
-			kind, built = w.writesAsSession(t, mount, writer, kind, built)
+			kind, built = callerWorldWritesAsSession(w, t, mount, writer, kind, built)
 		}
 		if planned.Search != "" {
 			detail += ", " + planned.Search
-			target, reason := mixedSearch(mount, built.send.target, built.target.project, w.cut, planned.Search)
+			target, reason := mixedSearch(mount, built.Send.Target, built.Target.Project, w.Cut, planned.Search)
 			if reason != "" {
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "the search " + planned.Search, Reason: reason}] = true
 			}
-			built.send.target = target
+			built.Send.Target = target
 		}
 		if planned.Conditional {
 			earlier := slices.IndexFunc(tags, func(read tagged) bool { return read.caller == planned.Caller })
@@ -231,30 +230,30 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 				detail += ", conditional"
 				read := tags[earlier]
 				built, kind = read.built, read.kind
-				built.send.header = built.send.header.Clone()
-				if built.send.header == nil {
-					built.send.header = http.Header{}
+				built.Send.Header = built.Send.Header.Clone()
+				if built.Send.Header == nil {
+					built.Send.Header = http.Header{}
 				}
-				built.send.header.Set("If-None-Match", read.tag)
+				built.Send.Header.Set("If-None-Match", read.tag)
 			} else {
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "a conditional read", Reason: "the route answered none of its requests with an ETag"}] = true
 			}
 		}
-		selected, bound := w.forCaller(t, mount, kind)
+		selected, bound := w.ForCaller(t, mount, kind)
 		rec.detail = detail
-		presented := kind.present(t, selected, built.send, built.target)
-		rec.sends(kind.id)
+		presented := kind.Present(t, selected, built.Send, built.Target)
+		rec.sends(kind.Id)
 		selected.Send(t, bound, presented)
-		if tag := rec.answered.Header.Get("Etag"); !mount.socket && tag != "" && rec.answered.Status == http.StatusOK && !planned.Conditional {
+		if tag := rec.answered.Header.Get("Etag"); !mount.Socket && tag != "" && rec.answered.Status == http.StatusOK && !planned.Conditional {
 			tags = append(tags, tagged{built: built, caller: planned.Caller, kind: kind, tag: tag})
 		}
 	}
 	if !mount.Writes() {
-		named := mount.pathValues(targets[""].send.target)
+		named := mount.PathValues(targets[""].Send.Target)
 		for _, hole := range route.Holes {
 			if _, holds := named[hole.Name]; !holds {
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "the items of a wildcard the plan does not know", Reason: "the mix names a wildcard that the route's pattern does not hold"}] = true
-			} else if _, known := w.itemsOf(t, mount.pattern, hole.Name, named); !known {
+			} else if _, known := callerWorldItemsOf(w, t, mount.Pattern, hole.Name, named); !known {
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "the items of {" + hole.Name + "}", Reason: cmp.Or(mixUnlisted[hole.Name], "the run holds no list of the seed's items of that kind, so every rank names the valid request's")}] = true
 			}
 		}
@@ -262,7 +261,7 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 	rec.cannot(mount.Name(), slices.Collect(maps.Keys(missing))...)
 }
 
-func mixedSearch(mount callerMount, target, project, cut, name string) (string, string) {
+func mixedSearch(mount callerfixture.CallerMount, target, project, cut, name string) (string, string) {
 	shape, known := sidebyside.MixSearches[name]
 	if !known {
 		return target, "the mix names a search shape that sidebyside.MixSearches does not hold"
@@ -272,7 +271,7 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 	if err != nil {
 		return target, "the valid request's query does not parse"
 	}
-	declared := testserver.DeclaredQueryKeys(mount.route)
+	declared := testserver.DeclaredQueryKeys(mount.Route)
 	reason := ""
 	set := func(wanted bool, key, value string) {
 		query.Del(key)
@@ -300,17 +299,17 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	t.Parallel()
 	const read, write = "GET /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/comments"
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	shares := sidebyside.PlanRoute{Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.25}, Rest: 0.25}},
 		Callers: map[string]float64{"user": 0.7, "broker-token": 0.2, "anonymous": 0.1}, NotModified: 0.1, Statuses: map[string]int{"2xx": 1}}
-	send := func(w *callerWorld, name string) []sidebyside.Request {
+	send := func(w *callerfixture.CallerWorld, name string) []sidebyside.Request {
 		t.Helper()
 		route := shares
 		route.Method, route.Pattern, _ = strings.Cut(name, " ")
 		if route.Method != http.MethodGet {
 			route.NotModified = 0
 		}
-		lines, _ := recordMounts(t, w, []string{name}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		lines, _ := recordMounts(t, w, []string{name}, func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			rec.mix(t, w, mount, request, route, rec.Callers(t, w, mount, request))
 		})
 		return lines
@@ -328,7 +327,7 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 		}
 		return targets, callers, statuses, planned
 	}
-	targets, callers, statuses, planned := count(send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read))
+	targets, callers, statuses, planned := count(send(callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), read))
 	most := 0
 	for _, times := range targets {
 		most = max(most, times)
@@ -342,7 +341,7 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	if statuses[http.StatusNotModified] != 2 || statuses[http.StatusOK] < 14 || statuses[http.StatusUnauthorized] != 2 {
 		t.Errorf("the reads are answered %v, want two 304, two 401 and 200 else", statuses)
 	}
-	targets, _, statuses, planned = count(send(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), write))
+	targets, _, statuses, planned = count(send(callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), write))
 	if planned != mixRequests || len(targets) < 5 || statuses[http.StatusCreated] < 16 {
 		t.Errorf("%d writes name %v and are answered %v, want %d of 5 targets or more, 201 but for the two with no credential", planned, targets, statuses, mixRequests)
 	}
@@ -352,11 +351,11 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 // the record there, so the recorder gives it the target and the write is answered 2xx here too.
 func TestTheRecorderSendsAMixedSessionsWriteToARecordTheSessionMayWrite(t *testing.T) {
 	t.Parallel()
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	mounts := slices.Sorted(maps.Keys(mixWriters))
 	answered := map[string]map[int]int{}
-	lines, _ := recordMounts(t, w, mounts, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-		rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.method, Pattern: mount.pattern, Callers: map[string]float64{"session": 1}},
+	lines, _ := recordMounts(t, w, mounts, func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+		rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.Method, Pattern: mount.Pattern, Callers: map[string]float64{"session": 1}},
 			rec.Callers(t, w, mount, request))
 	})
 	for _, line := range lines {
