@@ -2,6 +2,33 @@ import { type RefObject, useLayoutEffect } from "react";
 
 const HEAD_PARTS = ["[data-ask-head-issue]", "[data-ask-head-controls]", "[data-ask-more]"];
 
+const CONTROLS =
+  "a[href], button, input, select, textarea, [role=button], [tabindex]:not([tabindex='-1'])";
+
+interface Place {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+function coversControl(head: Element, place: Place): boolean {
+  const card = head.closest("[data-ask-card], [data-inbox-row], [data-inbox-thread-card]");
+  if (card === null) return false;
+  return [...card.querySelectorAll(CONTROLS)].some((control) => {
+    if (head.contains(control)) return false;
+    const drawn = control.getBoundingClientRect();
+    return (
+      drawn.width > 0 &&
+      drawn.height > 0 &&
+      drawn.left < place.right &&
+      drawn.right > place.left &&
+      drawn.top < place.bottom &&
+      drawn.bottom > place.top
+    );
+  });
+}
+
 function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
   const frame = band.getBoundingClientRect();
   if (frame.width === 0) return [];
@@ -36,7 +63,12 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
   note.style.top = `${line.top - frame.top - band.clientTop}px`;
   note.style.minHeight = `${line.height}px`;
   note.style.maxHeight = "";
-  const hangs = note.getBoundingClientRect().height > line.height + 1;
+  const height = note.getBoundingClientRect().height;
+  const room = frame.top + band.clientTop + band.clientHeight - line.top;
+  const hung = { bottom: lowest + height, left: left + start, right: left + end, top: lowest };
+  const hangs =
+    height > line.height + 1 &&
+    !(lowest <= line.bottom + 1 && height <= room && coversControl(head, hung));
   const top = hangs ? lowest : line.top;
   if (hangs) note.style.width = `${Math.max(0, end - start)}px`;
   note.style.top = `${top - frame.top - band.clientTop}px`;
