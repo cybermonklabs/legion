@@ -15,41 +15,63 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	builds.startCurrent(t, nil)
-	previous, current := builds.previous(), builds.current()
+	previous := builds.startPrevious(t, upkeepBlockIndexWake())
 	project := uniqueProjectKey(t, "BLK")
 	previous.createProject(t, project, "Two builds' document blocks")
+	settle := func(artifact string) {
+		t.Helper()
+		waitForSettled(t, builds, artifact)
+		wakeTwoBuildBlockIndex(t, builds.database)
+		awaitReferencesSettled(t, builds, artifact)
+	}
+	stated := func(artifact string) (blocks, values int) {
+		t.Helper()
+		if err := builds.database.Pool.QueryRow(context.Background(), `
+			select count(distinct b.id), count(v.seq)
+			from artifacts a
+			join graph_nodes b on b.kind = 'block' and split_part(b.id, '#', 1) = a.ref_key
+			left join graph_tuples v on v.from_kind = b.kind and v.from_id = b.id and v.kind in ('project', 'visibility')
+			where a.id = $1::uuid
+		`, artifact).Scan(&blocks, &values); err != nil {
+			t.Fatalf("count the blocks of %s and the values they state: %v", artifact, err)
+		}
+		return blocks, values
+	}
 
 	const spec = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	type written struct{ by, issue, artifact string }
 	var documents []written
-	for _, pair := range [][2]*dispatchProcess{{previous, current}, {current, previous}} {
-		writer, other := pair[0], pair[1]
-		by := builds.buildName(writer)
-		issue, artifact := createDocument(t, writer, project, "A document of the "+by, spec)
-		appendParagraph(t, other, artifact, "A block that the "+builds.buildName(other)+" added.")
-		waitForSettled(t, builds, artifact)
-		awaitReferencesSettled(t, builds, artifact)
-		documents = append(documents, written{by, issue, artifact})
+	write := func(p *dispatchProcess) string {
+		t.Helper()
+		issue, artifact := createDocument(t, p, project, "A document of the "+builds.buildName(p), spec)
+		p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)
+		settle(artifact)
+		documents = append(documents, written{builds.buildName(p), issue, artifact})
+		return artifact
+	}
+	old := write(previous)
+	blocks, values := stated(old)
+	if blocks == 0 || values != 2*blocks {
+		t.Fatalf("the %s wrote %d blocks that state %d values, want two for each block: this test counts no rows", builds.previousName(), blocks, values)
+	}
+	stop(t, previous)
+
+	current := builds.startCurrent(t, upkeepBlockIndexWake())
+	appendParagraph(t, current, old, "A block that the "+builds.currentName()+" added.")
+	settle(old)
+	if after, still := stated(old); after != blocks+1 || still != values {
+		t.Errorf("once the %s added a block, the document of the %s has %d blocks that state %d values, want %d and still %d",
+			builds.currentName(), builds.previousName(), after, still, blocks+1, values)
+	}
+	added := write(current)
+	if blocks, values := stated(added); blocks == 0 || values != 0 {
+		t.Errorf("the %s wrote %d blocks that state %d values, want blocks that state none", builds.currentName(), blocks, values)
 	}
 
-	ownValues := func(marker string) int {
-		t.Helper()
-		var rows int
-		if err := builds.database.Pool.QueryRow(context.Background(), `
-			select count(*) from graph_tuples t
-			join document_blocks b on b.node_kind = t.from_kind and b.node_address = t.from_id
-			where t.kind in ('project', 'visibility') and b.excerpt like '%' || $1 || '%' and b.project_key = $2
-		`, marker, project).Scan(&rows); err != nil {
-			t.Fatalf("count the values that the blocks of %q state: %v", marker, err)
-		}
-		return rows
-	}
-	if rows := ownValues("the " + builds.currentName() + " added"); rows != 0 {
-		t.Errorf("a block that this build added to the previous build's document states %d values of its own, want none", rows)
-	}
-	t.Logf("a block that the %s added states %d values of its own", builds.previousName(), ownValues("the "+builds.previousName()+" added"))
+	previous = builds.startPrevious(t, upkeepBlockIndexWake())
+	appendParagraph(t, previous, added, "A block that the "+builds.previousName()+" added.")
+	settle(added)
 
 	cut := databaseCutNow(t, builds.database)
 	for _, document := range documents {
@@ -72,7 +94,11 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 				held, _ := json.Marshal(body)
 				return string(held)
 			}
-			if before, now := answer(previous), answer(current); before != now {
+			before, now := answer(previous), answer(current)
+			if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
+				t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
+			}
+			if before != now {
 				t.Errorf("%s of the document of the %s: the %s answers\n  %s\nand the %s\n  %s",
 					path, document.by, builds.previousName(), before, builds.currentName(), now)
 			}
