@@ -9,8 +9,10 @@ exports_files(
 go_library(
     name = "core",
     srcs = [
+        "acting_agents.go",
         "actor_answers.go",
         "agent_artifacts.go",
+        "agent_places.go",
         "agent_pods.go",
         "agent_reasons.go",
         "agent_tokens.go",
@@ -166,6 +168,7 @@ go_library(
         "handoffs.go",
         "hidden_agents.go",
         "hidden_rows.go",
+        "hidden_sender.go",
         "id_prefix.go",
         "inbox.go",
         "inbox_counts.go",
