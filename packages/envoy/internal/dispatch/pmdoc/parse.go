@@ -236,11 +236,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, found, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	refuse := refuseUncreatable
-	if live != held {
-		refuse = refuseUncreatableFragment
-	}
-	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
+	if err := refuseUncreatableIn([]*Node{doc}, func() *Node { return held }, live == held); err != nil {
 		return nil, found, err
 	}
 	carryBlockIDs(doc, live)

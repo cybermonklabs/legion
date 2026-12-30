@@ -213,22 +213,32 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 		live := room.live(t)
 		room.edit(t, typeInto("Edited ", ids[1]))
 		room.stream.awaitEntries(t, 1)
-		_, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
+		_, point, _, err := room.service.readPoint(room.artifactID, live)
 		if err != nil {
-			t.Fatalf("fork the room: %v", err)
+			t.Fatalf("read the room's point: %v", err)
 		}
 		if want := room.stream.entries[0].seq; any(point.cursor) != room.stream.load.instance || point.seq != want {
-			t.Fatalf("the fork read answered position %d of %p, want %d of the instance the room loaded", point.seq, point.cursor, want)
+			t.Fatalf("the read point answered position %d of %p, want %d of the instance the room loaded", point.seq, point.cursor, want)
 		}
-		standing, at, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, &point)
-		if err != nil || standing == nil || at != point {
-			t.Fatalf("forkPoint at the point the room still stands at answered a fork %t at %+v and %v, want a fork at %+v", standing != nil, at, err, point)
+		write := openReadPoint(t, room.service, room.artifactID, live, forkWriteClient)
+		if write.point != point {
+			t.Fatalf("the write's read point stands at %+v, want the read point's %+v", write.point, point)
+		}
+		var standing crdt.StateVector
+		if _, _, err := room.service.speculateOperation(write, live, func(txn *crdt.Transaction) error {
+			standing = txn.StateVector()
+			return nil
+		}); err != nil || standing == nil || write.point != point {
+			t.Fatalf("a speculation at the point the room still stands at answered %v and read the room = %t at %+v, want a read at %+v", err, standing != nil, write.point, point)
 		}
 		room.edit(t, typeInto("Again ", ids[2]))
 		room.stream.awaitEntries(t, 2)
-		moved, _, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, &point)
-		if !errors.Is(err, errForkReleased) || moved != nil {
-			t.Errorf("forkPoint at a point the room has moved past answered a fork %t and %v, want no fork and errForkReleased", moved != nil, err)
+		moved := false
+		if _, _, err := room.service.speculateOperation(write, live, func(*crdt.Transaction) error {
+			moved = true
+			return nil
+		}); !errors.Is(err, errMovedPastReadPoint) || moved {
+			t.Errorf("a speculation at a point the room has moved past answered %v and read the room = %t, want no read and errMovedPastReadPoint", err, moved)
 		}
 		room.stream.checkDeliveries(t, room.record)
 	})
@@ -261,33 +271,45 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			parkErr = awaitParkedInDocumentWrite(t, <-writer, written)
 		}
 		armed.Store(&wait)
-		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
+		write := &liveWrite{artifactID: room.artifactID, clientID: forkWriteClient, state: newRoomState(), registration: &liveWriteRegistration{touched: map[string]blockTouch{}}}
+		err := room.service.warmPoint(write, live)
 		if !started {
-			t.Fatal("forkPoint never called afterForkPointPosition for the room")
+			t.Fatal("the write's read point never called afterForkPointPosition for the room")
 		}
 		if parkErr != nil {
 			t.Fatal(parkErr)
 		}
 		if err != nil {
-			t.Fatalf("fork the room: %v", err)
+			t.Fatalf("take the write's read point: %v", err)
 		}
+		testcleanup.Add(t, func() { room.service.renderingOf(live).endLiveWrite(write.registration) })
+		write.opened = true
+		point := write.point
 		if err := testwait.Receive(t, "the waiting writer's commit", written); err != nil {
 			t.Fatalf("the waiting writer's commit: %v", err)
 		}
 		room.stream.awaitEntries(t, 3)
 		before, writer := room.stream.entries[1], room.stream.entries[2]
 		if any(point.cursor) != room.stream.load.instance || point.seq != before.seq {
-			t.Errorf("the fork read answered position %d of %p, want %d of the instance the room loaded: the last commit before the writer's", point.seq, point.cursor, before.seq)
+			t.Errorf("the write's read point answered position %d of %p, want %d of the instance the room loaded: the last commit before the writer's", point.seq, point.cursor, before.seq)
 		}
 		if fmt.Sprintf("%T", writer.logged.Origin) != originDirectPeer || writer.seq != point.seq+1 {
 			t.Errorf("the writer's commit is %s, want the browser's commit at the next position, %d", describeEntry(2, writer), point.seq+1)
+		}
+		retaken := room.service.liveWrites.readPointsRetaken.Load()
+		read := readInSpeculation(t, room.service, write, live)
+		if read.err != nil {
+			t.Fatalf("read the write's tree: %v", read.err)
+		}
+		if write.point.cursor != point.cursor || write.point.seq != writer.seq || room.service.liveWrites.readPointsRetaken.Load() != retaken+1 {
+			t.Errorf("the write's first read stands at position %d of %p, want the writer's %d: a write that has read nothing takes its read point again where the room stands", write.point.seq, write.point.cursor, writer.seq)
 		}
 		replay := newDocumentCopy()
 		if err := crdt.ApplyUpdateV1(replay, room.stream.load.state, nil); err != nil {
 			t.Fatalf("seed the replay with the room's loaded state: %v", err)
 		}
 		for _, delivered := range room.stream.deliveriesIn(room.record) {
-			if delivered.seq == 0 || delivered.seq > point.seq {
+			if delivered.seq == 0 || delivered.seq > write.point.seq {
 				continue
 			}
 			if err := crdt.ApplyUpdateV1(replay, delivered.logged.Update, nil); err != nil {
@@ -299,11 +321,14 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 				}
 			}
 		}
-		if got, want := fork.StateVector(), replay.StateVector(); !maps.Equal(got, want) {
-			t.Errorf("the fork stands at %v, want the replay's %v through position %d", got, want, point.seq)
+		if want := replay.StateVector(); !maps.Equal(read.vector, want) {
+			t.Errorf("the write's read stands at %v, want the replay's %v through position %d", read.vector, want, write.point.seq)
 		}
-		if got, want := crdt.EncodeStateAsUpdateV1(fork, nil), crdt.EncodeStateAsUpdateV1(replay, nil); !bytes.Equal(got, want) {
-			t.Errorf("the fork encodes to %d bytes that are not the replay's %d through position %d", len(got), len(want), point.seq)
+		if want, err := treeOfUnshared(replay); err != nil || !read.tree.Node().EqualWithBlockIDs(want.Node()) {
+			t.Errorf("the write's read holds a tree that is not the replay's through position %d (replay read error %v)", write.point.seq, err)
+		}
+		if got, want := crdt.EncodeStateAsUpdateV1(live, nil), crdt.EncodeStateAsUpdateV1(replay, nil); !bytes.Equal(got, want) {
+			t.Errorf("the room the write read encodes to %d bytes that are not the replay's %d through position %d", len(got), len(want), write.point.seq)
 		}
 		room.stream.checkDeliveries(t, room.record)
 	})

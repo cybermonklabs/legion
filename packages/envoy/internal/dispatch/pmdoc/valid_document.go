@@ -23,3 +23,10 @@ func wantsDocument(operation string) error {
 func (d ValidDocument) Node() *Node {
 	return d.doc
 }
+
+func (d ValidDocument) validateTransformed(out, doc *Node) error {
+	if err := validateNode(out, 0); err != nil {
+		return err
+	}
+	return refuseUncreatable(out.Children, func() *Node { return doc })
+}

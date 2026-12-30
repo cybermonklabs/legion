@@ -31,8 +31,8 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if cause != "" {
 		return nil, 0, op.rebuildRefused(cause)
 	}
-	retired := op.fork.StateVector()
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
+	retired := op.doc.StateVector()
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.doc.GetMap(marksMapName).Entries())
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
@@ -58,8 +58,8 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if err != nil {
 		return nil, 0, err
 	}
-	op.fork = fork
-	op.write.loss = nil
+	op.doc = fork
+	op.write.loss, op.authored = nil, nil
 	// kept for one release: decisions-step
 	if op.decisionsStep {
 		ledger := ledgerFrom(ctx)

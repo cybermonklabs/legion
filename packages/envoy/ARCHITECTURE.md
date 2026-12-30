@@ -95,6 +95,12 @@ The three share one module, which pins their dependency versions, and one image;
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
+- A committed document write's shadow retains its stored prefix and updates, not a document copy.
+  Each measurement batch rebuilds that prefix once and reuses adjacent classifications' renderings.
+  A caller that already holds a transaction reads the prefix on that connection, inside a savepoint whose timeout covers the entire read and whose rollback restores the caller's timeout.
+  A shadow whose prefix was folded, replaced by another history generation or released keeps the class the room observed; it cannot reconstruct a classification from newer rows.
+  A write's loss check excludes authored text removed by its own later operations, and stages that exclusion until the operation's schema check succeeds.
+
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
   A second move returns a retryable 503 and stores none of the request.
@@ -201,6 +207,11 @@ The three share one module, which pins their dependency versions, and one image;
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
+
+- An agent operation's updates keep the CRDT elements of top-level blocks it leaves unchanged, even when another block moves across them.
+  Root updates align blocks by their first ID holder and recreate moved blocks, rather than assigning another block's ID and content to an existing element a browser may be editing.
+  Missing and repeated IDs are repaired on the elements that held them, without changing the first holder.
+  Publication merges those updates with browser commits, while the stored version and its token describe only the write's read point plus its own updates.
 
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take a transaction lock in their own transaction (a routine compaction only tries for it, and leaves a busy document to a later pass), and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.

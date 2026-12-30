@@ -1127,6 +1127,77 @@ func (b editBatch) writes(candidates map[string]struct{}) []map[string]struct{} 
 	return written
 }
 
+func (b editBatch) blockRuns(held *pmdoc.Node) []pmdoc.BlockRun {
+	before := b.beforeTree.Children
+	after := b.tree.Children
+	order := make(map[string]int, len(before))
+	var places, indexes []int
+	for index, block := range before {
+		id := block.ID()
+		if _, claimed := order[id]; id == "" || claimed {
+			continue
+		}
+		order[id] = index
+	}
+	ordered := true
+	for index, block := range after {
+		if at, found := order[block.ID()]; found && !b.moveBlocks[block.ID()] {
+			ordered = ordered && (len(places) == 0 || places[len(places)-1] < at)
+			places = append(places, at)
+			indexes = append(indexes, index)
+		}
+	}
+	var kept map[int]bool
+	if !ordered {
+		kept = longestRunInOrder(places)
+	}
+	anchors := make(map[int]int, len(places))
+	for index, at := range places {
+		if ordered || kept[index] {
+			anchors[indexes[index]] = at
+		}
+	}
+	var runs []pmdoc.BlockRun
+	old, next := 0, 0
+	gap := func(upTo, through int) {
+		changed := min(upTo-old, through-next)
+		for offset := range changed {
+			at, index := old+offset, next+offset
+			if before[at].ID() == after[index].ID() {
+				edit := pmdoc.BlockChanged
+				if after[index].EqualWithBlockIDs(held.Children[at]) {
+					edit = pmdoc.BlockKept
+				}
+				runs = pmdoc.AppendBlockRun(runs, edit, 1)
+			} else {
+				runs = pmdoc.AppendBlockRun(runs, pmdoc.BlockDeleted, 1)
+				runs = pmdoc.AppendBlockRun(runs, pmdoc.BlockInserted, 1)
+			}
+		}
+		if inserted := through - next - changed; inserted > 0 {
+			runs = pmdoc.AppendBlockRun(runs, pmdoc.BlockInserted, inserted)
+		}
+		if deleted := upTo - old - changed; deleted > 0 {
+			runs = pmdoc.AppendBlockRun(runs, pmdoc.BlockDeleted, deleted)
+		}
+	}
+	for index, block := range after {
+		at, anchored := anchors[index]
+		if !anchored {
+			continue
+		}
+		gap(at, index)
+		edit := pmdoc.BlockChanged
+		if block.EqualWithBlockIDs(held.Children[at]) {
+			edit = pmdoc.BlockKept
+		}
+		runs = pmdoc.AppendBlockRun(runs, edit, 1)
+		old, next = at+1, index+1
+	}
+	gap(len(before), len(after))
+	return runs
+}
+
 func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error) {
 	valid, err := pmdoc.ValidateDocument(b.tree, "EncodeTokenJSON")
 	if err != nil {
@@ -1713,7 +1784,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
 	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.of)
-	pmdoc.EnsureBlockIDs(batch.tree)
+	batch.tree = pmdoc.WithBlockIDs(batch.tree)
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}
@@ -2076,12 +2147,6 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 		return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
 	}
 	return nil
-}
-
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, working stillWorking) (editBatch, error) {
-	return applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
-		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-	}, "", working)
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {

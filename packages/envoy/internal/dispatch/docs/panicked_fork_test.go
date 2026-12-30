@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
-	for _, child := range doc.GetXmlFragment(fragmentName).Children() {
+func openingText(txn *crdt.Transaction, prefix string) *crdt.YXmlText {
+	for _, child := range txn.GetXmlFragment(fragmentName).Children() {
 		element, ok := child.(*crdt.YXmlElement)
 		if !ok || element.NodeName != "paragraph" {
 			continue
@@ -25,7 +25,7 @@ func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
 		if len(children) == 0 {
 			continue
 		}
-		if text, ok := children[0].(*crdt.YXmlText); ok && strings.HasPrefix(text.ToString(), prefix) {
+		if text, ok := children[0].(*crdt.YXmlText); ok && strings.HasPrefix(pmdoc.TextInTransaction(text), prefix) {
 			return text
 		}
 	}
@@ -69,21 +69,22 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Fatal("the suggestion left the write no rendering")
 				}
 
-				panicErr := service.applyLive(ctx, artifactID, reuseAgent, func(doc *crdt.Doc, _ pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-					text := openingText(doc, target)
+				panicAfterChange := func() { panic("the speculation panics after the write's change") }
+				service.afterSpeculativeMutation.Store(&panicAfterChange)
+				panicErr := service.applyLive(ctx, artifactID, reuseAgent, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
+					text := openingText(txn, target)
 					if text == nil {
 						return fmt.Errorf("no paragraph opens with %q", target)
 					}
-					stop := text.Observe(func(crdt.YTextEvent) { panic("a text observer panics in phase 2") })
-					defer stop()
-					transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, marker+" ", nil) })
+					text.Insert(txn, 0, marker+" ", nil)
 					return nil
 				})
+				service.afterSpeculativeMutation.Store(nil)
 				if panicErr == nil || !strings.Contains(panicErr.Error(), "document mutation panicked") {
 					t.Fatalf("the panicking write answered %v, want the panic", panicErr)
 				}
-				if write.fork != nil || write.tree != nil {
-					t.Errorf("after the panic the write holds a fork = %t and a rendering = %t, want neither", write.fork != nil, write.tree != nil)
+				if write.tree != nil || len(write.updates) == 0 || write.replayed != len(write.updates) {
+					t.Errorf("after the panic the write replays %d of its %d updates and holds a rendering = %t, want every recorded update replayed and no rendering", write.replayed, len(write.updates), write.tree != nil)
 				}
 
 				base := readForkReads(service)
@@ -116,10 +117,10 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-panicked-" + mode.name, By: reuseAgent}, fmt.Sprintf("Step %d one is taken first", section+2), nil); err != nil {
 					return fmt.Errorf("the further MarkQuote: %w", err)
 				}
-				if fresh, err := treeOf(write.fork); err != nil {
-					t.Errorf("read the fork after the further write: %v", err)
-				} else if markdown, err := documentMarkdown(fresh); err != nil || strings.Contains(markdown, marker) {
-					t.Errorf("the fork after the further write holds the panicked text (render error %v)", err)
+				if fresh, err := service.readWriteState(ctx, write); err != nil {
+					t.Errorf("read the write's state after the further write: %v", err)
+				} else if markdown, err := documentMarkdownValid(fresh); err != nil || strings.Contains(markdown, marker) {
+					t.Errorf("the write's state after the further write holds the panicked text (render error %v)", err)
 				}
 				base = readForkReads(service)
 				if err := snapshot(ctx); err != nil {

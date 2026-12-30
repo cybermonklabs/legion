@@ -60,8 +60,8 @@ func (s *Service) SetAskBlockText(
 ) (AskBlockText, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		valid, err := startTree(current, doc)
+	err := s.applyLive(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+		valid, err := startTree(current, txn)
 		if err != nil {
 			return err
 		}
@@ -141,12 +141,7 @@ func (s *Service) SetAskBlockText(
 		if next.EqualWithBlockIDs(tree) {
 			return nil
 		}
-		fragment := doc.GetXmlFragment(fragmentName)
-		var updateErr error
-		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
-		})
-		return updateErr
+		return pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next)
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable

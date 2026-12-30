@@ -1,6 +1,9 @@
 package pmdoc
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func benchmarkDocument(b *testing.B) (*Node, ValidDocument) {
 	b.Helper()
@@ -175,4 +178,34 @@ func BenchmarkTableColumnMarks(b *testing.B) {
 			}
 		}
 	})
+}
+
+func BenchmarkSpliceInsideOneParagraph(b *testing.B) {
+	for _, size := range []struct {
+		name  string
+		bytes int
+	}{{"100KiB", 100 << 10}, {"1MiB", 1 << 20}} {
+		b.Run(size.name, func(b *testing.B) {
+			doc := &Node{Type: "doc"}
+			for total := 0; total < size.bytes; total += 110 {
+				doc.Children = append(doc.Children, paragraph(strings.Repeat("plain text ", 10)))
+			}
+			valid, err := ValidateDocument(doc, "benchmark")
+			if err != nil {
+				b.Fatal(err)
+			}
+			position := 0
+			for _, block := range doc.Children[:len(doc.Children)/2] {
+				position += nodeSize(block)
+			}
+			target := Range{From: position + 1, To: position + 6}
+			with := &Node{Type: "doc", Children: []*Node{paragraph("X")}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := valid.Splice(target, with); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

@@ -96,9 +96,9 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		fragment := doc.GetXmlFragment(fragmentName)
-		valid, err := startTree(current, doc)
+	err := s.applyLive(ctx, artifactID, mark.By, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+		fragment := txn.GetXmlFragment(fragmentName)
+		valid, err := startTree(current, txn)
 		if err != nil {
 			return err
 		}
@@ -107,10 +107,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			return err
 		}
 
-		var markErr error
-		transact(func(txn *crdt.Transaction) {
-			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
-		})
+		_, markErr := markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
 		return markErr
 	})
 	if err != nil {
@@ -295,10 +292,10 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		fragment := doc.GetXmlFragment(fragmentName)
-		since := authoredClock(ctx, artifactID, doc)
-		valid, err := startTree(current, doc)
+	err := s.applyLive(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+		fragment := txn.GetXmlFragment(fragmentName)
+		since := authoredClock(ctx, artifactID, txn)
+		valid, err := startTree(current, txn)
 		if err != nil {
 			return err
 		}
@@ -321,10 +318,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		if !splice {
-			var unmarkErr error
-			transact(func(txn *crdt.Transaction) {
-				unmarkErr = documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id))
-			})
+			unmarkErr := documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id))
 			if unmarkErr != nil {
 				return unmarkErr
 			}
@@ -338,10 +332,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			}
 			written := editBatch{tree: next, operations: 1}
 			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
-				var updateErr error
-				transact(func(txn *crdt.Transaction) {
-					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
-				})
+				updateErr := pmdoc.UpdateDocument(txn, fragment, valid, tree)
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
 					return refused(updateErr)
 				}
