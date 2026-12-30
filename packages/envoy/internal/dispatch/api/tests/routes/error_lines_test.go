@@ -53,7 +53,7 @@ func blockedLines(t *testing.T, registry *metrics.Registry, maxLines, maxBytes i
 	entered := make(chan struct{}, 16)
 	lines := accesslog.NewLines(errorPipe{Writer: output, entered: entered}, registry, maxLines, maxBytes)
 	requestWriter, errorWriter = lines.Writer(accesslog.RequestLine), lines.Writer(accesslog.ErrorLine)
-	logtest.SetDefault(t, slog.NewTextHandler(output, nil))
+	logtest.SetDefault(t, slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelError}))
 	t.Cleanup(accesslog.SetOutput(requestWriter))
 	t.Cleanup(func() {
 		_ = reader.Close()
