@@ -30,11 +30,10 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
    Outside a check's fields, write no file path, function name or test name.
 
 3. **Ask a few questions at a time.** Keep at most three of your questions open, and ask first the ones whose answers decide the most.
-   With three open, hold the next until the person answers one.
-   Propose nothing that an unanswered question decides until the person answers it, and put no vague word or step in a requirement or check in place of that answer.
+   Propose nothing that an unanswered question decides, and put no vague word or step in a requirement or check in place of that answer.
    Ask each question by itself, under the answer or post that raised it.
-   A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words with no node address, defines each other term, and holds nothing else.
-   When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open, never the answered question.
+   A question in the tree goes to a person, so `skill://asking-well` and `skill://plain-words` bind it. Do their fresh reader's work yourself, because the person waits: search Dispatch for an earlier answer, put no list in the question, and check that it asks one thing, also in each option, in the person's words with no node address, defines each other term, and holds nothing else.
+   When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
    When an open question of yours decides a part of it, wait for that answer, then propose it under the answer and name the earlier words with `--informed-by`.
@@ -57,7 +56,7 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
 
 7. **Follow the person.** When the person writes at another place in the tree, go on from that place.
 
-8. **Keep the person's words.** Change them only to words they then give you; an edit that holds two outcomes stays as it is.
+8. **Keep the person's words.** Change them only to words they then give you; an edit that holds two outcomes, or a check with no `--run`, stays as it is.
    A check is no source of a requirement: when the person writes in a check an outcome that no requirement states, ask one question under that check, and propose the requirement under the answer.
    When the person's edit repeats a waiting proposal of yours, narrow it to what the edit leaves out, or take it back.
    When the person's later words contradict earlier ones, follow the later words, and say so in one line under them, with the address of the earlier words.
@@ -67,14 +66,14 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
 Write no `verification.md` and no `:::requirement` or `:::check` block: the views draw them from the tree.
 Once each requirement is accepted and has its accepted checks, and none of your questions is open:
 
-1. Have one fresh subagent read the Spec and Verification views, or the same nodes in `dispatch read --issue KEY --view conversation`, for gaps and contradictions.
+1. Have one fresh subagent read the Spec and Verification views, or the same nodes in the tree, for gaps and contradictions.
    Drop each finding the tree shows false or the person's answer decides.
    Take the others to the person in the tree: a question when they must choose, else a proposal, never a report.
    When one shows that an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change its words and that field, one check at a time as in step 5, and write the line of step 4 under it.
    Go on once that condition holds again.
 2. Make the issue's `spec.md` one line that links to its Spec view, `<Dispatch base URL>/issues/KEY/spec`, and nothing else.
-3. Request one approval: `dispatch request-approval --issue KEY --summary S`. In S, give the number of requirements and checks, and the link to the Spec view.
+3. Request one approval: `dispatch request-approval --issue KEY --summary S`. In S, give the number of accepted requirements and checks, the number that still wait, and the link to the Spec view.
 4. Register the spec step of the issue's design gate on that version of `spec.md`.
 
-When the person asks to approve sooner, ask nothing more: propose at once each check that an accepted requirement lacks, then do steps 2 to 4.
-After the approval, act on a new or changed requirement or check only once the person has accepted it.
+When the person asks to approve sooner, ask nothing more and leave an open question open. Propose together each requirement their words settled and each check an accepted one lacks, then do only steps 2 to 4.
+A node the person accepts after the request needs no new request. Act on none before they accept it.
