@@ -112,25 +112,18 @@ func TestASubscriptionWithoutAConnectionHoldsFromTheNextOne(t *testing.T) {
 
 func TestARoleReplacesTheEarlierOne(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
-	claim := func(session, role string) int {
-		status, _ := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: session, Role: role})
-		return status
-	}
 	status, answer := p.call(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
 		SessionID: "session-2", Topics: []string{}, Capabilities: []string{}, SelfSubscribed: true,
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "1"},
 	})
 	require.Equal(t, http.StatusOK, status, "%s", answer)
-	require.Equal(t, http.StatusOK, claim("session-2", "held"))
+	status, answer = p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: "session-2", Role: "second"})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
 
 	var said map[string]any
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
 	require.NotContains(t, said, "released")
-	require.Equal(t, http.StatusConflict, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "held"}, &said))
-	require.Equal(t, "role_held", said["code"])
-	require.Contains(t, said["error"], "session-2")
-	require.Equal(t, "first", p.described(t).Role)
-	said = nil
+	// The agent takes the role over from the session that has it, as with today's plugins.
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
 	require.Equal(t, "first", said["released"])
 	require.Equal(t, []string{"second"}, p.registered(t).Roles)
@@ -160,16 +153,21 @@ func TestTheInboxNamesTheSenderAndTheState(t *testing.T) {
 
 func TestARequestThatCannotBeRead(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
-	for path, body := range map[string]any{
-		"/subscribe": map[string]any{"topics": []string{}}, "/role": map[string]any{}, "/unsubscribe": map[string]any{"topics": []string{""}},
+	for _, row := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/role", map[string]any{}},
+		{"/subscribe", map[string]any{"topics": []string{}}},
+		{"/unsubscribe", map[string]any{"topics": []string{""}}},
+		{"/subscribe", map[string]any{"topics": []string{"not a topic"}}},
+		{"/subscribe", map[string]any{"topics": []string{"a.>.b"}}},
 	} {
 		var said map[string]any
-		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, path, body, &said), path)
-		require.Equal(t, "invalid", said["code"], path)
+		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, row.path, row.body, &said), "%v", row)
+		require.Equal(t, "invalid", said["code"], "%v", row)
 	}
-	var said map[string]any
-	require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{"not a topic"}}, &said))
-	require.NotContains(t, p.described(t).Topics, followed{"not a topic", "live"}, "a topic that is not valid stays, and refuses every later registration")
+	require.Equal(t, []followed{{contracts.AgentTopicPrefix + hubSession, "registry"}}, p.described(t).Topics)
 }
 
 // startLink registers at a stand-in for the listener, where a test needs an answer that the real one

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -82,11 +83,27 @@ func topics(act func(*link, context.Context, []string) (any, error)) func(contex
 		var body struct {
 			Topics []string `json:"topics"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || slices.Contains(body.Topics, "") {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			return nil, &fault{http.StatusBadRequest, "invalid", `the request must be {"topics":["<topic>"]}`}
+		}
+		for _, topic := range body.Topics {
+			if !wellFormed(topic) {
+				return nil, &fault{http.StatusBadRequest, "invalid", fmt.Sprintf("%q is not a topic", topic)}
+			}
 		}
 		return act(l, ctx, body.Topics)
 	}
+}
+
+// wellFormed is for the listener, which takes any text as a topic and then registers nothing.
+func wellFormed(topic string) bool {
+	tokens := strings.Split(topic, ".")
+	for i, token := range tokens {
+		if token != "*" && (token != ">" || i != len(tokens)-1) && !native.ValidSubjectToken(token) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *local) handle(act func(context.Context, *link, *http.Request) (any, error)) http.HandlerFunc {
@@ -168,7 +185,6 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	l.changing.Lock()
 	defer l.changing.Unlock()
-	before := l.wants()
 	added, already := []string{}, []string{}
 	err := l.change(func(a *asked) {
 		for _, topic := range topics {
@@ -185,11 +201,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	warnings, err := l.registerNow(ctx, topics)
-	var refused *refusal
-	if errors.As(err, &refused) && refused.status == http.StatusBadRequest {
-		return nil, errors.Join(l.change(func(a *asked) { *a = before }), &fault{http.StatusBadRequest, "invalid", refused.text()})
-	}
+	warnings, _ := l.registerNow(ctx, topics)
 	answer := struct {
 		Added             []string       `json:"added"`
 		Already           []string       `json:"already"`
@@ -218,9 +230,8 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	removed, kept := []string{}, []string{}
 	for _, topic := range topics {
-		_, own := contracts.PerSessionFormOf(topic)
 		switch {
-		case own || strings.HasPrefix(topic, contracts.RoleTopicPrefix):
+		case strings.HasPrefix(topic, contracts.AgentTopicPrefix), strings.HasPrefix(topic, contracts.RoleTopicPrefix):
 			kept = append(kept, topic)
 		case slices.Contains(all, topic):
 			removed = append(removed, topic)
