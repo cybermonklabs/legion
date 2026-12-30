@@ -502,4 +502,18 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 			t.Errorf("the retry sent %s %d copies, want one: the refusal of %s stood for it", twinTopic, got, refusedTopic)
 		}
 	})
+
+	t.Run("a refused address leaves its twin's later copy behind the failed recipient read", func(t *testing.T) {
+		t.Parallel()
+		refusals := recordedSet{}
+		refusals.add(refusedTopic)
+		unread := &batchEvent{pendingEvent: pendingEvent{owner: "T-1", due: true}, incomplete: true, delivered: refusals}
+		later := &batchEvent{pendingEvent: pendingEvent{owner: "T-1", due: true}, delivered: recordedSet{},
+			destinationsOf: []destination{{subject: twinTopic}}}
+		chains := planChains([]*batchEvent{unread, later})
+		if len(chains) != 0 || len(later.held) != 1 || later.held[0].event != unread {
+			t.Errorf("the later copy for %s goes on %d chains, held back by %d events; want it held behind the event whose recipient read failed, since that event had only %s refused",
+				twinTopic, len(chains), len(later.held), refusedTopic)
+		}
+	})
 }

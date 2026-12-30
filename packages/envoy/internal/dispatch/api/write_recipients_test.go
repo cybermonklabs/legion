@@ -18,7 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -502,16 +502,17 @@ func recipientEdit(*recipientFixture) any {
 }
 
 type recipientPublisher struct {
+	envoybustest.NoBatches
 	mu       sync.Mutex
 	subjects map[string][]string
 	actors   map[string]string
 	changed  chan struct{}
 }
 
-func (p *recipientPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-func (p *recipientPublisher) Connected() bool                         { return true }
-func (p *recipientPublisher) ConnectionChanged() <-chan struct{}      { return p.changed }
-func (p *recipientPublisher) Probe(time.Duration) error               { return nil }
+func (p *recipientPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
+func (p *recipientPublisher) Connected() bool                                  { return true }
+func (p *recipientPublisher) ConnectionChanged() <-chan struct{}               { return p.changed }
+func (p *recipientPublisher) Probe(time.Duration) error                        { return nil }
 func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	p.subjects[item.SourceEventID] = append(p.subjects[item.SourceEventID], subject)
@@ -527,7 +528,7 @@ func (p *recipientPublisher) PublishAsync(item contracts.Envelope) <-chan error 
 func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
 	return p.record(subject, item)
 }
-func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.record(subject, item)
 }
 

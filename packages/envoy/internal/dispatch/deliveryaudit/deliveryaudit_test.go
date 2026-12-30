@@ -58,6 +58,7 @@ var commentColumns = []string{
 // records each topic under the event it carries, so a test can hold what the outbox sent against
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
+	envoybustest.NoBatches
 	mu     sync.Mutex
 	topics map[string][]string
 }
