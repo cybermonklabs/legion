@@ -146,7 +146,7 @@ func heldOrWhole[Words comparable](held, whole []*pmdoc.Node, words func(*pmdoc.
 			}
 			want := words(node)
 			for index, candidate := range held {
-				if used[index] || heldWords[index] != want || sameFormatting && !pmdoc.StripAnchorMarks(candidate).Equal(node) {
+				if used[index] || heldWords[index] != want || sameFormatting && !pmdoc.StripAnchorMarks(candidate).Equal(pmdoc.StripAnchorMarks(node)) {
 					continue
 				}
 				chosen[at], used[index] = candidate, true
@@ -227,16 +227,10 @@ func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID 
 	return nil
 }
 
-// nameItems gives a list item that whole takes from the version the id of the item it replaces. The
-// block index holds no list item, so that is the one that holds its paragraph, or the one item that is
-// replaced where it stands.
+// nameItems gives a list item that whole takes from the version the id of the item it replaces: the one
+// that holds its paragraph, or the one replaced in its place. The block index holds no list item.
 func nameItems(replaced, whole *pmdoc.Node) {
 	held, written := listItems(askBlockLists(replaced)), listItems(askBlockLists(whole))
-	without := func(items, others []*pmdoc.Node) []*pmdoc.Node {
-		return slices.DeleteFunc(slices.Clone(items), func(item *pmdoc.Node) bool { return slices.Contains(others, item) })
-	}
-	left, restored := without(held, written), without(written, held)
-	itemOf := map[string]string{}
 	eachItem := func(items []*pmdoc.Node, visit func(item *pmdoc.Node, paragraph string)) {
 		for _, item := range items {
 			pmdoc.Walk(item, func(node *pmdoc.Node) bool {
@@ -247,15 +241,52 @@ func nameItems(replaced, whole *pmdoc.Node) {
 			})
 		}
 	}
-	eachItem(left, func(item *pmdoc.Node, paragraph string) { itemOf[paragraph] = item.ID() })
-	eachItem(restored, func(item *pmdoc.Node, paragraph string) {
-		if id := itemOf[paragraph]; id != "" {
-			item.Attrs.BlockID = pmdoc.Some(id)
+	itemOf := map[string]*pmdoc.Node{}
+	eachItem(nodesWithout(held, written), func(item *pmdoc.Node, paragraph string) { itemOf[paragraph] = item })
+	named := map[*pmdoc.Node]bool{}
+	eachItem(nodesWithout(written, held), func(item *pmdoc.Node, paragraph string) {
+		if was := itemOf[paragraph]; was != nil {
+			item.Attrs.BlockID = was.Attrs.BlockID
+			named[was], named[item] = true, true
 		}
 	})
-	if len(left) == 1 && len(restored) == 1 && slices.Index(held, left[0]) == slices.Index(written, restored[0]) {
-		restored[0].Attrs.BlockID = left[0].Attrs.BlockID
+	for was, now := range replacedInPlace(held, written) {
+		if !named[was] && !named[now] {
+			now.Attrs.BlockID = was.Attrs.BlockID
+		}
 	}
+}
+
+func nodesWithout(nodes, others []*pmdoc.Node) []*pmdoc.Node {
+	return slices.DeleteFunc(slices.Clone(nodes), func(node *pmdoc.Node) bool { return slices.Contains(others, node) })
+}
+
+// replacedInPlace pairs a node that only held has with the one that only written has between the same
+// two nodes of both. Where either has more than one there, the place does not tell which replaces which.
+func replacedInPlace(held, written []*pmdoc.Node) map[*pmdoc.Node]*pmdoc.Node {
+	type gap struct{ after, before *pmdoc.Node }
+	gaps := func(nodes, others []*pmdoc.Node) map[gap][]*pmdoc.Node {
+		between := map[gap][]*pmdoc.Node{}
+		var run []*pmdoc.Node
+		var after *pmdoc.Node
+		for _, node := range append(slices.Clone(nodes), nil) {
+			if node != nil && !slices.Contains(others, node) {
+				run = append(run, node)
+				continue
+			}
+			between[gap{after, node}] = run
+			run, after = nil, node
+		}
+		return between
+	}
+	pairs := map[*pmdoc.Node]*pmdoc.Node{}
+	writtenBetween := gaps(written, held)
+	for place, left := range gaps(held, written) {
+		if now := writtenBetween[place]; len(left) == 1 && len(now) == 1 {
+			pairs[left[0]] = now[0]
+		}
+	}
+	return pairs
 }
 
 func blockIDsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, sums []string) (map[string][]string, error) {
