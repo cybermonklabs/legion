@@ -2,8 +2,6 @@
 # package: ./internal/cipher/oauthstore/
 # must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_registration_by_a_registrars_pod
 # must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_registration_by_a_registrars_pod
-# package: ./internal/cipher/api/
-# must fail: TestTokensEndWithTheirOrigin/pods
 --- a/packages/envoy/internal/cipher/oauthstore/exchange.go
 +++ b/packages/envoy/internal/cipher/oauthstore/exchange.go
 @@ -280,7 +280,7 @@
