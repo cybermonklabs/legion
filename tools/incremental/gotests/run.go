@@ -146,14 +146,22 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	if info, err := os.Stat(r.binary); err != nil || stampOf(info) != r.built {
 		p.blind = "something changed the test's binary after the build"
 	}
+	begun := time.Now()
 	if err := cmd.Start(); err != nil {
 		return p, err
 	}
+	if took := time.Since(begun); took > long {
+		noted("start %.3f %.3f %s", when(begun), took.Seconds(), names)
+	}
+	started := time.Now()
 	heard := make(chan map[string]outcome)
-	go func() { heard <- read(out, r.to) }()
+	first, lastRead := new(time.Time), new(time.Time)
+	go func() { heard <- read(timed{out, first, lastRead}, slow{r.to}) }()
 	err = cmd.Wait()
+	over := time.Now()
 	_ = said.Close()
 	p.outcomes = <-heard
+	noted("unit %.3f %.3f first=%.3f last=%.3f late=%t %s", when(started), over.Sub(started).Seconds(), first.Sub(started).Seconds(), lastRead.Sub(started).Seconds(), errors.Is(err, exec.ErrWaitDelay), names)
 	var failed *exec.ExitError
 	switch {
 	case errors.As(err, &failed):

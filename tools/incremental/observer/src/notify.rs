@@ -175,7 +175,12 @@ impl Shared {
             let mut call: Notif = unsafe { std::mem::zeroed() };
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
                 self.hand_over.takes();
+                let began = Instant::now();
                 self.answer(&call);
+                let took = began.elapsed();
+                if took > crate::pause::LONG {
+                    crate::pause::note("call", took, &format!("nr {} of {} args {:x?}", call.nr, call.pid, &call.args[..3]));
+                }
             } else if Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(self.listener, Duration::ZERO) {
                 return; // Since Linux 6.11 each try fails so from now on.
             }

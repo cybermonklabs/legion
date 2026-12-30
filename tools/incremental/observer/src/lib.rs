@@ -22,6 +22,7 @@ mod name;
 mod net;
 mod notify;
 mod own;
+pub mod pause;
 mod races;
 mod span;
 mod trace;

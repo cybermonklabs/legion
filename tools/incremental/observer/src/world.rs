@@ -230,12 +230,16 @@ impl World {
     }
 
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
+    #[track_caller]
     fn state(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|held| held.into_inner())
+        static HOLDER: crate::pause::Holder = Mutex::new(None);
+        crate::pause::taken(&self.st, &HOLDER, std::panic::Location::caller(), "state")
     }
 
+    #[track_caller]
     fn digests(&self) -> MutexGuard<'_, Cache> {
-        self.cache.lock().unwrap_or_else(|held| held.into_inner())
+        static HOLDER: crate::pause::Holder = Mutex::new(None);
+        crate::pause::taken(&self.cache, &HOLDER, std::panic::Location::caller(), "digests")
     }
 
     /// Every process of the work that was ever seen.
