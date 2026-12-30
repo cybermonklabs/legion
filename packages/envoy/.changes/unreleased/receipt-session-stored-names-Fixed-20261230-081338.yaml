@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The secrets broker records no receipt for a request whose session is a name Envoy's listener
+  refuses as the target of that receipt, a name stored before the broker refused such names. Each
+  send of that receipt would be refused. The broker logs one warning for each such request instead.
+  On a broker with `BROKER_ENVOY_WAKE_LANE` set, a session stored as exactly `takeover` now gets no
+  receipt either. The `agent-secrets` helper asks the broker once, not once a minute without end,
+  when the broker refuses a session's name (`400 SESSION_INVALID`): `agent-secrets register`
+  reports the session as refused and says to start it again under a name the broker takes
+  (`agent-secrets register --session-id <name>`).
+time: 2026-12-30T08:13:38Z
