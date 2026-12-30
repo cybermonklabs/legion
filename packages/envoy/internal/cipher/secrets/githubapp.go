@@ -463,14 +463,11 @@ func (m GitHubApp) kmsAppOf(req MintRequest) (*GitHubScope, GitHubAppKMSValue, e
 func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint *mintRetry, appID string, jwt *appJWT) (_ Minted, err error) {
 	ctx = withMintCallLine(ctx, m.logger(), appID, 0)
 	scope := req.GitHub
-	installations, listed := req.Listed.of(appID)
-	if !listed {
+	installations, err := m.installations(ctx, mint, appID, jwt.token)
+	if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
+		return Minted{}, renewErr
+	} else if again {
 		installations, err = m.installations(ctx, mint, appID, jwt.token)
-		if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
-			return Minted{}, renewErr
-		} else if again {
-			installations, err = m.installations(ctx, mint, appID, jwt.token)
-		}
 	}
 	if err != nil {
 		return Minted{}, err
@@ -690,13 +687,11 @@ func (m GitHubApp) logger() *slog.Logger {
 // Where none is held, where it is that old, or where it holds no usable installation on an
 // account the scope names, Metadata lists the App's installations again, as Mint lists them,
 // every page of them, and holds that listing in its place. So a miss is read again once and
-// answered from what GitHub says now. A listing it made is answered too (Metadata.Listed), so the
-// mint its release makes after it (CheckMints) lists nothing again.
+// answered from what GitHub says now.
 //
 // A scope whose value is app answers no installation and asks GitHub nothing: the App's JSON Web
-// Token is one string the airlock's proxy signs for itself. A scope that names repositories
-// answers CheckMints, since GitHub says whether an installation reaches a repository only to a
-// token request; its caller mints once instead, and hands on the token it minted.
+// Token is one string the airlock's proxy signs for itself. GitHub says whether an installation
+// reaches a repository the scope names only to a token request, so Metadata does not answer it.
 func (m GitHubApp) Metadata(ctx context.Context, req MintRequest) (Metadata, error) {
 	scope, secret, err := m.appOf(req)
 	if err != nil {
@@ -732,7 +727,6 @@ func (m GitHubApp) MetadataKMS(ctx context.Context, req MintRequest) (Metadata, 
 func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope, appID string, sign func(context.Context, *mintRetry) (*appJWT, error)) (Metadata, error) {
 	read := m.now()
 	installations, held := m.Listings.held(appID, read)
-	var listed *InstallationListing
 	if !held || missesAnAccount(scope, installations) {
 		mint := m.Retry.startUncounted()
 		jwt, err := sign(ctx, mint)
@@ -750,20 +744,13 @@ func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope,
 			return Metadata{}, err
 		}
 		m.Listings.keep(appID, read, installations)
-		listed = &InstallationListing{appID: appID, installations: installations}
 	}
 	each, err := selectInstallations(appID, scope, installations)
 	if err != nil {
 		return Metadata{}, err
 	}
 	accounts, leftOut := accountsOf(each)
-	return Metadata{
-		Installations: installationsOf(each),
-		Accounts:      accounts,
-		LeftOut:       leftOut,
-		CheckMints:    len(scope.Repositories) > 0,
-		Listed:        listed,
-	}, nil
+	return Metadata{Installations: installationsOf(each), Accounts: accounts, LeftOut: leftOut}, nil
 }
 
 func (m GitHubApp) base() string {
