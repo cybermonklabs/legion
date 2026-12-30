@@ -107,7 +107,8 @@ func (e *ConversationLinkError) Error() string {
 	}
 	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
 		"or message, on a document's text or not, an agent's comment or message a person replied to, a constraint every reader "+
-		"of the issue sees, or for a check a requirement it serves", e.Kind, e.ID, e.ToKind, e.ToID)
+		"of the issue sees, or for a check a requirement it serves; a deleted comment or message does not count",
+		e.Kind, e.ID, e.ToKind, e.ToID)
 }
 
 var conversationHeldSQL = `

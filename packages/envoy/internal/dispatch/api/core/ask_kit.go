@@ -56,6 +56,14 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (model.Actor, err
 	return k.RecordedActor(r, caller, human, supplied)
 }
 
+func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, ErrNoAdmittedCaller
+	}
+	return k.underReaderOf(r.Context(), caller)
+}
+
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)
 }

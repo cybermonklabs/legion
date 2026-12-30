@@ -40,6 +40,8 @@ type Kit interface {
 	Person(r *http.Request) (model.Actor, error)
 	// Writer is who writes. supplied is whom the body names.
 	Writer(r *http.Request, supplied *model.Actor) (model.Actor, error)
+	// UnderReader is the reader whose sight judges the node that a new ask names in under.
+	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
