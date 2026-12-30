@@ -1410,7 +1410,7 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	}
 	switch {
 	case table == "check_state_serials" && (c.Name == "basis_owed" || c.Name == "parent_verification_owed"):
-		return "case when " + col + " is not null then " + copyOwedToken + " end", true
+		return "case when " + col + " is not null and $1::integer <> 2 then " + copyOwedToken + " end", true
 	case table == "artifact_reviews" && c.Name == "content_sha256":
 		return copyReviewPinSQL, true
 	case c.UDT == "xid8" && table != "check_state_pull_scope_owed":
