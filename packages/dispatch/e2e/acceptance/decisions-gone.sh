@@ -239,6 +239,8 @@ readonly view_after_path=packages/envoy/internal/dispatch/store/migrations/20990
 printf '%s\n' "$baseline_marker" "${baseline_function_lines[@]}" \
   'CREATE VIEW public.planted_decisions AS SELECT a.id FROM public.artifacts a WHERE true' \
   "      $baseline_decisions_predicate" ';' >"$work/planted/$view_after_path"
+# Enough lines follow the view that the text compared around its predicate is whole.
+for _ in "${baseline_function_lines[@]}"; do printf -- '--\n'; done >>"$work/planted/$view_after_path"
 readonly view_after_function_line=$((baseline_predicate_index + 2))
 readonly view_after_line=$((${#baseline_function_lines[@]} + 3))
 readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
