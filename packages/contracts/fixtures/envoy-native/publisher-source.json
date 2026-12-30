@@ -1,5 +1,5 @@
 {
-  "table_version": 8,
+  "table_version": 9,
   "vectors": [
     {
       "source": "dispatch",
@@ -326,6 +326,51 @@
     {
       "source": "github",
       "origin_subject": "notifications.ciish.acme.widget.workflow_job",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+      "allowed": true
+    },
+    {
+      "source": "github",
+      "origin_subject": "private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+      "allowed": false
+    },
+    {
+      "source": "envoy",
+      "origin_subject": "private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.updated",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private.INFRA.notifications.dispatch.records.INFRA.INFRA-1.plan.recorded",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private.infra.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private._.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private.*.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+      "allowed": false
+    },
+    {
+      "source": "dispatch",
+      "origin_subject": "private.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
       "allowed": false
     },
     {

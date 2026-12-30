@@ -838,7 +838,7 @@ These conditions also apply to every listener position of `gcp:ClusteredNatsHub`
 Turn the check on in one change at every listener of one hub: the shared listeners, the webhook listener and the one beside Dispatch.
 A listener without it still delivers what the others refuse.
 Turn the check on only when every writer uses a subject its source may stand on, including every build and setting a rollback can restore, and both waits below have ended on that stack.
-Each build that judges, the running one and the one a rollback restores, must hold a table of publishers and subjects with every writer's row: `native.PublisherSourceTableVersion` 8 or later.
+Each build that judges, the running one and the one a rollback restores, must hold a table of publishers and subjects with every writer's row: `native.PublisherSourceTableVersion` 9 or later.
 Sessions need the plugin release that leaves a publisher's name out of the sender it shows, because the check does not change what an older plugin shows for a message that no listener judged.
 With the check on, the send and publish routes answer `400` naming `source` or `source_session` and its value before storing, waking or handing over a message that a reader would refuse.
 A program sending a session's message must use source `agent` or name no source, and must name a session's id in `source_session` or leave it out.
