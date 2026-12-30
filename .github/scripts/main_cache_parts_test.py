@@ -250,8 +250,25 @@ class MainCacheJobsTest(unittest.TestCase):
                     self.assertEqual(recognized and published, after_inventory_failure)
         for step in inventory_steps:
             self.assertNotIn("continue-on-error", steps[step])
-        self.assertEqual(steps["bun-action-budgets"]["if"],
-                         "${{ !cancelled() && steps.bun-inventory-capture.outcome == 'success' }}")
+
+    def test_the_action_check_requires_capture_but_runs_after_a_source_failure(self):
+        action, = (step for step in JOBS["select"]["steps"] if step.get("id") == "bun-action-budgets")
+        for capture, source, cancelled, expected in (
+            ("success", "success", False, True),
+            ("success", "failure", False, True),
+            ("failure", "skipped", False, False),
+            ("skipped", "skipped", False, False),
+            ("success", "failure", True, False),
+        ):
+            with self.subTest(capture=capture, source=source, cancelled=cancelled):
+                outcomes = {"bun-inventory-capture": capture, "inventory": source}
+                predicates = {f"steps.{step}.outcome == '{status}'": observed == status
+                              for step, observed in outcomes.items()
+                              for status in ("success", "failure", "skipped")}
+                predicates.update({"!cancelled()": not cancelled, "cancelled()": cancelled, "always()": True,
+                                   "success()": not cancelled and capture == source == "success",
+                                   "failure()": "failure" in outcomes.values()})
+                self.assertIs(self.enabled(action.get("if", "success()"), predicates), expected)
 
 
 def failed_test(label, status="FAILED"):
