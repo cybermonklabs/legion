@@ -985,6 +985,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
+	if spawn, ok := ev.(RequestSpawn); ok && spawn.Unfinished && spawn.UnfinishedGeneration != nil &&
+		*spawn.UnfinishedGeneration == m.claim.Generation && m.spawnWaitsForAdmission() {
+		return wait.Routine(fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, errSpawnAdmissionWaiting))
+	}
 	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
 		sentBy := m.turnEndGeneration(end)
 		defer func() {

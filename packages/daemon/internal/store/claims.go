@@ -1263,17 +1263,23 @@ func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d su
 }
 
 func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	over, _, err := s.PutClaimAndDeliveryResultTx(ctx, tx, c, d)
+	return over, err
+}
+
+// PutClaimAndDeliveryResultTx reports whether the delivery was written under the claim-row lock.
+func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (over, delivered bool, err error) {
 	over, stale, err := s.putClaimRow(ctx, tx, c)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if stale && replaysPauseStop(ctx, c) {
-		return over, nil
+		return over, false, nil
 	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return over, nil
+	return over, true, nil
 }
 
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {

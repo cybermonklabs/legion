@@ -223,13 +223,14 @@ type PodUpdateSignalled struct {
 }
 
 type RequestSpawn struct {
-	Claim                claim.Token
-	Exempt               bool
-	Start                StartWork
-	Readmission          Readmission
-	Unfinished           bool
-	UnfinishedGeneration *uint64
-	Place                *wakepace.Place
+	Claim                  claim.Token
+	Exempt                 bool
+	Start                  StartWork
+	Readmission            Readmission
+	CallerRetriesAdmission bool
+	Unfinished             bool
+	UnfinishedGeneration   *uint64
+	Place                  *wakepace.Place
 }
 
 type RequestRegister struct {
@@ -1953,6 +1954,7 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	generationBound := spawn.Unfinished && spawn.UnfinishedGeneration != nil
 	if spawn.Unfinished {
 		if m.claim.Locator != nil {
 			return nil
@@ -1983,9 +1985,13 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	if spawn.Unfinished && spawn.UnfinishedGeneration != nil {
+	if generationBound || spawn.CallerRetriesAdmission {
 		if until, waits := m.writesWait(); waits {
-			return wait.Routine(fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, writesHeldUntil(until)))
+			err := writesHeldUntil(until)
+			if generationBound {
+				err = fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, err)
+			}
+			return wait.Routine(err)
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()

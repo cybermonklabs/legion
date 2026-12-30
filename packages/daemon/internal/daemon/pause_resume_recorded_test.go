@@ -216,6 +216,9 @@ func TestARecordedPauseWakeRetriesAdmissionAfterTheWriteHold(t *testing.T) {
 	if provision.before != nil || !fault.armed.Load() {
 		t.Fatal("the real outbox start did not pass StartedBy and reach the write hold before admission")
 	}
+	if remaining := r.count(`select count(*) from outbox where id = $1`, row.ID); remaining != 1 {
+		t.Errorf("during the write hold the start row appears %d times, want it still due", remaining)
+	}
 	for range 4 {
 		clock.advance(2 * sup.deps.Timeouts.Probe)
 		run()
