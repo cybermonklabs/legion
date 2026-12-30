@@ -825,7 +825,7 @@ function patchText(changes: readonly CodexFileChange[]): string {
   for (const { change, path, text: written } of changes) {
     lines.push(`*** ${PATCH_VERBS[change]} File: ${path}`)
     const body = written.endsWith("\n") ? written.slice(0, -1) : written
-    if (change === "delete" || body === "") continue
+    if (change === "delete" || written === "") continue
     lines.push(...body.split("\n").map((line) => (change === "add" ? `+${line}` : line)))
   }
   return `${[...lines, "*** End Patch"].join("\n")}\n`
