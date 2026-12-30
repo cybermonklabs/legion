@@ -7,10 +7,104 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/computeMetadata/v1/instance/zone" {
+			w.Header().Set("Metadata-Flavor", "Google")
+			_, _ = io.WriteString(w, "projects/1/zones/us-west1-a")
+			return
+		}
+		requests.Add(1)
+		west := r.URL.Path == "/storage/v1/b/example-west/o/v1/sources.json"
+		central := r.URL.Path == "/storage/v1/b/example-central/o/v1/sources.json"
+		if r.Method != http.MethodGet || (!west && !central) || r.URL.Query().Get("alt") != "media" {
+			t.Errorf("unexpected Storage request %s %s", r.Method, r.URL.RequestURI())
+			http.Error(w, "unexpected Storage request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Goog-Generation", "1")
+		_, _ = io.WriteString(w, `{"revision":1,"sources":[]}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
+	t.Setenv("CODEGRAPH_BASES_BUCKETS", "us-west1=example-west,us-central1=example-central")
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	bin := t.TempDir()
+	const engine = `{"engine":{},"hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"}`
+	driver := "#!/bin/sh\n[ \"$*\" = 'base engine-id' ] || exit 64\nprintf '%s\\n' '" + engine + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "codegraph"), []byte(driver), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	prepare := func(t *testing.T, origin string) (int32, error) {
+		t.Helper()
+		checkout := t.TempDir()
+		for _, args := range [][]string{{"init", "--quiet"}, {"remote", "add", "origin", origin}} {
+			cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", checkout}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+		before := requests.Load()
+		err := run(t.Context(), []string{"prepare", "--checkout", checkout, "--store", t.TempDir()}, io.Discard, io.Discard)
+		return requests.Load() - before, err
+	}
+	for _, name := range []string{"marks-read", "marks-read.lock", "rebuild.lock", "build.lock"} {
+		for _, host := range []string{name, strings.ToUpper(name)} {
+			t.Run(host, func(t *testing.T) {
+				reads, err := prepare(t, "https://"+host+"/owner/widget.git")
+				if err == nil || !strings.Contains(err.Error(), `reserved repository host "`+name+`"`) || reads != 0 {
+					t.Fatalf("prepare for %q: err=%v, bucket requests=%d, want reserved-host refusal before refresh", host, err, reads)
+				}
+			})
+		}
+	}
+	t.Run("ordinary", func(t *testing.T) {
+		reads, err := prepare(t, "https://mirror.lock/owner/widget.git")
+		if err == nil || err.Error() != "unlisted: mirror.lock/owner/widget" || reads != 1 {
+			t.Fatalf("prepare for ordinary unlisted origin: err=%v, bucket requests=%d, want one source-list read", err, reads)
+		}
+	})
+	t.Run("scp", func(t *testing.T) {
+		reads, err := prepare(t, "git@build.lock:owner/widget.git")
+		if err == nil || !strings.Contains(err.Error(), `reserved repository host "build.lock"`) || reads != 0 {
+			t.Fatalf("prepare for scp origin: err=%v, bucket requests=%d, want reserved-host refusal before refresh", err, reads)
+		}
+	})
+	t.Run("scp-bracketed", func(t *testing.T) {
+		reads, err := prepare(t, "git@[BUILD.LOCK]:owner/widget.git")
+		if err == nil || !strings.Contains(err.Error(), `reserved repository host "build.lock"`) || reads != 0 {
+			t.Fatalf("prepare for bracketed scp origin: err=%v, bucket requests=%d, want reserved-host refusal before refresh", err, reads)
+		}
+	})
+	for _, tc := range []struct{ name, origin string }{
+		{"local-path", "build.lock/widget.git"},
+		{"local-path-with-colon", "build.lock/subdir:owner/widget.git"},
+		{"remote-helper", "build.lock::owner/widget.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, err := prepare(t, tc.origin)
+			if err == nil || err.Error() != "unlisted" || reads != 1 {
+				t.Fatalf("prepare for ordinary origin %q: err=%v, bucket requests=%d, want one source-list read", tc.origin, err, reads)
+			}
+		})
+	}
+}
 
 func TestTestCommandsRefuseProductionBeforeOperating(t *testing.T) {
 	const testPair = "west=example-bases-test,central=example-bases-test-central"

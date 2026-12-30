@@ -248,7 +248,7 @@ func engineRepoDirs(engineDir string, allowRegularRootFiles bool) ([]string, err
 	var repos []string
 	var failures []error
 	for _, entry := range hosts.skipped {
-		if entry.Type().IsRegular() && (allowRegularRootFiles || reservedEngineEntry(entry.Name()) ||
+		if entry.Type().IsRegular() && (allowRegularRootFiles || isEngineStoreEntryHost(entry.Name()) ||
 			strings.HasPrefix(entry.Name(), atomicWritePrefix)) {
 			continue
 		}
@@ -257,7 +257,7 @@ func engineRepoDirs(engineDir string, allowRegularRootFiles bool) ([]string, err
 	everyName := func(string) bool { return true }
 	for _, host := range hosts.names {
 		hostDir := filepath.Join(engineDir, host)
-		if reservedEngineEntry(strings.ToLower(host)) {
+		if isEngineStoreEntryHost(strings.ToLower(host)) {
 			failures = append(failures, fmt.Errorf("%w: reserved engine entry %s is not a regular file", ErrObjectIntegrity, hostDir))
 			continue
 		}

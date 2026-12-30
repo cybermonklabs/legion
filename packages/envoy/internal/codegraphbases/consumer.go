@@ -597,21 +597,40 @@ func checkoutHash(checkout string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func checkoutSource(ctx context.Context, checkout string, sources Sources) (Source, error) {
+func checkoutOrigins(ctx context.Context, checkout string) ([2]string, error) {
+	var repos [2]string
 	effective, err := gitCommand(ctx, checkout, "remote", "get-url", "origin").Output()
 	if err != nil && !exitCode(err, 2) {
-		return Source{}, fmt.Errorf("git effective origin at %q: %w", checkout, err)
+		return repos, fmt.Errorf("git effective origin at %q: %w", checkout, err)
 	}
 	configured, err := gitCommand(ctx, checkout, "config", "--null", "--get-all", "remote.origin.url").Output()
 	if err != nil && !exitCode(err, 1) {
-		return Source{}, fmt.Errorf("git configured origin at %q: %w", checkout, err)
+		return repos, fmt.Errorf("git configured origin at %q: %w", checkout, err)
 	}
 	firstConfigured, _, _ := strings.Cut(string(configured), "\x00")
 	firstEffective := strings.TrimSuffix(strings.TrimSuffix(string(effective), "\n"), "\r")
+	var reserved string
+	for i, origin := range [2]string{firstEffective, firstConfigured} {
+		repo, host := repositoryFromOrigin(origin)
+		if ValidRepo(repo) {
+			repos[i] = repo
+			continue
+		}
+		host = strings.ToLower(host)
+		if reserved == "" && isEngineStoreEntryHost(host) {
+			reserved = host
+		}
+	}
+	if repos == ([2]string{}) && reserved != "" {
+		return repos, fmt.Errorf("%w: reserved repository host %q", ErrUnlisted, reserved)
+	}
+	return repos, nil
+}
+
+func checkoutSource(repos [2]string, sources Sources) (Source, error) {
 	// Git's fetch URL can point at a cache while the configured URL names the listed repository.
 	var firstOrigin string
-	for _, origin := range []string{firstEffective, firstConfigured} {
-		repo := normalizeOrigin(origin)
+	for _, repo := range repos {
 		if repo == "" || repo == firstOrigin {
 			continue
 		}
@@ -631,32 +650,40 @@ func checkoutSource(ctx context.Context, checkout string, sources Sources) (Sour
 	return Source{}, ErrUnlisted
 }
 
-func normalizeOrigin(origin string) string {
+func repositoryFromOrigin(origin string) (repo, transportHost string) {
 	var host, pathname string
 	if strings.Contains(origin, "://") {
 		locator, err := url.Parse(origin)
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		switch locator.Scheme {
 		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
 		default:
-			return ""
+			return "", ""
 		}
 		host, pathname = locator.Hostname(), locator.EscapedPath()
+		transportHost = host
 	} else {
-		host, pathname, _ = strings.Cut(origin, ":")
-		if user, after, ok := strings.Cut(host, "@"); ok {
+		var found bool
+		host, pathname, found = strings.Cut(origin, ":")
+		if !found {
+			return "", ""
+		}
+		user, after, hasUser := strings.Cut(host, "@")
+		if hasUser {
 			if user == "" || strings.ContainsRune(user, '/') {
-				return ""
+				return "", ""
 			}
 			host = after
 		}
+		transportHost = host
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			transportHost = host[1 : len(host)-1]
+		} else if !hasUser && strings.HasPrefix(pathname, ":") {
+			return "", ""
+		}
 	}
 	pathname = strings.TrimLeft(pathname, "/")
-	repo := host + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git")
-	if !ValidRepo(repo) {
-		return ""
-	}
-	return repo
+	return host + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git"), transportHost
 }

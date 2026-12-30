@@ -528,6 +528,14 @@ func (c Consumer) prepare(ctx context.Context, checkout string, collect bool) (r
 	if err != nil {
 		return Prepared{}, err
 	}
+	checkout, checkoutErr := checkoutRoot(ctx, checkout)
+	var origins [2]string
+	if checkoutErr == nil {
+		origins, checkoutErr = checkoutOrigins(ctx, checkout)
+		if errors.Is(checkoutErr, ErrUnlisted) {
+			return Prepared{}, checkoutErr
+		}
+	}
 	defer func() {
 		if collect {
 			if gcErr := c.GC(ctx, identity.Hash); gcErr != nil {
@@ -550,11 +558,10 @@ func (c Consumer) prepare(ctx context.Context, checkout string, collect bool) (r
 		c.log("refresh sources: %v", err)
 		return Prepared{}, fmt.Errorf("no readable source list: %w", err)
 	}
-	checkout, err = checkoutRoot(ctx, checkout)
-	if err != nil {
-		return Prepared{}, err
+	if checkoutErr != nil {
+		return Prepared{}, checkoutErr
 	}
-	source, err := checkoutSource(ctx, checkout, sources)
+	source, err := checkoutSource(origins, sources)
 	if err != nil {
 		return Prepared{}, err
 	}
