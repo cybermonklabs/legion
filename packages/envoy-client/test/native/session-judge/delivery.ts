@@ -25,20 +25,20 @@ export function deliveryFacts(
     const saysSlept = item.followsSlept === true;
     if (saysSlept && !slept.gaps.has(name))
       faults.push(
-        "follows: a gap says that they slept, and is not of the first page after the list"
+        "follows: a gap says that they slept, and no page of the recovery has brought it"
       );
     if (saysSlept && !host.isAsked && ![...slept.gaps.values()].includes("told"))
       faults.push("follows: a gap says that they slept, and the host was not asked for its list");
     if (!saysSlept && slept.gaps.get(name) === "has to")
       faults.push(
-        "follows: the gap of the first page after a lost list does not say that they slept"
+        "follows: a gap that a page of the recovery has brought does not say that they slept"
       );
     if (saysSlept)
       next = {
         ...next,
         slept: {
           ...slept,
-          gaps: new Map([...slept.gaps.keys()].map((gap) => [gap, gap === name ? "told" : "may"])),
+          gaps: new Map(slept.gaps).set(name, "told"),
         },
       };
     if (facts.gaps.has(name) && facts.gaps.get(name) === undefined)

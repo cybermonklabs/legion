@@ -46,13 +46,22 @@ test("rule 12: a repeat whose answer is lost is no standstill while nothing is l
   expect(silences(rig)).toEqual([]);
 });
 
-test("rule 12: the silence of a new sign-in does not begin with an old repeat of the list", () => {
+test("rule 12: the silence of a new sign-in does not begin with a pause that an answered list left behind", () => {
   const rig = idle();
   rig.event({ kind: "changes", changes: [{ id: "f", topic: "T", kind: "follow" }] }).run();
-  answerFirst(rig, "list", { ...STORED, list: { ...list, list_seq: 2n, topics: ["T"] } });
+  const older = rig.last("list").call;
+  rig.advance(rig.now + 5_000);
+  const newer = rig.last("list").call;
+  expect(newer).toBeGreaterThan(older);
+  const refusal = { code: "unavailable", retry_after_ms: 60_000 } as const;
+  rig.event({ kind: "answer", call: newer, answer: { request_id: "x", refusal } }).run();
+  const result = { ...STORED, list: { ...list, list_seq: 2n, topics: ["T"] } };
+  rig.event({ kind: "answer", call: older, answer: { request_id: "y", result } }).run();
   saveAll(rig);
+  expect(rig.state.follows.changes.size).toBe(0);
   rig.advance(rig.now + 600_000);
-  rig.event({ kind: "rights" }).run();
+  rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+  expect(rig.last("list").request).toMatchObject({ request: { base: { list_seq: 2n }, add: [] } });
   expect(silences(rig)).toEqual([]);
   rig.advance(rig.now + 119_000);
   expect(silences(rig)).toEqual([]);

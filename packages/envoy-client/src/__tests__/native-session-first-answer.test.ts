@@ -88,6 +88,34 @@ for (const refusal of ["unavailable", "bad_request", "malformed"] as const) {
   });
 }
 
+for (const verb of ["list", "mail"] as const)
+  test.each([
+    { named: 1_000, next: 15_000, what: "leaves the pause of the newer try as it is" },
+    { named: 60_000, next: 65_000, what: "holds back the try after the newer one" },
+  ])(
+    `rule 11: a wait of $named ms that an older try of the same ${verb} hears $what`,
+    ({ named, next }) => {
+      const rig = idle();
+      saveAll(rig);
+      rig
+        .event(
+          verb === "list"
+            ? { kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }
+            : { kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }
+        )
+        .run();
+      const { call } = rig.last(verb);
+      rig.advance(5_000);
+      const refusal = { code: "unavailable", retry_after_ms: named } as const;
+      rig.event({ kind: "answer", call, answer: { request_id: "older", refusal } }).run();
+      const tries = rig.calls(verb).length;
+      rig.advance(next - 1);
+      expect(rig.calls(verb)).toHaveLength(tries);
+      rig.advance(next);
+      expect(rig.calls(verb)).toHaveLength(tries + 1);
+    }
+  );
+
 test("a definite size refusal retires all tries without settling a later wish", () => {
   const rig = idle();
   saveAll(rig);
@@ -106,4 +134,24 @@ test("a definite size refusal retires all tries without settling a later wish", 
   expect(openCalls(rig.state).has(newer.call)).toBe(false);
   expect(rig.state.follows.news.flatMap(({ news }) => news.answered)).toEqual(["a"]);
   expect(rig.last("list").request).toMatchObject({ request: { add: ["B"] } });
+});
+
+test("RD10.2: a second answer to an answered read does not hold back the read that follows it", () => {
+  const rig = idle();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+  const { call } = rig.last("mail");
+  rig.answer("mail", page([copy(1)], 1n, { more: true }));
+  const next = rig.last("mail");
+  expect(next.call).toBeGreaterThan(call);
+  const state = textOf(rig.state);
+  rig
+    .event({
+      kind: "answer",
+      call,
+      answer: { request_id: "same", refusal: { code: "unavailable", retry_after_ms: 3000 } },
+    })
+    .run();
+  expect(textOf(rig.state)).toBe(state);
+  rig.answer("mail", page([copy(2)], 2n));
+  expect(messages(rig)).toEqual(["m1", "m2"]);
 });

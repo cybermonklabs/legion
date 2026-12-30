@@ -36,7 +36,7 @@ export class SessionService {
     this.#state =
       state === undefined
         ? {
-            log: { id: "log-1", last: 0n, lists: new Map(), entries: [] },
+            log: { id: "log-1", last: 0n, returns: [], lists: new Map(), entries: [] },
             records: { id: "records-1", sessions: new Map(), lists: new Map() },
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
             fanout: { id: "fanout-1", place: { log_id: "log-1", log_seq: 0n }, rows: new Map() },

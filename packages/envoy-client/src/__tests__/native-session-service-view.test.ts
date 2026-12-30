@@ -15,10 +15,11 @@ describe("the list in force", () => {
   test("a list written back higher counts by that number after the records return to its first one", async () => {
     const { service, program } = bench();
     const { log } = service.moment();
-    const { topics } = await program.signIn();
+    const { topics, ...base } = await program.signIn();
     const { records } = service.moment();
     service.restore({ log });
     service.growLog(1n);
+    expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
     expect((await program.known()).list_seq).toBe(2n);
     service.restore({ records }, { records: "records-2" });
     expect(service.list(SESSION)).toMatchObject({ list_seq: 2n, topics });
@@ -29,11 +30,11 @@ describe("the list in force", () => {
   test("a list written back that the records do not know of has lost its gap with them", async () => {
     const { service, program } = bench();
     const { log } = service.moment();
-    await program.signIn();
+    const base = await program.signIn();
     const { records } = service.moment();
     service.restore({ log });
     service.growLog(1n);
-    await program.known();
+    await program.list({ start: false, base });
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
     service.restore({ records });
     expect(await program.known()).toMatchObject({ list_seq: 2n, gaps: true });
@@ -41,10 +42,11 @@ describe("the list in force", () => {
     expect(service.moment().log.last).toBe(2n);
   });
 
-  test("a newer list that the log holds no higher than an older one goes in again above both", async () => {
+  test("while fan-out reads nothing, a newer list that the log holds no higher than an older one goes in again above both", async () => {
     const { service, program } = bench();
     const first = await program.signIn();
     const early = service.moment();
+    service.holdFanout(true);
     service.growLog(2n);
     const { list: base } = await program.stored({ base: first, add: [B] });
     const { records } = service.moment();
@@ -60,15 +62,17 @@ describe("the list in force", () => {
     expect(service.gaps(SESSION)).toEqual([openLost(0)]);
   });
 
-  test("at the same running number the log's list counts over a copy under another identity of the records", async () => {
+  test("while fan-out reads nothing, at the same running number the log's list counts over a copy under another identity of the records", async () => {
     const { service, program } = bench();
     const base = await program.signIn();
     const { log, records } = service.moment();
+    service.holdFanout(true);
     await program.stored({ start: false, base, add: [B] });
     const { records: later } = service.moment();
     service.restore({ log, records });
     const { list } = await program.stored({ start: false, base, add: [C] });
     service.restore({ records: later }, { records: "records-2" });
+    service.holdFanout(false);
     expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true, gaps: true });
     expect(service.list(SESSION)).toEqual(list);
   });
@@ -111,18 +115,21 @@ describe("the number below which no list is written", () => {
     const { service, program } = bench();
     const first = await program.signIn();
     const low = service.moment();
-    await program.stored({ start: false, base: first, add: [B] });
+    const { list: base } = await program.stored({ start: false, base: first, add: [B] });
     const original = service.moment();
     service.restore({ log: low.log });
     service.growLog(2n);
+    await program.list({ start: false, base });
     expect((await program.known()).list_seq).toBe(3n);
     service.restore({ log: original.log });
     service.topic(A, { refused: "no_right" });
     expect(await program.known()).toEqual(
-      expect.objectContaining({ list_seq: 3n, list_read: false, taken_off: new Map() })
+      expect.objectContaining({ list_seq: 3n, list_read: true, taken_off: new Map() })
     );
     expect(service.moment().log.last).toBe(2n);
     service.growLog(3n);
+    expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
+    expect(service.list(SESSION)).toMatchObject({ list_seq: 4n, topics: [A, B] });
     expect((await program.known()).list_seq).toBe(5n);
     expect(service.list(SESSION)?.topics).toEqual([B]);
   });

@@ -1,4 +1,5 @@
 import { type Facts, PUT_OFF_MS, UNANSWERED_MS, waitUntil } from "./facts";
+import { savedSince } from "./removals";
 
 /** @internal All facts enter the key; running call numbers stand by their order among calls still referenced. */
 export function textOf(
@@ -26,12 +27,18 @@ export function textOf(
     newest: newerThan(facts.newest),
     listObservations: facts.listObservations.map((one) => ({ ...one, call: newerThan(one.call) })),
     signIn: newerThan(facts.signIn),
+    movedAt: newerThan(facts.movedAt),
+    pagedAt: newerThan(facts.pagedAt),
+    doubtedAt: facts.doubtedAt === undefined ? undefined : newerThan(facts.doubtedAt),
+    reached: facts.reached < facts.highestHeard && facts.reached,
+    toldOff: [...facts.toldOff].sort(),
     resolveAfter: facts.resolveAfter === undefined ? undefined : newerThan(facts.resolveAfter),
     invalidatedThrough: newerThan(facts.invalidatedThrough),
     noList: facts.noList === undefined ? undefined : newerThan(facts.noList),
     listResetThrough: newerThan(facts.listResetThrough),
     startNeededAfter:
       facts.startNeededAfter === undefined ? undefined : newerThan(facts.startNeededAfter),
+    gapsAtChange: [...facts.gapsAtChange].sort(),
     lostLists: facts.lostLists.map((loss) => ({
       ...loss,
       savedBefore: [...loss.savedBefore].sort(),
@@ -39,6 +46,9 @@ export function textOf(
     open: [...facts.open].map(([call, asked]) => ({
       ...asked,
       id: undefined,
+      moment:
+        asked.request.verb === "list" ? savedSince(facts.removals, asked.moment) : undefined,
+      wishes: [...asked.wishes],
       call: names.get(call),
       link: asked.link === facts.link,
     })),
@@ -68,6 +78,7 @@ export function textOf(
       })),
     settled: [...facts.settled].filter(matters).sort(),
     completed: [...facts.completed].filter(matters).sort(),
+    namedDone: [...facts.namedDone].filter(matters).sort(),
     highestById: [...facts.highestById].filter(([id]) => matters(id)).sort(byName),
     heard: [...facts.heard]
       .filter(([id]) => matters(id) && !facts.passed.has(id))
@@ -112,10 +123,35 @@ export function textOf(
     slept: {
       ...facts.slept,
       after: facts.slept.after !== undefined && newerThan(facts.slept.after),
+      from: facts.slept.from !== undefined && newerThan(facts.slept.from),
       gaps: [...facts.slept.gaps].filter(([name, word]) => word === "has to" || isGapOpen(name)),
     },
-    refusedTopics: [...facts.refusedTopics].sort(),
+    refusals: { due: facts.refusals.due, settled: [...facts.refusals.settled].sort() },
+    removals: {
+      told: [...facts.removals.told].sort(byName).map(([topic, { id, ...removal }]) => ({
+        ...removal,
+        topic,
+        savedAt: removal.savedAt !== undefined,
+        isDue: facts.removals.due.some((one) => one.id === id),
+      })),
+      due: facts.removals.due.map(({ topic, reason }) => [topic, reason]),
+      words: [...facts.removals.words].sort(),
+    },
+    beats: undefined,
+    saves: undefined,
+    listAnswers: undefined,
+    trying: [...facts.trying].sort(),
+    waitingList: facts.waitingList && {
+      ...facts.waitingList,
+      sent: savedSince(facts.removals, facts.waitingList.sent),
+    },
     broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
     burst: facts.burst.at === now ? facts.burst.calls : 0,
   };
+}
+
+/** @internal What the answer to this heartbeat can still say of the list and the removals. */
+export function beatText({ beats, listAnswers, removals }: Facts, beat: number): unknown {
+  const sent = beats.get(beat);
+  return sent !== undefined && sent.answers === listAnswers && savedSince(removals, sent);
 }

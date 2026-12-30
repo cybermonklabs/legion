@@ -12,7 +12,7 @@ import { play } from "../../test/native/session-orders/events";
 import { startAt } from "../../test/native/session-orders/starts";
 import { World } from "../../test/native/session-orders/world";
 import { changes } from "../../test/native/session-orders/host-side";
-import { NEXT_TOPIC } from "../../test/native/session-orders/events";
+import { NEXT_TOPIC } from "../../test/native/session-orders/topic-events";
 
 const request = (id: string) => ({
   subject: sessionServiceSubject("mail", SESSION, rightsAt(1).context),

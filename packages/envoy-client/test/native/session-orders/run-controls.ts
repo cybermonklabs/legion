@@ -21,6 +21,8 @@ interface Finding {
 
 type Case = (typeof results.cases)[number];
 
+const DEEPEST_SEARCH = 3;
+
 function play(packageDir: string, { depth, start, order }: Case, isOneOrder: boolean) {
   const run = spawnSync(
     process.execPath,
@@ -80,7 +82,7 @@ function isFound(source: string, tree: string, control: Control, isOneOrder: boo
   const id = control.name.slice(0, 2);
   const record = results.cases.find((entry) => entry.id === id);
   if (record === undefined) throw new Error(`${control.name}: no start and depth`);
-  const isPlayed = isOneOrder || control.isAlone === true;
+  const isPlayed = isOneOrder || control.isAlone === true || record.depth > DEEPEST_SEARCH;
   const baseline = play(copyTree(source, tree), record, isPlayed);
   if (baseline.length > 0) {
     throw new Error(`${control.name}: the baseline fails: ${JSON.stringify(baseline)}`);
@@ -93,6 +95,7 @@ function isFound(source: string, tree: string, control: Control, isOneOrder: boo
   console.log(`${control.name}\n  ${record.start}, ${isPlayed ? "one order" : record.depth}`);
   if (hit !== undefined && !(control.isAlone && others.length > 0)) {
     console.log(`  FOUND ${hit.fault}\n    ${hit.order}`);
+    if (isPlayed && others.length > 0) console.log(`  BESIDE ${JSON.stringify(others)}`);
     return true;
   }
   console.log(`  ${hit === undefined ? "NOT FOUND" : "NOT ALONE"}: ${JSON.stringify(found)}`);

@@ -7,10 +7,15 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  if (base === null) return start && !whole && state.listWasAsked;",
-        "  if (base === null) return false;",
+        "isOther && start && !whole && state.listWasAsked;",
+        "isOther && start && !whole && state.listWasAsked && base !== null;",
       ],
     ],
+    expects: /^follows: a restored topic's notice is not saved before the sign-in/,
+  },
+  {
+    name: "25 a sign-in does not wait for the save of a restored topic",
+    edits: [["list-answer.ts", '{ holds: isAddedBack ? "list" : "host" }', '{ holds: "host" }']],
     expects: /^follows: a restored topic's notice is not saved before the sign-in/,
   },
   {
@@ -18,8 +23,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        "    state.hostQuestion !== undefined ||\n    state.news.some(({ holdsList }) => holdsList)\n",
-        "    state.hostQuestion !== undefined ||\n    state.news.some(({ holdsList, news }) => holdsList || news.list !== undefined)\n",
+        'state.news.some(({ holds }) => holds === "list")\n',
+        'state.news.some(({ holds, news }) => holds === "list" || news.list !== undefined)\n',
       ],
     ],
     expects: /^follows: an owed sign-in waits for an unrelated save/,
@@ -72,8 +77,8 @@ export const REVIEW_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "if (after.isFirst && state.store !== undefined && state.store !== page.mailbox_id)",
-        "if (after.isFirst && state.store === undefined)",
+        "(isOld ? !state.leftStores.has(page.mailbox_id) : isDone || after.isFirst)",
+        "(isOld ? !state.leftStores.has(page.mailbox_id) : isDone)",
       ],
     ],
     expects: /^calls: disagreeing first-page and live mailboxes have no fresh unnumbered read/,

@@ -13,6 +13,7 @@ import {
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
+import { listOnceSaved } from "../native/session-news";
 
 const aList = { ...list, list_seq: 90211n, topics: ["T"] };
 const old = { ...list, list_seq: 90180n, topics: [] };
@@ -79,6 +80,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
 });
 
 test("LO13.3: a saved-only request retries the acknowledgement on changed's returned base", () => {
+  const taken_off = new Map([["closed", ["T"]]]);
   const rig = withOptions({ changes: [], isNew: false }).start().answer("mail", page());
   ack(rig);
   saveAll(rig);
@@ -86,14 +88,18 @@ test("LO13.3: a saved-only request retries the acknowledgement on changed's retu
     .event({
       kind: "heartbeat",
       fence: heartbeatFence(rig.state),
-      mail: { ...known(), taken_off: new Map([["closed", ["T"]]]) },
+      mail: { ...known(), taken_off },
     })
     .run();
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: { start: false, add: [], saved: ["T"] },
   });
-  rig.answer("list", { status: "changed", context_id: "c", list: { ...list, list_seq: 20n } });
+  rig.answer("list", {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 20n, taken_off },
+  });
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: {
@@ -135,7 +141,10 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
   rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n, topics: ["T"] } });
   saveAll(rig);
-  expect(rig.state.follows.savedList).toEqual({ at: { logId: "l2", listSeq: 3n }, topics: ["T"] });
+  expect(rig.state.follows.savedList).toMatchObject({
+    at: { logId: "l2", listSeq: 3n },
+    topics: ["T"],
+  });
   expect(rig.state.follows.changes.size).toBe(0);
 });
 
@@ -171,7 +180,7 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
     [hostA, a],
     [hostB, b],
   ] as const) {
-    expect(rig.state.follows.list?.topics).toEqual(["T", "U"]);
+    expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T", "U"]);
     expect(host.options.savedList?.topics).toEqual(["T", "U"]);
     expect(host.options.changes).toEqual([]);
   }

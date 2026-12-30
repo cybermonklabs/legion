@@ -1,18 +1,16 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import {
-  askEndFailed,
   change,
-  endAsk,
   heartbeat as followsBeat,
   isHostAsked,
   isSignInOwed,
   newFollows,
   reconnect as reconnectFollows,
   type SessionMailOptions,
-  saveNews,
   signIn,
 } from "./follows";
 import { wholeList } from "./list-answer";
+import { askEndFailed, endAsk, saveNews } from "./list-save";
 import { cut, isNext, newMailbox } from "./mailbox";
 import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
@@ -84,7 +82,12 @@ export function newSession(inputs: {
 }
 
 export function heartbeatFence(state: Session): HeartbeatFence {
-  return { connection: state.version, lists: state.follows.listAnswers, receipts: state.receipts };
+  const { listAnswers, savedNews } = state.follows;
+  return {
+    connection: state.version,
+    list: { listAnswers, savedNews },
+    receipts: state.receipts,
+  };
 }
 
 export function heartbeatMail(state: Session): {
@@ -217,7 +220,7 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   const mail: Extract<HeartbeatMail, { state: "known" }> = event.mail;
   update(turn, {
     unknownSince: undefined,
-    follows: followsBeat(turn.state.follows, event.fence.lists, mail),
+    follows: followsBeat(turn.state.follows, event.fence.list, mail),
   });
   if (turn.state.mailbox.store === undefined)
     update(turn, { mailbox: { ...turn.state.mailbox, store: mail.mailbox_id } });

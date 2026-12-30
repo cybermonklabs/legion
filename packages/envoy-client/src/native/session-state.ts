@@ -15,7 +15,7 @@ import type {
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
-import type { Follows, ListCall } from "./follows";
+import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
 import type { Mailbox, ReadCall } from "./mailbox";
 import type { Row } from "./row";
@@ -60,7 +60,7 @@ export type SessionAnswer = SessionCallAnswer<
 
 export interface HeartbeatFence {
   readonly connection: number;
-  readonly lists: number;
+  readonly list: ListMoment;
   readonly receipts: number;
 }
 

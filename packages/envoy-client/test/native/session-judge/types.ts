@@ -41,6 +41,8 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailGap; readonly followsSlept?: true };
 
+export type ListRequest = Extract<SessionRequest, { verb: "list" }>["request"];
+
 export interface TopicChange {
   readonly id: string;
   readonly topic: string;
