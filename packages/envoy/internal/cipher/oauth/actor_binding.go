@@ -210,7 +210,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	p.sessionUseIssued(ctx, useNumber)
+	p.sessionUseIssued(useNumber)
 	if err := p.tellPath(ctx, request, response, true); err != nil {
 		p.writeError(ctx, w, request, err)
 		return

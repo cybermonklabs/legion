@@ -18,8 +18,6 @@ func (p *Provider) recordFinalUseRefusal(ctx context.Context, session string, nu
 	if err == nil {
 		err = p.store.RefuseUseCost(ctx, number)
 	}
-	if err != nil {
-		p.uses.log.Warn("broker session use refusal measurement failed", "error", err)
-	}
+	p.uses.outcome(ctx, useRefusalUncounted, err)
 	p.uses.notify()
 }

@@ -985,10 +985,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch retains every known project mapping; an absent entry never erases known evidence.
   Only Dispatch's deployment-wide operator fact authorizes historical account-only coverage, and an empty principal list remains unknown.
 
-- The triggers run as their transaction commits, and each first takes the one advisory lock they share.
+- The triggers of an insert and of a deletion run as their transaction commits, and each first takes the one advisory lock they share.
   It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
   A migration that writes or deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
-  The broker changes a token's stored request only to write its mail path and programs, which are none of these facts, so no trigger runs for it; a statement that changed a fact would keep both the old facts and the new ones.
+  The broker changes a token's stored request only to write its mail path and programs, which are none of these facts, so no trigger runs for it.
+  A statement that changed a fact would keep both the old facts and the new ones, and would take the lock at once, not at the commit.
 
 - `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
   Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.

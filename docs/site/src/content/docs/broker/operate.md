@@ -4713,9 +4713,9 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret read on its own, by a reread or by a load, which describes each source whose listing differs from the committed head's and each name a reread or an earlier describe changed within the store's listing lag, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: a load, or a reread asked of this pod, whose secrets it serves, writes no line for the read itself; one that adopts a revision this pod did not hold writes `broker: policy revision` ([Health and logs](#health-and-logs)), and one that validates the revision it holds writes nothing. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_policy_revision` | gauge | | The committed policy revision this pod last adopted, an exact integer; each adoption also writes `broker: policy revision` ([Health and logs](#health-and-logs)). Pods at different values serve different policies until the one behind adopts the head. |
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
-| `broker_session_use_messages_without_answer_total` | counter | | Each periodic or issuance-triggered use message that receives no complete valid HTTP 200 answer. The first failure logs `broker session uses FIRST missing answer`; the next valid answer logs `LAST missing answer` with message count and elapsed seconds. |
-| `broker_session_use_sealed_new_total` | counter | `added`, `status` | New authority on a sealed session, by added `person`, personless `service`, or `project`, and `refused` or `would_refuse`. The latter is counted asynchronously when rules are off and that same use is still unconfirmed after two seconds. One use can add more than one kind. No session, person or project name is a label. |
-| `broker_session_use_confirmation_seconds` | histogram | | Time from issuance without YES, or first refused attempt, until Dispatch confirms that exact use. Durable timestamps survive a process restart. A later unrelated acknowledgement does not end the observation. |
+| `broker_session_use_messages_without_answer_total` | counter | | Each message about session uses to which Dispatch gave no valid answer: no answer, a status other than `200`, or an answer that does not match the message. [The log lines](#log-lines-of-the-session-use-record) say when that began and ended. |
+| `broker_session_use_sealed_new_total` | counter | `added`, `status` | New uses of sealed sessions ([When a session waits for Dispatch](#when-a-session-waits-for-dispatch)). `added` is what the use adds: a `person`, a `service` with no person, or a `project`; a use that adds two counts twice. `status` is `refused`, or `would_refuse` while the row rules are off, for a use that Dispatch had not confirmed after two seconds. |
+| `broker_session_use_confirmation_seconds` | histogram | | The time from a new use until Dispatch confirms it, for a use that the broker issued without Dispatch's yes or refused. It goes on across a restart of the broker. |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
@@ -5439,70 +5439,70 @@ broker on the memory store, and its clients) with one script.
 
 ## Session-use record and recovery
 
-The broker sends its immutable numbered use record to Dispatch's `POST /api/v2/access/session-uses`.
-It uses `BROKER_PROJECT_ACCESS_URL` and the existing projected ServiceAccount token at `BROKER_PROJECT_ACCESS_TOKEN_FILE`; Dispatch must admit that account at its access route.
-Deploy the receiver before a broker configured to send to it.
-No new token-facts read power or view-time Dispatch-to-broker call is used.
+The broker keeps a numbered record of what the credentials of each agent session were issued for: the session, the account, the person or the service, and the projects.
+It never changes or deletes a row.
+Dispatch needs these rows to decide who may read what a session wrote.
 
-Every broker process sends at startup, every five seconds and after issuance.
-Each message carries at most 500 committed broker rows and bounded original Dispatch-own evidence.
-It confirms only its last carried row, never an unsent head.
-Seals are permanent numbered rows, including sessions Dispatch knows only through personal credentials or ended entries.
-The first token does not seal a session by itself.
+With `BROKER_PROJECT_ACCESS_URL` set, each broker process sends Dispatch the rows that Dispatch has not confirmed, at most 500 in a message.
+It does so every five seconds and after each new use, with `POST /api/v2/access/session-uses` and the token in `BROKER_PROJECT_ACCESS_TOKEN_FILE`.
+Dispatch must list the broker's account in `DISPATCH_ACCESS_ACCOUNTS`.
+The messages also name the projects that the broker's settings give now to each account that held a session before the record began.
+Without the URL, the broker keeps the record and sends nothing.
 
-The same exchange carries at most 500 current account mappings for pre-recording sessions.
-Each process walks a retained principal directory with an indexed numeric cursor and repeats completed passes.
-A failed or obsolete answer does not advance that cursor.
-Missing account entries are unknown, not projectless.
-Dispatch retains the union of known mappings across policy changes.
-These mappings do not authorize historical coverage.
-The deployment's `old_projects_account_only` operator fact supplies that authority.
-An empty historical principal list stays unknown.
+### Updating to the first release with the record
 
-While Dispatch's last known effective answer is off, a credential is issued immediately after its local evidence commits.
-The sender and the two-second cost measurement do not wait in that response.
-While it is on, a new use of a sealed session waits at most two seconds for confirmation and otherwise returns retryable `503 temporarily_unavailable`.
-Known renewals, narrower already-known authority and unchanged kept grants make no HTTP call.
-An unsealed session still receives all its credentials while Dispatch is absent.
-A process starting with a stored on answer treats every session as sealed until both replay streams and the complete session-seal enumeration have answered.
-A fresh broker without a Dispatch address issues credentials without this protocol's wait or refusal.
-A stored on answer requires `BROKER_PROJECT_ACCESS_URL` before the broker can serve.
-If that address is missing from a process that is already running, its stored on answer and seals still apply; missing configuration is not an off answer.
-An unknown effective-state answer preserves the last known answer; it does not mean off.
+1. Update the broker.
+   Its migration `0077_numbered_oauth_uses` copies the stored tokens, grants and token facts into the record.
+   Until it ends, a request that issues or ends a token or a grant waits, also at a broker of the release before.
+   A long migration can make such a request time out.
+   Requests that only check a token go on.
+   If one statement of the migration takes longer than five minutes, the database stays as it was, the new broker does not start, and the old one goes on serving.
+2. Update Dispatch to a release that serves `POST /api/v2/access/session-uses`.
+   Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs `broker: Dispatch gave no valid answer to the session uses` once in each process, and `broker_session_use_messages_without_answer_total` rises.
+   The broker issues credentials as before.
+3. Before you turn on Dispatch's row rules, watch the metrics for one working day that includes a Dispatch deployment.
+   `broker_session_use_sealed_new_total` with `status="would_refuse"` counts the uses that the broker would have refused.
 
-The metrics above measure the cost before enforcement as well as after it.
-Observe one working day that includes a Dispatch deployment before enabling the row rules.
-That production observation is not a merge condition.
+### When a session waits for Dispatch
+
+Dispatch's row rules decide, for each stored entry, who may read it.
+Each answer of Dispatch says whether they are on, and the broker stores the last answer.
+
+While they are off, or Dispatch has never said, the broker issues each credential at once and tells Dispatch beside it.
+An outage of Dispatch then delays no credential.
+
+While they are on, a new use of a sealed session waits for Dispatch.
+A session is sealed once Dispatch has confirmed a use of it, or has told the broker of one, and it stays sealed for good.
+A use is new when it adds a person, a service with no person, or a project that Dispatch has not confirmed for the session.
+The broker waits at most two seconds, then answers `503 temporarily_unavailable` with "Dispatch has not confirmed this session's new use; try again."
+A renewal that adds nothing waits for nothing, and neither does a session that is not sealed.
+After a start, a process treats every session as sealed until it and Dispatch have sent each other all their rows.
+
+A broker whose database says that the row rules are on does not start without `BROKER_PROJECT_ACCESS_URL`.
+It names the setting in its error.
+
+### Log lines of the session-use record
+
+Each process logs a failure once at WARN when it starts, with `error`, and once at INFO when it ends, with the number of `failures` and the `seconds` that it lasted.
+
+| When it starts | When it ends | What to check |
+| --- | --- | --- |
+| `broker: Dispatch gave no valid answer to the session uses` | `broker: Dispatch gives valid answers to the session uses again` | That Dispatch runs, serves the route and lists the broker's account. `error` holds the HTTP status, if there was one. |
+| `broker: sending the session uses to Dispatch makes no progress` | `broker: sending the session uses to Dispatch makes progress again` | Dispatch answers, but its answers confirm no further row. Read Dispatch's log. |
+| `broker: reading the session uses to send failed` | `broker: reading the session uses to send succeeds again` | The broker's database. |
+| `broker: reading the accounts of older sessions failed` | `broker: reading the accounts of older sessions succeeds again` | The broker's database. |
+| `broker: storing Dispatch's answer to the session uses failed` | `broker: storing Dispatch's answer to the session uses succeeds again` | The broker's database, or an answer that contradicts a stored row, which `error` then says. |
+| `broker: counting the new uses of sealed sessions failed` | `broker: counting the new uses of sealed sessions succeeds again` | The broker's database. `broker_session_use_sealed_new_total` and `broker_session_use_confirmation_seconds` stand still meanwhile. |
+| `broker: counting a refused use of a sealed session failed` | `broker: counting a refused use of a sealed session succeeds again` | The broker's database. `broker_session_use_sealed_new_total` misses refused uses meanwhile. |
 
 ### Restoring a database
 
-Stop every serving broker before restoring its database.
-Run Dispatch's restore command before allowing a broker process to serve again.
-The command uses the broker store's bounded `ReadSessionUseRestoreState` census and `PrepareSessionUseRestore` page API, together with Dispatch's records and Envoy's known sessions.
-Capture the restored broker's last known effective answer before the first page.
-If it is off or unknown, or rules were off at any time since the backup, mark every page `RulesWereOff`; writing the first page sets the stored answer to on.
-For a broker-only restore close each Dispatch- or Envoy-known session not covered by a retained broker seal.
-For a restore of two of the hub, broker and Dispatch, include every name known by any of the three.
-For a Dispatch-only restore with no broker configured, use the same all-known-session closure mode, since no outstanding-own list exists.
-A script absent from every known-name source is not inferred from its age.
+1. Stop every broker process before you restore the broker's database or Dispatch's.
+2. Restore the database.
+3. Start the broker.
+   The broker and Dispatch then send each other the rows that the other side lacks.
+   A use that neither database holds stays lost.
 
-Each operator page contains at most 500 exact names and has an immutable page ID.
-Changed input under the same ID is an error.
-Every page also carries required nonnegative `broker_newest`, the greatest broker number retained by Dispatch or Envoy.
-The broker retains the greater of its stored bound and that number, even when neither restored database still holds the row.
-Dispatch commits closure as an original-number own row with the projects at closure and no temporal line.
-With a broker configured it observes the hub's 10,000-entry outstanding limit, sends and acknowledges exact retained closure rows, and drains before adding more pages.
-No row is evicted to make room.
-Serving processes stay stopped until the operator command finishes.
-The broker can allocate new numbers above that retained bound while it replays both original-number streams.
-During replay, its request head stays at the imported original prefix; newer local rows remain hidden and both `knew_effective_on` and `knew_row_rules_since` are null.
-This prevents Dispatch from ending a takeover before it has received the hidden uses.
-A current answer completing both surviving streams releases the frozen prefix, even if Dispatch's database is behind Envoy's retained bound.
-The next request exposes every newer local row and the current switch knowledge.
-Rules-off issuance does not wait for replay.
-Rules-on startup still waits for both streams and all session seals, and a new use is not confirmed until its own row has been carried and acknowledged.
-
-After a Dispatch restore, a hub entry whose exact own row exists in neither database closes only the session identified by its hash.
-The closure itself is retained and replayed, so repeating the restore cannot reopen the session.
-A hash-only closure invents no plaintext name; a later matching registration remains closed, and an unrelated session does not.
-An entry leaves the hub list only on an explicit exact-row retention acknowledgement or retained closure, never merely because a higher own number exists.
+While the row rules are off, a restored broker issues credentials at once.
+Do not turn the row rules on after a restore.
+This release has no command that closes the sessions whose uses the restore lost, so Dispatch could show such a session to a person who may not read it.

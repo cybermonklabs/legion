@@ -12,10 +12,12 @@ import (
 // MaxNumberedUses bounds each page of either immutable log and each exact-identity list.
 const MaxNumberedUses = 500
 
-// NumberedUsesPath is Dispatch's authenticated broker-use receiver.
+// NumberedUsesPath is Dispatch's route for a NumberedUses message.
 const NumberedUsesPath = "/api/v2/access/session-uses"
 
-// Immutable broker and Dispatch-own record kinds share no mutable seal or issuance flag.
+// The kinds of a row of the broker's record, and with Own in front the kinds of a row that Dispatch
+// recorded on its own. No row of either ever changes: an issuance, a seal and a closure are each a
+// row.
 const (
 	UseRecord            = "use"
 	BeforeRecords        = "before_records"
@@ -30,8 +32,9 @@ const (
 	OwnRestoreClosed     = "restore_closed"
 )
 
-// OwnSessionUse retains Dispatch's original number, nullable identity and original origin proof.
-// RestoreClosed rows retain the projects at closure and have no person or origin fields.
+// OwnSessionUse is a row that Dispatch recorded on its own, under Dispatch's number: a use, the
+// sessions that a session's transcript comes from, or a session closed after a restore. A closed
+// session is named by Session or by SessionSHA256, never by both, and has the projects it may know.
 type OwnSessionUse struct {
 	Number              int64           `json:"number"`
 	Kind                string          `json:"kind"`
@@ -46,7 +49,8 @@ type OwnSessionUse struct {
 	TranscriptSourcesAt *int64          `json:"transcript_sources_at"`
 }
 
-// NamesProject distinguishes own-any evidence from evidence whose loss can hide a project.
+// NamesProject reports whether the row can tie its session to a project: it names a project, or
+// another session that the transcript comes from.
 func (u OwnSessionUse) NamesProject() bool {
 	if u.Projects != nil && len(*u.Projects) != 0 {
 		return true
@@ -60,8 +64,9 @@ func (u OwnSessionUse) NamesProject() bool {
 	return slices.ContainsFunc(source.Sessions, func(s string) bool { return s != "" && s != u.Session })
 }
 
-// NumberedUse is an immutable broker record. Numbers become readable in commit order. A coverage
-// attestation names already-issued evidence, never an unissued raw tuple or a future record.
+// NumberedUse is a row of the broker's record. Rows become readable in the order of their numbers.
+// UseNumber is the use that an issuance answers, and CoveredBy the earlier issued rows that already
+// gave the session everything the use names.
 type NumberedUse struct {
 	Number    int64   `json:"number"`
 	Kind      string  `json:"kind"`
@@ -74,15 +79,17 @@ type NumberedUse struct {
 	CoveredBy  []int64        `json:"covered_by"`
 }
 
-// HistoricalAccount is current account-entry evidence, not historical coverage authorization.
-// Null projects means an absent entry. An empty list means a known entry without projects.
+// HistoricalAccount is what the broker's settings say now of an account that held a session before
+// the record began. Null Projects: they do not list the account. An empty list: they list it with
+// no project.
 type HistoricalAccount struct {
 	Principal string    `json:"principal"`
 	Projects  *[]string `json:"projects"`
 }
 
-// NumberedUses carries a committed broker prefix and exact own retention/proof records. OwnUses
-// answers only Dispatch's outstanding exact identities; it advances no broker or own prefix.
+// NumberedUses is one message of the broker to Dispatch: the rows of its record after After, and the
+// numbers of Dispatch's own rows that it holds (HeldOwn), lacks (NotHeldOwn) or sends back (OwnUses).
+// BrokerNewest and OwnNewest are the greatest numbers of both kinds that it holds.
 type NumberedUses struct {
 	After              int64               `json:"after"`
 	Uses               []NumberedUse       `json:"uses"`
@@ -98,8 +105,9 @@ type NumberedUses struct {
 	HistoricalAccounts []HistoricalAccount `json:"historical_accounts"`
 }
 
-// UseConfirmation acknowledges only the last carried broker row. Null EffectiveOn preserves the
-// last known state. MissingOwn requests exact broker-held own rows, independent of stream heads.
+// UseConfirmation is Dispatch's answer to a NumberedUses message. Confirmed is the last row that the
+// message carried, or with Reset an earlier number to send again from. A null EffectiveOn leaves the
+// broker's last answer about the row rules in force. MissingOwn asks for rows of Dispatch's own.
 type UseConfirmation struct {
 	Confirmed        int64           `json:"confirmed"`
 	Reset            bool            `json:"reset"`
@@ -120,8 +128,9 @@ type UseConfirmation struct {
 	MissingOwn       []int64         `json:"missing_own"`
 }
 
-// SessionUseRestore is supplied while every broker process is stopped. Sessions is the caller's
-// complete Dispatch and Envoy known-session union. All additionally includes broker-only names.
+// SessionUseRestore is what an operator gives the step after a restore, while every broker process
+// is stopped: the names of sessions that may have uses which the restored database lost. A session
+// that is sealed stays as it is, but All or RulesWereOff closes it as well.
 type SessionUseRestore struct {
 	ID            string   `json:"id"`
 	Sessions      []string `json:"sessions"`
@@ -132,6 +141,7 @@ type SessionUseRestore struct {
 	BrokerNewest  int64    `json:"broker_newest"`
 }
 
+// UnmarshalJSON takes an object with every member present, no other member and no null.
 func (s *SessionUseRestore) UnmarshalJSON(raw []byte) error {
 	type restore SessionUseRestore
 	var input restore

@@ -44,17 +44,22 @@ func TestSecondBrokerRestoreRetainsOriginalOwnClosureAndTranscriptOrigin(t *test
 		answer.BrokerUses, answer.BrokerNewest = exported.Request.Uses, exported.Request.BrokerNewest
 		answer.OwnNewest, answer.OwnProjectNewest = 90, 90
 		answer.OwnUses = own
+		answer.MissingOwn = []int64{80, 81, 90}
 		if err := restored.ConfirmUses(t.Context(), batch, answer); err != nil {
 			t.Fatal(err)
 		}
-		proof, err := restored.OwnUseProof(t.Context(), []int64{80, 90})
-		if err != nil || !proof.Complete || len(proof.Uses) != 2 {
-			t.Fatalf("restored exact own proof=%+v %v", proof, err)
+		asked, err := restored.UseBatch(t.Context())
+		if err != nil {
+			t.Fatal(err)
 		}
-		if proof.Uses[0].Session != "" || proof.Uses[0].SessionSHA256 == nil || *proof.Uses[0].SessionSHA256 != hash || !slices.Equal(*proof.Uses[0].Projects, projects) {
-			t.Fatalf("closure identity changed: %+v", proof.Uses[0])
+		proof := asked.Request.OwnUses
+		if len(proof) != 2 || !slices.Equal(asked.Request.NotHeldOwn, []int64{81}) {
+			t.Fatalf("restored exact own proof=%+v, not held %v", proof, asked.Request.NotHeldOwn)
 		}
-		origin := proof.Uses[1]
+		if proof[0].Session != "" || proof[0].SessionSHA256 == nil || *proof[0].SessionSHA256 != hash || !slices.Equal(*proof[0].Projects, projects) {
+			t.Fatalf("closure identity changed: %+v", proof[0])
+		}
+		origin := proof[1]
 		if !jsonEqual(origin.TranscriptSources, own[1].TranscriptSources) || origin.Registration == nil || *origin.Registration != registration || origin.RegisteredAt == nil || *origin.RegisteredAt != at || origin.TranscriptSourcesAt == nil || *origin.TranscriptSourcesAt != at {
 			t.Fatalf("origin proof changed: %+v", origin)
 		}

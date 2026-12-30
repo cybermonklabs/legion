@@ -128,10 +128,6 @@ func TestExactOwnProofAndReceiptsSurviveLostAnswerAndHashClosure(t *testing.T) {
 			t.Fatalf("lost receipt=%v", next.Request.HeldOwn)
 		}
 	}
-	proof, err := s.OwnUseProof(t.Context(), []int64{77, 78})
-	if err != nil || !proof.Complete || len(proof.Uses) != 1 || proof.Uses[0].SessionSHA256 == nil || *proof.Uses[0].SessionSHA256 != hash || !slices.Equal(proof.NotHeld, []int64{78}) {
-		t.Fatalf("proof=%+v %v", proof, err)
-	}
 	batch, err = s.UseBatch(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +144,7 @@ func TestExactOwnProofAndReceiptsSurviveLostAnswerAndHashClosure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(next.Request.HeldOwn) != 0 || len(next.Request.OwnUses) != 1 || next.Request.OwnUses[0].Number != 77 || !slices.Equal(next.Request.NotHeldOwn, []int64{78}) {
+	if len(next.Request.HeldOwn) != 0 || len(next.Request.OwnUses) != 1 || next.Request.OwnUses[0].Number != 77 || next.Request.OwnUses[0].SessionSHA256 == nil || *next.Request.OwnUses[0].SessionSHA256 != hash || !slices.Equal(next.Request.NotHeldOwn, []int64{78}) {
 		t.Fatalf("reverse exact proof=%+v", next.Request)
 	}
 	for _, session := range []string{"closed-later", "unrelated"} {

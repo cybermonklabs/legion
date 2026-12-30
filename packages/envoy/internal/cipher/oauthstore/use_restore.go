@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// SessionUseRestoreState is the restored database's last answer and a bounded known-name page.
+// SessionUseRestoreState is what a restored database knows: Dispatch's last stored answer about the
+// row rules, and one page of the names of its sessions. Next is where the following page starts.
 type SessionUseRestoreState struct {
 	EffectiveOn   *bool
 	RowRulesSince *string
@@ -22,14 +23,17 @@ type SessionUseRestoreState struct {
 	Complete      bool
 }
 
+// SessionUsesEffectiveOn reports whether the last answer of Dispatch that the database stored says
+// that the row rules are on. It is false where Dispatch has never said.
 func (s *Store) SessionUsesEffectiveOn(ctx context.Context) (bool, error) {
 	var on bool
 	err := s.db(ctx).QueryRow(ctx, `select coalesce(effective_on,false) from oauth_token_facts_delivery where singleton`).Scan(&on)
 	return on, err
 }
 
-// ReadSessionUseRestoreState reads no network and changes no evidence. The operator joins its
-// pages with Dispatch and Envoy names; a name absent from every source is never inferred by age.
+// ReadSessionUseRestoreState reads the page of at most 500 session names after the given one, for
+// the operator's step after a restore. The step joins them with the names that Dispatch and Envoy
+// know, since a restored database can lack a session.
 func (s *Store) ReadSessionUseRestoreState(ctx context.Context, after string) (SessionUseRestoreState, error) {
 	state := SessionUseRestoreState{Sessions: []string{}}
 	if err := s.db(ctx).QueryRow(ctx, `select effective_on,row_rules_since from oauth_token_facts_delivery where singleton`).Scan(&state.EffectiveOn, &state.RowRulesSince); err != nil {
@@ -67,9 +71,11 @@ func restoreNames(names []string) ([]string, error) {
 	return slices.Compact(names), nil
 }
 
-// PrepareSessionUseRestore applies one operator page while every serving broker is stopped.
-// Dispatch's retained seals survive a broker restore. All adds the broker-known names supplied
-// by the caller's bounded census; each page has its own immutable ID and at most 500 names.
+// PrepareSessionUseRestore applies one page of the operator's step to a restored broker database,
+// while every broker is stopped, and returns the sessions that it closed. It closes each named
+// session that neither Dispatch (dispatchSealed) nor the restored record calls sealed, and with All
+// or RulesWereOff, or where the database does not say that the row rules are on, each named one. A
+// page is at most 500 names under an ID of its own: the same page again changes nothing.
 func (s *Store) PrepareSessionUseRestore(ctx context.Context, input oauthwire.SessionUseRestore, dispatchSealed []string) ([]string, error) {
 	if input.ID == "" || input.RowRulesSince == "" || input.BrokerNewest < 0 || len(input.Sessions) > oauthwire.MaxNumberedUses || len(dispatchSealed) > oauthwire.MaxNumberedUses {
 		return nil, errors.New("oauthstore: restore page needs an ID, on-state activation, nonnegative broker bound and at most 500 names")

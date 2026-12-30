@@ -30,8 +30,9 @@ const (
 	useBodyLimit = 16 << 20
 )
 
-// UseSettings shares the broker's configured project account and authority. Clock replaces only
-// sender and measurement bounds, never credential lifetimes or a temporal access line.
+// UseSettings is the Dispatch that the broker tells of session uses, and the account it calls with.
+// Clock moves the sender's waits and measurements only, never a credential's lifetime. A nil Clock
+// or Log is the process's own, and without Metrics the counts are written nowhere.
 type UseSettings struct {
 	URL     string
 	Account ciphertoken.Account
@@ -56,10 +57,28 @@ type useSender struct {
 	messages        *metrics.FixedCounter
 	newUses         *metrics.FixedCounter
 	latency         *metrics.FixedHistogram
-	gapMu           sync.Mutex
-	gap             time.Time
-	gapCount        int64
+	failuresMu      sync.Mutex
+	failures        map[useFailure]useFailureRun
 }
+
+type useFailure struct{ started, ended string }
+
+type useFailureRun struct {
+	since time.Time
+	count int
+}
+
+var (
+	useRecordUnread     = useFailure{"broker: reading the session uses to send failed", "broker: reading the session uses to send succeeds again"}
+	useAccountsUnread   = useFailure{"broker: reading the accounts of older sessions failed", "broker: reading the accounts of older sessions succeeds again"}
+	useUnanswered       = useFailure{"broker: Dispatch gave no valid answer to the session uses", "broker: Dispatch gives valid answers to the session uses again"}
+	useAnswerUnstored   = useFailure{"broker: storing Dispatch's answer to the session uses failed", "broker: storing Dispatch's answer to the session uses succeeds again"}
+	useStalled          = useFailure{"broker: sending the session uses to Dispatch makes no progress", "broker: sending the session uses to Dispatch makes progress again"}
+	useUncounted        = useFailure{"broker: counting the new uses of sealed sessions failed", "broker: counting the new uses of sealed sessions succeeds again"}
+	useRefusalUncounted = useFailure{"broker: counting a refused use of a sealed session failed", "broker: counting a refused use of a sealed session succeeds again"}
+)
+
+var errUsesStalled = errors.New("Dispatch's answers changed nothing")
 
 func newUseSender(settings *UseSettings, store *oauthstore.Store, policy *exchange.Set) *useSender {
 	if settings == nil || settings.URL == "" {
@@ -79,7 +98,7 @@ func newUseSender(settings *UseSettings, store *oauthstore.Store, policy *exchan
 	}
 	s := &useSender{
 		store: store, policy: policy, clock: clk, commit: settings.Commit, log: log,
-		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1),
+		wake: make(chan struct{}, 1), turn: make(chan struct{}, 1), failures: map[useFailure]useFailureRun{},
 		messages: registry.NewFixedCounter("broker_session_use_messages_without_answer_total", "Broker use messages without a complete valid Dispatch answer."),
 		newUses: registry.NewFixedCounter("broker_session_use_sealed_new_total", "New sealed-session uses refused, or unconfirmed after two seconds with rules off.",
 			metrics.Label{Name: "added", Values: []string{"person", "service", "project"}},
@@ -100,22 +119,32 @@ func (s *useSender) notify() {
 	}
 }
 
-func (s *useSender) messageEnded(err error) {
-	s.gapMu.Lock()
-	defer s.gapMu.Unlock()
-	if err != nil {
-		s.messages.Inc()
-		s.gapCount++
-		if s.gap.IsZero() {
-			s.gap = s.clock.Now()
-			s.log.Warn("broker session uses FIRST missing answer", "error", err)
+func (s *useSender) outcome(ctx context.Context, kind useFailure, err error) {
+	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	s.failuresMu.Lock()
+	defer s.failuresMu.Unlock()
+	run, failing := s.failures[kind]
+	if err == nil {
+		if failing {
+			s.log.Info(kind.ended, "failures", run.count, "seconds", s.clock.Now().Sub(run.since).Seconds())
+			delete(s.failures, kind)
 		}
 		return
 	}
-	if !s.gap.IsZero() {
-		s.log.Info("broker session uses LAST missing answer", "messages", s.gapCount, "seconds", s.clock.Now().Sub(s.gap).Seconds())
-		s.gap, s.gapCount = time.Time{}, 0
+	if !failing {
+		run.since = s.clock.Now()
+		s.log.Warn(kind.started, "error", err)
 	}
+	run.count++
+	s.failures[kind] = run
+}
+
+func (s *useSender) nextBatch(ctx context.Context) (oauthstore.UseBatch, error) {
+	batch, err := s.store.UseBatch(ctx)
+	s.outcome(ctx, useRecordUnread, err)
+	return batch, err
 }
 
 func (s *useSender) send(ctx context.Context, until int64) error {
@@ -125,10 +154,18 @@ func (s *useSender) send(ctx context.Context, until int64) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	err := s.exchange(ctx, until)
+	if err == nil || errors.Is(err, errUsesStalled) {
+		s.outcome(ctx, useStalled, err)
+	}
+	return err
+}
+
+func (s *useSender) exchange(ctx context.Context, until int64) error {
 	historicalDone := until != 0
 	var asked []int64
 	for ctx.Err() == nil {
-		batch, err := s.store.UseBatch(ctx)
+		batch, err := s.nextBatch(ctx)
 		if err != nil {
 			return err
 		}
@@ -136,6 +173,7 @@ func (s *useSender) send(ctx context.Context, until int64) error {
 		var historicalComplete bool
 		if !historicalDone {
 			principals, next, complete, err := s.store.HistoricalPrincipals(ctx, s.historicalAfter)
+			s.outcome(ctx, useAccountsUnread, err)
 			if err != nil {
 				return err
 			}
@@ -152,29 +190,18 @@ func (s *useSender) send(ctx context.Context, until int64) error {
 				batch.Request.HistoricalAccounts = append(batch.Request.HistoricalAccounts, mapping)
 			}
 		}
-		raw, err := json.Marshal(batch.Request)
+		receipt, err := s.ask(ctx, batch.Request)
+		s.outcome(ctx, useUnanswered, err)
 		if err != nil {
+			s.messages.Inc()
 			return err
 		}
-		answer, err := s.reader.Post(ctx, s.commit, oauthwire.NumberedUsesPath, raw)
-		if err == nil && answer.Status != http.StatusOK {
-			err = fmt.Errorf("Dispatch answered session uses with HTTP %d", answer.Status)
-		}
-		var receipt oauthwire.UseConfirmation
-		if err == nil {
-			receipt, err = oauthwire.DecodeUseConfirmation(answer.Body)
-		}
-		if err == nil {
-			err = receipt.ValidateFor(batch.Request)
-		}
 		batch.ConfirmedAt = s.clock.Now()
-		if err == nil {
-			err = s.store.ConfirmUses(ctx, batch, receipt)
-		}
+		err = s.store.ConfirmUses(ctx, batch, receipt)
 		if errors.Is(err, oauthstore.ErrUseAnswerObsolete) {
 			continue
 		}
-		s.messageEnded(err)
+		s.outcome(ctx, useAnswerUnstored, err)
 		if err != nil {
 			return err
 		}
@@ -186,7 +213,7 @@ func (s *useSender) send(ctx context.Context, until int64) error {
 				s.historicalAfter, historicalDone = 0, true
 			}
 		}
-		next, err := s.store.UseBatch(ctx)
+		next, err := s.nextBatch(ctx)
 		if err != nil {
 			return err
 		}
@@ -207,18 +234,37 @@ func (s *useSender) send(ctx context.Context, until int64) error {
 		if !mappingAdvanced && next.ReplayPending == batch.ReplayPending && next.Request.After == batch.Request.After && next.Request.BrokerNewest == batch.Request.BrokerNewest &&
 			next.Request.OwnNewest == batch.Request.OwnNewest && next.Request.SealCursor == batch.Request.SealCursor &&
 			slices.Equal(next.Request.HeldOwn, batch.Request.HeldOwn) && slices.Equal(receipt.MissingOwn, asked) {
-			return errors.New("Dispatch session-use exchange made no progress")
+			return errUsesStalled
 		}
 		asked = receipt.MissingOwn
 		if receipt.Reset && next.ReplayPending == batch.ReplayPending && next.Request.After == batch.Request.After && len(receipt.BrokerUses) == 0 && len(receipt.OwnUses) == 0 && len(receipt.SessionsToSeal) == 0 && len(receipt.MissingOwn) == 0 {
-			return errors.New("Dispatch session-use reset made no progress")
+			return fmt.Errorf("%w after a reset", errUsesStalled)
 		}
 	}
 	return ctx.Err()
 }
 
-// SendSessionUses sends pages under the background bound. Credential paths use a separate
-// two-second context so large background replay never expands their response deadline.
+func (s *useSender) ask(ctx context.Context, request oauthwire.NumberedUses) (oauthwire.UseConfirmation, error) {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return oauthwire.UseConfirmation{}, err
+	}
+	answer, err := s.reader.Post(ctx, s.commit, oauthwire.NumberedUsesPath, raw)
+	if err != nil {
+		return oauthwire.UseConfirmation{}, err
+	}
+	if answer.Status != http.StatusOK {
+		return oauthwire.UseConfirmation{}, fmt.Errorf("Dispatch answered session uses with HTTP %d", answer.Status)
+	}
+	receipt, err := oauthwire.DecodeUseConfirmation(answer.Body)
+	if err != nil {
+		return oauthwire.UseConfirmation{}, err
+	}
+	return receipt, receipt.ValidateFor(request)
+}
+
+// SendSessionUses sends Dispatch every session use that it has not confirmed yet, for at most 10
+// seconds. A credential's own request waits for its one use under a bound of 2 seconds instead.
 func (p *Provider) SendSessionUses(ctx context.Context) error {
 	if p.uses == nil {
 		return nil
@@ -228,8 +274,9 @@ func (p *Provider) SendSessionUses(ctx context.Context) error {
 	return p.uses.send(ctx, 0)
 }
 
-// RunSessionUses runs in every broker process without a fleet lease. A separate measurement
-// timer counts a public sealed use after two seconds even while HTTP is still waiting.
+// RunSessionUses sends the session uses every 5 seconds, and at once after a new one, until ctx
+// ends. Every broker process runs it. It counts the sealed sessions' new uses on a timer of its own,
+// so a slow answer from Dispatch delays no count.
 func (p *Provider) RunSessionUses(ctx context.Context) {
 	if p.uses == nil {
 		return
@@ -244,9 +291,7 @@ func (p *Provider) RunSessionUses(ctx context.Context) {
 				return
 			case <-ticker.C():
 				ticker.Took()
-				if err := s.measure(ctx); err != nil && ctx.Err() == nil {
-					s.log.Warn("broker session use measurement failed", "error", err)
-				}
+				s.outcome(ctx, useUncounted, s.measure(ctx))
 				ticker.Next()
 			}
 		}
@@ -278,20 +323,16 @@ func (p *Provider) tellSessionUse(ctx context.Context, principal string, claims 
 	if err != nil {
 		return 0, sessionUseError(err)
 	}
-	if p.uses == nil {
-		admission, err := p.store.ReadUseAdmission(ctx, use.Session, number)
-		if err != nil {
-			return 0, sessionUseError(err)
-		}
+	admission, err := p.store.ReadUseAdmission(ctx, use.Session, number)
+	if err != nil {
+		return 0, sessionUseError(err)
+	}
+	s := p.uses
+	if s == nil {
 		if admission.EffectiveOn && admission.Sealed && !admission.Known {
 			return 0, sessionUseError(oauthstore.ErrUseUnconfirmed)
 		}
 		return number, nil
-	}
-	s := p.uses
-	admission, err := p.store.ReadUseAdmission(ctx, use.Session, number)
-	if err != nil {
-		return 0, sessionUseError(err)
 	}
 	if admission.Known && (admission.Issued || s.ready.Load() || !admission.EffectiveOn) {
 		return number, nil
@@ -335,7 +376,10 @@ func (p *Provider) guardSessionUse(ctx context.Context, session string, number i
 		return nil
 	}
 	if p.uses == nil {
-		return sessionUseErrorIfAny(p.store.GuardUseWithoutDispatch(ctx, session, number))
+		if err := p.store.GuardUseWithoutDispatch(ctx, session, number); err != nil {
+			return sessionUseError(err)
+		}
+		return nil
 	}
 	a, err := p.store.ReadUseAdmission(ctx, session, number)
 	if err != nil {
@@ -355,14 +399,7 @@ func (p *Provider) guardSessionUse(ctx context.Context, session string, number i
 	return nil
 }
 
-func sessionUseErrorIfAny(err error) error {
-	if err == nil {
-		return nil
-	}
-	return sessionUseError(err)
-}
-
-func (p *Provider) sessionUseIssued(_ context.Context, number int64) {
+func (p *Provider) sessionUseIssued(number int64) {
 	if p.uses != nil && number != 0 {
 		p.uses.notify()
 	}
@@ -394,12 +431,4 @@ func (s *useSender) measure(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// MeasureSessionUses advances cost measurements on the sender's injectable clock.
-func (p *Provider) MeasureSessionUses(ctx context.Context) error {
-	if p.uses == nil {
-		return nil
-	}
-	return p.uses.measure(ctx)
 }

@@ -22,7 +22,8 @@ var ErrUseUnconfirmed = errors.New("oauthstore: Dispatch has not confirmed this 
 // ErrUseAnswerObsolete identifies an overlapping reply whose request state has already advanced.
 var ErrUseAnswerObsolete = errors.New("oauthstore: session-use answer is obsolete")
 
-// UseBatch binds a reply to the stored state sampled before its committed page was read.
+// UseBatch is one message to Dispatch, and the stored state that ConfirmUses checks its answer
+// against. The caller sets ConfirmedAt to the time of the answer.
 type UseBatch struct {
 	Request       oauthwire.NumberedUses
 	Generation    int64
@@ -129,23 +130,25 @@ func (s *Store) ReadUseAdmission(ctx context.Context, session string, number int
 	return a, err
 }
 
-// UseBatch samples switch knowledge before its page. Exact own proofs share the same facts-lock
-// snapshot, then that transaction ends before any HTTP call. Every array is explicit on the wire.
+// UseBatch reads the next message in one snapshot and ends its transaction before the caller sends
+// it: at most 500 uses that Dispatch has not confirmed, and the rows of Dispatch's own that it asked
+// for. While a restored record is still being filled, the message ends below the uses recorded since
+// and names no row rules, or Dispatch could take the record for complete. For the same reason it
+// says that the broker lacks a row only once everything else has been exchanged.
 func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 	batch := UseBatch{Request: oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{}, MissingOwn: []int64{}, HeldOwn: []int64{}, NotHeldOwn: []int64{}, OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}}}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var requested []int64
-		if err := tx.QueryRow(ctx, `select generation,effective_on,row_rules_since,seal_cursor,peer_missing_own,replay_pending from oauth_token_facts_delivery where singleton`).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending); err != nil {
+		var complete bool
+		if err := tx.QueryRow(ctx, `select generation,effective_on,row_rules_since,seal_cursor,peer_missing_own,replay_pending,confirmed,own_newest,
+ broker_complete and own_complete and not replay_pending,
+ case when replay_pending then replay_through else (select coalesce(max(number),0) from oauth_token_facts) end,
+ array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit 500)
+ from oauth_token_facts_delivery where singleton`).Scan(&batch.Generation, &batch.Request.KnewEffectiveOn, &batch.Request.KnewRowRulesSince, &batch.Request.SealCursor, &requested, &batch.ReplayPending, &batch.Request.After, &batch.Request.OwnNewest, &complete, &batch.Request.BrokerNewest, &batch.Request.HeldOwn); err != nil {
 			return err
 		}
 		if batch.ReplayPending {
-			// Hidden local rows must not let Dispatch finish a takeover.
 			batch.Request.KnewEffectiveOn, batch.Request.KnewRowRulesSince = nil, nil
-		}
-		if err := tx.QueryRow(ctx, `select confirmed,own_newest,case when replay_pending then replay_through else (select coalesce(max(number),0) from oauth_token_facts) end,
- array(select number from oauth_dispatch_own_uses where receipt_pending order by number limit 500)
- from oauth_token_facts_delivery where singleton`).Scan(&batch.Request.After, &batch.Request.OwnNewest, &batch.Request.BrokerNewest, &batch.Request.HeldOwn); err != nil {
-			return err
 		}
 		rows, err := tx.Query(ctx, `select payload from oauth_token_facts where number>$1 and number<=$2 order by number limit 500`, batch.Request.After, batch.Request.BrokerNewest)
 		if err != nil {
@@ -160,11 +163,10 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 			return err
 		}
 		batch.Request.Uses = uses
-		proof, err := s.ownUseProofIn(ctx, tx, requested)
+		batch.Request.OwnUses, batch.Request.NotHeldOwn, err = ownUseProof(ctx, tx, requested, complete)
 		if err != nil {
 			return err
 		}
-		batch.Request.OwnUses, batch.Request.NotHeldOwn = proof.Uses, proof.NotHeld
 		last := batch.Request.After
 		if n := len(batch.Request.Uses); n != 0 {
 			last = batch.Request.Uses[n-1].Number
@@ -338,17 +340,13 @@ func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwir
 			return ErrUseAnswerObsolete
 		}
 		if !answer.Reset {
-			at := batch.ConfirmedAt
-			if at.IsZero() {
-				at = time.Now()
-			}
 			numbers := make([]int64, 0, len(batch.Request.Uses))
 			for _, use := range batch.Request.Uses {
 				if use.Kind == oauthwire.UseRecord {
 					numbers = append(numbers, use.Number)
 				}
 			}
-			if err := s.ConfirmUseCosts(WithTx(ctx, tx), numbers, at); err != nil {
+			if err := s.ConfirmUseCosts(WithTx(ctx, tx), numbers, batch.ConfirmedAt); err != nil {
 				return err
 			}
 		}
@@ -400,8 +398,8 @@ func (s *Store) ConfirmUses(ctx context.Context, batch UseBatch, answer oauthwir
  effective_on=case when $2::boolean is null then effective_on else $2 end,
  row_rules_since=case when $2::boolean is null then row_rules_since else $3 end,
  seal_cursor=case when $2::boolean is null then seal_cursor when row_rules_since is distinct from $3 then '' else $4 end,
- own_newest=$5,own_head=$6,broker_head=greatest(broker_head,$7),replay_pending=$8,
- peer_missing_own=$9,broker_complete=$10,own_complete=$11,replay_through=greatest(replay_through,$12) where singleton`, answer.Confirmed, answer.EffectiveOn, answer.RowRulesSince, answer.SealCursor, ownNewest, answer.OwnNewest, answer.BrokerNewest, pending, answer.MissingOwn, answer.BrokerComplete, answer.OwnComplete, brokerThrough); err != nil {
+ own_newest=$5,broker_head=greatest(broker_head,$6),replay_pending=$7,
+ peer_missing_own=$8,broker_complete=$9,own_complete=$10,replay_through=greatest(replay_through,$11) where singleton`, answer.Confirmed, answer.EffectiveOn, answer.RowRulesSince, answer.SealCursor, ownNewest, answer.BrokerNewest, pending, answer.MissingOwn, answer.BrokerComplete, answer.OwnComplete, brokerThrough); err != nil {
 			return err
 		}
 		if !answer.Reset {

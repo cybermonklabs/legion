@@ -20,7 +20,7 @@ import (
 
 const tokenFactsMigration = "../store/migrations/0075_oauth_token_facts.up.sql"
 
-func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
+func beforeTokenFacts(t testing.TB, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `drop function if exists keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) cascade;
 		drop function if exists record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) cascade;
@@ -41,7 +41,7 @@ func beforeTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func applyTokenFacts(t *testing.T, pool *pgxpool.Pool) {
+func applyTokenFacts(t testing.TB, pool *pgxpool.Pool) {
 	t.Helper()
 	migration, err := os.ReadFile(tokenFactsMigration)
 	if err != nil {

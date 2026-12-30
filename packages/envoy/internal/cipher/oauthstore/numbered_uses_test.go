@@ -339,18 +339,48 @@ func TestBrokerRestoreReplaysOriginalNumbersAndBothStreamsWithInterleavedAllocat
 	}
 }
 
+const numberedUsesMigration = "../store/migrations/0077_numbered_oauth_uses.up.sql"
+
+func applyNumberedUses(t testing.TB, pool *pgxpool.Pool) error {
+	t.Helper()
+	migration, err := os.ReadFile(numberedUsesMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `set local lock_timeout = '2s';`+string(migration))
+		return err
+	})
+}
+
+func TestTheNumberedMigrationWaitsForNoReaderOfATokenRow(t *testing.T) {
+	t.Parallel()
+	_, pool := newStore(t)
+	beforeTokenFacts(t, pool)
+	applyTokenFacts(t, pool)
+	for _, table := range []string{accessTokens, narrowedTokens} {
+		storeToken(t, pool, table, "held", `{"session":{"extra":{"session":"held"}}}`)
+	}
+	delegation, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = delegation.Rollback(context.Background()) })
+	for _, table := range []string{accessTokens, narrowedTokens} {
+		if _, err := delegation.Exec(t.Context(), `select signature from `+table+` where signature = 'held' for share`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := applyNumberedUses(t, pool); err != nil {
+		t.Fatalf("the migration beside a transaction that holds a token's row: %v", err)
+	}
+}
+
 func TestNumberedMigrationImportsUnmintedGrantsOldMarksAndNullableFacts(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
 	beforeTokenFacts(t, pool)
 	applyTokenFacts(t, pool)
-	prerequisite, err := os.ReadFile("../store/migrations/0077_oauth_token_facts_changed.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), string(prerequisite)); err != nil {
-		t.Fatal(err)
-	}
 	storeToken(t, pool, accessTokens, "gone", `{"session":{"extra":{"session":"gone"}}}`)
 	if _, err := pool.Exec(t.Context(), `delete from oauth_access_tokens where signature='gone'`); err != nil {
 		t.Fatal(err)
@@ -362,11 +392,7 @@ func TestNumberedMigrationImportsUnmintedGrantsOldMarksAndNullableFacts(t *testi
 		t.Fatal(err)
 	}
 	markOld(t, pool, "ended", "account:first", "account:second")
-	migration, err := os.ReadFile("../store/migrations/0078_numbered_oauth_uses.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { _, err := tx.Exec(t.Context(), string(migration)); return err }); err != nil {
+	if err := applyNumberedUses(t, pool); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := s.UseBatch(t.Context())

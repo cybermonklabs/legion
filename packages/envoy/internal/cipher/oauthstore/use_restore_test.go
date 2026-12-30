@@ -64,12 +64,16 @@ func TestOwnClosureReplaysTwiceUnderOriginalHashAndNeverMatchesAnotherName(t *te
 		if batch.Request.OwnNewest == 0 {
 			answer.OwnUses = []oauthwire.OwnSessionUse{own}
 		}
+		answer.MissingOwn = []int64{900}
 		if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 			t.Fatal(err)
 		}
-		proof, err := s.OwnUseProof(t.Context(), []int64{900})
-		if err != nil || len(proof.Uses) != 1 || proof.Uses[0].Number != 900 || *proof.Uses[0].SessionSHA256 != hash || !slices.Equal(*proof.Uses[0].Projects, projects) {
-			t.Fatalf("closure replay=%+v %v", proof, err)
+		next, err := s.UseBatch(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := next.Request.OwnUses; len(held) != 1 || held[0].Number != 900 || *held[0].SessionSHA256 != hash || !slices.Equal(*held[0].Projects, projects) {
+			t.Fatalf("closure replay=%+v", held)
 		}
 	}
 	for _, name := range []string{"closed", "another"} {
@@ -94,12 +98,13 @@ func TestIncompleteBothStreamReplayNeverGivesExactNegativeProof(t *testing.T) {
 	answer := useAnswer(batch, nil)
 	answer.OwnNewest = 100
 	answer.OwnComplete = false
+	answer.MissingOwn = []int64{90}
 	if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
 		t.Fatal(err)
 	}
-	proof, err := s.OwnUseProof(t.Context(), []int64{90})
-	if err != nil || proof.Complete || len(proof.NotHeld) != 0 {
-		t.Fatalf("incomplete negative=%+v %v", proof, err)
+	next, err := s.UseBatch(t.Context())
+	if err != nil || len(next.Request.OwnUses) != 0 || len(next.Request.NotHeldOwn) != 0 {
+		t.Fatalf("incomplete negative=%+v %v", next.Request, err)
 	}
 }
 
@@ -119,6 +124,37 @@ func TestRestoredOffAndUnknownCloseEveryOperatorNameIncludingSealed(t *testing.T
 				t.Fatalf("restore allocation=%d %v", number, err)
 			}
 		})
+	}
+}
+
+func TestTheRestoreCensusPagesEveryKnownSessionBesideTheLastAnswer(t *testing.T) {
+	t.Parallel()
+	s, pool := newStore(t)
+	markOld(t, pool, "marked")
+	if _, err := s.PrepareSessionUseRestore(t.Context(), oauthwire.SessionUseRestore{ID: "earlier-page", Sessions: []string{"closed"}, Projects: []string{}, RowRulesSince: "last-on"}, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"closed", "marked"}
+	for i := range oauthwire.MaxNumberedUses {
+		session := "used-" + strconv.Itoa(1000+i)
+		if _, err := s.RecordUse(t.Context(), numberedUse(session, factsIssued)); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, session)
+	}
+	first, err := s.ReadSessionUseRestoreState(t.Context(), "")
+	if err != nil || first.Complete || len(first.Sessions) != oauthwire.MaxNumberedUses {
+		t.Fatalf("first census page holds %d sessions, complete=%t, %v", len(first.Sessions), first.Complete, err)
+	}
+	if first.EffectiveOn == nil || !*first.EffectiveOn || first.RowRulesSince == nil || *first.RowRulesSince != "last-on" {
+		t.Fatalf("the census names the last answer %+v", first)
+	}
+	last, err := s.ReadSessionUseRestoreState(t.Context(), first.Next)
+	if err != nil || !last.Complete {
+		t.Fatalf("last census page complete=%t, %v", last.Complete, err)
+	}
+	if got := slices.Concat(first.Sessions, last.Sessions); !slices.Equal(got, want) {
+		t.Fatalf("the census pages name %d sessions, want each of %d once in order", len(got), len(want))
 	}
 }
 

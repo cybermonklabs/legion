@@ -1,5 +1,14 @@
 lock table oauth_narrowed_access_tokens, oauth_access_tokens, result_grants, approve_grants, sessions_before_token_facts in share row exclusive mode;
 
+create function oauth_token_requested_at(raw text) returns timestamptz
+  language plpgsql stable set search_path = pg_catalog, pg_temp as $$
+begin
+  return coalesce(raw::timestamptz, '-infinity');
+exception when data_exception then
+  return '-infinity';
+end
+$$;
+
 create temporary table oauth_use_backfill on commit drop as
 select 'use'::text as kind, session, null::text as principal, person, service, held_for, project_scope, projects,
   first_token_at, '{}'::text[] as principals
@@ -29,7 +38,6 @@ create table oauth_token_facts_delivery (
   effective_on boolean,
   row_rules_since text,
   own_newest bigint not null default 0,
-  own_head bigint not null default 0,
   broker_head bigint not null default 0,
   replay_pending boolean not null default false,
   replay_through bigint not null default 0,
@@ -288,10 +296,7 @@ begin
 end
 $backfill$;
 
-drop trigger oauth_access_tokens_changed_facts on oauth_access_tokens;
-drop trigger oauth_narrowed_access_tokens_changed_facts on oauth_narrowed_access_tokens;
-create constraint trigger oauth_access_tokens_changed_facts after update on oauth_access_tokens
-  deferrable initially deferred for each row
+create or replace trigger oauth_access_tokens_changed_facts after update of request on oauth_access_tokens for each row
   when (((old.request #>> '{session,extra,session}') <> '' or (new.request #>> '{session,extra,session}') <> '')
     and (old.request ->> 'requestedAt',old.request #>> '{session,username}',old.request #>> '{session,extra,session}',
       old.request #>> '{session,extra,person}',old.request #>> '{session,extra,service}',old.request #>> '{session,extra,held_for}',
@@ -300,8 +305,7 @@ create constraint trigger oauth_access_tokens_changed_facts after update on oaut
       new.request #>> '{session,extra,person}',new.request #>> '{session,extra,service}',new.request #>> '{session,extra,held_for}',
       new.request #>> '{session,extra,project_scope}',new.request #>> '{session,extra,projects}'))
   execute function keep_oauth_token_facts();
-create constraint trigger oauth_narrowed_access_tokens_changed_facts after update on oauth_narrowed_access_tokens
-  deferrable initially deferred for each row
+create or replace trigger oauth_narrowed_access_tokens_changed_facts after update of request on oauth_narrowed_access_tokens for each row
   when (((old.request #>> '{session,extra,session}') <> '' or (new.request #>> '{session,extra,session}') <> '')
     and (old.request ->> 'requestedAt',old.request #>> '{session,username}',old.request #>> '{session,extra,session}',
       old.request #>> '{session,extra,person}',old.request #>> '{session,extra,service}',old.request #>> '{session,extra,held_for}',

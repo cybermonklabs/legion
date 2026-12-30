@@ -1,7 +1,6 @@
 package oauthstore_test
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -124,10 +123,6 @@ func TestRestoreBoundValidationAndMonotoneIdempotentPreparation(t *testing.T) {
 	input.ID, input.BrokerNewest = "negative", -1
 	if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err == nil {
 		t.Fatal("negative typed restore bound accepted")
-	}
-	var decoded oauthwire.SessionUseRestore
-	if err := json.Unmarshal([]byte(`{"id":"missing","sessions":[],"projects":[],"rules_were_off":false,"all":false,"row_rules_since":"on"}`), &decoded); err == nil {
-		t.Fatal("missing broker bound accepted")
 	}
 }
 

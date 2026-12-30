@@ -119,6 +119,7 @@ go_test(
         "unreadable_key_set_test.go",
         "use_address_test.go",
         "use_contract_test.go",
+        "use_failures_test.go",
         "use_replay_test.go",
         "use_startup_test.go",
         "valid_for_test.go",

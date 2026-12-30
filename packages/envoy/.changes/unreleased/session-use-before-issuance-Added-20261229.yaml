@@ -1,5 +1,12 @@
 kind: Added
-body: The broker keeps an immutable numbered session-use record, tells Dispatch before issuing new authority when row rules are on, and retains permanent session seals and original-number recovery evidence. Known-public issuance does not wait for Dispatch. Exact own-row retention, hash-only restore closures, issuance coverage and bounded historical-account mappings use the same exchange, with counters and same-use confirmation latency. Historical mappings remain configuration evidence, not operator authorization. Restores retain Dispatch's and Envoy's broker-number bound, permit rules-off allocation above it while replay finishes, and keep new local rows from ending takeover early. A stored rules-on broker requires its existing Dispatch address before serving.
+body: |-
+  The secrets broker keeps a numbered record of what each agent session's credentials were issued for: the session, the account, the person or the service, and the projects. With `BROKER_PROJECT_ACCESS_URL` set, it sends the record to Dispatch, which needs it to decide who may read what a session wrote.
+
+  Before the update, back up the broker's database: an older broker must not run on it afterwards. At its first start the new broker applies migration 0077. Until that ends, requests that issue or end a token or a grant wait, also at brokers of the release before.
+
+  After the update, update Dispatch to a release that serves `POST /api/v2/access/session-uses`. Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs once in each process that Dispatch gave no valid answer, and `broker_session_use_messages_without_answer_total` rises. This delays no credential.
+
+  While Dispatch's row rules are off, the broker issues each credential at once and tells Dispatch beside it. Once they are on, a session of which Dispatch already knows a use gets a credential for a new person, service or project only after Dispatch confirms it. If that takes longer than two seconds, the broker answers `503 temporarily_unavailable` and the client can try again. A broker whose database says that the rules are on does not start without `BROKER_PROJECT_ACCESS_URL`.
 time: 2026-12-29T12:20:00Z
 custom:
   Issue: INFRA-10021
