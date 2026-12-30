@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
-import { bgTransparent, lineBoxLimit } from "../../theme/classes";
+import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import {
@@ -23,7 +23,7 @@ const WRITING = dispatchWritingBox("conversation-composer", "comment");
 
 const LINE_DOORS: readonly RefPickerDoor[] = ["all", "parties"];
 
-const LINE_LOOK = `-my-px w-full min-w-0 text-page-ink ${lineBoxLimit}`;
+const LINE_LOOK = `w-full min-w-0 text-page-ink ${lineBoxFlush}`;
 
 const CHECK_LOOK = `block w-full resize-none border-0 ${bgTransparent} p-0 text-page-ink outline-none placeholder:text-page-quiet`;
 
