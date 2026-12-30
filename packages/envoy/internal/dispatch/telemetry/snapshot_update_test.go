@@ -7,16 +7,13 @@ import (
 	"testing"
 )
 
-// Update stores a row for each project the store holds otherwise than Dispatch's database does, at
-// an event id that outranks the store's rows of it, and none for a project the store holds as it
-// is. It reads the store before Dispatch's database. A change that ClickHouse refuses is stored by
-// the next Update, since the store still holds the older one.
 func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 	t.Parallel()
 	const insert = "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories) FORMAT JSONEachRow\n"
 	held := strings.Join([]string{
 		`{"project":"PB","held_visibility":"public","newest_event_id":7,"held_repositories":["acme/pub"],"has_snapshot":1}`,
 		`{"project":"PV","held_visibility":"private","newest_event_id":9,"held_repositories":[],"has_snapshot":1}`,
+		`{"project":"PT","held_visibility":"private","newest_event_id":11,"held_repositories":["acme/tied"],"repositories_disagree":1,"has_snapshot":1}`,
 		`{"project":"PS","held_visibility":"public","newest_event_id":11,"held_repositories":[],"has_snapshot":0}`,
 	}, "\n") + "\n"
 	heldAfterStreamSnapshot := strings.Replace(held,
@@ -38,6 +35,8 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 		thenHeld string
 	}{
 		{"what the store holds, read with a lower event id", asHeld, 0, nil, ""},
+		{"disagreeing newest rows whose selected list already matches", changedTo(Visibility{Project: "PT", Visibility: "private", EventID: 11, Repositories: []string{"acme/tied"}}), 0,
+			[]string{`{"project_key":"PT","visibility":"private","event_id":11,"is_snapshot":1,"repositories":["acme/tied"]}`}, ""},
 		{"a repository the store does not hold", changedTo(Visibility{Project: "PV", Visibility: "private", EventID: 9, Repositories: []string{"acme/new"}}), 0,
 			[]string{`{"project_key":"PV","visibility":"private","event_id":9,"is_snapshot":1,"repositories":["acme/new"]}`}, ""},
 		{"a project made private with no event", changedTo(Visibility{Project: "PB", Visibility: "private", EventID: 3, Repositories: []string{"acme/pub"}}), 0,
@@ -66,8 +65,8 @@ func TestASnapshotStoresEachProjectTheStoreHoldsOtherwise(t *testing.T) {
 				return row.current, nil
 			}
 			for range row.refusals {
-				if _, err := stored.Update(t.Context(), read); err == nil {
-					t.Fatal("Update of a change ClickHouse refuses answered no error")
+				if n, err := stored.Update(t.Context(), read); n != 0 || !IsCode(err, 999) {
+					t.Fatalf("Update of a change ClickHouse refuses = %d, %v; want 0 and refusal code 999", n, err)
 				}
 				fake.mu.Lock()
 				fake.statements = nil
