@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() { printf 'daemon-dispatch-skew live: %s\n' "$*" >&2; exit 1; }
+runfiles=${TEST_SRCDIR:?}
+pack_state=$runfiles/${SKEW_PACK_STATE:?}
+missing=$(<"$pack_state")
+[[ -z $missing ]] || fail "missing inputs: $missing"
+[[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock &&
+   ${LEGION_TEST_NET_CGROUP:-} == /init/legion-test-net/tests ]] || fail 'requires an isolated --grade-docker Job'
+umask 077
+evidence=$(realpath -m "${TEST_UNDECLARED_OUTPUTS_DIR:?}")
+cgroup_root=/sys/fs/cgroup
+test_cgroup=$LEGION_TEST_NET_CGROUP
+docker_cgroup=${test_cgroup%/tests}/dockerd
+
+cgroup_snapshot() {
+  local name=$1 path=$2 key value
+  printf '%s %s\n' "$name" "$path"
+  for key in memory.max cpu.max memory.peak; do
+    value='UNKNOWN (controller not exposed at this level)'
+    if [[ -r $path/$key ]]; then read -r value <"$path/$key" || value='UNKNOWN (read failed)'; fi
+    printf '  %s=%s\n' "$key" "$value"
+  done
+}
+
+read_parent_memory() {
+  local key value
+  parent_current=UNKNOWN parent_anon=UNKNOWN parent_file=UNKNOWN
+  parent_inactive=UNKNOWN parent_working_set=UNKNOWN
+  if ! read -r parent_current 2>/dev/null <"$cgroup_root/memory.current" ||
+     [[ ! $parent_current =~ ^[0-9]+$ ]]; then
+    parent_current=UNKNOWN
+  fi
+  while read -r key value; do
+    [[ $value =~ ^[0-9]+$ ]] || continue
+    case $key in
+      anon) parent_anon=$value ;;
+      file) parent_file=$value ;;
+      inactive_file) parent_inactive=$value ;;
+    esac
+  done 2>/dev/null <"$cgroup_root/memory.stat" || return 1
+  [[ $parent_current != UNKNOWN && $parent_anon != UNKNOWN &&
+     $parent_file != UNKNOWN && $parent_inactive != UNKNOWN ]] || return 1
+  parent_working_set=$((parent_current > parent_inactive ? parent_current - parent_inactive : 0))
+}
+
+print_parent_memory() {
+  printf '  memory.current=%s\n  anon=%s\n  file=%s\n  inactive_file=%s\n  working_set=%s\n' \
+    "$parent_current" "$parent_anon" "$parent_file" "$parent_inactive" "$parent_working_set"
+}
+
+parent_limits() {
+  cgroup_snapshot parent "$cgroup_root"
+  local rc=0
+  read_parent_memory || rc=1
+  print_parent_memory
+  cgroup_snapshot test "$cgroup_root$test_cgroup"
+  cgroup_snapshot dockerd "$cgroup_root$docker_cgroup"
+  return "$rc"
+}
+
+stop_group() {
+  local pid=$1 until=$((SECONDS + 20))
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  while kill -0 -- "-$pid" 2>/dev/null && ((SECONDS < until)); do sleep 0.2 || true; done
+  if kill -0 -- "-$pid" 2>/dev/null; then
+    echo 'skew process group still running after 20 s; sent SIGKILL' | tee -a "$evidence/interrupted.txt" || true
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+}
+
+interrupt_group() {
+  interrupted=true
+  [[ -n $group ]] || return 0
+  trap '' INT TERM HUP
+  echo 'skew run interrupted; sent SIGTERM to the test process group' | tee "$evidence/interrupted.txt" || true
+  stop_group "$group"
+  exit 1
+}
+
+finish() {
+  local rc=$?
+  trap - EXIT
+  trap '' INT TERM HUP
+  if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
+  if [[ -s $evidence/memory-guard.txt ]]; then cat "$evidence/memory-guard.txt"; rc=1; fi
+  parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
+  rm -rf -- "$work" || rc=1
+  exit "$rc"
+}
+
+watch_memory() {
+  local owner=$1 reason
+  while kill -0 "$owner" 2>/dev/null; do
+    reason=''
+    if ! read_parent_memory; then
+      reason='UNKNOWN: cannot read the private parent cgroup memory.current or memory.stat'
+    elif ((parent_working_set > 30 * 1024 * 1024 * 1024)); then
+      reason="parent working set=$parent_working_set bytes exceeds 30 GiB"
+    fi
+    if [[ -n $reason ]]; then
+      { printf '%s\n' "$reason"; print_parent_memory; } >"$evidence/memory-guard.txt"
+      kill -TERM "$owner"
+      return
+    fi
+    sleep 1
+  done
+}
+
+if (($# == 0)); then
+  unset DOCKER_CONTEXT
+  mkdir -p "$evidence"
+  work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
+  work=$(realpath "$work")
+  export SKEW_WORK=$work
+  guard='' group='' interrupted=false rc=0
+  trap finish EXIT
+  trap interrupt_group INT TERM HUP
+  parent_limits | tee "$evidence/cgroups-start.txt" || fail 'UNKNOWN: cannot read parent memory.current or memory.stat'
+  read -r parent_memory <"$cgroup_root/memory.max" || fail 'cannot read parent memory.max'
+  [[ $parent_memory == 34359738368 ]] || fail "parent memory.max is $parent_memory, expected 32 GiB"
+  watch_memory "$$" &
+  guard=$!
+  set +m
+  setsid -w "$runfiles/${SKEW_WITH_TOOLS:?}" --with-tools &
+  group=$!
+  [[ $interrupted == false ]] || interrupt_group
+  wait "$group" || rc=$?
+  exit "$rc"
+fi
+[[ $# == 1 && $1 == --with-tools ]] || fail 'unexpected test arguments'
+pgid=$(ps -o pgid= -p "$$") || fail 'cannot read the test process group'
+[[ ${pgid//[[:space:]]/} == "$$" ]] || fail "test process $$ does not lead its process group ($pgid)"
+actual_cgroup=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
+[[ $actual_cgroup == "$test_cgroup" ]] || fail "test is outside its isolated cgroup: $actual_cgroup"
+trap 'interrupted=true' INT TERM HUP
+interrupted=false sampler=''
+
+here=$(cd "$(dirname "$0")" && pwd -P)
+work=${SKEW_WORK:?}
+mkdir -p "$work/bin" "$work/home"
+export HOME=$work/home GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export SKEW_DOCKER
+SKEW_DOCKER=$(command -v docker)
+ln -s "$here/daemon-dispatch-skew-docker.sh" "$work/bin/docker"
+repo=$work/source
+
+python3 -c 'import json, re, sys; print("Python", sys.version.split()[0], sys.executable)' |
+  tee "$evidence/python.txt" || fail 'the skew script needs the grade image Python 3 interpreter and standard library'
+
+version=$("$SKEW_DOCKER" version --format '{{.Server.Version}}')
+[[ -n $version ]] || fail 'cannot read the Docker server version'
+printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
+daemon=a8d1243215896292303a83ca01ebe3213e20485f
+dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
+git init -q --template= --object-format=sha1 "$repo"
+for source in daemon dispatch; do
+  case $source in
+    daemon) commit=$daemon tree=e1bb7969bac5f60267fcc32de148782c909a5b50 ;;
+    dispatch) commit=$dispatch tree=96936e289b64c565941acc076dff9ca18bae9ab4 ;;
+  esac
+  "$here/import-daemon-dispatch-skew-pack.sh" "$repo" "${pack_state%/*}/$source-pack" "$commit" "$tree" |
+    tee -a "$evidence/sources.txt"
+done
+mkdir -p "$repo/scripts/e2e"
+cp -- "$here/daemon-dispatch-skew.sh" "$repo/scripts/e2e/"
+
+sample_database() {
+  local pid=$1 name rows
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ -s $SKEW_ARM_PRIVATE/container ]]; then
+      name=$(<"$SKEW_ARM_PRIVATE/container")
+      if rows=$("$work/bin/docker" --sample "$name"); then
+        printf '%s\n' "$rows" >>"$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv"
+        printf '%s\n' "$rows" >"$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
+      fi
+    fi
+    sleep 0.2
+  done
+}
+
+check_cleanup() {
+  local listed containers envfile='' workdirs files
+  local rc=0
+  containers=$("$work/bin/docker" --list) || containers=UNKNOWN
+  listed=$(git -C "$repo" worktree list --porcelain | awk '/^worktree / {print}') || listed=UNKNOWN
+  if [[ -s $SKEW_ARM_PRIVATE/env-file ]]; then envfile=$(<"$SKEW_ARM_PRIVATE/env-file"); fi
+  workdirs=$(find "$SKEW_ARM_PRIVATE/tmp" -maxdepth 1 -name 'daemon-dispatch-skew.*' -print) || workdirs=UNKNOWN
+  files=$(find "$SKEW_ARM_PRIVATE/tmp" -name postgres.env -print) || files=UNKNOWN
+  printf 'docker ps -a matches: %s\nregistered worktrees: %s\nscript work directories: %s\npostgres.env matches: %s\n' \
+    "${containers:-none}" "$listed" "${workdirs:-none}" "${files:-none}"
+  [[ -z $containers && $listed == "worktree $repo" && -z $workdirs && -z $files ]] || rc=1
+  if [[ -z $envfile ]]; then
+    echo 'owned env file: UNKNOWN (the script never handed Docker a file)'
+    rc=1
+  elif [[ -e $envfile || -L $envfile ]]; then
+    echo "owned env file remains: $envfile"
+    rc=1
+  else
+    echo "owned env file removed: $envfile"
+  fi
+  return "$rc"
+}
+
+arm_error() {
+  tail -n 80 "$SKEW_ARM_PRIVATE/script.log" |
+    LC_ALL=C sed -E 's#(postgres(ql)?://[^/@:]+):[^/@]+@#\1:[redacted]@#g; s/[[:xdigit:]]{32}/[redacted]/g' |
+    cut -b 1-1000 >"$SKEW_ARM_EVIDENCE/unexpected.log" || true
+  fail "$*"
+}
+
+name=TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
+run_arm() {
+  local arm=$1 pattern=$2 rc=0 cleanup_status=0
+  export SKEW_ARM=$arm SKEW_ARM_PRIVATE=$work/$arm SKEW_ARM_EVIDENCE=$evidence/$arm
+  export DAEMON_DISPATCH_SKEW_PG_PREFIX="skew-live-${work##*.}-$arm"
+  mkdir -p "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/tmp" "$SKEW_ARM_PRIVATE/out"
+  [[ $interrupted == false ]] || fail "$arm arm interrupted before startup"
+  PATH="$work/bin:$PATH" TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
+    --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
+    >"$SKEW_ARM_PRIVATE/script.log" 2>&1 &
+  child=$!
+  if [[ $arm == pass ]]; then sample_database "$child" & sampler=$!; fi
+  wait "$child" || rc=$?
+  while [[ $interrupted == true ]] && kill -0 "$child" 2>/dev/null; do wait "$child" || rc=$?; done
+  child=''
+  if [[ -n $sampler ]]; then wait "$sampler" || true; sampler=''; fi
+
+  printf '%s arm: script exited %s\n' "$arm" "$rc" | tee "$SKEW_ARM_EVIDENCE/exit.txt"
+  check_cleanup | tee "$SKEW_ARM_EVIDENCE/cleanup.txt" || cleanup_status=$?
+  if [[ -s $SKEW_ARM_EVIDENCE/env-file.txt ]]; then cat "$SKEW_ARM_EVIDENCE/env-file.txt"; fi
+  if [[ -s $SKEW_ARM_EVIDENCE/cleanup-control.txt ]]; then cat "$SKEW_ARM_EVIDENCE/cleanup-control.txt"; fi
+  if [[ -s $SKEW_ARM_EVIDENCE/postgres-limits.txt ]]; then cat "$SKEW_ARM_EVIDENCE/postgres-limits.txt"; fi
+  if [[ -s $SKEW_ARM_EVIDENCE/postgres-final-peak.txt ]]; then cat "$SKEW_ARM_EVIDENCE/postgres-final-peak.txt"; fi
+  grep -E '^(postgres .*max_connections [0-9]+|SUMMARY .+|go test exited [0-9]+|SKEW (PASS|FAIL.*)|skew Docker: .+|UNKNOWN: cannot read Postgres .+)$' \
+    "$SKEW_ARM_PRIVATE/script.log" || true
+  [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
+  ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"
+  [[ -s $SKEW_ARM_PRIVATE/container ]] || arm_error "$arm arm did not verify a running Postgres container"
+
+  if [[ $arm == failure ]]; then
+    if ! { [[ $rc == 1 ]] && grep -Fxq 'go test exited 0' "$SKEW_ARM_PRIVATE/script.log" &&
+      grep -Fxq 'SUMMARY UNKNOWN: no test reported a result' "$SKEW_ARM_PRIVATE/script.log" &&
+      grep -Fxq 'SKEW FAIL' "$SKEW_ARM_PRIVATE/script.log"; }; then
+      arm_error 'failure arm did not reject a selector that matched no Go test'
+    fi
+    echo 'failure arm: the ^$ selector matched no Go test and the skew script rejected the run' | tee "$SKEW_ARM_EVIDENCE/failure.txt"
+    return
+  fi
+
+  if [[ -s $SKEW_ARM_EVIDENCE/pg-stat-final.tsv ]]; then
+    cp "$SKEW_ARM_EVIDENCE/pg-stat-final.tsv" "$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
+  fi
+  [[ -s $SKEW_ARM_EVIDENCE/pg-stat-last.tsv ]] || arm_error 'pass arm captured no pg_stat_database rows'
+  cat "$SKEW_ARM_EVIDENCE/pg-stat-last.tsv"
+  [[ $rc == 0 ]] || arm_error "pass arm exited $rc"
+  [[ -s $SKEW_ARM_EVIDENCE/pg-stat-samples.tsv ]] || fail 'pass arm captured no periodic pg_stat_database samples'
+  awk -F '\t' '
+    $1 == "sample_utc" {time = $2}
+    $1 ~ /^dispatch_scratch_test_/ && $4 ~ /^[0-9]+$/ && $4 > 0 {
+      printf "scratch Dispatch database work sample at %s: %s\n", time, $0
+      found = 1
+    }
+    END {exit !found}
+  ' "$SKEW_ARM_EVIDENCE/pg-stat-samples.tsv" | tee "$SKEW_ARM_EVIDENCE/pg-stat-work.txt" ||
+    fail 'no pg_stat_database sample recorded inserts in a scratch Dispatch database'
+  jq -Rrse --arg name "$name" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/go-test.json" |
+    tee "$SKEW_ARM_EVIDENCE/named-go-test.json"
+}
+
+run_arm pass "^$name\$"
+run_arm failure '^$'
