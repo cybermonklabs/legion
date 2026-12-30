@@ -40,13 +40,11 @@ class HandoffBand {
   }
 
   stop(): void {
-    this.#observer?.disconnect();
-    this.#observer = undefined;
+    const reported = this.#reported;
+    this.#forget();
     this.#scrolls?.abort();
     this.#scrolls = undefined;
-    this.#near.clear();
-    if (this.#reported) this.#loader?.band([]);
-    this.#reported = false;
+    if (reported) this.#loader?.band([]);
   }
 
   use(loader: HandoffBodyLoader | undefined): void {
@@ -80,10 +78,15 @@ class HandoffBand {
     return [...eligible];
   }
 
-  #observe(): void {
+  #forget(): void {
     this.#observer?.disconnect();
+    this.#observer = undefined;
     this.#near.clear();
     this.#reported = false;
+  }
+
+  #observe(): void {
+    this.#forget();
     const observer = new IntersectionObserver(
       (entries) => {
         if (observer !== this.#observer) return;

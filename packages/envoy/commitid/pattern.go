@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var eitherCase = func() string {
+// EitherCasePattern returns an embeddable regexp expression for a whole hexadecimal object ID in
+// either letter case. It adds no capture groups. The caller supplies anchors.
+func EitherCasePattern() string {
 	var pattern strings.Builder
 	pattern.WriteString("(?:")
 	for i, format := range contracts.CommitIDFormats {
@@ -20,12 +22,6 @@ var eitherCase = func() string {
 	}
 	pattern.WriteByte(')')
 	return pattern.String()
-}()
-
-// EitherCasePattern returns an embeddable regexp expression for a whole hexadecimal object ID in
-// either letter case. It adds no capture groups. The caller supplies anchors.
-func EitherCasePattern() string {
-	return eitherCase
 }
 
 // AbbreviatedPattern returns an embeddable regexp expression for hexadecimal object IDs in either

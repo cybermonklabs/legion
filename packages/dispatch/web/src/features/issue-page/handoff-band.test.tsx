@@ -4,91 +4,17 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { settle } from "../../__tests__/fake-clock";
+import {
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import type { HandoffBodies } from "../../api/types";
 import { type HandoffBodyReads, useHandoffBodies } from "./handoff-band";
 
 const KEY = "ACME-1";
 
-type Report = readonly (readonly [Element, boolean])[];
-
-interface QueuedObserver {
-  readonly queue: (report: Report) => () => void;
-  readonly report: (entries: Report) => void;
-}
-
-interface ObserverControl {
-  readonly current: (root: Element) => QueuedObserver;
-  readonly restore: () => void;
-}
-
-function installQueuedObserver(): ObserverControl {
-  const original = globalThis.IntersectionObserver;
-  const observers: ObserverStub[] = [];
-
-  class ObserverStub {
-    readonly targets = new Set<Element>();
-    readonly root: Element | null;
-
-    constructor(
-      readonly callback: IntersectionObserverCallback,
-      options?: IntersectionObserverInit
-    ) {
-      this.root = options?.root instanceof Element ? options.root : null;
-      observers.push(this);
-    }
-
-    disconnect(): void {
-      this.targets.clear();
-    }
-
-    observe(target: Element): void {
-      this.targets.add(target);
-    }
-
-    unobserve(target: Element): void {
-      this.targets.delete(target);
-    }
-
-    takeRecords(): IntersectionObserverEntry[] {
-      return [];
-    }
-
-    queue(report: Report): () => void {
-      const entries: IntersectionObserverEntry[] = report
-        .filter(([target]) => this.targets.has(target))
-        .map(([target, isIntersecting]) => {
-          const rect = target.getBoundingClientRect();
-          return {
-            boundingClientRect: rect,
-            intersectionRatio: isIntersecting ? 1 : 0,
-            intersectionRect: rect,
-            isIntersecting,
-            rootBounds: this.root?.getBoundingClientRect() ?? null,
-            target,
-            time: performance.now(),
-          };
-        });
-      return () => this.callback(entries, this as unknown as IntersectionObserver);
-    }
-
-    report(entries: Report): void {
-      this.queue(entries)();
-    }
-  }
-
-  globalThis.IntersectionObserver = ObserverStub as unknown as typeof IntersectionObserver;
-  return {
-    current: (root: Element) => {
-      const observer = observers.filter((held) => held.root === root).at(-1);
-      if (observer === undefined) throw new Error("the handoff band has no observer for this root");
-      return observer;
-    },
-    restore: () => {
-      globalThis.IntersectionObserver = original;
-    },
-  };
-}
+type CardId = "h0" | "h1" | "h2";
 
 interface BandCase {
   readonly band: {
@@ -97,8 +23,9 @@ interface BandCase {
     readonly stop: () => void;
     readonly watch: HandoffBodyReads["watch"];
   };
-  readonly cards: Readonly<Record<"h0" | "h1" | "h2", HTMLElement>>;
-  readonly observers: ObserverControl;
+  readonly cards: Readonly<Record<CardId, HTMLElement>>;
+  readonly observers: IntersectionControl;
+  readonly report: (near: Partial<Record<CardId, boolean>>, root?: Element) => void;
   readonly requests: { readonly key: string; readonly ids: readonly string[] }[];
   readonly root: HTMLElement;
   readonly setOpen: (open: boolean) => void;
@@ -108,7 +35,7 @@ async function withBand(
   body: (scene: BandCase) => Promise<void>,
   { open = true, watched = true }: { readonly open?: boolean; readonly watched?: boolean } = {}
 ): Promise<void> {
-  const observers = installQueuedObserver();
+  const observers = installIntersectionObserver();
   const requests: BandCase["requests"] = [];
   const read = spyOn(api, "getHandoffBodies").mockImplementation((key, ids) => {
     requests.push({ ids: [...ids], key });
@@ -140,6 +67,12 @@ async function withBand(
       band,
       cards,
       observers,
+      report: (near, scroller = root) => {
+        for (const id of ["h2", "h0", "h1"] as const) {
+          if (near[id] === true) observers.away(cards[id], 1, scroller);
+          else if (near[id] === false) observers.hide(cards[id]);
+        }
+      },
       requests,
       root,
       setOpen: (open) => hook.rerender({ open }),
@@ -155,69 +88,38 @@ async function withBand(
   }
 }
 
-test("a settled pre-landing report cannot start the first read", async () => {
-  await withBand(async ({ band, cards, observers, requests, root }) => {
-    observers.current(root).report([[cards.h0, true]]);
-    await act(settle);
-    expect(requests).toEqual([]);
+const ALL_NEAR = { h0: true, h1: true, h2: true };
 
-    band.landed();
-    expect(requests).toEqual([]);
-    await act(settle);
-    expect(requests).toEqual([]);
-
-    observers.current(root).report([
-      [cards.h2, true],
-      [cards.h0, true],
-      [cards.h1, true],
-    ]);
-    await act(settle);
-    expect(requests).toEqual([{ ids: ["h0", "h1", "h2"], key: KEY }]);
-  });
-});
-
-test("a queued callback from the pre-landing observer cannot start the first read", async () => {
-  await withBand(async ({ band, cards, observers, requests, root }) => {
-    const deliverOld = observers.current(root).queue([[cards.h0, true]]);
-    band.landed();
-    expect(requests).toEqual([]);
-
-    deliverOld();
-    await act(settle);
-    expect(requests).toEqual([]);
-
-    observers.current(root).report([
-      [cards.h1, true],
-      [cards.h2, true],
-      [cards.h0, true],
-    ]);
-    await act(settle);
-    expect(requests).toEqual([{ ids: ["h0", "h1", "h2"], key: KEY }]);
-  });
-});
-
-for (const [cause, open] of [
-  ["a pre-landing report's queued microtask", true],
-  ["a loader attached while the fresh report is pending", false],
-] as const) {
-  test(`${cause} cannot send before the fresh band`, async () => {
+for (const { cause, first, ids, late = false, open = true, settled = false } of [
+  { cause: "a report that has settled", ids: ["h0", "h1", "h2"], settled: true },
+  { cause: "a report whose callback comes late", ids: ["h0", "h1", "h2"], late: true },
+  { cause: "a report whose microtask is still queued", first: "h2", ids: ["h2", "h0", "h1"] },
+  {
+    cause: "a report before the loader is attached",
+    first: "h2",
+    ids: ["h2", "h0", "h1"],
+    open: false,
+    settled: true,
+  },
+]) {
+  test(`${cause}, from before the landing, cannot start the first read`, async () => {
     await withBand(
-      async ({ band, cards, observers, requests, root, setOpen }) => {
-        observers.current(root).report([[cards.h0, true]]);
-        if (!open) await act(settle);
-        band.landed("h2");
+      async ({ band, cards, observers, report, requests, setOpen }) => {
+        const deliver = observers.late(cards.h0);
+        if (!late) deliver();
+        if (settled) await act(settle);
+        expect(requests).toEqual([]);
+
+        band.landed(first);
+        if (late) deliver();
         if (!open) setOpen(true);
         expect(requests).toEqual([]);
         await act(settle);
         expect(requests).toEqual([]);
 
-        observers.current(root).report([
-          [cards.h1, true],
-          [cards.h2, true],
-          [cards.h0, true],
-        ]);
+        report(ALL_NEAR);
         await act(settle);
-        expect(requests).toEqual([{ ids: ["h2", "h0", "h1"], key: KEY }]);
+        expect(requests).toEqual([{ ids, key: KEY }]);
       },
       { open }
     );
@@ -225,18 +127,14 @@ for (const [cause, open] of [
 }
 
 test("repeated landing before a fresh report keeps the first addressed handoff", async () => {
-  await withBand(async ({ band, cards, observers, requests, root }) => {
+  await withBand(async ({ band, cards, observers, requests }) => {
     band.landed("h2");
-    const fresh = observers.current(root);
+    const fresh = [cards.h1, cards.h0, cards.h2].map(observers.late);
     band.landed("h1");
     await act(settle);
     expect(requests).toEqual([]);
 
-    fresh.report([
-      [cards.h1, true],
-      [cards.h0, true],
-      [cards.h2, true],
-    ]);
+    for (const deliver of fresh) deliver();
     await act(settle);
     expect(requests).toEqual([{ ids: ["h2", "h0", "h1"], key: KEY }]);
 
@@ -251,16 +149,12 @@ for (const [label, first, expected] of [
   ["with an addressed handoff", "h2", [{ ids: ["h2"], key: KEY }]],
 ] as const) {
   test(`a fresh nonintersecting report sends no near IDs ${label}`, async () => {
-    await withBand(async ({ band, cards, observers, requests, root }) => {
-      observers.current(root).report([[cards.h0, true]]);
+    await withBand(async ({ band, report, requests }) => {
+      report({ h0: true });
       band.landed(first);
       expect(requests).toEqual([]);
 
-      observers.current(root).report([
-        [cards.h2, false],
-        [cards.h0, false],
-        [cards.h1, false],
-      ]);
+      report({ h0: false, h1: false, h2: false });
       await act(settle);
       expect(requests).toEqual([...expected]);
     });
@@ -269,13 +163,13 @@ for (const [label, first, expected] of [
 
 test("landing with no watched targets still permits a later watched handoff", async () => {
   await withBand(
-    async ({ band, cards, observers, requests, root }) => {
+    async ({ band, cards, report, requests }) => {
       band.landed();
       await act(settle);
       expect(requests).toEqual([]);
 
       band.watch("h0", cards.h0);
-      observers.current(root).report([[cards.h0, true]]);
+      report({ h0: true });
       await act(settle);
       expect(requests).toEqual([{ ids: ["h0"], key: KEY }]);
     },
@@ -304,11 +198,10 @@ for (const open of [true, false]) {
 for (const cutover of ["stop", "root replacement"] as const) {
   for (const pending of ["callback", "microtask"] as const) {
     test(`a late ${pending} after ${cutover} cannot send or contaminate the replacement band`, async () => {
-      await withBand(async ({ band, cards, observers, requests, root }) => {
+      await withBand(async ({ band, cards, observers, report, requests, root }) => {
         band.landed("h9");
-        const previous = observers.current(root);
-        const deliverOld = previous.queue([[cards.h0, true]]);
-        if (pending === "microtask") previous.report([[cards.h0, true]]);
+        const deliverOld = observers.late(cards.h0);
+        if (pending === "microtask") deliverOld();
 
         const replacement = root.appendChild(document.createElement("section"));
         replacement.append(cards.h0, cards.h1, cards.h2);
@@ -322,7 +215,7 @@ for (const cutover of ["stop", "root replacement"] as const) {
         expect(requests).toEqual([]);
 
         if (cutover === "stop") band.observeIn(replacement);
-        observers.current(replacement).report([[cards.h2, true]]);
+        report({ h2: true }, replacement);
         await act(settle);
         expect(requests).toEqual([{ ids: ["h9", "h2"], key: KEY }]);
       });
@@ -331,13 +224,9 @@ for (const cutover of ["stop", "root replacement"] as const) {
 }
 
 test("a replacement loader keeps addressed priority and the band's current document order", async () => {
-  await withBand(async ({ band, cards, observers, requests, root, setOpen }) => {
+  await withBand(async ({ band, cards, report, requests, root, setOpen }) => {
     band.landed("h1");
-    observers.current(root).report([
-      [cards.h2, true],
-      [cards.h0, true],
-      [cards.h1, true],
-    ]);
+    report(ALL_NEAR);
     await act(settle);
     expect(requests).toEqual([{ ids: ["h1", "h0", "h2"], key: KEY }]);
 
