@@ -36,6 +36,7 @@ type requestSender struct {
 	readsKeyTaken            bool
 	repeats                  func(held contracts.Envelope) bool
 	authorization            *mailAuthorization
+	daemon                   bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
@@ -43,9 +44,10 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
-		if daemonCaller(r) && contracts.IsLegionDaemonKey(item.DedupeKey) {
+		if daemonCaller(r) {
+			sender.daemon = true
 			sender.repeats = func(held contracts.Envelope) bool {
-				return (held.SourceSession == "" || held.SourceSession == caller.Session) && sameSend(item, held)
+				return (held.SourceSession == caller.Session || held.SourceSession == "" && contracts.IsLegionDaemonKey(item.DedupeKey)) && sameSend(item, held)
 			}
 		}
 	}
@@ -82,7 +84,7 @@ func storedAs(item, held contracts.Envelope) contracts.Envelope {
 }
 
 func (s requestSender) sent(held contracts.Envelope) bool {
-	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
+	return !s.daemon && held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
