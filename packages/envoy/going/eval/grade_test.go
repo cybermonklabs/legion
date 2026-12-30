@@ -529,3 +529,21 @@ func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestALabelMatchesInAnyCaseAsDispatchFoldsLabels(t *testing.T) {
+	want := Want{Item: "DEMO-9", Field: FieldLabels, Value: json.RawMessage(`["search", "feature", "legion"]`)}
+	for _, labels := range [][]string{{"Legion", "feature", "search"}, {"search", "legion", "Feature"}} {
+		if why := valueRow(StoredIssue{Labels: labels}, want, "DEMO-9", nil); why != "" {
+			t.Errorf("the labels %q miss %s: %s", labels, want.Value, why)
+		}
+	}
+	for _, labels := range [][]string{{"Legion", "feature"}, {"Legion", "feature", "search", "bug"}, {"legion-x", "feature", "search"}} {
+		if why := valueRow(StoredIssue{Labels: labels}, want, "DEMO-9", nil); why == "" {
+			t.Errorf("the labels %q pass for %s", labels, want.Value)
+		}
+	}
+	upper := Want{Item: "DEMO-9", Field: FieldLabels, Value: json.RawMessage(`["Bug", "api"]`)}
+	if why := valueRow(StoredIssue{Labels: []string{"api", "bug"}}, upper, "DEMO-9", nil); why != "" {
+		t.Errorf("the labels api and bug miss %s: %s", upper.Value, why)
+	}
+}

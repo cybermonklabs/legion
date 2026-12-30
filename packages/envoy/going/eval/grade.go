@@ -753,7 +753,7 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 			}
 			return ""
 		}
-		now = issue.Labels
+		now = lowered(issue.Labels)
 	case FieldAssignee:
 		now = nullable(strings.ToLower(issue.Assignee))
 	case FieldParent:
@@ -775,17 +775,28 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 	default:
 		return fmt.Sprintf("an issue has no field %s", want.Field)
 	}
-	got := canonical(json.RawMessage(jsonText(now)))
-	if want.Field == FieldAssignee {
-		if got != strings.ToLower(canonical(want.Value)) {
-			return fmt.Sprintf("the %s of %s is %s, not %s", want.Field, what, got, canonical(want.Value))
+	got, expected := canonical(json.RawMessage(jsonText(now))), canonical(want.Value)
+	switch want.Field {
+	case FieldAssignee:
+		expected = strings.ToLower(expected)
+	case FieldLabels:
+		var labels []string
+		if json.Unmarshal(want.Value, &labels) == nil {
+			expected = canonical(json.RawMessage(jsonText(lowered(labels))))
 		}
-		return ""
 	}
-	if got != canonical(want.Value) {
+	if got != expected {
 		return fmt.Sprintf("the %s of %s is %s, not %s", want.Field, what, got, canonical(want.Value))
 	}
 	return ""
+}
+
+func lowered(labels []string) []string {
+	out := make([]string, len(labels))
+	for i, label := range labels {
+		out[i] = strings.ToLower(label)
+	}
+	return out
 }
 
 func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int, error) {
