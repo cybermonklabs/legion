@@ -523,7 +523,6 @@ func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
 	if !migrateRead[bool](t, db, `
 		select not exists (select from issue_last_event where key = 'REL-1')
 			and not exists (select from person_answers where ask_id = $1::text::uuid)
-			and (select node_kind is null from asks where id = $1::text::uuid)
 			and (`+releaseFillNodes+`) = 0`, releaseFillAsk) {
 		t.Fatal("the release fills must start with the seeded projections and graph nodes absent")
 	}
@@ -560,9 +559,7 @@ func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
 		create trigger release_witness_effect after insert or update or delete on person_answers
 			for each row execute function release_witness.effect('person-answers', 'ask_id', '%[1]s', 'item');
 		create trigger release_witness_effect after insert or update or delete on graph_tuples
-			for each row execute function release_witness.effect('decisions-answer', 'from_id', '%[1]s', 'to_id', 'answer_state');
-		create trigger release_witness_effect after insert or update or delete on asks
-			for each row execute function release_witness.effect('decisions-marker', 'id', '%[1]s', 'id');`, releaseFillAsk))
+			for each row execute function release_witness.effect('decisions-node', 'from_id', '%[1]s', 'to_id', 'state');`, releaseFillAsk))
 	return answered
 }
 
@@ -577,8 +574,7 @@ func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
 		"issue-last-event/INSERT/REL-1":                1,
 		"person-answers/INSERT/" + releaseFillAnswerAt: 1,
 		"person-answers/INSERT/" + releaseFillReply:    1,
-		"decisions-answer/INSERT/answered":             1,
-		"decisions-marker/UPDATE/" + releaseFillAsk:    1,
+		"decisions-node/INSERT/live":                   1,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("committed release effects = %v, want %v", got, want)
@@ -598,19 +594,14 @@ func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
 		from person_answers where ask_id = $1::uuid`, releaseFillAsk, answered) {
 		t.Error("person_answers must hold exactly the seeded answer and user reply with their owners and sources")
 	}
-	if !migrateRead[bool](t, db, `
-		select node_kind is not distinct from 'ask' and node_address is not distinct from $1
-		from asks where id = $1::text::uuid`, releaseFillAsk) {
-		t.Error("the filled ask must name its graph node")
-	}
 	if got := migrateRead[int](t, db, releaseFillNodes, releaseFillAsk); got != 4 {
 		t.Errorf("the seeded issue, two documents and ask have %d graph nodes, want 4", got)
 	}
 	if !migrateRead[bool](t, db, `
-		select count(*) = 1 and bool_and(to_kind = 'value' and to_id = 'answered' and asserted
-			and source_event = $2 and who = '{"kind":"user","id":"operator@example.com"}'::jsonb)
-		from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'answer_state'`, releaseFillAsk, answered) {
-		t.Error("the ask's graph node must hold exactly its seeded answer state under the answered event")
+		select count(*) = 1 and bool_and(to_kind = 'value' and to_id = 'live' and asserted
+			and at = '2026-10-01 UTC' and who = '{"kind":"user","id":"operator@example.com"}'::jsonb)
+		from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'state'`, releaseFillAsk) {
+		t.Error("the ask's graph node must be stated live once, by the ask's author when it was asked")
 	}
 	if !migrateRead[bool](t, db, `
 		select count(*) = 1 and bool_and(id = $1 and issue = 'REL-1' and task = 'build' and generation = 2
