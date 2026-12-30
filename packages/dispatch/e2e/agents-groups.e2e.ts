@@ -488,12 +488,10 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
       for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
         const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
         expect.soft(button.top, `"${copy}" is on a line under the name`).toBeLessThan(name.bottom);
+        expect.soft(button.height, `"${copy}" is lower than a finger`).toBeGreaterThanOrEqual(44);
       }
       const covered = (await designFindings(page, `[data-agent-row="${id}"]`, "presses")).filter(
-        (finding) =>
-          finding.startsWith(NOTHING_READ) ||
-          finding.endsWith("'s press square") ||
-          finding.startsWith('<button[aria-label="Copy session')
+        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
       );
       expect.soft(covered, `the row of ${title}`).toEqual([]);
     }
