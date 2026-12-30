@@ -42,7 +42,7 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		read, err = issueStepsInSnapshot(ctx, tx, key)
 		return err
 	})
-	return read, IssueNotFoundOf(err, key)
+	return read, err
 }
 
 func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {

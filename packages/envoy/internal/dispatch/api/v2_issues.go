@@ -919,7 +919,7 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	}
 	read, err := s.ReadIssueSteps(r.Context(), key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return nil, false
 	}
 	return read.Tasks, true
