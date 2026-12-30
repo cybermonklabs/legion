@@ -55,6 +55,7 @@ var (
 		"TestAFilterThatKeepsFewItemsReadsThoseItemsAlone",
 		"TestAFiltersItemsPastTheRowLimitAnswerTheNearest",
 		"TestAListIsWholeFromWhicheverSetItStarts",
+		"TestAListLeavesTheWalkAfterItTimeAndThePlannersSettings",
 		"TestAListThatPassesItsBoundLeavesAColdGraphItsWalk",
 		"TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete",
 		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
