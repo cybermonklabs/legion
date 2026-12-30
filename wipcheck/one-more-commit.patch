@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -170,6 +170,9 @@
+ 	if errors.As(err, new(*people.Changed)) {
+ 		ended(natscallout.ReadChanged, nil)
+ 		return id, differs, err
++	}
++	if err == nil && id != "" {
++		_, err = p.lists.Pool.Exec(ctx, `select pg_logical_emit_message(true, 'follower', 'one more commit')`)
+ 	}
+ 	ended(natscallout.ReadOK, err)
+ 	return id, differs, err
