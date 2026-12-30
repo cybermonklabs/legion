@@ -660,6 +660,34 @@ func TestADelegatedBrokerTokensWriteIsChargedToItsActingSession(t *testing.T) {
 	}
 }
 
+// TestADelegatedBrokerTokensFollowerWriteIsChargedToItsActingSession: a delegated token that makes its
+// subject follow an ask, or follow it no longer, is charged to the daemon session that acts for it.
+func TestADelegatedBrokerTokensFollowerWriteIsChargedToItsActingSession(t *testing.T) {
+	t.Parallel()
+	for _, write := range []struct {
+		name, method, version string
+		status                int
+	}{
+		{"follow", http.MethodPut, "v2", http.StatusOK},
+		{"unfollow", http.MethodDelete, "v1", http.StatusNoContent},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := apitest.ServerLog()
+			shares := accesslog.NewShares(metrics.New(), nil)
+			rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Shares: shares, Logger: logger})
+			own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated follower charge")
+			askID := testserver.OpenAskAs(t, rig.Handler, own.Issue, "session-asking", "Which option?")
+			charged := apitest.ObserveCharges(shares)
+			before := len(apitest.AccessLines(t, logged))
+			written := rig.Send(t, write.method, "/api/"+write.version+"/asks/"+askID+"/followers/"+rig.Subject,
+				map[string]any{"actor": map[string]any{"kind": "session", "id": rig.Subject}}, "")
+			apitest.RequireDelegationStatus(t, "the delegated "+write.name, written, write.status)
+			requireChargedToTheActingSession(t, "the delegated "+write.name, rig, charged, apitest.AccessLines(t, logged)[before:])
+		})
+	}
+}
+
 func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
