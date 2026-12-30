@@ -337,6 +337,8 @@ type RunWritten struct {
 // where the row's author names somebody, and one frame value for each going_events row of the run,
 // in sequence, in one Write. A row whose author names nobody gets a node reserved for an author
 // nobody proves, which nobody reads, as the stream reads that row.
+// The node names the run's project only where that project protects the row. A project that does
+// not exist, or that the writer may not see, is left out.
 //
 // id names the run as going_requests.id reads it; the node is keyed by the row's own id::text, the
 // lowercase form the POST writes. It answers what it wrote (RunWritten): Held is false where the
@@ -363,7 +365,10 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var run Interaction
 	var author []byte
 	err := tx.QueryRow(ctx, `
-		select id::text, author, project, words, created_at, ends_at
+		select id::text, author,
+		       case when project_key = project or (project_key is null and owner is null)
+		            then project else '' end,
+		       words, created_at, ends_at
 		from going_requests
 		where id = $1::uuid
 		for no key update
