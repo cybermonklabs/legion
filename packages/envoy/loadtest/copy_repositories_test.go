@@ -73,6 +73,9 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 			t.Fatalf("count the private rows of %s: %v", table, err)
 		}
 		if held == 0 {
+			if err := insertPrivateParents(ctx, database, s, table, private, "planted", "planted-org/planted", n); err != nil {
+				t.Fatalf("add the private parents of a row of %s: %v", table, err)
+			}
 			if err := insertPrivateRow(ctx, database, s, table, holdsNoProjectText(rule), private, "RPRIV-1", "planted", "planted-org/planted", n); err != nil {
 				t.Fatalf("add a private row to %s: %v", table, err)
 			}

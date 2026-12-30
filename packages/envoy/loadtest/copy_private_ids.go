@@ -116,6 +116,9 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 	}
 	var table, column string
 	if _, err := pgx.ForEachRow(rows, []any{&table, &column}, func() error {
+		if slices.Contains(copyEmptyOf(table), column) {
+			return nil
+		}
 		if present[table] == nil {
 			present[table] = map[string]bool{}
 		}
@@ -313,7 +316,10 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+			if copyJSONShapes[table][c.name] != nil {
+				continue
+			}
+			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(copyPathColumns[table], c.name) || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
 				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name))) {
 				continue
 			}
@@ -413,8 +419,8 @@ func copyEventIDText(alias string) string {
 			if name == "changed" {
 				continue
 			}
-			values = append(values, fmt.Sprintf("jsonb_path_query_array(%s.payload->%s, '$.** ? (@.type() == \"string\")')::text",
-				alias, sqlLiteral(name)))
+			values = append(values, fmt.Sprintf(`jsonb_path_query_array(%s.payload, '$."%s".** ? (@.type() == "string")')::text`,
+				alias, strings.ReplaceAll(name, ".", `"."`)))
 		}
 		arms = append(arms, "when "+sqlLiteral(eventType)+" then concat_ws(' ', "+strings.Join(values, ", ")+")")
 	}
@@ -581,6 +587,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
+	jsonColumns, err := copyJSONColumns(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	publicJSON, err := x.readJSON(ctx, pool, jsonColumns, schema, privateProjects, collect, publicBranches)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -608,6 +622,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			delete(words, word)
 		}
 	}
+	maps.DeleteFunc(words, func(word string, _ bool) bool { return publicJSON[word] })
 	private := slices.Sorted(maps.Keys(words))
 	for _, word := range private {
 		if !privateKeys[word] {
@@ -640,13 +655,24 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
+	if err := keepCopyOwners(ctx, tx, copyVersionMaps{keys: keyRenames}.names); err != nil {
+		return nil, err
+	}
 	x.keepRoles(roleIDs)
 	documentMaps := copyVersionMaps{ids: x, repos: repos, keys: keyRenames, seed: seed, branches: newCopyBranchMap(publicBranches)}
 	reseed, err := documentMaps.rewrite(ctx, pool, tx, documents, privateProjects)
 	if err != nil {
 		return nil, err
 	}
+	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
+	if err != nil {
+		return nil, err
+	}
 	if err := documentMaps.writeBranches(ctx, tx); err != nil {
+		return nil, err
+	}
+
+	if err := documentMaps.rewriteJSON(ctx, tx, jsonColumns, schema, privateProjects); err != nil {
 		return nil, err
 	}
 
@@ -693,6 +719,12 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	renamed := make([]string, len(keyRenames))
 	for i, r := range keyRenames {
 		renamed[i] = r.new
+	}
+	if err := restoreReadiness(); err != nil {
+		return nil, err
+	}
+	if err := renameOwedMarks(ctx, tx, keyRenames); err != nil {
+		return nil, err
 	}
 	if err := checkpoint.saveTx(ctx, tx, x, privateProjects, renamed, reseed); err != nil {
 		return nil, err
@@ -930,6 +962,10 @@ func (x *copyPrivateIDs) roleAt(part string, i int) string {
 }
 
 func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
+	return x.jsonText(raw, x.text, x.text)
+}
+
+func (x *copyPrivateIDs) jsonText(raw string, key, text func(string) string) (string, bool, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
 	var value any
@@ -937,8 +973,8 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 		return "", false, err
 	}
 	changed := false
-	text := func(s string) string {
-		out := x.text(s)
+	rename := func(s string, by func(string) string) string {
+		out := by(s)
 		changed = changed || out != s
 		return out
 	}
@@ -946,7 +982,7 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
-			return text(v)
+			return rename(v, text)
 		case []any:
 			for i := range v {
 				v[i] = walk(v[i])
@@ -960,7 +996,7 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 					out[k] = x.origin(origin, &changed)
 					continue
 				}
-				out[text(k)] = walk(e)
+				out[rename(k, key)] = walk(e)
 			}
 			return out
 		}
@@ -1124,6 +1160,51 @@ func (x *copyPrivateIDs) rewriteAnswerers(ctx context.Context, tx pgx.Tx, tables
 	return nil
 }
 
+func (x *copyPrivateIDs) rewriteEventPath(raw json.RawMessage, path string) (json.RawMessage, bool, error) {
+	if path == "" {
+		out, differs, err := x.json(string(raw))
+		return json.RawMessage(out), differs, err
+	}
+	switch raw[0] {
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, false, err
+		}
+		changed := false
+		for i, item := range items {
+			out, differs, err := x.rewriteEventPath(item, path)
+			if err != nil {
+				return nil, false, err
+			}
+			items[i], changed = out, changed || differs
+		}
+		if !changed {
+			return raw, false, nil
+		}
+		out, err := json.Marshal(items)
+		return out, true, err
+	case '{':
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return nil, false, err
+		}
+		name, rest, _ := strings.Cut(path, ".")
+		if object[name] == nil {
+			return raw, false, nil
+		}
+		out, differs, err := x.rewriteEventPath(object[name], rest)
+		if err != nil || !differs {
+			return raw, false, err
+		}
+		object[name] = out
+		out, err = json.Marshal(object)
+		return out, true, err
+	default:
+		return raw, false, nil
+	}
+}
+
 func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
 	where, err := scrubWhereClause(copyRules["events"])
 	if err != nil {
@@ -1156,16 +1237,15 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 			}
 			changed := false
 			for name := range copyEventPaths[eventType] {
-				if name == "changed" || payload[name] == nil {
+				top, rest, _ := strings.Cut(name, ".")
+				if name == "changed" || payload[top] == nil {
 					continue
 				}
-				out, differs, err := x.json(string(payload[name]))
+				out, differs, err := x.rewriteEventPath(payload[top], rest)
 				if err != nil {
 					return err
 				}
-				if differs {
-					payload[name], changed = json.RawMessage(out), true
-				}
+				payload[top], changed = out, changed || differs
 			}
 			if changed {
 				out, err := json.Marshal(payload)
@@ -1192,6 +1272,17 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
+	key, text := x.text, x.text
+	switch c.table + "." + c.name {
+	case "ci_check_maps.workflows":
+		text = func(path string) string { return path }
+	case "merge_window_code_owners.content":
+		text = x.ownersText
+	case "merge_window_passes.missing_facts":
+		key = x.labelText
+	case "merge_window_verdicts.title":
+		text = x.labelText
+	}
 	one := func(s string) (string, bool, error) {
 		if c.table == "issue_role_session_holders" && c.name == "claim" {
 			if project, issue, role, ok := legionclaim.CutClaimToken(s); ok {
@@ -1200,9 +1291,9 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 			}
 		}
 		if c.typ == "json" || c.typ == "jsonb" {
-			return x.json(s)
+			return x.jsonText(s, key, text)
 		}
-		out := x.text(s)
+		out := text(s)
 		return out, out != s, nil
 	}
 	switch v := v.(type) {
@@ -1409,6 +1500,8 @@ var copyPausedTriggers = map[string][]string{
 	"messages":    {"messages_scope_marks"},
 	"embeddings":  {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
 }
+
+var copyReadinessTriggers = []string{"pull_request_heads_base_observation", "owe_workflow_task_readiness_write", "owe_workflow_task_readiness_trunk"}
 
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {
 	if !pause {

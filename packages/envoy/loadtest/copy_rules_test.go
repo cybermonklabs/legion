@@ -41,7 +41,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	for _, schema := range copySchemas {
 		t.Run(schema.name, func(t *testing.T) {
 			t.Parallel()
-			requireCopyRulesFitTheSchema(t, schema.open(t), schema.newest)
+			requireCopyRulesFitTheSchema(t, schema.open(t), true)
 		})
 	}
 }
@@ -309,8 +309,8 @@ func requireServersSearchItems(t *testing.T, ctx context.Context, database *stor
 // one shard, the copy writes every other. At its end the rows are those the server's fill writes
 // over the same copy, the BM25 counts of a long item among them, the indexes are the ones the clone
 // held, and the fill is recorded done. The term statistics are those the server's refresh writes,
-// and, on the newer ones, the word counts those that its triggers count as the server's fill
-// writes the rows, with no project left to walk.
+// and the word counts those that its triggers count as the server's fill writes the rows, with no
+// project left to walk.
 func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 	t.Parallel()
 	for _, schema := range copySchemas {
@@ -494,12 +494,11 @@ func requireCopyWritesServersSearch(t *testing.T, database *store.Store) {
 	requireServers("after the stop and the rest")
 }
 
-// TestTheCopyTakesASourceOfEachSchema copies a public and a private project from this branch's
-// schema, which lacks the tables and columns a newer release makes, and from the newer ones, which
-// this branch's migrations leave as they are. The copy replaces the private repository's tree SHAs,
-// the one whose notes the importer refused among them, and keeps the public one's; the time of
-// that refusal still equals the time of the sync that found it. The copy holds none of production's
-// lease generations or event recipients, and each trigger fires as the source's does.
+// TestTheCopyTakesASourceOfEachSchema copies a public and a private project from each of
+// copySchemas. The copy replaces the private repository's tree SHAs, the one whose notes the
+// importer refused among them, and keeps the public one's; the time of that refusal still equals the
+// time of the sync that found it. The copy holds none of production's lease generations or event
+// recipients, and each trigger fires as the source's does.
 func TestTheCopyTakesASourceOfEachSchema(t *testing.T) {
 	t.Parallel()
 	for _, schema := range copySchemas {
@@ -531,19 +530,15 @@ func TestTheCopyTakesASourceOfEachSchema(t *testing.T) {
 			exec(`insert into architecture_sources (id, project_key, repo, branch, installation_id, created_by, last_sync_at, last_tree_sha) values
 				(1, 'OPEN', 'octo/open', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 days', $1),
 				(2, 'SHUT', 'octo/shut', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 days', $1)`, lastTree)
-			shas := `select string_agg(last_tree_sha, e'\n' order by id) from architecture_sources`
-			want := lastTree
+			exec(`update architecture_sources set failed_tree_sha = $1, failed_tree_kind = 'parse', failed_tree_build = $2, failed_tree_at = last_sync_at, succeeded_at = '-infinity'`, failedTree, build)
 			omitted := []string{"duty_lease_generations", "event_recipients", "event_recipients_written", "event_recipients_catch_up"}
-			if schema.newer {
-				exec(`update architecture_sources set failed_tree_sha = $1, failed_tree_kind = 'parse', failed_tree_build = $2, failed_tree_at = last_sync_at, succeeded_at = '-infinity'`, failedTree, build)
-				exec(`insert into duty_lease_generations (name, generation) values ('merge-window', 41)`)
-				exec(`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-					select id, 'role', 'OPEN.controller', 'controller', 1, false, true, created_at from events`)
-				exec(`insert into event_recipients_written (event_id) select id from events`)
-				exec(`insert into event_recipients_catch_up (published_at, event_id) select now(), max(id) from events`)
-				shas = `select string_agg(concat_ws('|', last_tree_sha, failed_tree_sha), e'\n' order by id) from architecture_sources`
-				want += "|" + failedTree
-			}
+			exec(`insert into duty_lease_generations (name, generation) values ('merge-window', 41)`)
+			exec(`insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+				select id, 'role', 'OPEN.controller', 'controller', 1, false, true, created_at from events`)
+			exec(`insert into event_recipients_written (event_id) select id from events`)
+			exec(`insert into event_recipients_catch_up (published_at, event_id) select now(), max(id) from events`)
+			shas := `select string_agg(concat_ws('|', last_tree_sha, failed_tree_sha), e'\n' order by id) from architecture_sources`
+			want := lastTree + "|" + failedTree
 			const triggers = `select string_agg(concat_ws(' ', tgrelid::regclass, tgname, tgenabled), e'\n' order by tgrelid::regclass::text, tgname) from pg_trigger where not tgisinternal and tgparentid = 0`
 			fired := read(triggers)
 			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -567,26 +562,20 @@ func TestTheCopyTakesASourceOfEachSchema(t *testing.T) {
 				t.Errorf("partition triggers differ from their parent: %s", mismatch)
 			}
 			for _, table := range omitted {
-				held := read(`select (to_regclass('public.` + table + `') is not null)::text`)
-				if held != fmt.Sprint(schema.newer) {
-					t.Errorf("the copy holds the table %s: %s, want %t as in its source", table, held, schema.newer)
-				}
-				if schema.newer && countTable(t, ctx, database.Pool, table) != 0 {
-					t.Errorf("%s holds %d of production's rows, want none", table, countTable(t, ctx, database.Pool, table))
+				if held := countTable(t, ctx, database.Pool, table); held != 0 {
+					t.Errorf("%s holds %d of production's rows, want none", table, held)
 				}
 			}
-			if schema.newer {
-				if got, want := read(`select string_agg(concat_ws(' ', failed_tree_kind, failed_tree_build, failed_tree_at = last_sync_at, succeeded_at), ', ' order by id) from architecture_sources`),
-					"parse "+build+" t -infinity"; got != want+", "+want {
-					t.Errorf("the refused trees' kind, build, time and success are %q, want %q for each source", got, want)
-				}
+			if got, want := read(`select string_agg(concat_ws(' ', failed_tree_kind, failed_tree_build, failed_tree_at = last_sync_at, succeeded_at), ', ' order by id) from architecture_sources`),
+				"parse "+build+" t -infinity"; got != want+", "+want {
+				t.Errorf("the refused trees' kind, build, time and success are %q, want %q for each source", got, want)
 			}
 		})
 	}
 }
 
 // TestTheCopyKeepsThePersonAnswersOfTheServersPass copies at multiple 3 a public and a private
-// project of the schema that holds the table. In each a person answered an ask of the issue, whose
+// project. In each a person answered an ask of the issue, whose
 // answer the log holds a second time, as it does a restored one, and an ask of the issue's document,
 // and replied to the first through a personal token. The source lacks the public reply's row, as a
 // dump older than the end of the server's pass does. The copy's person_answers holds the rows that
@@ -599,7 +588,7 @@ func TestTheCopyTakesASourceOfEachSchema(t *testing.T) {
 // written to a replica's ask after the copy.
 func TestTheCopyKeepsThePersonAnswersOfTheServersPass(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := storetest.Open(t)
 	ctx := context.Background()
 	read := func(sql string, args ...any) string {
 		t.Helper()

@@ -238,6 +238,25 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the reconcile reads each owed read every 5 minutes (delivery.WindowReconcileInterval)"},
 	},
 	{
+		name: "merge window GitHub readiness repair", unit: "pull requests", tables: []string{"pull_request_window_facts", "pull_request_heads"},
+		count: `select count(*) from pull_request_window_facts f
+			where (f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+				or f.github_readiness_fence->>'retry' = 'true')
+			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
+		class: classOut, why: "the webhook sender (loadgen webhooks) reaches it, but what it owes is no multiple of the load: a pull_request, review, check or " +
+			"status delivery can mark the readiness of each pull request it is about, a push that of each pull request last read on the pushed branch, and a " +
+			"change of a repository's rules that of all its pull requests " +
+			"(internal/dispatch/delivery/window_github_readiness_events.go's invalidateWindowReadiness), and the repair owes an open pull request one read however " +
+			"many deliveries mark it (internal/dispatch/delivery/window_github_readiness_repair.go's WindowReconcile.refreshGitHubReadiness), so at any multiple it " +
+			"owes at most the open pull requests that hold merge window facts. The count also holds a marked pull request of a repository that left the merge " +
+			"window: a pass reads the configured repositories alone, and nothing deletes the facts. The phase adds none of it: the worker's delivery intake marks " +
+			"them, and step 3's deliveries wait as that intake's messages until step 7 starts the worker. Step 1 does not wait for it to reach 0, since a pull request whose evidence " +
+			"stays incomplete owes its read again (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.storeReadinessSubject). " +
+			"The report gives its count in both runs",
+		uncounted: "the members of a merge bot staging about to land, which a pass also reads while their base is behind or their conflict unknown " +
+			"(internal/dispatch/delivery/window_github_readiness_repair.go's windowReadinessLandingMembers)",
+	},
+	{
 		name: "merge window", unit: "changes and events", tables: []string{"merge_window_dispatch_changes", "merge_window_events"},
 		count: `select (select count(*) from merge_window_dispatch_changes)
 			+ (select count(*) from merge_window_events where decided_at is null)`,
@@ -469,14 +488,9 @@ var backgroundOutLoops = []backgroundOut{
 	{"event horizon observer", "reads the event log's safe horizon at an interval for the process's own gauge (internal/dispatch/api/metrics_horizon.go's server.observeHorizon); no write owes it an item"},
 	{"CI record revisions", "watches the CI records' bucket and keeps each record's revision in memory for the merge bot (cmd/dispatch/cireconcile.go's startCIRecordRevisions, internal/cistore/revisions.go's RecordRevisions.Run); per-process state"},
 	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored"},
-	{"merge window GitHub readiness repair", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
-		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +
-		"names no mode but off (cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
-		"where it runs, it reads again, at each wake, the GitHub readiness of the pull requests whose readiness was invalidated since its last read, under a lease of its own (internal/dispatch/delivery/window_github_readiness_repair.go's WindowReconcile.splitReadinessWake)"},
-	{"merge window GitHub readiness sweep", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
-		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +
-		"names no mode but off (cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
-		"where it runs, it reads each repository's GitHub readiness every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep)"},
+	{"merge window GitHub readiness sweep", "the merge window reconcile starts it for each merge window repository, whatever the repository's merge bot mode " +
+		"(cmd/dispatch/startup_github_loops.go's startGitHubLoops, internal/dispatch/delivery/window_reconcile.go's WindowReconcile.WithGitHubReadiness and WindowReconcile.Run); " +
+		"it reads each repository's GitHub readiness every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep)"},
 	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},
 	{"CI serving mode watch", "reads whether the CI lane serves event evidence (cievents.Serving) at its start and at each change of that selection, and runs the CI reconcile and CI verify while it serves none, " +
 		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},

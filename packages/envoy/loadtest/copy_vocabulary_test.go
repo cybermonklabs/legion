@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"go/ast"
 	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,10 +17,98 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-func copyServerValues(t *testing.T) map[string]bool {
+const copyTargetVocabulary = "testdata/fillcompat/f860341/vocabulary.txt"
+
+var (
+	copyAPICodes   = map[string]bool{"both": true, "renamed": true, "v2Only": true, "v1Only": true, "statusFromCall": true}
+	copyStatusWord = regexp.MustCompile(`^[A-Z][A-Z_]+$`)
+)
+
+func copyValueLiteral(expr ast.Expr) string {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return ""
+	}
+	s, err := strconv.Unquote(lit.Value)
+	if err != nil || len(s) > 64 || strings.ContainsFunc(s, unicode.IsSpace) {
+		return ""
+	}
+	return s
+}
+
+func copyJSONName(field *ast.Field) (name string, tagged bool) {
+	if field.Tag == nil {
+		return "", false
+	}
+	tag, err := strconv.Unquote(field.Tag.Value)
+	if err != nil {
+		return "", false
+	}
+	value, tagged := reflect.StructTag(tag).Lookup("json")
+	name, _, _ = strings.Cut(value, ",")
+	return name, tagged
+}
+
+func copyUntaggedFields(files []*ast.File) []string {
+	structs := map[string]*ast.StructType{}
+	var queue []*ast.StructType
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.TypeSpec:
+				if s, ok := n.Type.(*ast.StructType); ok {
+					structs[n.Name.Name] = s
+				}
+			case *ast.StructType:
+				if slices.ContainsFunc(n.Fields.List, func(field *ast.Field) bool { _, tagged := copyJSONName(field); return tagged }) {
+					queue = append(queue, n)
+				}
+			}
+			return true
+		})
+	}
+	var names []string
+	seen := map[*ast.StructType]bool{}
+	for len(queue) > 0 {
+		s := queue[0]
+		queue = queue[1:]
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		for _, field := range s.Fields.List {
+			name, _ := copyJSONName(field)
+			exported := slices.DeleteFunc(slices.Clone(field.Names), func(ident *ast.Ident) bool { return !ident.IsExported() })
+			if name == "-" || len(field.Names) > 0 && len(exported) == 0 {
+				continue
+			}
+			if name == "" {
+				for _, ident := range exported {
+					names = append(names, ident.Name)
+				}
+			}
+			ast.Inspect(field.Type, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.SelectorExpr:
+					return false
+				case *ast.StructType:
+					queue = append(queue, n)
+				case *ast.Ident:
+					if held := structs[n.Name]; held != nil {
+						queue = append(queue, held)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return names
+}
+
+func copyServerValues(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	module := ""
-	goMod, err := os.ReadFile("../go.mod")
+	goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
 		t.Fatalf("UNKNOWN: read the module's go.mod: %v", err)
 	}
@@ -34,7 +122,19 @@ func copyServerValues(t *testing.T) map[string]bool {
 	}
 	values := map[string]bool{}
 	seen := map[string]bool{}
-	queue := []string{"../cmd/dispatch"}
+	keep := func(literals ...ast.Expr) {
+		for _, literal := range literals {
+			values[copyValueLiteral(literal)] = true
+		}
+	}
+	keepStatusWords := func(compared ...ast.Expr) {
+		for _, expr := range compared {
+			if s := copyValueLiteral(expr); copyStatusWord.MatchString(s) {
+				values[s] = true
+			}
+		}
+	}
+	queue := []string{filepath.Join(root, "cmd", "dispatch")}
 	for len(queue) > 0 {
 		dir := queue[0]
 		queue = queue[1:]
@@ -46,11 +146,14 @@ func copyServerValues(t *testing.T) map[string]bool {
 		if err != nil {
 			t.Fatalf("UNKNOWN: %v", err)
 		}
+		for _, name := range copyUntaggedFields(files) {
+			values[name] = true
+		}
 		for _, file := range files {
 			for _, spec := range file.Imports {
 				path, _ := strconv.Unquote(spec.Path.Value)
 				if rest, ok := strings.CutPrefix(path, module+"/"); ok {
-					queue = append(queue, filepath.Join("..", filepath.FromSlash(rest)))
+					queue = append(queue, filepath.Join(root, filepath.FromSlash(rest)))
 				}
 			}
 			ast.Inspect(file, func(node ast.Node) bool {
@@ -60,13 +163,17 @@ func copyServerValues(t *testing.T) map[string]bool {
 						return true
 					}
 					for _, spec := range n.Specs {
-						for _, value := range spec.(*ast.ValueSpec).Values {
-							if lit, ok := value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-								if s, err := strconv.Unquote(lit.Value); err == nil && len(s) <= 64 && !strings.ContainsFunc(s, unicode.IsSpace) {
-									values[s] = true
-								}
-							}
-						}
+						keep(spec.(*ast.ValueSpec).Values...)
+					}
+				case *ast.CallExpr:
+					if fn, ok := n.Fun.(*ast.Ident); ok && file.Name.Name == "apicode" && copyAPICodes[fn.Name] {
+						keep(n.Args...)
+					}
+				case *ast.CaseClause:
+					keepStatusWords(n.List...)
+				case *ast.BinaryExpr:
+					if n.Op == token.EQL || n.Op == token.NEQ {
+						keepStatusWords(n.X, n.Y)
 					}
 				case *ast.Field:
 					if n.Tag == nil {
@@ -76,8 +183,11 @@ func copyServerValues(t *testing.T) map[string]bool {
 					if err != nil {
 						return true
 					}
-					if name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ","); name != "" && name != "-" {
+					if name, _ := copyJSONName(n); name != "" && name != "-" {
 						values[name] = true
+					}
+					for value := range strings.FieldsFuncSeq(reflect.StructTag(tag).Get("enum"), func(r rune) bool { return r == ',' || r == '|' }) {
+						values[value] = true
 					}
 				}
 				return true
@@ -90,41 +200,80 @@ func copyServerValues(t *testing.T) map[string]bool {
 	return values
 }
 
-// TestTheCopyKeepsEveryWordOfTheServersCode holds copy_vocabulary.txt, the words the id rule keeps
-// in a private row (copyServerVocabulary), to the words of the server's own values
-// (copyServerValues): it fails naming each word of the code the file lacks.
-// LOADTEST_WRITE_VOCABULARY=1 writes the file from the code.
-func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
-	t.Parallel()
+func copyCodeWords(t *testing.T, root string) map[string]bool {
+	t.Helper()
 	words := map[string]bool{}
-	for value := range copyServerValues(t) {
+	for value := range copyServerValues(t, root) {
 		for _, word := range copyWords(value) {
 			words[word] = true
 		}
 	}
-	if os.Getenv("LOADTEST_WRITE_VOCABULARY") == "1" {
-		f, err := os.Create("copy_vocabulary.txt")
-		if err != nil {
-			t.Fatal(err)
-		}
-		w := bufio.NewWriter(f)
-		for _, word := range slices.Sorted(maps.Keys(words)) {
-			if _, err := w.WriteString(word + "\n"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := w.Flush(); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("wrote %d words to copy_vocabulary.txt", len(words))
+	return words
+}
+
+func writeCopyWords(t *testing.T, path string, words map[string]bool) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(strings.Join(slices.Sorted(maps.Keys(words)), "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote %d words to %s", len(words), path)
+}
+
+// TestTheCopyKeepsEveryWordOfTheServersCode holds copy_vocabulary.txt, the words the id rule keeps
+// in a private row (copyServerVocabulary), to the words of the server's own values
+// (copyServerValues) and of the target server's, which copyTargetVocabulary records: it fails naming
+// each such word the file lacks.
+// LOADTEST_WRITE_VOCABULARY=1 writes the file, and where LOADTEST_SERVER_SOURCE names packages/envoy
+// of a checkout of the target server, it first records that server's words.
+func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
+	t.Parallel()
+	write := os.Getenv("LOADTEST_WRITE_VOCABULARY") == "1"
+	if source := os.Getenv("LOADTEST_SERVER_SOURCE"); write && source != "" {
+		writeCopyWords(t, copyTargetVocabulary, copyCodeWords(t, source))
+	}
+	words := copyCodeWords(t, "..")
+	target, err := os.ReadFile(copyTargetVocabulary)
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the target server's words: %v", err)
+	}
+	for _, word := range strings.Fields(string(target)) {
+		words[word] = true
+	}
+	if write {
+		writeCopyWords(t, "copy_vocabulary.txt", words)
 		return
 	}
 	for _, word := range slices.Sorted(maps.Keys(words)) {
 		if !copyServerVocabulary[word] {
-			t.Errorf("the server's code holds the word %q, which copy_vocabulary.txt lacks: the id rule would replace it in a private row", word)
+			t.Errorf("the server's code, or the target server's, holds the word %q, which copy_vocabulary.txt lacks: the id rule would replace it in a private row", word)
+		}
+	}
+}
+
+// TestTheCopyKeepsTheTargetServersWords holds copy_vocabulary.txt to words that server f860341
+// writes into columns the id rule reads: refusal codes, JSON keys, enum values and the states GitHub
+// gives it. A server reads another value where the rule replaces one in a private row.
+func TestTheCopyKeepsTheTargetServersWords(t *testing.T) {
+	t.Parallel()
+	for _, held := range []struct{ column, words string }{
+		{"check_state_sets.pull_checks", "pulls"},
+		{"issue_close_requests.code", "CLOSE CHILD DEFECT OPEN PENDING PULL REVISION"},
+		{"merge_bot_merges.failure_plan", "attempted"},
+		{"workflow_nodes.plan_cancellation_answers", "archives cancellations attests workspace defect qualified guidance worktree"},
+		{"workflow_plan_cancellation_answers.answer", "archives cancellations attests workspace defect qualified guidance worktree"},
+		{"workflow_run_launches.end_result", "checkout"},
+		{"workflow_run_launches.placement", "workspace worktree"},
+		{"workflow_run_launches.review_comparison", "proved ancestor"},
+		{"workflow_run_launches.scope_end", "attested"},
+		{"workflow_run_report_refusals.code", "RUN BODY CAP EXCEEDED"},
+		{"workflow_run_reports.protected_test_evidence", "Delivery CheckRepository Finalization Serial Inputs Head Base Merge Number Attests"},
+		{"workflow_task_attempts.task", "implementation implementer joiner joining review reviewer testing"},
+		{"workflow_task_github_readiness_owed.basis", "Approvals CodeOwners LastPushApproval ThreadResolution RequiredReviewers Read CheckApps MergeQueue REVIEW REQUIRED CHANGES REQUESTED SUCCESS FAILURE COMPLETED"},
+	} {
+		for word := range strings.FieldsSeq(held.words) {
+			if !copyServerVocabulary[word] {
+				t.Errorf("%s holds the word %q, which copy_vocabulary.txt lacks", held.column, word)
+			}
 		}
 	}
 }

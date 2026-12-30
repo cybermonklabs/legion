@@ -89,6 +89,11 @@ func TestACopyOfARestoredSeedEndsAtItsNewestEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"LATER","name":"Written by the copy's servers"}`)
+	var own int64
+	var written time.Time
+	if err := database.Pool.QueryRow(ctx, `select id, created_at from events where id > $1`, seedNewest).Scan(&own, &written); err != nil {
+		t.Fatal(err)
+	}
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -102,14 +107,18 @@ func TestACopyOfARestoredSeedEndsAtItsNewestEvent(t *testing.T) {
 	}) {
 		t.Errorf("the copy's write targets from %s to %s are %+v, want the seed's issue among them", w.From, w.To, w.Targets)
 	}
-	var last, seedLast time.Time
-	if err := database.Pool.QueryRow(ctx, `select max(created_at), max(created_at) filter (where id <= $1) from events`, seedNewest).Scan(&last, &seedLast); err != nil {
+	var kept, last, seedLast time.Time
+	if err := database.Pool.QueryRow(ctx, `select max(created_at) filter (where id = $1), max(created_at) filter (where id <> $1), max(created_at) filter (where id <= $2) from events`,
+		own, seedNewest).Scan(&kept, &last, &seedLast); err != nil {
 		t.Fatal(err)
 	}
 	if ahead := seedLast.Sub(rec.StartedAt); ahead > 0 || ahead < -time.Second {
 		t.Errorf("the seed's newest event lies %s from the copy's start, want it at the start", ahead)
 	}
+	if !kept.Equal(written) {
+		t.Errorf("the servers' own event is at %s after the copy, want its own time %s", kept, written)
+	}
 	if last.After(rec.StartedAt) {
-		t.Errorf("an event lies %s after the copy's start, want the servers' own event at its own time", last.Sub(rec.StartedAt))
+		t.Errorf("an event beside the servers' own lies %s after the copy's start", last.Sub(rec.StartedAt))
 	}
 }

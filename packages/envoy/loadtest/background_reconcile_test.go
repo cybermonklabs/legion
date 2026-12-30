@@ -2,18 +2,28 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -180,6 +190,107 @@ func TestTheBlockIndexReconciliationOwesTheEventsAfterTheLiveBuildsCursor(t *tes
 	if got := owed(); got != 3 {
 		t.Errorf("with no live process the events part is %d, want the 3 past the furthest cursor of this build's marking rule", got)
 	}
+}
+
+func TestTheReadinessRepairOwesAnOpenPullRequestOneReadHoweverManyDeliveriesMarkIt(t *testing.T) {
+	t.Parallel()
+	const loop, repo = "merge window GitHub readiness repair", "acme/app"
+	if def := loopDef(t, loop); def.class != classOut || def.drain != nil {
+		t.Errorf("the readiness repair is classed %q with drain %+v, want %q with none: what it owes is no multiple of the load", def.class, def.drain, classOut)
+	}
+	c := openBackgroundCopy(t)
+	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, base_ref, state, checked_at, attribution_rule, read_inputs_digest)
+		select $1, g, repeat(g::text, 40), case when g = 3 then 'release' else 'main' end, case when g = 4 then 'closed' else 'open' end, now(), $2, ''
+		from generate_series(1, 5) g`, repo, delivery.AttributionRuleVersion)
+	c.exec(t, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness_invalidated_at, github_readiness_fence, github_readiness)
+		select $1, g, repeat(g::text, 40), case g when 1 then now() - interval '2 minutes' when 4 then now() end, case when g = 2 then '{"retry": true}'::jsonb end,
+			jsonb_build_object('head', repeat(g::text, 40), 'base', repeat('a', 40), 'base_ref', case when g = 3 then 'release' else 'main' end,
+				'read_at', now() - interval '1 minute')
+		from generate_series(1, 4) g`, repo)
+	owes := func(want int64, what string) {
+		t.Helper()
+		_, loops := c.run(t, backgroundPhaseEnd, "1")
+		if got := loops[loop]; got.Owed != want || got.Unit != "pull requests" || got.Class != classOut.String() {
+			t.Errorf("the readiness repair is %+v, want it to owe %d pull requests, %s: %s", got, want, classOut, what)
+		}
+	}
+	owes(1, "#2, whose last read left it to retry; #1 was read after its mark, #3 was never marked and #4 is closed")
+
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
+	_, pem := githubtest.Key(t)
+	app, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.background", PEM: pem}, github.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callers, err := c.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := delivery.ReserveIntakeLeases(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{c.natsURL}, bus.WithName(name))
+		},
+		Pool:        c.database.Pool,
+		Leases:      leases,
+		GitHub:      app,
+		Broker:      events.NewBroker(),
+		Attributor:  delivery.NewAttributor(),
+		WindowRepos: []string{repo},
+	}, delivery.WithShortTestHolds(true))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitDeliveryIntakeIdle(t, c, 0)
+	var seq int64
+	take := func(event, action string, number int, base bool) {
+		t.Helper()
+		seq++
+		draw := webhookDraw{event: event, action: action, base: base, at: time.Now(), run: 1, seq: seq,
+			head: prHead{Repo: repo, Number: number, SHA: strings.Repeat(strconv.Itoa(number), 40), State: "open"}}
+		sent, err := json.Marshal(webhookBodies[event](draw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(sent, &body); err != nil {
+			t.Fatal(err)
+		}
+		published := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: draw.guid(), Body: body, EventID: draw.guid(), TraceID: draw.guid()}, "@legion")
+		if len(published) != 1 {
+			t.Fatalf("the listener publishes %d envelopes of the sender's %s, want 1", len(published), event)
+		}
+		data, err := json.Marshal(published[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := c.js.Publish(published[0].Topic, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitDeliveryIntakeIdle(t, c, ack.Sequence)
+	}
+	take("pull_request", "synchronize", 5, false)
+	owes(2, "the sender's pull_request delivery marked #5, which held no facts, once")
+	take("pull_request", "synchronize", 5, false)
+	take("pull_request", "edited", 5, false)
+	owes(2, "two more deliveries of #5 owe it no second read")
+	take("push", "", 1, false)
+	owes(2, "a push to #1's own branch marks none")
+	take("push", "", 1, true)
+	owes(3, "a push to main marked #1 and #2, both read on main, #4, which is closed, and not #3, read on release")
+	take("push", "", 1, true)
+	owes(3, "a second push to main owes none a second read")
 }
 
 func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {

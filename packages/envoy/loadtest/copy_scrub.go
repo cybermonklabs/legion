@@ -168,7 +168,7 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 			}
 		}
 		top, _, _ := strings.Cut(path, ".")
-		if kept.paths[top] {
+		if kept.paths[top] || kept.paths[path] {
 			return x
 		}
 		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
@@ -226,12 +226,23 @@ var copyEventPaths = func() map[string]map[string]bool {
 		"step.recorded":              {"changed"},
 		"plan.recorded":              {"changed"},
 		"issue.role_holders_changed": {"holders", "previous_holders"},
+		"message.created":            {"target", "author.id"},
+		"message.answered":           {"target", "author.id"},
+		"message.edited":             {"target", "author.id"},
+		"message.deleted":            {"target", "author.id", "deleted_by.id"},
+		"message.delivery":           {"target", "session_id"},
+		"message.accepted":           {"target", "session_id"},
+		"message.withdrawn":          {"target", "session_id"},
+		"user_agent_state.updated":   {"login", "session_id"},
 	} {
 		paths := make(map[string]bool, len(names))
 		for _, name := range names {
 			paths[name] = true
 		}
 		out[eventType] = paths
+	}
+	for _, eventType := range copyIssueStateTypes {
+		out[eventType] = map[string]bool{"external_links.kind": true}
 	}
 	for _, eventType := range []string{"step.recorded", "plan.recorded"} {
 		for name, attribute := range copyStoreAttributes["workflow_nodes"] {
@@ -270,7 +281,7 @@ func structuralJSONString(field, s string) bool {
 var (
 	copyHandoffPhases      = []string{"plan", "implement", "test", "review"}
 	copyDocumentRoles      = []string{"verification", "plan"}
-	copyRoles              = slices.Concat(legionclaim.Roles, []string{contracts.AssigneeAcceptanceRole}, copyDocumentRoles)
+	copyRoles              = slices.Concat(legionclaim.Roles, []string{contracts.AssigneeAcceptanceRole, "joiner"}, copyDocumentRoles)
 	copyInteractionSources = []string{graphstore.SourceGoingRequests, graphstore.InteractionSourceAgentRun}
 )
 
@@ -362,7 +373,7 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	if renamed, resumed, err := checkpoint.resume(ctx, database); err != nil {
 		return nil, nil, err
 	} else if resumed {
-		if err := finishPrivateData(ctx, database, renamed, seedBase); err != nil {
+		if err := finishPrivateData(ctx, database, renamed, seedBase, checkpoint); err != nil {
 			return nil, nil, err
 		}
 		return renamed, &copyPrivateIDs{}, nil
@@ -372,8 +383,17 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		return nil, nil, err
 	}
 
+	if checkpoint != nil {
+		if err := keepRosterOfSnapshot(ctx, database.Pool, checkpoint.record.Source.SnapshotTime); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	colTypes, err := loadColumnTypes(ctx, database.Pool)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := scrubPrivatePaths(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
 
@@ -391,6 +411,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
 	}
+	if err := scrubPrivateJSON(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
+		return nil, nil, err
+	}
 	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
@@ -404,20 +427,30 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	if err != nil {
 		return nil, nil, fmt.Errorf("replace private repositories: %w", err)
 	}
-	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
+	if err := truncateNonKeptTables(ctx, database.Pool, "route_roster", "route_roster_session_projects"); err != nil {
 		return nil, nil, fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
 	ids, err := scrubPrivateIDs(ctx, database, privateProjects, repos, seedBase, checkpoint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("replace the private words of id, key and meta-text columns: %w", err)
 	}
-	if err := finishPrivateData(ctx, database, ids.renamedKeys(privateProjects), seedBase); err != nil {
+	if err := finishPrivateData(ctx, database, ids.renamedKeys(privateProjects), seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
 	return privateProjects, ids, nil
 }
 
-func finishPrivateData(ctx context.Context, database *store.Store, renamed []string, seedBase uint64) error {
+func keepRosterOfSnapshot(ctx context.Context, pool *store.Pool, snapshot time.Time) error {
+	if _, err := pool.Exec(ctx, `update route_roster set expires_at = 'infinity' where expires_at > $1`, snapshot); err != nil {
+		return fmt.Errorf("keep the listener's answer that was live at the source's snapshot: %w", err)
+	}
+	return nil
+}
+
+func finishPrivateData(ctx context.Context, database *store.Store, renamed []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	if done, err := checkpoint.stage(ctx, copyScrubFinished, nil); err != nil || done {
+		return err
+	}
 	if err := graphstore.RewriteCopiedRunFrames(ctx, database.Pool, renamed); err != nil {
 		return fmt.Errorf("keep the copied frame projections identical: %w", err)
 	}
@@ -436,14 +469,22 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 		return fmt.Errorf("reseed private document rooms: %w", err)
 	}
 
-	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
-		return fmt.Errorf("truncate omit/derived/cache tables: %w", err)
-	}
-
 	if err := fixOwedSettles(ctx, database.Pool); err != nil {
 		return err
 	}
-	return forgetProductionSignIns(ctx, database.Pool)
+	if err := forgetProductionSignIns(ctx, database.Pool); err != nil {
+		return err
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := truncateNonKeptTablesTx(ctx, tx); err != nil {
+		return fmt.Errorf("truncate omit/derived/cache tables: %w", err)
+	}
+	return checkpoint.commitStage(ctx, tx, copyScrubFinished, nil)
 }
 
 // copyOwedToken stands in the copy for each transaction that owes an issue a settle of its check
@@ -934,9 +975,18 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 			if value, ok := orig.(string); ok && (types[col].udtName == "json" || types[col].udtName == "jsonb") {
 				orig = []byte(value)
 			}
+			if shape := copyJSONShapes[table][col]; shape != nil && orig != nil {
+				if newVals[i], err = shape.scrub(orig, types[col], seedBase); err != nil {
+					return fmt.Errorf("scrub %s.%s: %w", table, col, err)
+				}
+				continue
+			}
 			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, kind), rowKept)
 			if err != nil {
 				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
+			}
+			if reason, ok := scrubbed.(string); ok && table == "workflow_run_reports" && col == "rating_reason" {
+				scrubbed = scrubbedRatingReason(reason)
 			}
 			newVals[i] = scrubbed
 		}
@@ -969,6 +1019,10 @@ func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {
 	h.Write([]byte(col))
 	sum := h.Sum(nil)
 	return binary.LittleEndian.Uint64(sum[:8])
+}
+
+func scrubbedRatingReason(reason string) string {
+	return reason[:min(len(reason), contracts.PlanReasonMax)]
 }
 
 func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool, kept copyKept) (any, error) {
@@ -1230,20 +1284,27 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 
 // truncateNonKeptTables empties the tables whose rule keeps none of their rows. A dump holds the
 // tables of the release that wrote it, so a rule may name one that this database lacks.
-func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
-	var tables []string
-	for table, rule := range copyRules {
-		switch {
-		case table == "backlink_pending":
-		case rule.Table == copyRuleOmit, rule.Table == copyRuleCache:
-			tables = append(tables, quoteIdent(table))
-		}
-	}
+func truncateNonKeptTables(ctx context.Context, pool *store.Pool, keep ...string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := truncateNonKeptTablesTx(ctx, tx, keep...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func truncateNonKeptTablesTx(ctx context.Context, tx pgx.Tx, keep ...string) error {
+	var tables []string
+	for table, rule := range copyRules {
+		switch {
+		case table == "backlink_pending", slices.Contains(keep, table):
+		case rule.Table == copyRuleOmit, rule.Table == copyRuleCache:
+			tables = append(tables, quoteIdent(table))
+		}
+	}
 	rows, err := tx.Query(ctx, `select t.name from unnest($1::text[]) t (name) where to_regclass('public.' || t.name) is not null order by t.name`, tables)
 	if err != nil {
 		return err
@@ -1259,8 +1320,6 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from backlink_pending where kind <> 'everything'`); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err = tx.Exec(ctx, `delete from backlink_pending where kind <> 'everything'`)
+	return err
 }
