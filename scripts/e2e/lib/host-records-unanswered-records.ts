@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, record, until } from "./host-records-runtime";
 
@@ -266,26 +274,27 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   const waiting = ["first", "second"].map((each) => session.tag(`removed-${each}`));
   const withheld = damaged(session, old);
   const since = Date.now();
+  const deliveries: Json[] = [];
   for (const words of waiting) {
     await relay.publish(session.id, words);
-    await relay.delivery(session.id, words);
+    deliveries.push(await relay.delivery(session.id, words));
   }
   const toldAfterMs = await toldOnce(session, withheld, since, old, waiting);
-  assert(
-    (await session.rows()).some(
-      (text) => text.includes(BEGAN) && text.includes(basename(recordsFile))
-    ),
-    "The notice does not name the damaged file"
-  );
-  rmSync(recordsFile);
+  const notice = (await session.rows()).find((text) => text.includes(BEGAN));
+  const named = notice?.match(/\((\/[^)]+)\)/)?.[1];
+  assert(named !== undefined, "The notice names no file to remove");
+  assert.equal(realpathSync(named), realpathSync(recordsFile), "The notice names another file");
+  rmSync(named);
+  const copy = await relay.redeliver(old.delivery);
   await Bun.sleep(STAYS_MS);
+  relay.assertHeld(copy);
   await nothingShown(session, old, waiting);
   await session.capture("removed-while-running");
   await session.stop();
   const isGone = !existsSync(recordsFile);
   await session.start();
   await allShown(session, waiting);
-  await relay.done(await relay.redeliver(old.delivery));
+  for (const delivery of [old.delivery, ...deliveries]) await relay.done(await relay.redeliver(delivery));
   await session.handle("removed-after");
   await session.agentReads();
   const rows = await session.rows();
@@ -299,9 +308,13 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   });
   assert(isGone, "The running session wrote its removed record file again before the restart");
   assert.deepEqual(
-    { old: holding(rows, old.words), began: holding(rows, BEGAN) },
-    { old: 1, began: 1 },
-    "After the restart, the conversation does not hold the handled message and the notice once"
+    {
+      old: holding(rows, old.words),
+      waiting: waiting.map((words) => holding(rows, words)),
+      began: holding(rows, BEGAN),
+    },
+    { old: 1, waiting: [1, 1], began: 1 },
+    "After the restart, the conversation does not hold each message and the notice once"
   );
   await session.capture("made-again");
 }

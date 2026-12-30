@@ -1074,6 +1074,7 @@ export async function reconnectLosses(scenarios: Scenarios, quiet: Host): Promis
       "local"
     );
     scenarios.hosts.push(host);
+    relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath() });
     await host.start();
     for (const each of [host, quiet]) await handled(scenarios, each, "before-the-loss");
     for (const losses of [1, 2]) {
