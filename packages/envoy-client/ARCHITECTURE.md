@@ -55,7 +55,13 @@ This package has no `AGENTS.md`.
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
-  The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
+  If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
+  A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
+  A refusal that answers no change of this session, as of a topic that only Envoy's old path had, is told once for each move to this path; each removal is told.
+  A topic that one save names both in its list and as taken off stays followed, without a line, since a library may join several lists behind one save.
+  Nothing opens it yet, so the package does not export it.
+
+- The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   A refusal of the path, of the sign-in or of the session is told once, also during a silence, and has the same one end.
   Mail or news from Envoy ends a refusal, since the host sees no connection.
@@ -68,11 +74,6 @@ This package has no `AGENTS.md`.
   A role that is lost, refused or given up ends its silence without a further line.
   After a loss that names no holder the agent also reads that the session holds the role again.
   If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
-  If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
-  A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
-  A refusal that answers no change of this session, as of a topic that only Envoy's old path had, is told once for each move to this path; each removal is told.
-  A topic that one save names both in its list and as taken off stays followed, without a line, since a library may join several lists behind one save.
-  Nothing opens it yet, so the package does not export it.
 
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
