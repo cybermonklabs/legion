@@ -336,13 +336,10 @@ func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
 	pass(t, s, time.Hour)
 
 	login := lock(t, s, `update session_lists set ends_at = now() + interval '1 hour'`)
-	swept := make(chan error, 1)
-	go func() { swept <- s.Sweep(t.Context()) }()
-	storetest.AwaitLockWaiters(t, s.Pool, login, 1)
-	if err := login.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatalf("a sweep while a login renews its list: %v, want it to wait for nothing", err)
 	}
-	if err := testwait.Receive(t, "the sweep", swept); err != nil {
+	if err := login.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	refused(t, s, List{Access: held.Access, Identity: held.Identity}, DiffersInProjects)
