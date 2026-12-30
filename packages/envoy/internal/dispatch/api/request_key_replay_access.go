@@ -304,6 +304,7 @@ func (s *server) heldAnswerNow(r *http.Request, held core.HeldRequestKey) (now c
 }
 
 func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, places []keptPlace) ([]bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var kinds, ids []string
 	var near []bool
 	for _, place := range places {
