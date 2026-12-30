@@ -1132,6 +1132,7 @@ func (r *stepModelsLive) seed() {
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}
+		holdSlot(t, r.st.Pool(), issue.key)
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", issue.key, err)
 		}
