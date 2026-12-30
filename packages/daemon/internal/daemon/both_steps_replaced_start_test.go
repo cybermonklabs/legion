@@ -113,6 +113,22 @@ func (r *owingStart) aLaterAdmissionDecides() {
 	})
 }
 
+func (r *owingStart) isParkedAndHandedOverAgain(owed ...string) {
+	r.t.Helper()
+	before := r.issue().Generation
+	moves := func(status string) {
+		r.apply("moved to "+status, intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
+			Status: status, StatusChanged: true, Title: "root", Rank: "A", HandedOver: true})
+	}
+	moves("backlog")
+	r.runSuspend()
+	moves("todo")
+	if root := r.issue(); root.Generation != before+1 || root.Status != "in_progress" {
+		r.t.Fatalf("the root handed over again = %+v, want its run %d admitted", root, before+1)
+	}
+	r.wantOwed("once the next run was admitted", owed...)
+}
+
 func (r *owingStart) isAdmittedAgain() {
 	r.t.Helper()
 	r.write("admit the root to its next run", func(ctx context.Context, tx pgx.Tx) error {
@@ -227,6 +243,50 @@ func aStartThatHoldsAnApprovalItDoesNotNameLosesNone(t *testing.T) {
 				r.wantOwed("once the catch-up was sent")
 			})
 		}
+	}
+}
+
+func aReplacedApprovalThatAStartHeldIsNeverTold(t *testing.T) {
+	const toldNewer = "A person approved version 8 of the Verification document"
+	for _, tc := range []struct {
+		name   string
+		latest int
+		next   []string
+		times  int
+	}{
+		{"the newer approval is below the latest version", 9, []string{"criteria 8/9", "spec 7/8"}, 1},
+		{"the newer approval opens the gate", 8, []string{"spec 7/8"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.admitPass()
+			r.runStarts()
+			r.wantOwed("while the start waits", "criteria 7/8 held", "spec 7/8")
+			newer := criteriaApproval
+			newer.Approved, newer.Latest = 8, tc.latest
+			r.write("record the newer approval", func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutGate(ctx, tx, approvedOlder(r.key, newer))
+			})
+			r.bringUp()
+			r.takeTheTask()
+			r.wantOwed("once the start was confirmed", "criteria 7/8", "spec 7/8")
+			r.sendsTheCatchUps()
+			r.wantOwed("once the run's catch-ups were sent", "criteria 7/8")
+			r.isParkedAndHandedOverAgain(tc.next...)
+			r.runStarts()
+			r.bringUp()
+			r.takeTheTask()
+			r.sendsTheCatchUps()
+			r.wantOwed("once the start and the catch-ups of the next run ended")
+			heard := r.sentCatchUps()
+			for _, prompt := range r.prompts() {
+				heard = append(heard, prompt.Message)
+			}
+			if said := strings.Join(heard, "\n"); strings.Contains(said, toldCriteria) || strings.Count(said, toldNewer) != tc.times {
+				t.Errorf("the architect heard %q, want the replaced approval never and %q %d times", heard, toldNewer, tc.times)
+			}
+		})
 	}
 }
 
