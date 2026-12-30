@@ -590,8 +590,8 @@ func TestADeliveryWaitsWhileItsUnmergedHeadIsNewerThanTheAnswer(t *testing.T) {
 				}
 				pass()
 				r.wantHead("the older answer", tc.state, !tc.incomplete)
-				if got, want := r.row(), (renamedRow{partial: partial}); !reflect.DeepEqual(got, want) {
-					t.Errorf("after the older answer #%d's delivery row is %+v, want %+v", number, got, want)
+				if row := r.row(); row.waiting || row.inputsRead || row.unfetchable || row.partial != partial || row.issue != "" || row.mergeCommit != "" {
+					t.Errorf("the older answer left #%d's delivery row %+v, want it as it was, with no retry set", number, row)
 				}
 				r.pull.updated = newer
 				pass()
