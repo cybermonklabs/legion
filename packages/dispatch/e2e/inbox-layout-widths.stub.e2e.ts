@@ -150,7 +150,7 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
 // SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
-// places. A step of the merged row below.
+// places.
 async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -235,7 +235,6 @@ async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
 // below the split width, then the window widened past it. The divider's largest value is the
 // widest list that leaves the pane its minimum, and its value is the list's drawn width, also
 // after ArrowRight asks for a wider list than the grid can draw.
-// A step of the merged row below.
 async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promise<void> {
   const ask = scene.asks[0];
   await openInbox(page, PHONE_LAYOUT_WIDTH, LAYOUT_ITEMS);
@@ -434,7 +433,6 @@ function widestEmptyBand(
 
 // R7: from the split width to 2560 px, with a short ask, a reply and a long document open in
 // turn, no vertical band of the Inbox wider than 64 px holds no text, control or picture.
-// A step of the merged row below: three items opened at each of four sizes.
 async function noEmptyBand(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   const opened: [string, string, string][] = [
@@ -766,7 +764,6 @@ async function sideBySideInEachWindow(
 // a mouse and with touch; at 1023x768 and 820x1000 with touch the item opens in the phone reading
 // view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
 // and 6 keep the swipe and `j` and `k`.
-// A step of the merged row below.
 async function row8WithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -842,7 +839,6 @@ async function headingsInEachWindow(
 // Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
 // 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
 // press of at least 44 by 44 px that reaches past the line.
-// A step of the merged row below.
 async function row9HeadingWithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
@@ -1117,29 +1113,32 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// The three rows run each layout check over a shared seed, one row per pointer. A step that fails
-// ends its row, and the step's name identifies the plan row it checks.
-
-// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
-// widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
-// widths twice and at two divider places, and five hovered widths.
-test("with a mouse: two layouts, no empty band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
+// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, and an item opened
+// and widened.
+test("with a mouse: two layouts, no empty band and the divider's limits @pr", async ({
   page,
   scene,
 }, testInfo) => {
-  test.setTimeout(720_000);
-  // The no-empty-band step opens the seeded reply. Once its read mark lands, More has no item
-  // left and correctly disappears. Audit both widths before opening that reply.
-  for (const width of [1440, SPLIT_WIDTH] as const) {
-    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
-      auditsAt(page, scene, width));
-  }
+  test.setTimeout(360_000);
   await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
     twoLayouts(page, testInfo));
   await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
     noEmptyBand(page, scene, testInfo));
   await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
     dividerLimitsAfterWidening(page, scene));
+});
+
+// SLOW(>=2s): two audited loads, two windows of row 8, six pages of row 9, the card read at seven
+// widths twice and at two divider places, and five hovered widths.
+test("with a mouse: row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card, including design audits @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  test.setTimeout(360_000);
+  for (const width of [1440, SPLIT_WIDTH] as const) {
+    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
+      auditsAt(page, scene, width));
+  }
   await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
     row8WithMouse(page, testInfo));
   await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
