@@ -82,11 +82,13 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	call.reads = w.readsTarget(t, mount, presented, call)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
-			Actor *model.Actor `json:"actor"`
+			Actor                *model.Actor `json:"actor"`
+			AttestLegacyBranches bool         `json:"attest_legacy_branches"`
 		}
 		raw, err := io.ReadAll(presented.Body)
 		call.json = err == nil && json.Unmarshal(raw, &body) == nil
 		call.supplied = body.Actor
+		call.attestsLegacyBranches = body.AttestLegacyBranches
 	}
 	return call, true
 }
@@ -117,15 +119,16 @@ func (admission callerAdmission) String() string {
 }
 
 type callerCall struct {
-	actor    model.Actor
-	human    bool
-	dpop     bool
-	viewer   model.Viewer
-	hidden   bool
-	reads    bool
-	supplied *model.Actor
-	json     bool
-	path     map[string]string
+	actor                 model.Actor
+	human                 bool
+	dpop                  bool
+	viewer                model.Viewer
+	hidden                bool
+	reads                 bool
+	attestsLegacyBranches bool
+	supplied              *model.Actor
+	json                  bool
+	path                  map[string]string
 }
 
 func (call callerCall) proves() string {
@@ -209,7 +212,12 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
 	core.CallerResultSupersession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(call.reads && (call.human || call.dpop && call.proves() != "" && call.actor.Proven), true)
+		// gateResultSupersession reads the result before it judges the caller, so a caller that
+		// does not read it is answered as on a missing one. It then refuses a caller that signs in
+		// at no browser and proves no session of its own, and one that proved its session and whose
+		// body attests to legacy branches. A person at a browser may attest.
+		session := call.dpop && call.proves() != "" && call.actor.Proven && !call.attestsLegacyBranches
+		return callerExpect(call.reads && (call.human || session), true)
 	},
 	core.CallerWorkflowWaitSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		session := call.proves()
@@ -336,8 +344,12 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 	core.CallerIssueCloserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.Credential()
-		_, writes := call.Writer()
-		return callerExpect((credential.IsPerson() || call.provesProjectDaemon(project)) && (call.human || writes), true)
+		// gateIssueCloser resolves its writer with RequestWriter(r, nil), which reads no actor from
+		// the body: a caller that signs in at no browser and proves no session of its own has no
+		// writer, whatever actor its body names. A reason reaches PrepareIssueClose, whose
+		// authorization reads stored authority, and the close fixture of this sweep sends no reason.
+		named := call.human || call.proves() != ""
+		return callerExpect((credential.IsPerson() || call.provesProjectDaemon(project)) && named, true)
 	},
 	core.CallerTaskReleaseForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
