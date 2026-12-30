@@ -147,7 +147,11 @@ func init() {
 	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
+	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 	for _, both := range []struct{ pattern, target, sql string }{
+		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`},
+		{"/reference-row-count", "/reference-row-count" + referencedBy,
+			`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`},
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
