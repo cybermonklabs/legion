@@ -5,7 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 SCRIPT = Path(__file__).absolute().with_name("ci-merge.py")
+WORKFLOW_FILE = SCRIPT.parents[1] / "workflows" / "ci.yaml"
 WORKFLOW = ".github/workflows/ci.yaml"
 HELPER = ".github/scripts/ci-required.py"
 REBUILD = (
@@ -15,6 +18,21 @@ REBUILD = (
     "spec.loader.exec_module(module)\n"
     "print(module.merged(sys.argv[2], sys.argv[3]))\n"
 )
+WRONG_HELPER = (
+    "import os, subprocess\n"
+    "def git(*args):\n"
+    "    return subprocess.run(['git', *args], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()\n"
+    "merge, base, head = os.environ['CI_MERGE'], os.environ['CI_MERGE_BASE'], os.environ['PR_HEAD']\n"
+    "git('fetch', '-q', '--unshallow', '--filter=blob:none', 'origin', os.environ['GITHUB_SHA'], base)\n"
+    "tree = git('merge-tree', '--write-tree', base, head)\n"
+    "wrong = git('commit-tree', {tree}, '-p', {first}, '-p', {second}, '-m', 'wrong merge')\n"
+    "git('checkout', '-q', '--detach', wrong)\n"
+    "print(wrong, base)\n"
+)
+WRONG_HELPERS = {
+    "the base's tree": WRONG_HELPER.format(tree="base + '^{tree}'", first="base", second="head"),
+    "swapped parents": WRONG_HELPER.format(tree="tree", first="head", second="base"),
+}
 
 
 class MergeTest(unittest.TestCase):
@@ -92,14 +110,51 @@ class MergeTest(unittest.TestCase):
         outputs = dict(line.split("=", 1) for line in (written or "").splitlines())
         return result, outputs, directory
 
-    def checkout(self, merge, base, **changes):
+    def checkout(self, merge, base, config=(), **changes):
         directory = self.clone(1)
+        for name, value in config:
+            self.git(directory, "config", name, value)
         env = self.event(CI_MERGE=merge, CI_MERGE_BASE=base,
                          GIT_AUTHOR_NAME="checker", GIT_AUTHOR_DATE="@1100000000 +0000",
                          GIT_COMMITTER_NAME="checker", GIT_COMMITTER_DATE="@1100000000 +0000") | changes
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), "checkout"], cwd=directory, env=env,
                                 capture_output=True, text=True)
         return result, directory
+
+    def comparison_step(self, directory, helper, merge, base):
+        steps = yaml.safe_load(WORKFLOW_FILE.read_text())["jobs"]["ci"]["steps"]
+        step, = [step for step in steps if step.get("name") == "Find the comparison base"]
+        (directory / ".github/scripts/ci-merge.py").write_text(helper)
+        temp, written = directory.parent / f"{directory.name}.temp", directory.parent / f"{directory.name}.env"
+        temp.mkdir()
+        env = self.event(CI_MERGE=merge, CI_MERGE_BASE=base, GITHUB_EVENT_NAME="pull_request", PR_BASE_REF="main",
+                         PR_BASE=self.base, PUSH_HEAD="", RUNNER_TEMP=str(temp), GITHUB_ENV=str(written))
+        result = subprocess.run(["bash", "-c", step["run"]], cwd=directory, env=env, capture_output=True, text=True)
+        return result, written.read_text() if written.exists() else ""
+
+    def test_the_workflow_refuses_a_merge_that_is_not_the_head_on_its_base(self):
+        tip = self.advance("later.txt", "later\n")
+        _, outputs, _ = self.choose(2)
+        fresh = outputs["merge"]
+        directory = self.clone(1)
+        result, written = self.comparison_step(directory, SCRIPT.read_text(), fresh, tip)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(f"TESTED_SHA={fresh}\n", written)
+        self.assertIn(f"LEGION_BASE_SHA={tip}\n", written)
+        for wrong, helper in WRONG_HELPERS.items():
+            with self.subTest(wrong=wrong):
+                directory = self.clone(1)
+                result, written = self.comparison_step(directory, helper, fresh, tip)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("::error::The tested merge", result.stderr)
+                self.assertEqual("", written)
+
+    def test_a_job_with_another_commit_encoding_rebuilds_the_same_merge(self):
+        tip = self.advance("later.txt", "later\n")
+        _, outputs, _ = self.choose(2)
+        result, tested = self.checkout(outputs["merge"], tip, config=[("i18n.commitEncoding", "ISO-8859-1")])
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(outputs["merge"], self.head_of(tested))
 
     def head_of(self, directory):
         return self.git(directory, "rev-parse", "HEAD")

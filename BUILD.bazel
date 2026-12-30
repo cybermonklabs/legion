@@ -343,9 +343,14 @@ tool_harness_test(
     data = [
         ".github/scripts/ci-merge.py",
         ".github/scripts/ci_merge_test.py",
+        ".github/workflows/ci.yaml",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep

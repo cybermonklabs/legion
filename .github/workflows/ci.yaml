@@ -201,6 +201,13 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             pair=$(python3 -I .github/scripts/ci-merge.py checkout)
             read -r head base <<< "$pair"
+            found=$(git rev-parse HEAD "$head^1" "$head^2" "$head^{tree}" 2>/dev/null | tr '\n' ' ' || true)
+            tree=$(git rev-parse "$GITHUB_SHA^{tree}")
+            if [[ "$head" != "$GITHUB_SHA" ]]; then tree=$(git merge-tree --write-tree --no-messages "$base" "$PR_HEAD" || true); fi
+            if [[ "$found" != "$head $base $PR_HEAD $tree " ]]; then
+              printf '::error::The tested merge %s is not the pull request head %s merged into %s.\n' "$head" "$PR_HEAD" "$base" >&2
+              exit 1
+            fi
             git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
             kind=pull-request
             registry_mode='head'

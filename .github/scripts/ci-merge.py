@@ -50,7 +50,7 @@ def merged(base, head):
     name, email = IDENTITY
     identity = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": date,
                 "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, "GIT_COMMITTER_DATE": date}
-    return git("commit-tree", "--no-gpg-sign", result.stdout.split()[0], "-p", base, "-p", head,
+    return git("-c", "i18n.commitEncoding=UTF-8", "commit-tree", "--no-gpg-sign", result.stdout.split()[0], "-p", base, "-p", head,
                "-m", f"Merge {head} into {base}", env=os.environ | identity)
 
 
