@@ -375,6 +375,17 @@ export const ConversationTab = memo(function ConversationTab({
     const newest = turnList?.querySelector<HTMLElement>(NEWEST_TURN_SELECTOR) ?? turnList;
     return newest !== null && focusLost() ? ownStopOf(newest) : null;
   });
+  const jumpButton = useCallback(
+    (element: HTMLButtonElement | null) => {
+      jumpRef.current = element;
+      const left = jumpLeft(element);
+      return () => {
+        jumpRef.current = null;
+        left?.();
+      };
+    },
+    [jumpLeft]
+  );
 
   useEffect(() => {
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {
@@ -578,17 +589,15 @@ export const ConversationTab = memo(function ConversationTab({
           </div>
           {}
           {jumpShown ? (
-            <div className="contents" ref={jumpLeft}>
-              <button
-                className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
-                data-testid="jump-to-latest"
-                onClick={follow.jumpToLatest}
-                ref={jumpRef}
-                type="button"
-              >
-                Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-              </button>
-            </div>
+            <button
+              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              data-testid="jump-to-latest"
+              onClick={follow.jumpToLatest}
+              ref={jumpButton}
+              type="button"
+            >
+              Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
+            </button>
           ) : null}
           {}
           {failures.map((failure) => (

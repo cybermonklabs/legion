@@ -2977,14 +2977,16 @@ test(
   withScrollY(async () => {
     const user = userEvent.setup();
     const layout = installScrollLayoutMocks();
-    const stub = stubLists({
-      comments: [comment("comment-1", { body: "The newest comment" })],
-      unread: [],
+    const before = comment("comment-1", {
+      body: "The comment before",
+      created_at: "2026-09-20T00:00:00Z",
     });
-    const view = render(tab({ "CORE-1": issueState([], 3) }, true, newQueryClient()));
+    const stub = stubLists({ comments: [before], unread: [] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState([], 3) }, true, queryClient));
 
     try {
-      await screen.findByText("The newest comment");
+      await screen.findByText("The comment before");
       await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
       Object.defineProperty(window, "scrollY", {
         configurable: true,
@@ -2996,6 +2998,14 @@ test(
       });
       const jump = await screen.findByTestId("jump-to-latest");
       act(() => jump.focus());
+      stub.lists.comments = [
+        comment("comment-2", { body: "The newest comment", created_at: "2026-09-20T00:05:00Z" }),
+        before,
+      ];
+      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await screen.findByText("The newest comment");
+      expect(document.activeElement).toBe(jump);
+
       await user.keyboard("{Enter}");
       expect(window.scrollY).toBe(RESTING_SCROLL_Y);
       act(() => {
@@ -3003,7 +3013,7 @@ test(
       });
       await waitFor(() => expect(jump.isConnected).toBe(false));
 
-      expect(document.activeElement?.getAttribute("data-turn")).toBe("comment:comment-1");
+      expect(document.activeElement?.getAttribute("data-turn")).toBe("comment:comment-2");
       expect(window.scrollY).toBe(RESTING_SCROLL_Y);
     } finally {
       view.unmount();
