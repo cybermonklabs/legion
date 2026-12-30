@@ -1,6 +1,6 @@
 import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -15,7 +15,7 @@ import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
-import { rowDepthGuides } from "./row-depth-guides";
+import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -160,10 +160,10 @@ function BranchMore({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-h-7 min-w-0 items-center pl-(--row-words-edge) text-xs ${ROW_STEPS} ${pageQuietText}`}
       data-branch-more=""
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      style={rowEdges(depth)}
       tabIndex={-1}
     >
       {rowDepthGuides(depth)}

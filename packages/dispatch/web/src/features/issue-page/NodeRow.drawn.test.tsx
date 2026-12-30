@@ -14,6 +14,7 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
@@ -2621,15 +2622,16 @@ test("an option's press keeps the focus, and only a waiting question's are in th
     ).toBe(false);
     await user.pointer({ keys: "[/MouseLeft]" });
     expect(picked).toEqual(["1024 px"]);
-    expect(option.className).toContain("text-page-waiting-text");
+    expect(enterPresses(option), "Enter held on an option").toEqual(ONCE);
+    expect(option.parentElement?.className).toContain("text-page-waiting-text");
   } finally {
     view.unmount();
   }
   const other = drawOptions(false);
   try {
     const option = other.container.querySelector<HTMLElement>('[data-pick-option="1024 px"]');
-    expect(option?.className).toContain("text-page-quiet");
-    expect(option?.className).not.toContain("text-page-waiting-text");
+    expect(option?.parentElement?.className).toContain("text-page-quiet");
+    expect(option?.parentElement?.className).not.toContain("text-page-waiting-text");
   } finally {
     other.unmount();
   }
