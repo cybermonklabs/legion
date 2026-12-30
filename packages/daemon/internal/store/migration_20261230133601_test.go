@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const issueVersionsVersion = 20261230080512
+const issueVersionsVersion = 20261230133601
 
 const issueVersionsRelease = "the release that records an issue row's version and the revision its priorities come from"
 

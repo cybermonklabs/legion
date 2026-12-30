@@ -1,4 +1,4 @@
--- 20261230080512_issue_versions.up.sql — the version of an issue's row (record.Issue.RowVersion), and the revision of Dispatch
+-- 20261230133601_issue_versions.up.sql — the version of an issue's row (record.Issue.RowVersion), and the revision of Dispatch
 -- that its recorded priorities come from (record.Issue.PrioritySeq).
 --
 -- issues.row_version counts the writes of the columns that a write of the whole row (record's putIssueSQL) sets from its
@@ -22,7 +22,7 @@
 --
 -- begin;
 -- alter table issues drop column if exists row_version, drop column if exists priority_seq;
--- delete from schema_version where version = 20261230080512;
+-- delete from schema_version where version = 20261230133601;
 -- commit;
 alter table issues
     add column row_version bigint not null default 1 check (row_version > 0),
