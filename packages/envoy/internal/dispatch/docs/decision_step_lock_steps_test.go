@@ -64,7 +64,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			takes: []docsTableLock{
 				{"document_block_versions", docsRowExclusiveMode},
 				{"document_search", docsRowExclusiveMode}, {"refs_grammar_owed", docsRowExclusiveMode},
-				{"artifact_version_counts", docsRowExclusiveMode},
+				{"artifact_version_pass_owed", docsRowExclusiveMode}, {"artifact_version_counts", docsRowExclusiveMode},
 				{"question_document_revisions", docsRowExclusiveMode}, {"question_version_revisions", docsRowExclusiveMode},
 			},
 		}
@@ -115,7 +115,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 				takes: []docsTableLock{
 					{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode},
-					{"issues_never_appended", docsRowExclusiveMode},
+					{"issue_list_times", docsRowExclusiveMode}, {"issues_never_appended", docsRowExclusiveMode},
 				},
 			},
 			fenced(caused(docsStep{

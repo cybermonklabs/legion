@@ -565,7 +565,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
+	read, markdown, blocks, hasState, err := s.stampedText(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -588,7 +588,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case unreadable || !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
+		if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
 			return false, newerContent(err)
 		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, s.store.Pool, artifactID, stored, markdown, blocks,
@@ -626,6 +626,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	case locked != source:
 		return false, nil
+	}
+	if unreadable || !hasState {
+		if replaced, err := documentReplaced(ctx, tx, artifactID, read); err != nil || replaced {
+			return false, err
+		}
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, artifactID, markdown, blocks); err != nil {
 		return false, err

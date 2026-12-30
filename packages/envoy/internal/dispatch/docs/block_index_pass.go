@@ -67,6 +67,8 @@ type preparedPass struct {
 	issueKey   *string
 	eventID    int64
 	text       storedText
+	// read is where the stored document stood before the page was read.
+	read DocumentStamp
 	// pending says that a settlement of the document was due when the pass read it.
 	pending  bool
 	markdown string
@@ -86,8 +88,8 @@ const (
 	batchOvertaken
 	// batchLiveAhead: the page is ahead of its newest version, and a settlement will write the next.
 	batchLiveAhead
-	// batchStaysOwed: the text read is not that of the newest version, and nothing will change that
-	// soon.
+	// batchStaysOwed: what the pass read is not the document of the newest version, and a later pass
+	// reads it again.
 	batchStaysOwed
 	// batchGone: no index of the document is owed.
 	batchGone
@@ -355,6 +357,13 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 		return batchResult{outcome: batchGone}, nil
 	}
 	result := batchResult{overtaken: newest != pass.version}
+	if pass.text == textUnreadable {
+		// A rebuild writes no version, so only the stamp shows that the document can be read now.
+		if replaced, err := documentReplaced(ctx, tx, artifactID, pass.read); err != nil || replaced {
+			result.outcome = batchStaysOwed
+			return result, err
+		}
+	}
 	switch {
 	case result.overtaken && pass.text == textAhead,
 		!result.overtaken && pass.text == textRespelled && markedAt != nil && !pass.pending:
@@ -556,7 +565,8 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 
 // readPage takes the document as the open page or its stored edits hold it now.
 func (s *Service) readPage(ctx context.Context, pass *preparedPass, stored versionRendering) error {
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, pass.artifactID)
+	read, markdown, blocks, hasState, err := s.stampedText(ctx, pass.artifactID)
+	pass.read = read
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
