@@ -41,7 +41,13 @@ func NewKeepingListener(t *testing.T, client *envoybustest.Client) *keepingListe
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
+			claim, err := contracts.RoleClaimOf(strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix))
+			if err != nil {
+				t.Errorf("read the role of the publish on %s: %v", input.Topic, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			role := claim.Key
 			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
 				input.Topic, envoybustest.PublishDedupePrefix+input.IdempotencyKey)
 			item.SourceEventID = envoybustest.DispatchPostEventID(*input.DispatchPost)

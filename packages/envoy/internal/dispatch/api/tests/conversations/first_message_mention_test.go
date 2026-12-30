@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -79,7 +80,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("decode the kept copy: %v", err)
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != contracts.RoleTopicPrefix+role || item.Source != "dispatch" || item.SourceEventID != envoybustest.DispatchPostEventID(post) {
+	if item.Topic != subjectnamestest.RoleTopic(role) || item.Source != "dispatch" || item.SourceEventID != envoybustest.DispatchPostEventID(post) {
 		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
 			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
 	}

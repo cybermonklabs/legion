@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -686,7 +687,7 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 		comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
 		f.PublishOutbox(t)
 		topics := f.Destinations(t, "comment.created", comment)
-		if !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
+		if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
 			t.Fatalf("the comment reached %v, want the role's topic", topics)
 		}
 		for _, topic := range topics {
