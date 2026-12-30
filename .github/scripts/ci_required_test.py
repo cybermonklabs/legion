@@ -46,6 +46,11 @@ case "$*" in
                 fi
                 ;;
         esac
+        case "$*" in
+            *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
+                if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
+                ;;
+        esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
     *) exit 2 ;;
@@ -159,6 +164,21 @@ sh_test rule //pkg/nested:unit
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
+
+    def test_package_build_file_selects_gazelle(self):
+        gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
+        self.write('gazelle', '\n'.join(json.dumps({
+            'type': 'RULE',
+            'rule': {'name': label, 'ruleClass': 'workspace_gazelle_test'},
+        }) for label in gazelle_labels))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.assertEqual(gazelle_labels, self.select(head, rows).stdout.splitlines())
+        self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
+        self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
 
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
@@ -778,7 +798,10 @@ sh_test rule //pkg/new:moved
     def test_larger_tests_run_separately_on_prs(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
-        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        self.assertEqual(['pull_request'], list(full[True]))
+        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
+        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertIn('synchronize', required[True]['pull_request']['types'])
         self.assertEqual(['larger'], list(full['jobs']))
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
