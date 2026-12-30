@@ -25,10 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type sideServers struct {
-	which   sidebyside.ComparisonSide
+	which   comparison.Side
 	servers map[string]string
 	control string
 	pool    *pgxpool.Pool
@@ -40,7 +41,7 @@ type sideServers struct {
 	tagKey  []byte
 }
 
-func newSide(which sidebyside.ComparisonSide) *sideServers {
+func newSide(which comparison.Side) *sideServers {
 	return &sideServers{which: which, ids: map[string]string{}, pages: map[uuid.UUID][2]continuation.Token{}, serials: map[string]map[string]string{}}
 }
 
@@ -48,7 +49,7 @@ type runner struct {
 	cmp                      *comparer
 	client                   *http.Client
 	sides                    [2]*sideServers
-	shapes                   map[string]sidebyside.ComparisonTable
+	shapes                   map[string]comparison.Table
 	keys                     map[string]*ecdsa.PrivateKey
 	origin                   string
 	log                      *runLog
@@ -57,6 +58,7 @@ type runner struct {
 	private                  [2]map[string][]privateStep
 	settleBound, restlessFor time.Duration
 	moved                    map[string]string
+	world                    string
 }
 
 const requestBound = 2 * time.Minute
@@ -75,9 +77,9 @@ func newClient() *http.Client {
 
 type served struct {
 	sent                  sidebyside.Request
-	answer                answer
-	list                  []any
-	changes               []sidebyside.ComparisonChange
+	answer                comparison.Answer
+	list                  comparison.List
+	changes               []comparison.Change
 	published             sidebyside.Published
 	owed, private, unheld []string
 	unsettled             string
@@ -92,17 +94,17 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 		var failed [2]error
 		var serving sync.WaitGroup
 		for which := range sides {
-			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, sidebyside.ComparisonSide(which), at, request) })
+			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, comparison.Side(which), at, request) })
 		}
 		serving.Wait()
 		for which, err := range failed {
 			if err != nil {
-				return fmt.Errorf("request %d (%s as %s) on the %s: %w", at, request.Mount, request.Caller, sidebyside.ComparisonSide(which), err)
+				return fmt.Errorf("request %d (%s as %s) on the %s: %w", at, request.Mount, request.Caller, comparison.Side(which), err)
 			}
 		}
 		for which, done := range sides {
 			r.log.Sent[which]++
-			r.cmp.SetWindow(sidebyside.ComparisonSide(which), at, sidebyside.ComparisonWindow{Started: done.start, Finished: done.end})
+			r.cmp.SetWindow(comparison.Side(which), at, comparison.Window{Started: done.start, Finished: done.end})
 			for _, table := range done.owed {
 				if r.log.Owed[request.Mount] == nil {
 					r.log.Owed[request.Mount] = map[string]bool{}
@@ -114,20 +116,22 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 				marked[which] = true
 				r.log.Private[table] = marked
 			}
-			for _, written := range done.changes {
-				r.log.Changed[written.Table] = true
+			if request.Sent() {
+				for _, written := range done.changes {
+					r.log.Changed[written.Table] = true
+				}
 			}
 			for _, row := range done.unheld {
-				r.log.Unheld = append(r.log.Unheld, unheld{Request: at, Route: request.Mount, Side: sidebyside.ComparisonSide(which).String(), Row: row})
+				r.log.Unheld = append(r.log.Unheld, unheld{Request: at, Route: request.Mount, Side: comparison.Side(which).String(), Row: row})
 			}
 		}
 		known, rewritten := len(r.log.Differences), len(r.log.Rewritten)
-		settled := sides[sidebyside.ComparisonBase].unsettled == "" && sides[sidebyside.ComparisonHead].unsettled == ""
+		stopped, unsettled := unsettledAt(at, len(requests)-at-1, sides)
 		var compared error
-		if settled {
+		if stopped == nil {
 			compared = r.compare(at, request, sides)
 		} else {
-			compared = r.stop(at, requests, sides)
+			compared = r.stop(stopped, unsettled, requests, sides)
 		}
 		if compared != nil {
 			return fmt.Errorf("request %d (%s as %s): %w", at, request.Mount, request.Caller, compared)
@@ -135,7 +139,7 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 		if err := r.keep(at, request, sides, r.log.Differences[known:], len(r.log.Rewritten) > rewritten); err != nil {
 			return err
 		}
-		if !settled {
+		if stopped != nil {
 			return nil
 		}
 		if r.progress != nil && time.Since(beaten) >= beat {
@@ -144,7 +148,44 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 			beaten = time.Now()
 		}
 	}
-	return nil
+	return r.finish(ctx, requests)
+}
+
+const afterLast = "(after the last request)"
+
+// finish settles both sides once more after the last request, and compares what came since its settle: a
+// write that a read started late, which the run settles for no read, is in no request's place.
+func (r *runner) finish(ctx context.Context, requests []sidebyside.Request) error {
+	end := len(requests)
+	var sides [2]served
+	for which, s := range r.sides {
+		done := &sides[which]
+		done.start = time.Now()
+		if err := r.gather(ctx, s, done); err != nil {
+			return fmt.Errorf("the %s after the last request: %w", comparison.Side(which), err)
+		}
+		done.end = time.Now()
+		r.cmp.SetWindow(comparison.Side(which), end, comparison.Window{Started: done.start, Finished: done.end})
+		if done.unsettled != "" {
+			continue
+		}
+		var err error
+		if done.published, err = s.published(ctx, r.client); err != nil {
+			return fmt.Errorf("the %s after the last request: %w", comparison.Side(which), err)
+		}
+	}
+	line := sidebyside.Request{World: r.world, Mount: afterLast}
+	r.cmp.SetRequest(afterLast, end)
+	r.cmp.here = nil
+	known, rewritten := len(r.log.Differences), len(r.log.Rewritten)
+	if stopped, found := unsettledAt(end, 0, sides); stopped != nil {
+		r.log.Stopped, r.log.Differences = stopped, append(r.log.Differences, found)
+	} else {
+		stored := r.stored(sides)
+		published := r.cmp.Published(sides[comparison.Base].published, sides[comparison.Head].published)
+		r.conclude(stored, published)
+	}
+	return r.keep(end, line, sides, r.log.Differences[known:], len(r.log.Rewritten) > rewritten)
 }
 
 func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
@@ -168,58 +209,94 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 }
 
 func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) error {
-	r.cmp.setRequest(request.Mount, at)
+	left, right := sides[comparison.Base], sides[comparison.Head]
+	r.cmp.SetRequest(request.Mount, at)
 	r.cmp.here = nil
 	for k, order := range r.cmp.accepted {
 		if order.holdsAt(request) {
 			r.cmp.here = append(r.cmp.here, k)
 		}
 	}
-	r.log.Answered = append(r.log.Answered, answeredBy(sides[sidebyside.ComparisonBase].answer))
-	r.cmp.PairTokens(sides[sidebyside.ComparisonBase].answer.comparison(), sides[sidebyside.ComparisonHead].answer.comparison())
-	here, counted := r.cmp.here, slices.Clone(r.cmp.counted)
-	left, right := r.cmp.OpenRows(sides[sidebyside.ComparisonBase].changes), r.cmp.OpenRows(sides[sidebyside.ComparisonHead].changes)
-	var undone [2]map[string][]int
-	var leftEnds, rightEnds []sidebyside.ComparisonChange
-	leftEnds, undone[sidebyside.ComparisonBase] = sidebyside.FoldComparisonRows(r.shapes, left)
-	rightEnds, undone[sidebyside.ComparisonHead] = sidebyside.FoldComparisonRows(r.shapes, right)
-	pairings := r.cmp.PairRows(at, r.shapes, leftEnds, rightEnds)
-	rows := r.cmp.RowDifferences(pairings)
-	found := r.cmp.Published(at, sides[sidebyside.ComparisonBase].published, sides[sidebyside.ComparisonHead].published)
+	r.log.Answered = append(r.log.Answered, answeredBy(left.answer))
+	r.cmp.PairTokens(left.answer, right.answer)
+	stored := r.stored(sides)
+	found := r.cmp.Published(left.published, right.published)
 	if request.Sent() {
-		var replies []sidebyside.ComparisonDifference
+		var replies []comparison.Difference
 		var err error
-		if _, listed := idOrdered[request.Mount]; listed && request.Setup == 0 {
-			replies, err = r.cmp.lists(at, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead])
+		if why, listed := idOrdered[request.Mount]; listed && request.Setup == 0 {
+			if left.answer.Status == http.StatusOK && right.answer.Status == http.StatusOK {
+				r.cmp.Note(comparison.Rule{Name: "the order of a list", Why: "it goes " + why}, "body /items")
+			}
+			replies, err = r.cmp.Lists(left.answer, right.answer, left.list, right.list)
 		} else {
-			replies, err = r.cmp.answers(at, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead])
+			replies, err = r.cmp.answers(request.Caller, left, right)
 		}
 		if err != nil {
 			return err
 		}
 		found = append(replies, found...)
-		if served := sides[sidebyside.ComparisonBase].answer.Status; request.Answer != nil && served != request.Answer.Status {
-			r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
-				Recorded: request.Answer.Status, Served: served})
-		} else if request.Answer != nil {
-			for _, list := range emptiedLists(request.Answer.Body, sides[sidebyside.ComparisonBase].answer.Body, sides[sidebyside.ComparisonHead].answer.Body) {
-				r.log.Emptied = append(r.log.Emptied, emptied{Request: at, Route: request.Mount, Caller: request.Caller, List: list})
-			}
-		}
+		r.meant(at, request, left.answer, right.answer)
 	}
-	switch again := len(leftEnds) < len(left) || len(rightEnds) < len(right); {
-	case again && len(rows)+len(found) > 0:
-		r.cmp.here = here
-		copy(r.cmp.counted, counted)
-		rows = r.cmp.ByWrite(pairings, r.cmp.PairRows(at, r.shapes, left, right))
-	case again:
-		r.log.Rewritten = append(r.log.Rewritten, r.cmp.SteppedOtherwise(at, pairings, undone)...)
-	}
-	r.log.Differences = append(append(r.log.Differences, rows...), found...)
+	r.conclude(stored, found)
 	return nil
 }
 
-func (r *runner) serve(ctx context.Context, which sidebyside.ComparisonSide, at int, request sidebyside.Request) (served, error) {
+// meant notes where the base answered otherwise than the recorder, or neither side filled a list that the
+// recorder did.
+func (r *runner) meant(at int, request sidebyside.Request, left, right comparison.Answer) {
+	switch {
+	case request.Answer == nil:
+	case left.Status != request.Answer.Status:
+		r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
+			Recorded: request.Answer.Status, Served: left.Status})
+	default:
+		for _, list := range emptiedLists(request.Answer.Body, left.Body, right.Body) {
+			r.log.Emptied = append(r.log.Emptied, emptied{Request: at, Route: request.Mount, Caller: request.Caller, List: list})
+		}
+	}
+}
+
+// storedRows is what both sides wrote: each write, and in pairs the rows as each transaction left them,
+// with their differences. here are the accepted differences that the request could meet.
+type storedRows struct {
+	writes [2][]comparison.Change
+	undone [2]map[string][]int
+	pairs  []*comparison.Pairing
+	folded bool
+	found  []comparison.Difference
+	here   []int
+}
+
+func (r *runner) stored(sides [2]served) storedRows {
+	rows := storedRows{here: r.cmp.here}
+	var ends [2][]comparison.Change
+	for which := range sides {
+		rows.writes[which] = r.cmp.OpenRows(sides[which].changes)
+		ends[which], rows.undone[which] = comparison.Fold(r.shapes, rows.writes[which])
+		rows.folded = rows.folded || len(ends[which]) < len(rows.writes[which])
+	}
+	rows.pairs = r.cmp.PairRows(r.shapes, ends[comparison.Base], ends[comparison.Head])
+	rows.found = r.cmp.RowDifferences(rows.pairs)
+	return rows
+}
+
+// conclude keeps the differences of a request. Where a transaction wrote a row more than once, the single
+// writes are no difference of their own: they explain those that something else at the request shows.
+func (r *runner) conclude(rows storedRows, found []comparison.Difference) {
+	switch {
+	case rows.folded && len(rows.found)+len(found) > 0:
+		met := slices.Clone(r.cmp.counted)
+		r.cmp.here = rows.here
+		rows.found = append(rows.found, r.cmp.ByWrite(r.shapes, rows.pairs, rows.writes[comparison.Base], rows.writes[comparison.Head])...)
+		copy(r.cmp.counted, met)
+	case rows.folded:
+		r.log.Rewritten = append(r.log.Rewritten, r.cmp.SteppedOtherwise(rows.pairs, rows.undone)...)
+	}
+	r.log.Differences = append(append(r.log.Differences, rows.found...), found...)
+}
+
+func (r *runner) serve(ctx context.Context, which comparison.Side, at int, request sidebyside.Request) (served, error) {
 	s := r.sides[which]
 	done := served{start: time.Now()}
 	if _, err := s.call(ctx, r.client, http.MethodPost, "/line", []byte(strconv.Itoa(at))); err != nil {
@@ -249,30 +326,12 @@ func (r *runner) serve(ctx context.Context, which sidebyside.ComparisonSide, at 
 		return done, err
 	}
 	if request.Writes || !request.Sent() || len(done.changes) > 0 {
-		for round := 1; ; round++ {
-			if done.unsettled, err = r.settle(ctx, s, &done); err != nil {
-				return done, err
-			}
-			if done.unsettled != "" {
-				done.end = time.Now()
-				return done, nil
-			}
-			later, err := readChanges(ctx, s.pool, &s.logged)
-			if err != nil {
-				return done, err
-			}
-			done.changes = append(done.changes, later...)
-			if len(later) == 0 {
-				break
-			}
-			if round == settleRounds {
-				done.unsettled, err = s.still(ctx, done, fmt.Sprintf("still wrote after each of %d settles, the last time %s", settleRounds, rowsByTable(later)))
-				done.end = time.Now()
-				return done, err
-			}
-		}
+		err = r.gather(ctx, s, &done)
 	}
 	done.end = time.Now()
+	if err != nil || done.unsettled != "" {
+		return done, err
+	}
 	for _, written := range done.changes {
 		s.search.Wrote(written.Table)
 	}
@@ -286,6 +345,28 @@ func (r *runner) serve(ctx context.Context, which sidebyside.ComparisonSide, at 
 	}
 	done.owed, err = stillOwed(ctx, s.pool, done.changes)
 	return done, err
+}
+
+// gather settles the side until a settle leaves nothing more written, and adds to done what it wrote.
+func (r *runner) gather(ctx context.Context, s *sideServers, done *served) error {
+	for round := 1; ; round++ {
+		var err error
+		if done.unsettled, err = r.settle(ctx, s, done); err != nil || done.unsettled != "" {
+			return err
+		}
+		later, err := readChanges(ctx, s.pool, &s.logged)
+		if err != nil {
+			return err
+		}
+		done.changes = append(done.changes, later...)
+		if len(later) == 0 {
+			return nil
+		}
+		if round == settleRounds {
+			done.unsettled, err = s.still(ctx, *done, fmt.Sprintf("still wrote after each of %d settles, the last time %s", settleRounds, rowsByTable(later)))
+			return err
+		}
+	}
 }
 
 func (r *runner) ask(ctx context.Context, s *sideServers, request sidebyside.Request, done *served) error {
@@ -363,10 +444,10 @@ func parseKey(text string) (*ecdsa.PrivateKey, error) {
 
 var socketHeaders = []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions", "Sec-Websocket-Protocol"}
 
-func (s *sideServers) send(ctx context.Context, client *http.Client, request sidebyside.Request, proof string) (answer, error) {
+func (s *sideServers) send(ctx context.Context, client *http.Client, request sidebyside.Request, proof string) (comparison.Answer, error) {
 	address, ok := s.servers[request.Server]
 	if !ok {
-		return answer{}, fmt.Errorf("the %s serves no %q server", s.which, request.Server)
+		return comparison.Answer{}, fmt.Errorf("the %s serves no %q server", s.which, request.Server)
 	}
 	header := request.Header.Clone()
 	if header == nil {
@@ -378,17 +459,17 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 	if request.Socket {
 		got, err := dialSocket(ctx, address, request, header)
 		if err != nil {
-			return answer{}, err
+			return comparison.Answer{}, err
 		}
 		if err := s.openQuestionMapTag(ctx, client, &got); err != nil {
-			return answer{}, err
+			return comparison.Answer{}, err
 		}
 		return got, nil
 	}
 	sent := time.Now()
 	sending, err := http.NewRequestWithContext(ctx, request.Method, address+request.Target, bytes.NewReader(request.Pad.Of(request.Body)))
 	if err != nil {
-		return answer{}, fmt.Errorf("build the request: %w", err)
+		return comparison.Answer{}, fmt.Errorf("build the request: %w", err)
 	}
 	sending.Header = header
 	if request.Host != "" {
@@ -397,27 +478,27 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 	response, err := client.Do(sending)
 	var timeout interface{ Timeout() bool }
 	if errors.As(err, &timeout) && timeout.Timeout() {
-		return answer{Status: -1, Body: []byte(fmt.Sprintf("no answer within %s", requestBound))}, nil
+		return comparison.Answer{Status: -1, Body: []byte(fmt.Sprintf("no answer within %s", requestBound))}, nil
 	}
 	if err != nil {
-		return answer{}, err
+		return comparison.Answer{}, err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return answer{}, fmt.Errorf("read the answer: %w", err)
+		return comparison.Answer{}, fmt.Errorf("read the answer: %w", err)
 	}
-	if body, err = sidebyside.PlainBody(response.Header, body); err != nil {
-		return answer{}, err
+	got := comparison.Answer{Status: response.StatusCode, Header: response.Header, Size: len(body), Asked: comparison.Window{Started: sent, Finished: time.Now()}}
+	if got.Body, err = sidebyside.PlainBody(response.Header, body); err != nil {
+		return comparison.Answer{}, err
 	}
-	got := answer{Status: response.StatusCode, Header: response.Header, Body: body, asked: window{start: sent, end: time.Now()}}
 	if err := s.openQuestionMapTag(ctx, client, &got); err != nil {
-		return answer{}, err
+		return comparison.Answer{}, err
 	}
 	return got, nil
 }
 
-func (s *sideServers) openQuestionMapTag(ctx context.Context, client *http.Client, got *answer) error {
+func (s *sideServers) openQuestionMapTag(ctx context.Context, client *http.Client, got *comparison.Answer) error {
 	tags := got.Header.Values("ETag")
 	if !slices.ContainsFunc(tags, sidebyside.IsQuestionMapTag) {
 		return nil
@@ -437,11 +518,11 @@ func (s *sideServers) openQuestionMapTag(ctx context.Context, client *http.Clien
 	if err != nil {
 		return err
 	}
-	got.questionMap = plain
+	got.QuestionMapState, got.QuestionMapAAD = plain, captured.AAD
 	return nil
 }
 
-func dialSocket(ctx context.Context, address string, request sidebyside.Request, header http.Header) (answer, error) {
+func dialSocket(ctx context.Context, address string, request sidebyside.Request, header http.Header) (comparison.Answer, error) {
 	for _, name := range socketHeaders {
 		header.Del(name)
 	}
@@ -455,14 +536,18 @@ func dialSocket(ctx context.Context, address string, request sidebyside.Request,
 		_ = conn.Close()
 	}
 	if response == nil {
-		return answer{}, fmt.Errorf("the upgrade got no answer: %w", err)
+		return comparison.Answer{}, fmt.Errorf("the upgrade got no answer: %w", err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return answer{}, fmt.Errorf("read the upgrade's answer: %w", err)
+	body, readErr := io.ReadAll(response.Body)
+	if readErr != nil {
+		return comparison.Answer{}, fmt.Errorf("read the upgrade's answer: %w", readErr)
 	}
-	return answer{Status: response.StatusCode, Header: response.Header, Body: body}, nil
+	got := comparison.Answer{Status: response.StatusCode, Header: response.Header, Body: body}
+	if err != nil && response.StatusCode == http.StatusSwitchingProtocols {
+		got.Refused = err.Error()
+	}
+	return got, nil
 }
 
 func (s *sideServers) settle(ctx context.Context, client *http.Client) error {

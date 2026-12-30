@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type acceptance struct {
@@ -44,7 +45,7 @@ func (a acceptance) String() string {
 	if a.Step != "" {
 		place += " step " + a.Step
 	}
-	return fmt.Sprintf("one more row of %s, %s, on the head at %s", a.Table, sidebyside.RenderComparisonValue(a.Row), place)
+	return fmt.Sprintf("one more row of %s, %s, on the head at %s", a.Table, comparison.Render(a.Row), place)
 }
 
 type acceptedCount struct {
@@ -52,7 +53,7 @@ type acceptedCount struct {
 	Count int `json:"count"`
 }
 
-func (c *comparer) acceptsRow(table string, written sidebyside.ComparisonChange) bool {
+func (c *comparer) acceptsRow(table string, written comparison.Change) bool {
 	at := slices.IndexFunc(c.here, func(k int) bool {
 		return c.accepted[k].Table == table && written.Op == "INSERT" && c.HoldsValues(written.New, c.accepted[k].Row)
 	})

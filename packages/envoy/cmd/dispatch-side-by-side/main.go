@@ -35,8 +35,10 @@
 // one, and 2 where it could not run, or where two sides that agree show nothing: the base answered
 // another status than the recorder, a side holds no row a request names, neither side has an item in a
 // list the recorder filled, a drive or a tour step failed on the recorder, as a step does that is
-// answered another status than it expects, a kind of request was neither sent to a route nor named, or
-// no request of the plan reached a route that production answers 2xx. go run answers 1 for both 1 and 2. A side whose work does not
+// answered another status than it expects, a kind of request was neither sent to a route nor named, no
+// request of the plan reached a route that production answers 2xx, or no request was sent at all. It could
+// not run either where --out holds a file or a checkout has a change that is in no commit. go run answers 1
+// for both 1 and 2. A side whose work does not
 // end within five minutes of a request is a difference, and its world ends there. Where the base and the
 // head build one server, as where a head changes tests alone, the report and the last line say that
 // both sides are the same code: such a run judges no change.
@@ -62,7 +64,7 @@
 // them for every route and table. An entry of accepted, which can be left out as its step can, lets the
 // head write that one row more than the base at that route, and nothing else (acceptance).
 //
-// --steps names a _test.go file of the recorder's package whose tour steps (addTourSteps) the run sends too, each by
+// --steps names a _test.go file of the recorder's package whose tour steps (testserver.AddTourSteps) the run sends too, each by
 // a name of its own: a pull request writes there the cases that it needs. The base's binary, which
 // records the requests, is built with the file. The report names the file with its SHA-256, and a step of
 // it that no world was sent fails the run.
@@ -85,11 +87,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type options struct {
@@ -115,7 +117,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.base, "base", "", "the checkout of the pull request's merge base")
 	flags.StringVar(&opts.head, "head", "", "the checkout of the pull request's head")
 	flags.StringVar(&opts.out, "out", "", "the directory the run writes its logs, its record and its report to")
-	flags.StringVar(&opts.databaseURL, "database-url", os.Getenv("DISPATCH_TEST_DATABASE_URL"), "a Postgres server's URL whose login may create databases")
+	flags.StringVar(&opts.databaseURL, "database-url", "", "a Postgres server's URL whose login may create databases, by default DISPATCH_TEST_DATABASE_URL")
 	flags.StringVar(&opts.subject, "subject", "", "a JSON file of the subject's name, routes and tables, to which the report's lists of what it did not cover keep")
 	flags.StringVar(&opts.plan, "plan", "", "the plan of a request mix (the plan step's), whose requests the recorder also sends")
 	flags.Var(&steps, "steps", "a _test.go file of the recorder's package whose tour steps the run sends too; repeat it")
@@ -126,10 +128,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	opts.routes, opts.steps = routes, steps
+	if opts.databaseURL == "" {
+		opts.databaseURL = os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	}
 	if opts.base == "" || opts.head == "" || opts.out == "" || opts.databaseURL == "" || flags.NArg() > 0 {
 		fmt.Fprintln(stderr, "dispatch-side-by-side: --base, --head, --out and --database-url (or DISPATCH_TEST_DATABASE_URL) are required, and no argument besides")
 		flags.Usage()
 		return 2
+	}
+	for _, path := range []*string{&opts.base, &opts.head, &opts.out} {
+		whole, err := filepath.Abs(*path)
+		if err != nil {
+			fmt.Fprintln(stderr, "dispatch-side-by-side:", err)
+			return 2
+		}
+		*path = whole
 	}
 	found, err := sideBySide(ctx, opts, stdout)
 	return conclude(opts.out, found, err, stdout, stderr)
@@ -153,6 +166,7 @@ var notCoveredByDesign = []notCovered{
 	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's API test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
 	{What: "what a build without the test hooks holds in their place", Why: "both servers are built with the tag testhooks, as the worlds and the tour need, so a file that only a deployed server compiles (//go:build !testhooks) is on no side"},
 	{What: "the wire to Envoy's listener", Why: "each side's server calls a fake listener of its own, and what it received is not compared; the rows each delivery is recorded in are"},
+	{What: "a call to GitHub", Why: "both sides call the recorder's one GitHub fake, and what each asked it is not compared; the answers and the rows that follow from its answers are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},
 	{What: "what a drive's Setup left outside the database", Why: "the run sets on each side only the states sidebyside.State names (the listener's topics, the secrets broker's answers, a session's history, a keyed body being received, a closed document room, the merge window's repositories); both sides call the recorder's one GitHub, OAuth, token broker, sign-in and model fakes, which answer as the last drive of the world left them"},
@@ -164,22 +178,12 @@ var notCoveredByDesign = []notCovered{
 	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},
 }
 
-var matchedNotHeldEqual = []notCovered{
-	{What: "a generated id", Why: "a UUID, a token <prefix>_<20 or more characters> or 32 or more hex digits that differs between the sides is matched, with one of the same form, through one map from the base's value to the head's, learned where it first appears; a value both sides name alike pairs with itself"},
-	{What: "the page token of a continued issue list", Why: sidebyside.PageTokenMatch},
-	{What: "the member that the refusal of a delegation-only token names", Why: refusedMemberMatch},
-	{What: "the order of generated ids", Why: "both sides make the ids of one line of the stream so that they sort alike (sidebyside.LineIDs), and not in the order they were made: so what a server puts in the order of its ids is compared as it lies"},
-	{What: "the size of a document's version", Why: "equal, or the sizes of the two sides' texts of a version that say the same, a time in which is written without its fraction's last zeros"},
-	{What: "the place of a block in its document's text", Why: "equal, or each block of the answer lies where it does in one text of the base, moved by the zeros that the times before it in that text lack on the one side, as the size of a version is"},
-	{What: "a sequence's number", Why: "a column a sequence fills, one a foreign key names it from, or one that names an event by its id without a foreign key, such as graph_tuples.source_event, is matched through the same map, for each world: so such a column must name, on each side, the event the two sides' own events pair, whose type, actor, owner and number are compared"},
-	{What: "the order of the rows a table numbers", Why: "two rows, events among them, that one transaction wrote on each side must lie in the same order by that number; rows of two transactions are held to none"},
-	{What: "a time", Why: "equal, or made by each side within the same request and its settle, or after the same request and before the next, or at its boot; a time past the run lies as far past the request on both sides, give or take how far apart the sides ran a request; a time within the run that a request wrote into its own past (now() less an interval) lies as far before that request on both sides, give or take the longer of its two spans; a time before the run is the seed's and must be equal"},
-	{What: "a number of Unix milliseconds", Why: "a whole number from 1500000000000 to 4200000000000 is placed as a time"},
-	{What: "a transaction id", Why: "a column of type xid or xid8 is matched through the map, since both servers' transactions draw on one database server's counter"},
-	{What: "a time named to the whole second", Why: "matches where some moment of its second on the one side lies at the same step of the run as some moment of the other's"},
-	{What: "a personal token's prefix and hash", Why: "are paired by the tokens themselves, where the two sides' answers show them; a prefix or a hash of a token no answer showed must be equal"},
-	{What: "a search's choice among items that score alike", Why: "is the search index's, by where a row lies in search_items: before each search the run rewrites each side's search_items in the order its items were written, so both sides choose from the same"},
-	{What: "a bytea value", Why: "its bytes are compared as the JSON they hold, else as text"},
+// doneToBothSides is what the run does on both sides alike, so that two builds of one server do the same.
+var doneToBothSides = []notCovered{
+	{What: "the generated ids of one line sort alike", Why: "both sides make the ids of one line of the stream so that they sort alike (sidebyside.LineIDs), and not in the order they were made: so what a server puts in the order of its ids is compared as it lies"},
+	{What: "a search chooses among items that score alike from one order", Why: "the search index takes those of equal score by where a row lies in search_items: before each search the run rewrites each side's search_items in the order its items were written"},
+	{What: "a time that a drive read from the recorder's clock is moved to the run's", Why: "both sides are sent the same moment, as far from the request as the drive meant it"},
+	{What: "the databases run no JIT", Why: "the run turns it off on both sides' databases, since its compilation adds time and changes no answer"},
 }
 
 const beat = 30 * time.Second
@@ -192,6 +196,11 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	progress = &sharedWriter{to: progress}
 	if err := os.MkdirAll(opts.out, 0o755); err != nil {
 		return report{}, err
+	}
+	if held, err := os.ReadDir(opts.out); err != nil {
+		return report{}, err
+	} else if len(held) > 0 {
+		return report{}, fmt.Errorf("--out %s holds %d files, and the run would take an earlier run's for its own: name an empty folder", opts.out, len(held))
 	}
 	baseCommit, baseTree, err := checkout(ctx, opts.base)
 	if err != nil {
@@ -213,17 +222,17 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	}
 	defer buildLog.Close()
 	binaries := [2]string{filepath.Join(opts.out, "base.api.test"), filepath.Join(opts.out, "head.api.test")}
-	steps, overlay, err := layStepsFiles(opts.steps, opts.base, opts.recorders[sidebyside.ComparisonBase], opts.out)
+	steps, overlay, err := layStepsFiles(opts.steps, opts.base, opts.recorders[comparison.Base], opts.out)
 	if err != nil {
 		return report{}, err
 	}
-	if err := buildServer(ctx, opts.base, opts.recorders[sidebyside.ComparisonBase], binaries[sidebyside.ComparisonBase], overlay, buildLog); err != nil {
+	if err := buildServer(ctx, opts.base, opts.recorders[comparison.Base], binaries[comparison.Base], overlay, buildLog); err != nil {
 		return report{}, err
 	}
 	if headTree == baseTree {
-		binaries[sidebyside.ComparisonHead] = binaries[sidebyside.ComparisonBase]
+		binaries[comparison.Head] = binaries[comparison.Base]
 		say(progress, "built the server once: the base and the head hold one tree")
-	} else if err := buildServer(ctx, opts.head, opts.recorders[sidebyside.ComparisonHead], binaries[sidebyside.ComparisonHead], "", buildLog); err != nil {
+	} else if err := buildServer(ctx, opts.head, opts.recorders[comparison.Head], binaries[comparison.Head], "", buildLog); err != nil {
 		return report{}, err
 	}
 	sameCode, err := oneServer(ctx, opts, baseTree == headTree)
@@ -234,7 +243,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		say(progress, "both sides are the same code: the run judges no change")
 	}
 	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots)
-	list, err := listMounts(ctx, binaries[sidebyside.ComparisonBase], opts, env)
+	list, err := listMounts(ctx, binaries[comparison.Base], opts, env)
 	if err != nil {
 		return report{}, err
 	}
@@ -287,7 +296,6 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	found := newReport(selected, whole.tables, whole.log, of)
 	found.Base, found.Head, found.SameCode = baseCommit, headCommit, sameCode
 	found.mixReport = newMixReport(selected, whole.log, given, mixExempt)
-	found.Matched = append(slices.Clone(matchedNotHeldEqual), found.Matched...)
 	if err := writeJSON(filepath.Join(opts.out, "report.json"), found); err != nil {
 		return report{}, err
 	}
@@ -310,7 +318,7 @@ func (w *sharedWriter) Write(text []byte) (int, error) {
 func listMounts(ctx context.Context, binary string, opts options, env []string) (sidebyside.List, error) {
 	path := filepath.Join(opts.out, "list.json")
 	listing := exec.CommandContext(ctx, binary, "-test.run", "^"+sidebyside.ListTest+"$", "-test.count=1", "-test.v", "-"+sidebyside.ListFlag+"="+path)
-	listing.Dir, listing.Env = filepath.Join(envoyDir(opts.base), opts.recorders[sidebyside.ComparisonBase]), env
+	listing.Dir, listing.Env = filepath.Join(envoyDir(opts.base), opts.recorders[comparison.Base]), env
 	output, err := listing.CombinedOutput()
 	if writeErr := os.WriteFile(filepath.Join(opts.out, "list.log"), output, 0o644); writeErr != nil {
 		return sidebyside.List{}, writeErr
@@ -345,4 +353,13 @@ func writeJSON(path string, value any) error {
 		return err
 	}
 	return os.WriteFile(path, encoded, 0o644)
+}
+
+// writePrivate writes a file that holds the database's URL, which can hold a password.
+func writePrivate(path string, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, encoded, 0o600)
 }

@@ -170,6 +170,32 @@ func mixCaller(t *testing.T, kind string, answers map[string]sidebyside.Answer) 
 
 var mixSessions = []string{"session", "broker-token", "shared-token"}
 
+type mixedRead struct{ caller, target string }
+
+type mixedTag struct{ tag, reason string }
+
+func mixedTagOf(answer sidebyside.Answer) mixedTag {
+	tag := answer.Header.Get("Etag")
+	switch {
+	case answer.Status != http.StatusOK:
+		return mixedTag{reason: fmt.Sprintf("the same read without a condition is answered %d to this caller", answer.Status)}
+	case tag == "":
+		return mixedTag{reason: "the same read without a condition is answered 200 with no ETag"}
+	}
+	return mixedTag{tag: tag}
+}
+
+func unconditional(planned sidebyside.PlannedRequest) string {
+	said := "a conditional read as " + planned.Caller
+	if planned.Search != "" {
+		said += ", " + planned.Search
+	}
+	for _, hole := range slices.Sorted(maps.Keys(planned.Ranks)) {
+		said += fmt.Sprintf(", the item of rank %d of {%s}", planned.Ranks[hole], hole)
+	}
+	return said
+}
+
 func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, route sidebyside.PlanRoute, answers map[string]sidebyside.Answer, count int) {
 	t.Helper()
 	rec.kind, rec.detail = sidebyside.KindMix, ""
@@ -195,13 +221,7 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 		}
 		return built
 	}
-	type tagged struct {
-		built  callerBuilt
-		caller string
-		kind   capturedCaller
-		tag    string
-	}
-	var tags []tagged
+	tags := map[mixedRead]mixedTag{}
 	missing := map[sidebyside.Unmade]bool{}
 	for at, planned := range route.Requests(count) {
 		detail := planned.Caller
@@ -222,31 +242,39 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 			}
 			built.send.target = target
 		}
+		selected, bound := w.forCaller(t, mount, kind)
+		read := mixedRead{caller: kind.id, target: built.send.target}
 		if planned.Conditional {
-			earlier := slices.IndexFunc(tags, func(read tagged) bool { return read.caller == planned.Caller })
-			if earlier < 0 && len(tags) > 0 {
-				earlier = 0
+			given, answered := tags[read]
+			switch {
+			case mount.socket:
+				given = mixedTag{reason: "it opens a socket, whose answer carries no ETag"}
+			case mount.method != http.MethodGet:
+				given = mixedTag{reason: "it is no GET, and only a GET is answered 304"}
+			case !answered:
+				rec.detail = detail
+				rec.Setup(kind.id)
+				selected.Send(t, bound, kind.present(t, selected, built.send, built.target))
+				given = mixedTagOf(rec.answered)
+				tags[read] = given
 			}
-			if earlier >= 0 {
+			if given.tag != "" {
 				detail += ", conditional"
-				read := tags[earlier]
-				built, kind = read.built, read.kind
 				built.send.header = built.send.header.Clone()
 				if built.send.header == nil {
 					built.send.header = http.Header{}
 				}
-				built.send.header.Set("If-None-Match", read.tag)
+				built.send.header.Set("If-None-Match", given.tag)
 			} else {
-				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "a conditional read", Reason: "the route answered none of its requests with an ETag"}] = true
+				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: unconditional(planned), Reason: given.reason}] = true
 			}
 		}
-		selected, bound := w.forCaller(t, mount, kind)
 		rec.detail = detail
 		presented := kind.present(t, selected, built.send, built.target)
 		rec.sends(kind.id)
 		selected.Send(t, bound, presented)
-		if tag := rec.answered.Header.Get("Etag"); !mount.socket && tag != "" && rec.answered.Status == http.StatusOK && !planned.Conditional {
-			tags = append(tags, tagged{built: built, caller: planned.Caller, kind: kind, tag: tag})
+		if !planned.Conditional && mount.method == http.MethodGet && !mount.socket {
+			tags[read] = mixedTagOf(rec.answered)
 		}
 	}
 	if !mount.Writes() {
@@ -295,30 +323,42 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 }
 
 // The recorder splits a route's planned requests by its shares: a read names the seed's items by
-// their rank, the item named most the most, as each caller of the mix, and its conditional reads name a
-// tag the route answered.
+// their rank, the item named most the most, as each caller of the mix. A conditional read keeps its
+// own item and caller, and names the tag that the same read gave that caller; where the read gives
+// none, it is sent without a condition and named with the reason.
 func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	t.Parallel()
 	const read, write = "GET /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/comments"
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	shares := sidebyside.PlanRoute{Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.25}, Rest: 0.25}},
 		Callers: map[string]float64{"user": 0.7, "broker-token": 0.2, "anonymous": 0.1}, NotModified: 0.1, Statuses: map[string]int{"2xx": 1}}
-	send := func(w *callerWorld, name string) []sidebyside.Request {
+	const halved, refused = "two items, each half of the reads", "a caller no read admits"
+	send := func(w *callerWorld, name string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 		t.Helper()
 		route := shares
 		route.Method, route.Pattern, _ = strings.Cut(name, " ")
 		if route.Method != http.MethodGet {
 			route.NotModified = 0
 		}
-		lines, _ := recordMounts(t, w, []string{name}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-			rec.mix(t, w, mount, request, route, rec.Callers(t, w, mount, request), mixRequests)
+		return recordMounts(t, w, []string{name}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			answers := rec.Callers(t, w, mount, request)
+			rec.mix(t, w, mount, request, route, answers, mixRequests)
+			if mount.Writes() {
+				return
+			}
+			route.NotModified = 0.5
+			route.Holes, route.Callers = []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.5}}}, map[string]float64{"user": 1}
+			rec.drive(t, mount.Name(), halved, false)
+			rec.mix(t, w, mount, request, route, answers, mixRequests)
+			route.Holes, route.Callers = nil, map[string]float64{"anonymous": 1}
+			rec.drive(t, mount.Name(), refused, false)
+			rec.mix(t, w, mount, request, route, answers, 2)
 		})
-		return lines
 	}
 	count := func(lines []sidebyside.Request) (targets, callers map[string]int, statuses map[int]int, planned int) {
 		targets, callers, statuses = map[string]int{}, map[string]int{}, map[int]int{}
 		for _, line := range lines {
-			if line.Kind != sidebyside.KindMix || line.Setup > 0 || !line.Sent() {
+			if line.Kind != sidebyside.KindMix || line.Step != "" || line.Setup > 0 || !line.Sent() {
 				continue
 			}
 			planned++
@@ -328,7 +368,8 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 		}
 		return targets, callers, statuses, planned
 	}
-	targets, callers, statuses, planned := count(send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read))
+	reads, unmade := send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read)
+	targets, callers, statuses, planned := count(reads)
 	most := 0
 	for _, times := range targets {
 		most = max(most, times)
@@ -342,7 +383,42 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	if statuses[http.StatusNotModified] != 2 || statuses[http.StatusOK] < 14 || statuses[http.StatusUnauthorized] != 2 {
 		t.Errorf("the reads are answered %v, want two 304, two 401 and 200 else", statuses)
 	}
-	targets, _, statuses, planned = count(send(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), write))
+	halves, given, conditional := map[string]int{}, map[string]string{}, 0
+	for _, line := range reads {
+		tag := line.Header.Get("If-None-Match")
+		if line.Step == refused && tag != "" {
+			t.Errorf("a read refused to a caller with no credential names the tag %s", tag)
+		}
+		if line.Step != halved || line.Caller != "cookie" || !line.Sent() {
+			continue
+		}
+		if line.Setup == 0 {
+			halves[line.Target]++
+		}
+		if tag == "" {
+			given[line.Target] = line.Answer.Header.Get("Etag")
+			continue
+		}
+		conditional++
+		if tag != given[line.Target] || line.Answer.Status != http.StatusNotModified {
+			t.Errorf("a conditional read of %s names the tag %s and is answered %d, want the tag %s of the same read, and 304", line.Target, tag, line.Answer.Status, given[line.Target])
+		}
+	}
+	if len(halves) != 2 || conditional != mixRequests/2 {
+		t.Errorf("the reads name %v, %d of them conditional, want 2 items and %d", halves, conditional, mixRequests/2)
+	}
+	for target, times := range halves {
+		if times != mixRequests/2 {
+			t.Errorf("%d of %d reads name %s, want half", times, mixRequests, target)
+		}
+	}
+	if !slices.ContainsFunc(unmade, func(missing sidebyside.UnmadeFor) bool {
+		return missing.Kind == sidebyside.KindMix && missing.Detail == "a conditional read as anonymous" && strings.Contains(missing.Reason, "401")
+	}) {
+		t.Errorf("the conditional read of a caller that every read refuses is not named with its reason: %+v", unmade)
+	}
+	writes, _ := send(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), write)
+	targets, _, statuses, planned = count(writes)
 	if planned != mixRequests || len(targets) < 5 || statuses[http.StatusCreated] < 16 {
 		t.Errorf("%d writes name %v and are answered %v, want %d of 5 targets or more, 201 but for the two with no credential", planned, targets, statuses, mixRequests)
 	}

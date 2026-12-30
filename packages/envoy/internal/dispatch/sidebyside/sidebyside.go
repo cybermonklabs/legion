@@ -10,8 +10,7 @@
 // the world's fakes up while the run sends. Each side's binary then serves the world on a clone of
 // the seed (ServeTest). Each mode runs only when its flag names its file.
 //
-// ComparisonContext shares the run's reply, published-envelope and stored-row comparison with
-// fixture drivers, retaining one logical pair's learned identities and measured clock windows.
+// Package comparison compares what two such servers answered, published and stored.
 package sidebyside
 
 import (
@@ -299,13 +298,15 @@ type UnmadeFor struct {
 	Unmade
 }
 
-// Unbuilt is a mount the recorder built no request for, on one world, and why.
+// Unbuilt is a mount the recorder built no request for, on one world, and why. A step that is Sent was
+// answered with nothing of what it is for.
 type Unbuilt struct {
 	World  string `json:"world"`
 	Mount  string `json:"mount"`
 	Step   string `json:"step,omitempty"`
 	Reason string `json:"reason"`
 	Failed bool   `json:"failed,omitempty"`
+	Sent   bool   `json:"sent,omitempty"`
 }
 
 // ProcessTables are the tables each server's own process writes on its own clock, each with why:

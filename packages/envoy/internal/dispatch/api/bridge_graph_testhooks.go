@@ -117,6 +117,8 @@ var NoCheckGapForTest = noCheckGap
 
 var ReadLensesForTest = readLenses
 
+var ReferenceReadRoutesForTest = referenceReadRoutes
+
 const ReferenceReadsAtOnceForTest = referenceReadsAtOnce
 
 type ReferenceReadsQueryForTest = referenceReadsQuery

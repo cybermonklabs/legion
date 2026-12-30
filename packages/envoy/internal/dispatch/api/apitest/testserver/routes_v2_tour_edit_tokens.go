@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func init() { addTourSteps("edit-tokens", comparedAlone(editTokenTourSteps)) }
+func init() { AddTourSteps("edit-tokens", comparedAlone(editTokenTourSteps)) }
 
 func editTokenTourSteps() []TourStep {
 	one := func(op map[string]any) func(string) map[string]any { return func(string) map[string]any { return op } }
