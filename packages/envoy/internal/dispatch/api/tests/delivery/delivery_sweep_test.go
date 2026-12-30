@@ -771,10 +771,8 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 		err     error
 	}
 	settled := make(chan settle, 1)
-	pass, stop := api.WithSweepCutoffForTest(ctx, clock.Real(), api.MaintenanceSweepInterval)
-	defer stop()
 	go func() {
-		ok, err := api.ServerSettleUndeliverableMentionForTest(served, pass, owed[0])
+		ok, err := api.ServerSettleUndeliverableMentionForTest(served, ctx, owed[0])
 		settled <- settle{settled: ok, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {
