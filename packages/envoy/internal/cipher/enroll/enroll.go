@@ -1264,6 +1264,9 @@ func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token strin
 		return true, podperson.ErrManagedPodProofRequired
 	}
 	claims, err := s.verifyPodToken(ctx, token)
+	if errors.Is(err, ErrPodTokenExpired) && podperson.EstablishedConnection(ctx) {
+		return true, s.checkBoundRecipient(ctx, binding)
+	}
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return true, err
 	}
@@ -1275,6 +1278,23 @@ func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token strin
 		return true, podperson.ErrManagedPodUnverified
 	}
 	return true, err
+}
+
+func (s *Service) checkBoundRecipient(ctx context.Context, binding managedBinding) error {
+	claims := identity.PodClaims{Subject: loginOperator(binding.subject), PodUID: binding.uid, Issuer: s.issuerName(binding.issuer)}
+	if !s.matchesManagedRecipient(claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient) {
+		return podperson.ErrManagedPodUnverified
+	}
+	current, err := s.Persons.BoundManagedRecipient(ctx, claims, binding.recipient)
+	switch {
+	case errors.Is(err, podperson.ErrPodGone):
+		return podperson.ErrManagedPodUnverified
+	case err != nil:
+		return err
+	case !sameRecipient(current, binding.recipient):
+		return podperson.ErrManagedPodUnverified
+	}
+	return nil
 }
 
 func (s *Service) matchesManagedRecipient(claims identity.PodClaims, issuer, subject, operator *string, uid string, held *podperson.Recipient) bool {

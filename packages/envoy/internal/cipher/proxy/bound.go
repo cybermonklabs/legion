@@ -212,7 +212,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The call carried to the service runs on the call's own context, and its watch reads under a
 	// bound of its own from the context of its grant's entry (readCarried).
 	r.Header.Del(requests.AirlockPodTokenHeader)
-	r = r.WithContext(requests.WithAirlockPodToken(r.Context(), info.podToken))
+	r = r.WithContext(requests.WithAirlockPodToken(podperson.WithEstablishedConnection(r.Context()), info.podToken))
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	connection, removed, err := s.readConnection(reads, info.password)
