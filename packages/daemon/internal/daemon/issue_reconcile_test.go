@@ -235,6 +235,54 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	}}
 }
 
+// useTaskIssueWorker wires the rig as production wires the daemon: the native issue worker takes the
+// project's Dispatch notifications, and admission reads each task's workflow from the stand-in.
+func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
+	t.Helper()
+	w := r.w
+	client := &droppingTaskDispatch{droppingDispatch: r.client}
+	w.dispatch = client
+	w.bootStore = openOutboxStore(t, w.pool)
+	life, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	w.life = life
+	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
+			return err
+		}
+		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
+	})
+	if err != nil {
+		t.Fatalf("open the task issue queue: %v", err)
+	}
+	queue.life, queue.lifecycleHandlers = life, w.handlers
+	w.taskIssues = queue
+	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+}
+
+// settleTaskAdmission runs the admission passes the native worker's writes owe.
+func (r *issueReconcileRig) settleTaskAdmission(t *testing.T) {
+	t.Helper()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	for passes := 0; ; passes++ {
+		owed, paid, last := r.w.admission.OwedPasses()
+		if owed <= paid {
+			return
+		}
+		if passes == 3 {
+			t.Fatalf("task admission did not settle: owed %d, paid %d", owed, paid)
+		}
+		id := fmt.Sprintf("issue-reconcile-native:%d", owed)
+		if _, err := r.w.applyOwedAdmissionPass(ctx, id, intake.OwedPass{Since: last.Began}); err != nil {
+			t.Fatalf("settle task admission: %v", err)
+		}
+	}
+}
+
 func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
