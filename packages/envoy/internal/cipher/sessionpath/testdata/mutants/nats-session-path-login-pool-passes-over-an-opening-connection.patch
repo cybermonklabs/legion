@@ -1,0 +1,15 @@
+# nats-session-path-login-pool-passes-over-an-opening-connection: a connection that is opening while the tables are made never gets its statements, so the first sign-in on it takes six trips.
+# package: ./internal/cipher/logindb/
+# must fail: TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -158,6 +158,9 @@
+ 	d.mu.Unlock()
+ 	var preparing sync.WaitGroup
+ 	for _, pool := range pools {
++		if pool.Stat().ConstructingConns() > 0 {
++			continue
++		}
+ 		taken := make([]*pgxpool.Conn, pool.Config().MaxConns)
+ 		left := make([]error, len(taken))
+ 		for i := range taken {

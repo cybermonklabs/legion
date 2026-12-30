@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,12 +34,17 @@ type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	searchIndexStepTimeout         time.Duration
+	searchIndexStepLockTimeout     time.Duration
+	searchIndexStepIdleTimeout     time.Duration
+	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	beforeStep                     func(ctx context.Context, migration pgmigrate.Migration) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
+	searchIndexHooks               searchIndexHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
 	searchItemsQueueRows           atomic.Int64
@@ -171,6 +177,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
+	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -196,7 +204,15 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	return &Store{Pool: wrapped}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
+var sessionSettings = map[string]string{
+	"jit":                           "off",
+	"default_transaction_isolation": "read committed",
+	"datestyle":                     "ISO",
+	"intervalstyle":                 "postgres",
+	"bytea_output":                  "hex",
+	"extra_float_digits":            "3",
+	idleTransactionSetting:          strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
+}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -602,7 +618,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
-		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)

@@ -76,8 +76,8 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 
 	for _, observed := range []intake.DispatchIssue{
-		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"},
-		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true},
+		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", StatusChanged: true, Title: root.Title, Rank: "U"},
+		{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root.Title, Rank: "U", HandedOver: true},
 	} {
 		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-"+observed.Status, observed, handlers...); err != nil {
 			t.Fatalf("%s: %v", observed.Status, err)
@@ -655,13 +655,18 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		id   string
 		fact intake.Fact
 	}{
-		{"backlog", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"}},
-		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true}},
+		{"backlog", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", StatusChanged: true, Title: root.Title, Rank: "U"}},
+		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root.Title, Rank: "U", HandedOver: true}},
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
 		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
+		{"first phase", nil},
 		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: mustClaimToken(t, key, claim.RolePlanner), Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
 		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
 	} {
+		if step.fact == nil {
+			startFirstPhaseOf(t, pool, engine, key)
+			continue
+		}
 		if completion, ok := step.fact.(intake.HandoffComplete); ok {
 			applyCompletion(t, pool, step.id, completion, engine, admission)
 			continue
@@ -995,10 +1000,13 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 		name      string
 		status    string
 		movesRoot bool
+		person    bool
 	}{
 		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
 		{name: "the child moves to backlog", status: "backlog"},
 		{name: "the child moves to icebox", status: "icebox"},
+		{name: "a person stops the root", status: "backlog", movesRoot: true, person: true},
+		{name: "a person stops the child", status: "backlog", person: true},
 	} {
 		movesRoot := tc.movesRoot
 		t.Run(tc.name, func(t *testing.T) {
@@ -1056,6 +1064,9 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 			if !movesRoot {
 				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
 			}
+			if tc.person {
+				moved.PersonActor, moved.StatusChanged = "smoke", true
+			}
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
 				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: moved.Key, Status: tc.status}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -1080,14 +1091,19 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
 						token, got.State, got.Session, got.Locator, got.EndedWork)
 				}
-				stops := 0
+				stops, releases := 0, 0
 				for _, call := range rt.CallsOf("Stop") {
 					if call.Locator.Claim == token {
 						stops++
 					}
 				}
-				if stops != 1 {
-					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				for _, call := range rt.CallsOf("Release") {
+					if call.Released.Claim == token {
+						releases++
+					}
+				}
+				if stops != 0 || releases != 1 {
+					t.Fatalf("%s's runtime calls: Stop=%d Release=%d, want Stop=0 Release=1", token, stops, releases)
 				}
 			}
 		})

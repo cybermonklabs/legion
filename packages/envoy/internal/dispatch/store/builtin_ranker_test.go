@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -21,15 +22,6 @@ func requireServerWithoutTextsearch(t *testing.T, store *Store) {
 	if offered {
 		testdb.SkipOutsideCI(t, "the server of DISPATCH_TEST_DATABASE_URL offers pg_textsearch, and this test needs one that does not")
 	}
-}
-
-func builtinRankingRecords(t *testing.T, store *Store) int {
-	t.Helper()
-	var rows int
-	if err := store.Pool.QueryRow(context.Background(), `select count(*) from search_builtin_ranking`).Scan(&rows); err != nil {
-		t.Fatalf("count the rows of search_builtin_ranking: %v", err)
-	}
-	return rows
 }
 
 func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
@@ -86,17 +78,15 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 			if err := store.Pool.QueryRow(ctx, `select applied_checksum from schema_migrations where version = $1`, pgTextsearchVersion).Scan(&recorded); err != nil || recorded != applied {
 				t.Errorf("schema_migrations records %d at %q, %v; want the file's own checksum %q", pgTextsearchVersion, recorded, err, applied)
 			}
-			ranking, err := store.SettleSearchRanking(ctx)
+			ranking, err := store.SearchRanking(ctx, store.Pool)
 			if err != nil || ranking.Ranker() != RankerBuiltin || ranking.Reason() != serverOffersNoTextsearch {
-				t.Errorf("SettleSearchRanking answered ranker %v, reason %q, %v; want the built-in ranker because %s",
+				t.Errorf("SearchRanking answered ranker %v, reason %q, %v; want the built-in ranker because %s",
 					ranking.Ranker(), ranking.Reason(), err, serverOffersNoTextsearch)
 			}
-			if rows := builtinRankingRecords(t, store); rows != 1 {
-				t.Errorf("search_builtin_ranking holds %d rows after a built-in boot settled, want 1", rows)
-			}
 			built, err := store.BuildSearchIndexes(ctx)
-			if want := []string{"search_items_kind_written_at", "search_items_search"}; err != nil || !slices.Equal(built, want) {
-				t.Errorf("BuildSearchIndexes built %q, %v; want %q", built, err, want)
+			want := slices.DeleteFunc(searchIndexBuildResults(), func(built SearchIndexBuildResult) bool { return strings.Contains(built.Name, "bm25") })
+			if err != nil || !slices.Equal(built, want) || len(want) != 2 {
+				t.Errorf("BuildSearchIndexes built %+v, %v; want the two indexes that are no bm25 index, %+v", built, err, want)
 			}
 			requireSearchIndexesReady(t, store, true, "with the indexes of the built-in ranking built")
 			applications := appliedMigrations(t, store)

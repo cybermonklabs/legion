@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's delivery senders leave a later build's deliveries to that build. A later build writes a post to one session as a comment with no issue and no document, and copies each message into comments. The delivery sweep, the outbox's adoption, intent pass and claim renewal, the comment and message relays and a post's delete neither send, settle, fail nor claim such an attempt, and it holds back no delivery of this build. A relay reads the rule again under the attempt's lock, so it also leaves an attempt that the later build took after the outbox had read it; the outbox then counts no failure for the event and publishes it on its next pass. A message's attempt that no comment intent names stays this build's to send. A Retry of a message and the addressee's own reply, accept and error report act on such an attempt as before.
+
+  A copy of a comment for a session waits for no attempt that only the later build sends. That attempt can still fail, and after a rollback nobody may send it, so the copy goes out at once, and the session can be shown the comment twice. Where the later build has delivered the attempt, the session gets no copy.
+
+  The outbox records the end of a kept copy of such a post, which the later build reads, keeps that record past its retention, and settles none of the post's attempts.
+
+  A delivery that no relay tried within a day of its commit is tried until 72 hours after the earlier of its commit and its attempt's creation. Before, it failed at 24 hours. A delivery first tried within its first day keeps the 24 hours, and so does a message meant only for a session running now: one with `connected_only`, or a typed `/model` or `/effort`. Past its bound no delivery is sent.
+time: 2026-12-28T21:00:00Z
+custom:
+  Issue: INFRA-9372

@@ -1203,7 +1203,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		observer.clock = fake
 		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", directGet, answered, "GET /v1/roles/unread")
-		const read = "read role holder session: read session ses_holder from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("GET /v1/roles/unread while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1224,7 +1224,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_resumer","role":"unread","soft":true}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", leaderRead, answered, "the soft claim of role unread")
-		const read = "read role holder liveness: read session ses_holder from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1821,7 +1821,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_claimant","role":"unread-predecessor","soft":true,"previous_session_id":"ses_pred"}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_pred", leaderRead, answered, "the soft claim naming ses_pred")
-		const read = "read role predecessor registration: read session ses_pred from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread-predecessor"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim whose predecessor cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -2125,7 +2125,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 	}
 	for _, kind := range append(append([]string{}, contracts.GithubTopicKinds...), "*", ">") {
 		topic := "notifications.github.example-org.example-repo." + kind
-		if kind != ">" {
+		if kind != ">" && kind != contracts.GithubReadinessKind && kind != contracts.GithubBodyKind {
 			topic += ".>"
 		}
 		if got := warnings(t, topic); len(got) != 0 {
@@ -2136,6 +2136,8 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.site.io.pr.7.>", "notifications.github.acme.site_io.pr.7.>"},
 		{"notifications.github.acme.a.b.c.pr.>", "notifications.github.acme.a_b_c.pr.>"},
 		{"notifications.github.sjawhar..github.>", "notifications.github.sjawhar._github.>"},
+		{"notifications.github.acme.docs.body.pr.42", "notifications.github.acme.docs_body.pr.42"},
+		{"notifications.github.acme.docs.readiness.pr.>", "notifications.github.acme.docs_readiness.pr.>"},
 	} {
 		want := tc.topic + ` spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to ` + tc.spelled
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
@@ -2150,6 +2152,15 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.a.b.c.>", "b", "acme/a"},
 	} {
 		want := tc.topic + `: "` + tc.token + `" after ` + tc.repository + ` is not a GitHub topic kind (` + kinds + `), and a dot in a repository name is written "_"`
+		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
+			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
+		}
+	}
+	for _, tc := range []struct{ topic, kind, named string }{
+		{"notifications.github.acme.widgets.body.>", "body", "notifications.github.acme.widgets.body"},
+		{"notifications.github.acme.widgets.readiness.*", "readiness", "notifications.github.acme.widgets.readiness"},
+	} {
+		want := tc.topic + `: "` + tc.kind + `" is a kind only as a topic's last token, as in ` + tc.named + `, and a dot in a repository name is written "_"`
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
 			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
 		}

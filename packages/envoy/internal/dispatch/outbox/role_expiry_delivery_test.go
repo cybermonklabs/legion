@@ -355,7 +355,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 					carried, settled = append(carried, queued), append(settled, expiredAttempt(queued))
 				}
 				seedRoleAttempts(t, rig.database, post, role, carried...)
-				outbox := holding(t, rig.deps())
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				expire(t, rig.client, role, kept)
@@ -398,7 +398,7 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
 			}
 			seedRoleAttempts(t, rig.database, post, role, append([]roleAttempt{carried}, untouched...)...)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			expire(t, rig.client, role, kept)
@@ -429,7 +429,7 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, carried)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			notice := expire(t, rig.client, role, kept)
@@ -618,6 +618,15 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
+func keptDeliveryEnds(t *testing.T, database *store.Store) map[string]keptDeliveryExpiryRow {
+	t.Helper()
+	ends := map[string]keptDeliveryExpiryRow{}
+	for _, end := range keptDeliveryExpiryRows(t, database) {
+		ends[end.envelope] = end
+	}
+	return ends
+}
+
 func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
@@ -639,7 +648,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 					state: model.DeliveryStateQueued, failure: sqlNull,
 				}
 				seedRoleAttempts(t, rig.database, post, role, carried)
-				outbox := holding(t, rig.deps())
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				notice := expiryNoticeOf(t, role, kept)
@@ -681,7 +690,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, later, role, queued)
-			outbox := holding(t, rig.deps())
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
 			notice := expiryNoticeOf(t, role, earlyCopy)
@@ -705,10 +714,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("the expiry cursor is %d, want it at the last notice's sequence %d: the pending attempt held nothing back", cursor, last)
 			}
 			earlyEnvelope := envelopeOf(t, earlyCopy).EventID
-			ends := map[string]keptDeliveryExpiryRow{}
-			for _, end := range keptDeliveryExpiryRows(t, rig.database) {
-				ends[end.envelope] = end
-			}
+			ends := keptDeliveryEnds(t, rig.database)
 			if len(ends) != 2 ||
 				ends[earlyEnvelope] != (keptDeliveryExpiryRow{envelope: earlyEnvelope, role: role, kind: kind.post, post: early.ID, forward: true}) ||
 				ends[queued.envelope] != (keptDeliveryExpiryRow{envelope: queued.envelope, role: role, kind: kind.post, post: later.ID, forward: false}) {
@@ -774,7 +780,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 					forged = expiryNoticeOf(t, forger, forgerCopy)
 					forged.EventID = carried.envelope
 				}
-				outbox := holding(t, rig.deps())
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 				subscription, unsubscribe := rig.broker.Subscribe()
 				defer unsubscribe()
 				if err := rig.client.PublishKeptCopyExpiry(context.Background(), forged); err != nil {

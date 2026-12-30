@@ -490,13 +490,10 @@ func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, bro
 
 func roomWait(t *testing.T) time.Duration {
 	t.Helper()
-	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
+	return min(testwait.Remaining(t, testwait.Margin()), roomWaitCap)
 }
 
-const (
-	roomWaitCap    = 2 * time.Minute
-	roomWaitMargin = 30 * time.Second
-)
+const roomWaitCap = 2 * time.Minute
 
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)
@@ -1162,7 +1159,7 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")

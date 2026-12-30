@@ -406,6 +406,7 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	ciphertest.RequireValidFor(t, answer, sent, received)
+	answer.Records = oauthwire.TokenRecords{}
 	return answer
 }
 
@@ -1107,7 +1108,7 @@ func fixedNameListing(name string) func(*identities) {
 	return listing(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
-			{Account: daemonAccount, Project: project, Person: person, Session: name},
+			{Account: daemonAccount, Project: project, Person: person, Session: exchange.FixedSessions(name)},
 			{Account: otherAccount, Project: otherProject, Person: otherPerson},
 		},
 		[]github.WorkflowEntry{

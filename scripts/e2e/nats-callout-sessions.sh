@@ -510,7 +510,8 @@ wait_for 120 "$claude_startup" claude ||
 else
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
-  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
+  dialled omp
+  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
     '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"$omp_home/home/.config/legion/envoy.json"
   [ ! -d "$natives" ] || ln -sfT "$natives" "$omp_home/home/.omp/natives"
@@ -521,7 +522,7 @@ else
     ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$work/model-key")" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" "${broker_env[@]}" "${omp_auth[@]}" -- \
     setsid "$omp_bin" --mode rpc --no-ui --model "$model_id" --thinking off --cwd "$omp_home/cwd" \
-    --session-dir "$omp_home/sessions" --no-extensions --no-skills --no-rules --no-tools --no-lsp \
+    --session-dir "$omp_home/sessions" --no-extensions --no-skills --no-rules --tools= --no-lsp \
     --no-title -e "$pi_plugin") <"$omp_home/stdin" >"$omp_home/rpc.log" 2>"$omp_home/stderr.log" &
   scenario_pids+=($!)
   printf '%s\n' '{"type":"get_state","id":"ncs-state"}' >&"$omp_fd"
@@ -542,7 +543,8 @@ else
   mkdir -p "$claude_home/home" "$claude_home/config" "$claude_home/cwd"
   claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
   told claude
-  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" --argjson named "$told_file" \
+  dialled claude
+  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
     '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$claude_home/config/envoy.json"
   jq -n --arg bun "$host_bin/bun" --arg entry "$claude_plugin/dist/envoy-channel.js" \
@@ -593,7 +595,9 @@ failed() {
 hub_connections() {
   local listed
   listed=$(curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024") || return 1
-  jq -ce --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u)]' <<<"$listed"
+  jq -ce --arg u "session/$1" '
+    if (.connections | type) == "array" then [.connections[] | select(.authorized_user == $u)]
+    else error("no list of connections") end' <<<"$listed" 2>/dev/null
 }
 admitted_as() {
   local listed
@@ -643,11 +647,12 @@ omp_entries() {
   rm -f -- "$omp_entries_error"
   jq -r ".data.entries[]? | $omp_entry_text" <<<"$answer"
 }
+readonly client_messages='(.deliveries // []) + (.turns // [])'
 received() {
   local file texts
   if [ "$hosts" = plugins ]; then
     send "$1" '{"op":"deliveries"}'
-    jq -e --arg m "$2" '(.deliveries // []) + (.turns // []) | any(contains($m))' <<<"$reply" >/dev/null
+    jq -e --arg m "$2" "$client_messages | any(contains(\$m))" <<<"$reply" >/dev/null
   elif [ "$1" = omp ]; then
     omp_requests=$((omp_requests + 1))
     texts=$(omp_entries "ncs-entries-$omp_requests") && grep -qF -- "$2" <<<"$texts"
@@ -739,19 +744,20 @@ restart() {
 }
 
 signal_clients() {
-  local signal=$1 pid children
+  local signal=$1 pid children unread=0
   local -a pids=("${scenario_pids[@]}")
   while [ "${#pids[@]}" -gt 0 ]; do
     pid=${pids[0]}
     pids=("${pids[@]:1}")
     kill "-$signal" "$pid" 2>/dev/null || continue
-    children=$(proc_children "$pid") || refuse "the children of a client's process $pid could not be read"
+    children=$(proc_children "$pid") || unread=1
     [ -z "$children" ] || mapfile -t -O "${#pids[@]}" pids <<<"$children"
   done
+  return "$unread"
 }
 times_received() {
   send "$1" '{"op":"deliveries"}'
-  times=$(jq --arg m "$2" '[(.deliveries // []) + (.turns // []) | .[] | select(contains($m))] | length' <<<"$reply")
+  times=$(jq --arg m "$2" "$client_messages | map(select(contains(\$m))) | length" <<<"$reply")
 }
 message_each_while_away() {
   local step=sent-while-away label session marker code times
@@ -759,14 +765,14 @@ message_each_while_away() {
   for label in omp claude "${codex_labels[@]}"; do
     floors[$label]=$(delivered_through "$(session_of "$label")")
   done
-  signal_clients STOP
+  signal_clients STOP || refuse "the children of a client's process could not be read, so a plugin may still run"
   restart natsd USR1
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     codes[$label]=$(send_to "$session" "nats-callout-sessions $step $label $run" "$step-$label-send")
     away[$label]=$(hub_connections "$session") || away[$label]=unread
   done
-  signal_clients CONT
+  signal_clients CONT || refuse "the children of a client's process could not be read, so a plugin may still stand"
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
@@ -780,6 +786,7 @@ message_each_while_away() {
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
       failed "$step ($label)" "s-$session acked nothing past stream sequence ${floors[$label]} within 60 s of the session's return"
     else
+      look_at_dial "$label" "$session" "$step"
       times_received "$label" "$marker"
       if [ "$times" = 1 ]; then
         pass "$step ($label): sent with no connection admitted as session/$session, received once after the reconnect"
@@ -811,12 +818,14 @@ message_each receives
 if [ "$packed" = true ]; then
   declare -A connected=() token_ends=()
   for label in omp claude "${codex_labels[@]}"; do
-    connected[$label]=$(hub_connections "$(session_of "$label")") || connected[$label]='[]'
-    token_ends[$label]=$(token_ends_at "${connected[$label]}")
+    connected[$label]=$(hub_connections "$(session_of "$label")") || connected[$label]=unread
+    [ "${connected[$label]}" = unread ] || token_ends[$label]=$(token_ends_at "${connected[$label]}")
   done
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
-    if [ -z "${token_ends[$label]}" ]; then
+    if [ "${connected[$label]}" = unread ]; then
+      failed "token-renewed ($label)" "the hub's list of connections could not be read before the renewal"
+    elif [ -z "${token_ends[$label]}" ]; then
       failed "token-renewed ($label)" "the hub listed no connection of session/$session to renew"
     elif ! wait_for 75 renewed_since "$session" "${connected[$label]}"; then
       failed "token-renewed ($label)" "the hub lists no connection of session/$session but $(cids "${connected[$label]}") after 75 s"
