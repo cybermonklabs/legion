@@ -478,7 +478,7 @@ func TestASharedListenerKeepsAStandingPrivateClaimsMailAfterAFailedRelease(t *te
 			answers := watchAdmissionAnswers(t, rig.harness.client.Conn, tc.session)
 			publish := func(what string) (string, string) {
 				t.Helper()
-				published := rig.callShared(t, http.MethodPost, "/v1/messages/publish",
+				published := rig.call(t, http.MethodPost, rig.namedToken(sender, "PRIV"), "/v1/messages/publish",
 					fmt.Sprintf(`{"topic":%q,"message":%q,"source":"agent","source_session":%q}`, lane, what, sender))
 				var sent listenerwire.PublishResponse
 				_ = json.Unmarshal(published.Body.Bytes(), &sent)
