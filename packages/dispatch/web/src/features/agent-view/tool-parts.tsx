@@ -27,7 +27,7 @@ import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
 import { readNativeQuestion } from "./native-question";
-import { LiveSubagents, SeenSubagents } from "./subagent-opener";
+import { LiveSubagents } from "./subagent-opener";
 import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
@@ -354,10 +354,9 @@ function PlanPart({ part, tool }: SlotProps): ReactNode {
 function SubagentPart({ part, tool }: SlotProps): ReactNode {
   const live = useContext(LiveSubagents);
   const sent = tool.result?.kind === "subagent" ? tool.result : undefined;
-  const seen = useContext(SeenSubagents);
   const subagents = useMemo(
-    () => joinedChildren(sent?.children ?? [], live, seen, part.toolCallId),
-    [live, part.toolCallId, seen, sent]
+    () => joinedChildren(sent?.children ?? [], live, part.toolCallId),
+    [live, part.toolCallId, sent]
   );
   const added = subagents.length - (sent?.children.length ?? 0);
   const omitted = Math.max(0, (sent?.omitted ?? 0) - added);

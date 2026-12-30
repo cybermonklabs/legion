@@ -21,50 +21,6 @@ export const NO_SUBAGENTS: readonly AgentStreamSubagent[] = [];
 
 export const LiveSubagents = createContext(NO_SUBAGENTS);
 
-export const SEEN_SUBAGENTS_KEPT = 1_024;
-
-const NO_SEEN: ReadonlyMap<string, AgentStreamSubagent> = new Map();
-
-export const SeenSubagents = createContext(NO_SEEN);
-
-function remember(
-  seen: ReadonlyMap<string, AgentStreamSubagent>,
-  listed: readonly AgentStreamSubagent[]
-): ReadonlyMap<string, AgentStreamSubagent> {
-  if (listed.every((subagent) => seen.get(subagent.id) === subagent)) return seen;
-  const next = new Map(seen);
-  for (const subagent of listed) {
-    next.delete(subagent.id);
-    next.set(subagent.id, subagent);
-  }
-  for (const id of next.keys()) {
-    if (next.size <= SEEN_SUBAGENTS_KEPT) break;
-    next.delete(id);
-  }
-  return next;
-}
-
-interface Seen {
-  readonly frame: AgentStreamSubagentsFrame | undefined;
-  readonly map: ReadonlyMap<string, AgentStreamSubagent>;
-  readonly sessionId: string;
-}
-
-export function useSeenSubagents(
-  sessionId: string,
-  frame: AgentStreamSubagentsFrame | undefined
-): ReadonlyMap<string, AgentStreamSubagent> {
-  const [seen, setSeen] = useState<Seen>(() => ({
-    frame,
-    map: remember(NO_SEEN, frame?.subagents ?? []),
-    sessionId,
-  }));
-  if (seen.frame === frame && seen.sessionId === sessionId) return seen.map;
-  const map = remember(seen.sessionId === sessionId ? seen.map : NO_SEEN, frame?.subagents ?? []);
-  setSeen({ frame, map, sessionId });
-  return map;
-}
-
 export type OpenableSubagent = AgentStreamSubagent & { readonly transcriptCursor: string };
 
 const CHILD_MARK = "agentSubagent";

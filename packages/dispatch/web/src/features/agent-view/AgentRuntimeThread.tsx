@@ -560,11 +560,11 @@ export function AgentRuntimeThread({
   streamStatus: AgentStreamStatus;
   viewer: string | undefined;
 }): ReactNode {
-  const { messages: streamedMessages, results } = conversation;
+  const { applied, messages: streamedMessages, rememberedSubagents, results } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
   const stream = useMemo(
-    () => toThreadMessages({ messages: streamedMessages, results }),
-    [results, streamedMessages]
+    () => toThreadMessages({ applied, messages: streamedMessages, rememberedSubagents, results }),
+    [applied, rememberedSubagents, results, streamedMessages]
   );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
   const previous = useRef<SendRowsCommit | null>(null);
