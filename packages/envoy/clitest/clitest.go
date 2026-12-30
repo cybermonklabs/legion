@@ -23,11 +23,10 @@ import (
 )
 
 type Case struct {
-	Commands      [][]string
-	Hidden        [][]string
-	Env           []string
-	Server        *Recorder
-	RedactUnknown bool
+	Commands [][]string
+	Hidden   [][]string
+	Env      []string
+	Server   *Recorder
 }
 
 const runTimeout = time.Minute
@@ -67,16 +66,15 @@ func newHarness(t *testing.T, bin string, c Case) *harness {
 	}
 	home := t.TempDir()
 	return &harness{
-		waits:         testwait.Context(t),
-		bin:           path,
-		name:          filepath.Base(bin),
-		dir:           home,
-		env:           append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, c.Env...),
-		outputs:       t.TempDir(),
-		server:        c.Server,
-		commands:      c.Commands,
-		hidden:        c.Hidden,
-		redactUnknown: c.RedactUnknown,
+		waits:    testwait.Context(t),
+		bin:      path,
+		name:     filepath.Base(bin),
+		dir:      home,
+		env:      append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, c.Env...),
+		outputs:  t.TempDir(),
+		server:   c.Server,
+		commands: c.Commands,
+		hidden:   c.Hidden,
 	}
 }
 
@@ -128,16 +126,15 @@ func (c Case) validate() error {
 }
 
 type harness struct {
-	waits         context.Context
-	bin           string
-	name          string
-	dir           string
-	env           []string
-	outputs       string
-	server        *Recorder
-	commands      [][]string
-	hidden        [][]string
-	redactUnknown bool
+	waits    context.Context
+	bin      string
+	name     string
+	dir      string
+	env      []string
+	outputs  string
+	server   *Recorder
+	commands [][]string
+	hidden   [][]string
 }
 
 func (h *harness) help(t *testing.T) {
@@ -185,7 +182,7 @@ func (h *harness) builtinUsageErrors(t *testing.T) {
 
 func (h *harness) typo(t *testing.T) {
 	for _, command := range h.commands {
-		h.typoOf(t, command, !(h.redactUnknown && slices.Equal(command, []string{"help"})))
+		h.typoOf(t, command, true)
 	}
 	for _, command := range h.hidden {
 		h.typoOf(t, command, false)
@@ -329,7 +326,7 @@ func (h *harness) wantUsageError(t *testing.T, word string, args ...string) resu
 		if r.crashed() {
 			t.Errorf("%s: the Go runtime ended it, with a panic or a fatal error, which exits 2 as a usage error does%s", r.argv, r.output())
 		}
-		if !h.redactUnknown && !strings.Contains(r.stdout+r.stderr, word) {
+		if !strings.Contains(r.stdout+r.stderr, word) {
 			t.Errorf("%s: its output does not name %q, the word it refuses%s", r.argv, word, r.output())
 		}
 	}

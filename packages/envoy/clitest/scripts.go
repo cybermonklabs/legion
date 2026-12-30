@@ -22,14 +22,26 @@ import (
 )
 
 // Scripts runs testscript scenarios against a built binary, exposed as $CLI_BINARY.
-// A scenario uses fake-start NAME ENV [unix], fake-route NAME METHOD PATH FILE,
-// and fake-expect NAME FILE. Route files contain an array of FakeAnswer values;
-// the last answer repeats. An expectation file contains an array of FakeRequest values.
+// Each scenario starts with an empty environment except PATH=/usr/bin:/bin, and with HOME,
+// TMPDIR and the XDG directories as new directories; the scenario fails if HOME or an XDG
+// directory holds anything at its end. A scenario uses fake-start NAME ENV [unix],
+// fake-route NAME METHOD PATH FILE, fake-expect NAME FILE and fake-idle NAME. Route files
+// contain an array of FakeAnswer values; the last answer repeats. An expectation file
+// contains an array of FakeRequest values. Commands in params.Cmds are kept beside these.
 func Scripts(t *testing.T, binary string, params testscript.Params) {
 	t.Helper()
-	path, err := filepath.Abs(binary)
+	params, err := ScriptParams(binary, params)
 	if err != nil {
 		t.Fatal(err)
+	}
+	testscript.Run(t, params)
+}
+
+// ScriptParams returns the parameters Scripts runs, for a caller that runs them with testscript.RunT.
+func ScriptParams(binary string, params testscript.Params) (testscript.Params, error) {
+	path, err := filepath.Abs(binary)
+	if err != nil {
+		return params, err
 	}
 	setup := params.Setup
 	params.Setup = func(env *testscript.Env) error {
@@ -58,29 +70,30 @@ func Scripts(t *testing.T, binary string, params testscript.Params) {
 		}
 		return nil
 	}
-	if params.Cmds == nil {
-		params.Cmds = map[string]func(*testscript.TestScript, bool, []string){}
+	cmds := map[string]func(*testscript.TestScript, bool, []string){}
+	for name, cmd := range params.Cmds {
+		cmds[name] = cmd
 	}
-	params.Cmds["fake-start"] = fakeStart
-	params.Cmds["fake-route"] = fakeRoute
-	params.Cmds["fake-expect"] = fakeExpect
-	params.Cmds["fake-idle"] = fakeIdle
-	testscript.Run(t, params)
+	cmds["fake-start"] = fakeStart
+	cmds["fake-route"] = fakeRoute
+	cmds["fake-expect"] = fakeExpect
+	cmds["fake-idle"] = fakeIdle
+	params.Cmds = cmds
+	return params, nil
 }
 
 type fixturesKey struct{}
 
 // FakeAnswer describes a response. BodyFile names a file relative to the scenario directory.
-// Drop closes the connection after the server records the request. Authorization, when set,
-// must match exactly or the fake answers 403 without advancing the sequence.
+// Delay holds the answer for a Go duration. Drop closes the connection after the server
+// records the request, without an answer.
 type FakeAnswer struct {
-	Status        int         `json:"status"`
-	Headers       http.Header `json:"headers"`
-	BodyFile      string      `json:"body_file"`
-	Body          []byte      `json:"-"`
-	Delay         string      `json:"delay"`
-	Drop          bool        `json:"drop"`
-	Authorization string      `json:"authorization"`
+	Status   int         `json:"status"`
+	Headers  http.Header `json:"headers"`
+	BodyFile string      `json:"body_file"`
+	Body     []byte      `json:"-"`
+	Delay    string      `json:"delay"`
+	Drop     bool        `json:"drop"`
 }
 
 // FakeRequest records one request. A scripted expectation can choose header names and test
@@ -141,6 +154,13 @@ func (s *FakeServer) Route(method, path string, answers ...FakeAnswer) {
 	s.routes[method+" "+path] = slices.Clone(answers)
 }
 
+// Contacts returns the number of connections the fixture has accepted.
+func (s *FakeServer) Contacts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.contacts
+}
+
 // Requests returns the recorded requests in the order the fixture received their bodies.
 func (s *FakeServer) Requests() []FakeRequest {
 	s.mu.Lock()
@@ -166,13 +186,6 @@ func (s *FakeServer) serve(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer := answers[0]
-	if answer.Authorization != "" && answer.Authorization != req.Header.Get("Authorization") {
-		s.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"code":"session_not_bound","error":"credential session does not own the request session"}`)
-		return
-	}
 	if len(answers) > 1 {
 		s.routes[key] = answers[1:]
 	}

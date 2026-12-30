@@ -81,7 +81,7 @@ func (p *Program) helpCommand() *cobra.Command {
 		for _, word := range args {
 			next := slices.IndexFunc(target.Commands(), func(c *cobra.Command) bool { return c.Name() == word })
 			if next < 0 {
-				return Usage("Unknown help topic. Use a command path, environment, output, or exit-codes.")
+				return Usage(fmt.Sprintf("Unknown help topic %q. Use a command path, environment, output, or exit-codes.", word))
 			}
 			target = target.Commands()[next]
 		}

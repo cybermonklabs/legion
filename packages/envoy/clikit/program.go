@@ -142,20 +142,62 @@ func (p *Program) groupArgs(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	problem := Usage("Unknown command.")
+	problem := Usage(fmt.Sprintf("Unknown command %q for %q.", args[0], cmd.CommandPath()))
 	if p.GroupError != nil {
 		if err := p.GroupError(cmd, args); err != nil {
 			var custom *CommandError
 			if !errors.As(err, &custom) || custom.Exit != BadUsage {
 				return err
 			}
-			problem = custom
+			problem.Problem.Problems = append(problem.Problem.Problems, custom.Problem.Problems...)
 		}
 	}
-	if suggestions := cmd.SuggestionsFor(args[0]); len(suggestions) != 0 && !cmd.DisableSuggestions {
-		problem.Problem.Hint = "Did you mean this?\n  " + strings.Join(suggestions, "\n  ")
+	if names := suggestions(cmd, args[0]); len(names) != 0 {
+		problem.Problem.Hint = "Did you mean this?\n  " + strings.Join(names, "\n  ")
 	}
 	return problem
+}
+
+func suggestions(cmd *cobra.Command, typed string) []string {
+	if cmd.DisableSuggestions {
+		return nil
+	}
+	distance := cmd.SuggestionsMinimumDistance
+	if distance <= 0 {
+		distance = 2
+	}
+	typed = strings.ToLower(typed)
+	var names []string
+	for _, child := range cmd.Commands() {
+		if child.Hidden || child.Deprecated != "" {
+			continue
+		}
+		name := strings.ToLower(child.Name())
+		if editDistance(typed, name) <= distance || strings.HasPrefix(name, typed) || slices.Contains(child.SuggestFor, typed) {
+			names = append(names, child.Name())
+		}
+	}
+	return names
+}
+
+func editDistance(a, b string) int {
+	previous := make([]int, len(b)+1)
+	for j := range previous {
+		previous[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		current := make([]int, len(b)+1)
+		current[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			current[j] = min(previous[j]+1, current[j-1]+1, previous[j-1]+cost)
+		}
+		previous = current
+	}
+	return previous[len(b)]
 }
 
 func (p *Program) flagError(_ *cobra.Command, err error) error {
@@ -167,8 +209,10 @@ func (p *Program) flagError(_ *cobra.Command, err error) error {
 		return Usage("--" + missing.GetFlag().Name + " needs a value.")
 	case errors.As(err, &invalid):
 		return Usage("--" + invalid.GetFlag().Name + " has an invalid value.")
+	case errors.As(err, &unknown) && unknown.GetSpecifiedShortnames() != "":
+		return Usage("Unknown flag -" + unknown.GetSpecifiedName() + ".")
 	case errors.As(err, &unknown):
-		return Usage("Unknown flag.")
+		return Usage("Unknown flag --" + unknown.GetSpecifiedName() + ".")
 	default:
 		return Usage("Invalid flag syntax.")
 	}

@@ -11,9 +11,9 @@ import (
 	"github.com/spf13/pflag"
 )
 
-func main() { os.Exit(newProgram().Run(context.Background(), os.Args[1:])) }
+func main() { os.Exit(newProgram(migration).Run(context.Background(), os.Args[1:])) }
 
-func newProgram() *clikit.Program {
+func newProgram(table []migrationRow) *clikit.Program {
 	plantRead("constructor")
 	root := &cobra.Command{Use: "envoy", Short: "Find Envoy sessions and exchange messages"}
 	program := &clikit.Program{
@@ -44,11 +44,11 @@ func newProgram() *clikit.Program {
 	addSlackMessageSend(program, message)
 
 	program.Before = func(args []string) (*cobra.Command, error) {
-		return retiredCall(root, role, migration, args)
+		return retiredCall(root, role, table, args)
 	}
 	program.GroupError = func(cmd *cobra.Command, _ []string) error {
 		if cmd == role {
-			for _, row := range migration {
+			for _, row := range table {
 				if row.Command == "role" && row.Class != unchanged {
 					return migrationError(row)
 				}

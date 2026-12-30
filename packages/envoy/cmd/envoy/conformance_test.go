@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,7 +16,7 @@ import (
 )
 
 func TestEnvoyConformance(t *testing.T) {
-	program := newProgram()
+	program := newProgram(migration)
 	if err := program.Check(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,20 +40,82 @@ func TestCatalogueDigestAndInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rows []struct {
-		Path []string `json:"path"`
-		Kind string   `json:"kind"`
+		Path      []string `json:"path"`
+		Kind      string   `json:"kind"`
+		Source    string   `json:"source"`
+		Arguments []struct {
+			Name    string `json:"name"`
+			Binding string `json:"binding"`
+		} `json:"arguments"`
+		Flags []struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		} `json:"flags"`
+		OutputFields []string `json:"output_fields"`
+		ExitCodes    []struct {
+			Code    *int   `json:"code"`
+			Meaning string `json:"meaning"`
+		} `json:"exit_codes"`
+		Authority string `json:"authority"`
+		Examples  []struct {
+			Command string `json:"command"`
+			Class   string `json:"class"`
+			Reason  string `json:"reason"`
+		} `json:"examples"`
+		Writes     *bool   `json:"writes"`
+		Idempotent *bool   `json:"idempotent"`
+		EntryPoint *bool   `json:"entry_point"`
+		AskGate    *string `json:"askgate"`
+		Going      *bool   `json:"going"`
 	}
 	if err := json.Unmarshal(doc["commands"], &rows); err != nil || len(rows) == 0 {
 		t.Fatalf("no catalogue commands: %v", err)
 	}
+	kinds := []string{"resource", "list", "composite", "stream", "bytes", "execution", "protocol", "interactive", "check", "entry point", "group"}
 	var got []string
 	for _, row := range rows {
-		if row.Kind == "" {
-			t.Errorf("catalogue row %v has no kind", row.Path)
+		name := strings.Join(row.Path, " ")
+		if !slices.Contains(kinds, row.Kind) || row.Source != "local" || row.Authority == "" {
+			t.Errorf("catalogue row %q: kind %q, source %q, authority %q", name, row.Kind, row.Source, row.Authority)
 		}
-		got = append(got, strings.Join(row.Path, " "))
+		if row.Writes == nil || row.Idempotent == nil || row.EntryPoint == nil || row.AskGate == nil || row.Going == nil {
+			t.Errorf("catalogue row %q lacks a mark", name)
+		}
+		var codes []int
+		for _, exit := range row.ExitCodes {
+			if exit.Code == nil || exit.Meaning == "" {
+				t.Errorf("catalogue row %q has an exit code without a code or meaning", name)
+				continue
+			}
+			codes = append(codes, *exit.Code)
+		}
+		if len(codes) < 3 || !slices.Equal(codes[:3], []int{0, 1, 2}) {
+			t.Errorf("catalogue row %q exit codes %v, want 0, 1 and 2 first", name, codes)
+		}
+		if len(row.Examples) == 0 {
+			t.Errorf("catalogue row %q has no example", name)
+		}
+		for _, example := range row.Examples {
+			if !strings.HasPrefix(example.Command, "envoy ") || !(example.Class == "fake" || example.Class == "dry-run" || example.Class == "syntax" && example.Reason != "") {
+				t.Errorf("catalogue row %q example %+v", name, example)
+			}
+		}
+		for _, argument := range row.Arguments {
+			if argument.Name == "" || argument.Binding == "" {
+				t.Errorf("catalogue row %q argument %+v has no name or binding", name, argument)
+			}
+		}
+		for _, flag := range row.Flags {
+			if flag.Name == "" || flag.Type == "" {
+				t.Errorf("catalogue row %q flag %+v has no name or type", name, flag)
+			}
+			if flag.Name == "fields" && len(row.OutputFields) == 0 {
+				t.Errorf("catalogue row %q takes --fields and declares no output field", name)
+			}
+		}
+		got = append(got, name)
 	}
-	paths, _ := newProgram().Paths()
+	paths, _ := newProgram(migration).Paths()
 	var want []string
 	for _, path := range paths {
 		want = append(want, strings.Join(path, " "))
@@ -85,31 +146,4 @@ func TestCatalogueDigestAndInventory(t *testing.T) {
 
 func TestEnvoyScripts(t *testing.T) {
 	clitest.Scripts(t, cmdtest.Build(t, "envoy"), testscript.Params{Dir: filepath.Join("testdata", "frame")})
-}
-
-func TestAccessorRejectsReadsDuringParsing(t *testing.T) {
-	bin := cmdtest.Build(t, "envoy", "testhooks")
-	if out, err := frameCall(t, bin, "--help"); err != nil || !strings.Contains(out, "Usage:") {
-		t.Fatalf("unplanted help = %q, %v", out, err)
-	}
-	for _, tc := range []struct {
-		stage string
-		args  []string
-	}{
-		{"init", []string{"--help"}},
-		{"constructor", []string{"--help"}},
-		{"help", []string{"session", "send", "--help"}},
-		{"flag-set", []string{"--read-probe", "test"}},
-		{"flag-error", []string{"--unknown"}},
-		{"args", []string{"unknown"}},
-	} {
-		t.Run(tc.stage, func(t *testing.T) {
-			out, err := frameCall(t, bin, append([]string{"--test-read=" + tc.stage}, tc.args...)...)
-			exit, failed := err.(*exec.ExitError)
-			if out != "" || !failed || !strings.Contains(string(exit.Stderr), "panic: clikit: read of ENVOY_URL before argument parsing ended") {
-				t.Fatalf("planted read at %s stdout = %q, error = %v", tc.stage, out, err)
-			}
-			t.Logf("%s", strings.SplitN(string(exit.Stderr), "\n", 2)[0])
-		})
-	}
 }
