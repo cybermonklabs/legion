@@ -596,7 +596,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	isSuggestion := input.Suggestion != nil
 	write := commentClosedWrite(input)
 	if len(mentionTargets) > 0 {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), owner, write); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

@@ -213,10 +213,10 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
-// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal that the locked
+// refuseOwnerBeforeLocking answers, from the pool and locking nothing, the refusal that the locked
 // check would give, before a comment's mentions are resolved or an upload's file is stored. The
 // locked check still decides, since the owner can close in between.
-func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
+func (s *Server) refuseOwnerBeforeLocking(ctx context.Context, owner Owner, write closedWrite) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err

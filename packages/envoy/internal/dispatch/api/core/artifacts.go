@@ -593,7 +593,7 @@ func (s *Server) storeArtifact(
 	answer uploadAnswer,
 ) {
 	if target.IssueKey != nil {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
