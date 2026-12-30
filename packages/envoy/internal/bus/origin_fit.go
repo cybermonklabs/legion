@@ -50,7 +50,13 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 }
 
 func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
-	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+	maxPayload := c.payloadLimit()
+	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, maxPayload)
+	if err != nil || dropped {
+		if without, named := withoutNamedAttempt(msg, item.DedupeKey); named {
+			header, dropped, err = fitHeader(int64(len(msg.Data)), without, item, maxPayload)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -59,6 +65,17 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 		originDropped(item)
 	}
 	return nil
+}
+
+func withoutNamedAttempt(msg *nats.Msg, dedupeKey string) (header nats.Header, named bool) {
+	role, _, kept := ParseKeptRoleSubject(msg.Subject)
+	attempt := laterAttempt(msg.Header.Get(KeptAttemptHeader))
+	if !kept || attempt == 0 || KeptCopyAttempt(StoredMessage{MsgID: msg.Header.Get(nats.MsgIdHdr)}, dedupeKey, role) != attempt {
+		return nil, false
+	}
+	header = maps.Clone(msg.Header)
+	header.Del(KeptAttemptHeader)
+	return header, true
 }
 
 // OriginNamesMore reports whether a reader could withhold a copy or a relay frame of item for origin and
