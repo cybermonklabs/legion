@@ -530,14 +530,14 @@ func (c *ComparisonReader) outsideEveryScope(
 func (c *ComparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	if basis := compared.derivedAt(result); basis != nil {
+		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+	}
 	switch outside, read := c.outsideScope(ctx, check, result); {
 	case !read:
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
 	case outside:
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
-	}
-	if basis := compared.derivedAt(result); basis != nil {
-		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}

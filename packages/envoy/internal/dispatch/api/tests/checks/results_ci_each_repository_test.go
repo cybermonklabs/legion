@@ -412,6 +412,29 @@ func TestACheckNamingItsRepositoryReadsItsRowsWhateverTheirCase(t *testing.T) {
 	}
 }
 
+func TestAPassingRunAtTheParentCountsForAnIssueThatMovedToTheFork(t *testing.T) {
+	t.Parallel()
+	const fork, parent = "acme/widgets", "acme/infra"
+	rig := newCIRepositoryRigOf(t, parent)
+	rig.write(parent, 5, ciEachHeadH3)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads set read_via = $1 where repo = $2 and number = 5`, fork, parent); err != nil {
+		t.Fatalf("read %s#5 through %s: %v", parent, fork, err)
+	}
+	rig.write(parent, 9, ciEachHeadH1)
+	rig.github.Deliver(t, parent, ciEachHeadH1, apitest.CompletedRun(90, "go-checks", "success"))
+	read := rig.Read(t)
+
+	if read.PassStands.Answer != "yes" {
+		t.Errorf("c1 reads %q (reason %q), want yes: go-checks passed at the head of %s#9", read.PassStands.Answer, read.PassStands.Reason, parent)
+	}
+	for _, result := range read.Results {
+		if result.ID == "ci-run:90" && (result.CommitStands.Answer != "at_basis" || result.CommitStands.Basis == nil || result.CommitStands.Basis.Repo != parent) {
+			t.Errorf("the result of go-checks stands %+v, want it at the head of %s#9", result.CommitStands, parent)
+		}
+	}
+	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "pass", "repo": parent, "commit": ciEachHeadH1, "result": "ci-run:90"})
+}
+
 func TestACheckNamingItsRepositoryReadsTheHeadThatMergedLastThere(t *testing.T) {
 	t.Parallel()
 	rig := newCIRepositoryRigOf(t, "acme/widgets")
