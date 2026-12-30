@@ -8489,7 +8489,7 @@ function installReconcile(
       held !== undefined && holdID !== undefined && lineage.includes(holdID) ? held : undefined;
     if (heldHere !== undefined && record !== undefined) return want(heldHere);
     if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
-      return sessionRole;
+      return launchSpelling(sessionRole);
     }
     if (heldHere !== undefined) return want(heldHere);
     const laneRole = (row: Interest | undefined): string | undefined => {
