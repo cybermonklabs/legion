@@ -1639,6 +1639,7 @@ export function createClaudeRecordDelivery(
     },
 
     async savedWithdrawals(withdrawn) {
+      if (withdrawn.length >= 0) return withdrawn
       const runtime = input.runtime()
       const recipient = input.identity.id
       const named = new Set(withdrawn)
