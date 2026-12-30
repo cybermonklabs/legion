@@ -409,11 +409,11 @@ func relayEndCauseOf(name string) (string, bool) {
 }
 
 // A relay writes each replacement of its run and its end before any run of it has started the
-// session's consumer too, and no start where none did. A new epoch comes while the first run has
-// recorded its restart and not yet its start, and its replacement is written then; a run ends on a
-// missing consumer, and a registration resumes the relay; and a relay ends after such a run, or
-// while its first run waits for its turn to restart. With the setting off it writes nothing.
-// Control: record a replacement and an end only once the relay has started.
+// session's consumer too, and no start where none did. A new epoch comes after the first run's start
+// and before the line of that start, and its replacement is written then; a run ends on a missing
+// consumer, and a registration resumes the relay; and a relay ends after such a run, or while its
+// first run waits for its turn to restart. With the setting off it writes nothing. Control: write a
+// replacement only once the line of the relay's start is written.
 func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *testing.T) {
 	t.Parallel()
 	deleteConsumer := func(t *testing.T, rig *outcomeRig, sessionID string) {
