@@ -26,7 +26,7 @@ import (
 
 const veiledTitle = "Bramblecote is not for everyone"
 
-const lossTourParts = 8
+const lossTourParts = 16
 
 type lossTally struct {
 	allowed, refused, named int
@@ -126,7 +126,7 @@ func (walk *lossTour) visit(t *testing.T, step testserver.TourStep, losses []pro
 		return
 	}
 	lostItsOwn := send(token, func(answer ciphertoken.Introspection) ciphertoken.Introspection {
-		answer.Projects, answer.OmittedProjects = nil, answer.Projects
+		answer.Projects, answer.IssuedProjects = []string{}, answer.Projects
 		return answer
 	})
 	for _, answered := range []*httptest.ResponseRecorder{after, lostItsOwn} {
@@ -243,6 +243,46 @@ func TestTheHandlersTreatALostProjectAsBeforePart8(t *testing.T) {
 	walkTheHandlersAfterALoss(t)
 }
 
+func TestTheHandlersTreatALostProjectAsBeforePart9(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart10(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart11(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart12(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart13(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart14(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart15(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
+func TestTheHandlersTreatALostProjectAsBeforePart16(t *testing.T) {
+	t.Parallel()
+	walkTheHandlersAfterALoss(t)
+}
+
 func lossTourTests() []func(*testing.T) {
 	return []func(*testing.T){
 		TestTheHandlersTreatALostProjectAsBeforePart1,
@@ -253,5 +293,13 @@ func lossTourTests() []func(*testing.T) {
 		TestTheHandlersTreatALostProjectAsBeforePart6,
 		TestTheHandlersTreatALostProjectAsBeforePart7,
 		TestTheHandlersTreatALostProjectAsBeforePart8,
+		TestTheHandlersTreatALostProjectAsBeforePart9,
+		TestTheHandlersTreatALostProjectAsBeforePart10,
+		TestTheHandlersTreatALostProjectAsBeforePart11,
+		TestTheHandlersTreatALostProjectAsBeforePart12,
+		TestTheHandlersTreatALostProjectAsBeforePart13,
+		TestTheHandlersTreatALostProjectAsBeforePart14,
+		TestTheHandlersTreatALostProjectAsBeforePart15,
+		TestTheHandlersTreatALostProjectAsBeforePart16,
 	}
 }
