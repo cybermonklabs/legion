@@ -92,7 +92,7 @@ The go command can take a result from there, and then nobody sees what the inner
 Each `go test` looks at the file `testexpire.txt` in the cache before that, and `go clean -testcache` writes it.
 So the plug-in tells the engine to leave nothing of the cache out where a test, or a program below it, looked at that file (`cache.go`).
 It doesn't matter who started `go test`, or with which environment.
-Such a test runs each time if `go test` links a binary, as it does with `-count=1` or `-c`.
+Such a test runs each time if `go test` links a binary each time, as it does with `-count=1`, or with `-c` and a new file each time.
 
 Another version of Go could look elsewhere.
 So before the first test that starts a program, the plug-in runs a small `go test` twice, in a cache of its own.
