@@ -480,9 +480,13 @@ func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	if len(receipts) != 3 {
 		t.Fatalf("got %d receipts; want the actual 422, the recovery read and the unkeyed resend", len(receipts))
 	}
-	wantQuotaReceipt(t, receipts[0], ghQuotaFixtureSample("101", 422, 70, 30, reset))
+	wantRefused := ghQuotaFixtureSample("101", 422, 70, 30, reset)
+	wantRefused["method"] = http.MethodPost
+	wantQuotaReceipt(t, receipts[0], wantRefused)
 	wantQuotaReceipt(t, receipts[1], ghQuotaFixtureSample("101", 200, 71, 29, reset))
-	wantQuotaReceipt(t, receipts[2], ghQuotaFixtureSample("101", 200, 72, 28, reset))
+	wantResend := ghQuotaFixtureSample("101", 200, 72, 28, reset)
+	wantResend["method"] = http.MethodPost
+	wantQuotaReceipt(t, receipts[2], wantResend)
 	if run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":903`) {
 		t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and GitHub's answer to the unkeyed send", run.code, run.stdout, run.stderr)
 	}

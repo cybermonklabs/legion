@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Under `runtime.tmux.pane_user`, a daemon on a kernel built without `CONFIG_PROC_CHILDREN` now
+  reads the user of a retained pane's worker shim. Such a kernel has no
+  `/proc/<pid>/task/<tid>/children`, so the boot's and the sweep's reconciliation failed to read
+  the shim below the pane's `sudo`, left the pane uncertain, and refused its claim's hello. Where
+  that file is missing, the daemon now finds a process's children by the `PPid` line of each
+  `/proc/<pid>/status`.
+time: 2026-12-28T13:18:12Z
+custom:
+    Issue: pane-owner-children-without-children-file
