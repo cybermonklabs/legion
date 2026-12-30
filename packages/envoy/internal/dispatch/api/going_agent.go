@@ -431,13 +431,13 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	var err error
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
-		reason, known := goingEndReason(refusal.Reason)
+		reason, known := goingEndReason(refusal.Reason, "")
 		if !known {
-			reason, _ = goingEndReason(refusal.Code)
+			reason, _ = goingEndReason(refusal.Code, "")
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
-		reason, _ := goingEndReason(refusal.Code)
+		reason, _ := goingEndReason(refusal.Code, "")
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
 	case agentwire.CodeSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
@@ -525,12 +525,18 @@ const (
 	goingModelContentFilter = "MODEL_CONTENT_FILTER"
 	goingModelFailed        = "MODEL_FAILED"
 	goingAgentKilled        = "AGENT_KILLED"
+	goingOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 )
+
+const goingBoundContinue = "Continue starts a new run with a new budget"
+
+func goingBoundCode(code string) bool {
+	return code == agentwire.CodeCallBudget || code == goingOutputTokens
+}
 
 var goingEndWords = map[string]string{
 	agentwire.CodeCallFailed:       "the agent could not finish this run",
 	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
-	agentwire.CodeCallBudget:       "this run made every model call it may make",
 	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
 	agentwire.CodeWriteNotApproved: "a change this run would write is no longer approved",
 	goingModelCallTime:             "the model did not answer in time",
@@ -540,13 +546,21 @@ var goingEndWords = map[string]string{
 	goingAgentKilled:               "the work on this run stopped",
 }
 
-func goingEndReason(code string) (string, bool) {
+func goingEndReason(code, level string) (string, bool) {
+	if _, known := goingrun.Levels[level]; !known {
+		level = "standard"
+	}
+	bound := goingrun.LevelOf(level)
 	switch code {
 	case "":
 		return "", true
 	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
 		goingGrantSourceLost:
 		return goingGrantEnded{Reason: code}.Error(), true
+	case agentwire.CodeCallBudget:
+		return fmt.Sprintf("%s: this run made the %d model calls a %s run may; %s", code, bound.Calls, level, goingBoundContinue), true
+	case goingOutputTokens:
+		return fmt.Sprintf("%s: a model call of this run wrote the %d tokens a call of a %s run may; %s", code, bound.OutputTokens, level, goingBoundContinue), true
 	}
 	words, known := goingEndWords[code]
 	if !known {
@@ -585,12 +599,23 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
-	reason, known := goingEndReason(req.Reason)
+	level, offers := "", req.Offers
+	if goingBoundCode(req.Reason) {
+		name, err := goingrun.ReadLevel(ctx, a.s.deps.Store.Pool, req.Run)
+		if err != nil {
+			return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
+		}
+		level = name
+		if !slices.Contains(offers, agentwire.OfferContinue) {
+			offers = append(slices.Clip(offers), agentwire.OfferContinue)
+		}
+	}
+	reason, known := goingEndReason(req.Reason, level)
 	if !known {
 		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a reason Dispatch writes, or none")
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: reason, Offers: req.Offers,
+		State: req.State, Reason: reason, Offers: offers,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

@@ -1,6 +1,11 @@
 package goingrun
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // Level is what one of R10's levels sets for a run: the most model calls it makes, and the most
 // output tokens and the reasoning effort of each call. A level sets no time: a run has no time
@@ -29,3 +34,11 @@ func LevelOf(name string) Level {
 
 var modelCallLimit = fmt.Sprintf(`(case r.level when 'fast' then %d when 'deep' then %d else %d end)`,
 	Levels["fast"].Calls, Levels["deep"].Calls, Levels["standard"].Calls)
+
+// ReadLevel answers the name of the level run id was asked at, and standard for a run saved with
+// none. LevelOf reads its bounds.
+func ReadLevel(ctx context.Context, q store.Queryer, id string) (string, error) {
+	var name string
+	err := q.QueryRow(ctx, `select coalesce(level, 'standard') from going_runs where id = $1::uuid`, id).Scan(&name)
+	return name, err
+}

@@ -67,6 +67,9 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindGrant:
+		if request.Prose {
+			return a.proseCall(ctx, request)
+		}
 		return agentwire.CallAnswer{Status: http.StatusOK}, nil
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
@@ -122,6 +125,23 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return caller, nil
+}
+
+func (a *AgentListener) proseCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	pool := a.s.deps.Store.Pool
+	_, err := goingrun.ReserveCall(ctx, pool, request.Run, request.LeaseToken)
+	switch {
+	case errors.Is(err, goingrun.ErrCallBudget):
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
+	case err != nil:
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	name, err := goingrun.ReadLevel(ctx, pool, request.Run)
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	level := goingrun.LevelOf(name)
+	return agentwire.CallAnswer{Status: http.StatusOK, Bound: &agentwire.ProseBound{OutputTokens: level.OutputTokens, Effort: level.Effort}}, nil
 }
 
 func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.CallRequest, woken <-chan struct{}) (agentwire.CallAnswer, *agentwire.Error) {

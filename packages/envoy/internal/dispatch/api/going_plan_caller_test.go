@@ -375,7 +375,7 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
 				t.Fatal(err)
 			}
-			ended, _ := goingEndReason(goingGrantSessionEnded)
+			ended, _ := goingEndReason(goingGrantSessionEnded, "")
 			if state != "stopped" || reason != ended || row != "approved" || landings != 0 {
 				t.Fatalf("the run is %s %q, its change %s with %d landings; want it stopped %q, since the approval moved the run "+
 					"to the sign-in that ended, and the change unwritten", state, reason, row, landings, ended)
