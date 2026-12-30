@@ -206,23 +206,19 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
                 self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
 
-    def test_controls_of_the_listener_leave_every_other_test_in_its_part(self):
-        listener = '//packages/envoy/cmd/listener'
-        controls = [f'{listener}:control_double_refusal_count', f'{listener}:control_first_seen_tomorrow']
-        own = [f'{listener}:listener_observation_control_test', f'{listener}:listener_test']
-        audit = '//packages/daemon/internal/agentsession/auditcontrols:control_audit_wake'
-        sibling = '//packages/envoy/cmd/listener-tools:control_double_refusal_count'
-        vet = '//packages/envoy:go_vet_linux'
-        everything = dict(layout=[], web=[], scripts=[], infra=[], tools=[audit], programs=[DISPATCH, sibling],
-                          api=own, events=[], vets=[vet, '//scripts:control_runs'], other=[])
-        for rest in (everything,
-                     dict(tools=[audit, '//scripts:control_runs'], programs=[sibling, *own], other=[vet]),
-                     dict(layout=['//packages/design:test'], web=[], scripts=['//scripts:control_runs'], tools=[audit],
-                          other=sorted(['//tests/models:test', vet])),
-                     dict(other=sorted([audit, sibling, *own, vet]))):
-            with self.subTest(parts=list(rest)):
-                expected = rest | {'controls': controls}
-                self.assertEqual(ROUTER['divide'](selection(expected), list(expected)), expected)
+    def test_listener_with_bus_and_delivery(self):
+        listener = 'packages/envoy/cmd/listener'
+        bus = 'packages/envoy/internal/bus'
+        delivery = 'packages/envoy/internal/dispatch/delivery'
+        self.assert_parts(programs=[f'//{listener}:listener_multiprocess_short_drop_test'],
+                          other=[f'//{bus}:test', f'//{delivery}:test'])
+        packages = {listener, bus, delivery}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}), ['programs', 'api', 'other'])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), ['tools', 'other'])
 
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
@@ -325,6 +321,24 @@ class RoutingTest(unittest.TestCase):
                          {'packages/dispatch-old', 'packages/envoy/scripts-old'}]:
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])
+
+    def test_controls_of_the_listener_leave_every_other_test_in_its_part(self):
+        listener = '//packages/envoy/cmd/listener'
+        controls = [f'{listener}:control_double_refusal_count', f'{listener}:control_first_seen_tomorrow']
+        own = [f'{listener}:listener_observation_control_test', f'{listener}:listener_test']
+        audit = '//packages/daemon/internal/agentsession/auditcontrols:control_audit_wake'
+        sibling = '//packages/envoy/cmd/listener-tools:control_double_refusal_count'
+        vet = '//packages/envoy:go_vet_linux'
+        everything = dict(layout=[], web=[], scripts=[], infra=[], tools=[audit], programs=[DISPATCH, sibling],
+                          api=own, events=[], vets=[vet, '//scripts:control_runs'], other=[])
+        for rest in (everything,
+                     dict(tools=[audit, '//scripts:control_runs'], programs=[sibling, *own], other=[vet]),
+                     dict(layout=['//packages/design:test'], web=[], scripts=['//scripts:control_runs'], tools=[audit],
+                          other=sorted(['//tests/models:test', vet])),
+                     dict(other=sorted([audit, sibling, *own, vet]))):
+            with self.subTest(parts=list(rest)):
+                expected = rest | {'controls': controls}
+                self.assertEqual(ROUTER['divide'](selection(expected), list(expected)), expected)
 
     def test_rejects_duplicates_and_patterns(self):
         for labels, parts in [([WEB, WEB], ['other']), ([WEB], ['other', 'other']),

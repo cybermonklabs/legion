@@ -64,6 +64,8 @@ def plan(packages):
             return ['tools', 'other']
         if dispatch and {PROGRAMS + '/listener', ENVOY + '/internal/dispatch/delivery'} <= packages:
             return ['programs', 'api', 'other']
+        if {PROGRAMS + '/listener', BUS, ENVOY + '/internal/dispatch/delivery'} <= packages:
+            return ['programs', 'other']
         return []
     parts = []
     if WEB in packages:
