@@ -154,8 +154,9 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if inexact != nil {
 		foundBefore = inexact.found
 	}
-	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
+	served := active.Load()
+	if typ, typed := served.types[e.NodeName]; typed {
+		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
 		if inexact != nil && !equalYElementAttrs(e.GetAttributeValues(), n) {
 			inexact.found++
 		}

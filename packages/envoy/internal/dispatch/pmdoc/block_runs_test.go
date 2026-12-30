@@ -120,7 +120,7 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", source.name, err)
 			}
-			rendered := &RenderedDocument{Tree: before, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: MarkSchema()}
+			rendered := &RenderedDocument{Tree: before, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: ServedSchema()}
 			after, edits := editor.edit(before, 1+editor.random.IntN(5))
 			name := fmt.Sprintf("%s, trial %d, %v", source.name, trial, edits)
 			runs := rendered.RunsTo(after)
@@ -152,7 +152,7 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
 				}
 				contextRendered := &RenderedDocument{
 					Tree: contextBefore, Markdown: contextMarkdown, Offsets: contextOffsets,
-					Layout: contextLayout, Schema: MarkSchema(),
+					Layout: contextLayout, Schema: ServedSchema(),
 				}
 				contextName := name + " with context"
 				contextRuns := contextRendered.RunsTo(contextAfter)

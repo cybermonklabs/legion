@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"math"
 	"strings"
 
@@ -12,23 +11,7 @@ type Layout struct {
 	ends        []uint32
 	flags       []blockFlags
 	spanCells   int
-	schema      SchemaMark
 	incremental bool
-}
-
-// SchemaMark says which block schema a rendering was written under. Its zero value marks none.
-type SchemaMark struct{ manifest *compiledManifest }
-
-// MarkSchema marks the block schema that this process serves now.
-func MarkSchema() SchemaMark { return SchemaMark{manifest: active.Load()} }
-
-// Served reports that the process serves the marked schema now: the same one, or an equal one that
-// was installed again. A rendering marked with another one can hold a block that is written
-// otherwise now.
-func (m SchemaMark) Served() bool { return m.equal(MarkSchema()) }
-
-func (m SchemaMark) equal(other SchemaMark) bool {
-	return m == other || m.manifest != nil && other.manifest != nil && bytes.Equal(m.manifest.json, other.manifest.json)
 }
 
 type blockFlags uint8
@@ -53,12 +36,10 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	schema := MarkSchema()
 	r, err := renderDocument(doc, maxSpanCells, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	r.layout.schema = schema
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
@@ -109,26 +90,37 @@ func markerClass(block *Node) blockFlags {
 	return 0
 }
 
-func creditedBlock(typeName string) bool {
-	return typeName == "decision" || typeName == readingType || TypeWaitsOnPerson(typeName)
-}
-
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
 }
 
 func WalkCreditedBlocks(node *Node, visit func(id string)) {
-	if node == nil {
-		return
+	for _, block := range CreditedBlocks(node) {
+		visit(block.ID())
 	}
-	if creditedBlock(node.Type) {
-		visit(node.ID())
-	}
-	for _, child := range node.Children {
-		if holdsBlocks(child) {
-			WalkCreditedBlocks(child, visit)
+}
+
+// CreditedBlocks returns the blocks under node whose author a document keeps, in document order.
+// One installed schema names all of them.
+func CreditedBlocks(node *Node) []*Node {
+	waiting := active.Load().waitingTypes
+	var blocks []*Node
+	var walk func(node *Node)
+	walk = func(node *Node) {
+		if node == nil {
+			return
+		}
+		if node.Type == "decision" || node.Type == readingType || waiting[node.Type] {
+			blocks = append(blocks, node)
+		}
+		for _, child := range node.Children {
+			if holdsBlocks(child) {
+				walk(child)
+			}
 		}
 	}
+	walk(node)
+	return blocks
 }
 
 func WalkAskBlocks(node *Node, visit func(id string)) {
@@ -214,8 +206,8 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 // tree of the rendered document gives nil, and each changed table is then rendered whole.
 //
 // ok is false where the caller must render the document whole. This is so where a changed block can
-// change how another one is written, where read or was fails, and where the process serves another
-// block schema than the one that l was made under, even if runs keep every block.
+// change how another one is written, and where read or was fails. A kept block stays as the block
+// schema of the rendering wrote it, so a caller that wants the served one's text compares the two.
 func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
 	if l == nil {
 		return "", nil, nil, false
@@ -226,9 +218,6 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		if spliced, err = l.splice(markdown, offsets, runs, read, was); err != nil || spliced == nil {
 			return "", nil, nil, false
 		}
-	}
-	if !l.schema.Served() {
-		return "", nil, nil, false
 	}
 	return spliced.markdown, spliced.offsets, spliced.layout, true
 }
@@ -286,7 +275,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		return nil, nil
 	}
 	next := newLayout(blocks)
-	next.spanCells, next.schema = l.spanCells, l.schema
+	next.spanCells = l.spanCells
 	s := &splicer{
 		l:        l,
 		markdown: markdown,

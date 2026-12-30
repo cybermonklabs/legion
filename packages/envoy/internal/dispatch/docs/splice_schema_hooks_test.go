@@ -24,14 +24,20 @@ func servedBlockSchema(t *testing.T) (schema pmdoc.BlockSchema) {
 	return schema
 }
 
-//nolint:paralleltest // it installs another block schema, which the whole process reads (pmdoctest.UseBlockSchema), and counts the document renders of the whole process (countRenders).
-func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
-	served, reversed := servedBlockSchema(t), servedBlockSchema(t)
+func reversedCalloutSchema(t *testing.T) pmdoc.BlockSchema {
+	t.Helper()
+	reversed := servedBlockSchema(t)
 	at := slices.IndexFunc(reversed.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "callout" })
 	if at < 0 {
 		t.Fatal("the schema has no callout")
 	}
 	slices.Reverse(reversed.Types[at].Attributes)
+	return reversed
+}
+
+//nolint:paralleltest // it installs another block schema, which the whole process reads (pmdoctest.UseBlockSchema), and counts the document renders of the whole process (countRenders).
+func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
+	served, reversed := servedBlockSchema(t), reversedCalloutSchema(t)
 	const asServed, asReversed = `kind="note" title="Kept"`, `title="Kept" kind="note"`
 	for _, install := range []struct {
 		name    string
@@ -39,7 +45,7 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 		callout string
 		renders int
 	}{
-		{"another schema", reversed, asReversed, 1},
+		{"another schema", reversed, asReversed, 2},
 		{"an equal schema", served, asServed, 0},
 	} {
 		for _, opened := range []bool{true, false} {
@@ -49,6 +55,9 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s installed %s", install.name, when), func(t *testing.T) {
 				pmdoctest.UseBlockSchema(t, served)
+				if err := pmdoc.Install(served); err != nil {
+					t.Fatal(err)
+				}
 				service, artifactID := newTestService(t)
 				service.settle = time.Hour
 				holdRoomsResident(t, service)
@@ -66,7 +75,9 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 							return fmt.Errorf("the operation before the install: %w", err)
 						}
 					}
-					pmdoctest.UseBlockSchema(t, install.schema)
+					if err := pmdoc.Install(install.schema); err != nil {
+						return err
+					}
 					before := len(renders())
 					if err := applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "First", With: "Changed"})(ctx); err != nil {
 						return fmt.Errorf("the operation after the install: %w", err)
@@ -88,5 +99,59 @@ func TestASpliceDeclinesAfterASchemaInstall(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // it installs another block schema, which the whole process reads (pmdoctest.UseBlockSchema), and counts the document renders of the whole process (countRenders).
+func TestAnEditAfterASchemaInstallTakesTheWholeWay(t *testing.T) {
+	served, reversed := servedBlockSchema(t), reversedCalloutSchema(t)
+	for _, opened := range []bool{false, true} {
+		name := "of a stored document"
+		if opened {
+			name = "of an open document"
+		}
+		t.Run(name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, served)
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "First paragraph.\n\n:::callout{#kept kind=\"note\" title=\"Kept\"}\nBody.\n:::\n\nLast paragraph.\n")
+			if !opened {
+				closeDocumentRoom(t, service, artifactID)
+			} else if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("open the document: %v", err)
+			}
+			prepared, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+			if err != nil {
+				t.Fatalf("the load before the lock: %v", err)
+			}
+			defer release()
+			pmdoctest.UseBlockSchema(t, reversed)
+			renders, reads := countRenders(t), readForkReads(service)
+			var version int
+			if err := joinedWriteContext(prepared, service, func(ctx context.Context) error {
+				if err := applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "First", With: "Changed"})(ctx); err != nil {
+					return err
+				}
+				if got, want := readForkReads(service).minus(reads), (forkReads{read: 2}); got != want {
+					t.Errorf("the edit after the install read its document %+v under the lock, want %+v: once before its change and once after", got, want)
+				}
+				if made := renders(); len(made) != 1 {
+					t.Errorf("the edit after the install rendered %d whole documents, want one:\n%s", len(made), renderedList(made))
+				}
+				if write := joinedLiveWrite(ctx, artifactID); write.cold == opened {
+					t.Errorf("the edit took the stored document: %t, want %t", write.cold, !opened)
+				}
+				snapshot, err := service.SnapshotVersion(ctx, artifactID, reuseAgent)
+				version = snapshot.Version.Number
+				return err
+			}); err != nil {
+				t.Fatalf("commit the edit: %v", err)
+			}
+			const callout = `title="Kept" kind="note"`
+			if stored := requireVersionIsTheCommittedDocument(t, service, artifactID, version); !strings.Contains(stored, callout) {
+				t.Errorf("the document renders as %q, want its callout written with %s", stored, callout)
+			}
+		})
 	}
 }

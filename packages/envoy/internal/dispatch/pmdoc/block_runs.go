@@ -4,7 +4,7 @@ import "slices"
 
 // RenderedDocument is a document with what rendering it gave: Tree is the document as it was
 // rendered, and Markdown, Offsets and Layout are what RenderWithLayout answered for it. Schema is
-// the mark that MarkSchema gave before Tree was read. A document can have no Layout, and Schema
+// the mark that ServedSchema gave before Tree was read. A document can have no Layout, and Schema
 // then still says which schema its Markdown was written under.
 //
 // RunsTo and Layout.Splice both read Tree after an edit, so nothing may change it. An edit works on
@@ -14,7 +14,7 @@ type RenderedDocument struct {
 	Markdown string
 	Offsets  []BlockOffset
 	Layout   *Layout
-	Schema   SchemaMark
+	Schema   Schema
 }
 
 // RunsTo is what an edit that made after of the rendered document did to its top-level blocks, as

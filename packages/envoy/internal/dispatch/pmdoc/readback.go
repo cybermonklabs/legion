@@ -25,7 +25,7 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
-	schema   SchemaMark
+	schema   Schema
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -95,8 +95,8 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 }
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
-	schema := MarkSchema()
-	if kept != nil && kept.Tree != nil && kept.schema.equal(schema) && kept.Markdown == markdown {
+	schema := ServedSchema()
+	if kept != nil && kept.Tree != nil && kept.schema == schema && kept.Markdown == markdown {
 		return *kept, nil
 	}
 	countReadBack(len(markdown))
