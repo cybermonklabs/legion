@@ -17,7 +17,7 @@ export function nextRow(
   return { ...structuredClone(entry), isGapDue: isBroken || row?.isGapDue === true };
 }
 
-/** @internal The number up to which fan-out has read the present log: its place, or the lowest end that the log came back with since. */
+/** @internal The number up to which fan-out has read the present log: the lowest of its place and the ends that the log has had since. */
 export function readThrough({ place }: FanoutStore, { id, returns }: LogStore): bigint {
   const since =
     place.log_id === id

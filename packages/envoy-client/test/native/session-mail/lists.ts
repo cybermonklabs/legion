@@ -55,7 +55,11 @@ export class Lists {
       )
     )
       return { topic, reason: "not_a_topic" };
-    if (topic.startsWith("notifications.agent.") && !["*", ">"].includes(tokens[2] ?? ""))
+    const [project = "", name = "*"] = tokens.slice(2);
+    if (
+      topic.startsWith("notifications.agent.") &&
+      !["*", ">"].includes(project === "*" ? name : project)
+    )
       return { topic, reason: "name_of_another_session" };
     if (topic.startsWith("notifications.role.") || topic.startsWith("notifications.envoy."))
       return { topic, reason: "private_lane" };

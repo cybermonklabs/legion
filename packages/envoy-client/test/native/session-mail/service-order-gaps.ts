@@ -6,12 +6,18 @@ import {
   counted,
   gapsIn,
   inForce,
+  isBaseAbove,
   type ListNumber,
   listsIn,
   RETAIN_MS,
   type Reader,
+  recordOf,
+  toldNumber,
 } from "./service-order-reader";
 import type { Moment, StoredList } from "./types";
+
+/** @internal As many gaps as the session's record holds. */
+const MOST_GAPS = 32;
 
 export type GapCredits = ReadonlySet<string>;
 
@@ -28,9 +34,10 @@ interface GapLook {
 const nameOf = ({ list, write_id, log_seq }: StoredList) =>
   `list:${list.log_id}:${write_id}:${log_seq}`;
 
-function newStores({ log, records, mailboxes, fanout }: Moment, now: number, isKnown: boolean) {
-  const record = records.sessions.get(SESSION);
-  if (record === undefined || now - record.writtenAt >= RETAIN_MS) return isKnown ? ["record"] : [];
+function newStores(moment: Moment, now: number, isKnown: boolean) {
+  const { log, records, mailboxes, fanout } = moment;
+  const record = recordOf(moment, now);
+  if (record === undefined) return isKnown ? ["record"] : [];
   return [
     ...(record.log_id === log.id ? [] : [`log:${log.id}`]),
     ...(record.records_id === records.id ? [] : [`records:${records.id}`]),
@@ -44,7 +51,7 @@ function lostLists({ before, after, reader, now }: GapLook): string[] {
   const look = inForce(before, reader, now);
   const { logged, copy, current, row, isHere, stands } = look;
   const named =
-    look.isAbove && row !== undefined
+    look.isAbove && row !== undefined && row.log_seq > toldNumber(before, now)
       ? [`${current === undefined ? "ended" : "number"}:${nameOf(row)}`]
       : [];
   if (current === undefined) return named;
@@ -65,6 +72,18 @@ function lostLists({ before, after, reader, now }: GapLook): string[] {
     logged.log_seq > copy.log_seq;
   const isLost = look.isPassed || look.isGone || isBelowCopy || isWrittenAgain;
   return [...named, ...(hasLanded ? [nameOf(copy)] : []), ...(isLost ? [nameOf(current)] : [])];
+}
+
+/** @internal At the 33rd gap the two newest ones of a mailbox become one, which tells no loss of its own. */
+function isJoined(
+  gap: SessionMailPageGap,
+  old: ReadonlyMap<string, SessionMailPageGap>,
+  now: ReadonlyMap<string, SessionMailPageGap>
+) {
+  const parts = [...old].filter(([name]) => !now.has(name));
+  return (
+    old.size === MOST_GAPS && parts.length === 2 && parts.every(([, part]) => coversGap(gap, part))
+  );
 }
 
 /** @internal The causes that a gap has told already. The session's record knows them, so they come back with it and end with it. A gap
@@ -108,28 +127,28 @@ export class GapCauses {
     const gone = entries.filter(
       (entry) => entry.type === "gap" || entry.lost || now - entry.message.first_at >= RETAIN_MS
     );
-    const list = counted(before, now)?.list;
-    const isBaseLost =
-      base?.log_id === log.id && (list?.log_id !== base.log_id || base.list_seq > list.list_seq);
+    const isBaseNew = isBaseAbove(before, base, now) && base.list_seq > toldNumber(before, now);
     const isListStored = listsIn(after).some(({ log_seq }) => log_seq > log.last);
     const isKnown = entries.length > 0 || [log, records].some(({ lists }) => lists.has(SESSION));
     const stores = newStores(before, now, isKnown || reader.row !== undefined);
-    const isNew = isStarting && list === undefined && stores.length === 0;
+    const isNew = isStarting && counted(before, now) === undefined && stores.length === 0;
     return [
       ...stores,
       ...gone.map(({ seq }) => `mail:${mailboxes.id}:${seq}`),
       ...lostLists(look),
-      ...(isBaseLost ? [`base-call:${call}`] : []),
+      ...(isBaseNew ? [`base-call:${call}`] : []),
       ...(isWhole && isListStored && !isNew ? [`whole:${call}`] : []),
     ];
   }
 
   observe(look: GapLook): string | undefined {
     const { before, after, now } = look;
-    const record = before.records.sessions.get(SESSION);
-    if (record !== undefined && now - record.writtenAt >= RETAIN_MS) this.#used.clear();
-    const old = gapsIn(before);
-    const [fresh, second] = [...gapsIn(after).keys()].filter((name) => !old.has(name));
+    if (before.records.sessions.has(SESSION) && recordOf(before, now) === undefined)
+      this.#used.clear();
+    const [old, gaps] = [gapsIn(before), gapsIn(after)];
+    const [fresh, second] = [...gaps]
+      .filter(([name, gap]) => !old.has(name) && !isJoined(gap, old, gaps))
+      .map(([name]) => name);
     if (fresh === undefined) return undefined;
     if (second !== undefined) return `one call has noted gap ${second} beside gap ${fresh}`;
     const available = this.#known(look).filter((cause) => !this.#used.has(cause));
@@ -156,15 +175,22 @@ export function coversList(
 
 /** @internal The gap tells all that `part`, which it has replaced, had told. */
 export function coversGap(gap: SessionMailPageGap, part: SessionMailPageGap): boolean {
-  return gap.since <= part.since && (gap.open_start === true || part.open_start !== true);
+  return (
+    gap.mailbox_id === part.mailbox_id &&
+    gap.since <= part.since &&
+    (gap.open_start === true || part.open_start !== true)
+  );
 }
 
 /** @internal Up to when the present log and the present mailboxes held the same as those that the session's record names. No time
  * stands there where the record names them, or where it slept through more than one new identity. */
-export function storeEnds(moment: Moment): { readonly log?: number; readonly mailboxes?: number } {
-  const { log, records, mailboxes } = moment;
-  const record = records.sessions.get(SESSION);
-  const known = record?.log_id ?? counted(moment)?.writtenLog;
+export function storeEnds(
+  moment: Moment,
+  now: number
+): { readonly log?: number; readonly mailboxes?: number } {
+  const { log, mailboxes } = moment;
+  const record = recordOf(moment, now);
+  const known = record?.log_id ?? counted(moment, now)?.writtenLog;
   const [end, { recovery }] = [log.returns.at(-1), mailboxes];
   return {
     ...(end !== undefined && end.before === known ? { log: end.at } : {}),
