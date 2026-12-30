@@ -703,6 +703,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 8,
         "specs": [
+            "e2e/markdown-redraw-focus.e2e.ts",
             "e2e/push-replay.e2e.ts",
         ],
     },
