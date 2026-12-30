@@ -75,8 +75,8 @@ FAULTS = {
         "may_not_grow",
     ),
     "a note changes errno": (
-        "    give_room(room);\n    errno = before;\n}",
-        "    give_room(room);\n    errno = 99;\n}",
+        "(size_t)size);\n    give_room(room);\n    errno = before;\n}",
+        "(size_t)size);\n    give_room(room);\n    errno = 99;\n}",
         "errno",
     ),
     "no library has the mark": (
@@ -532,13 +532,13 @@ FAULTS = {
         "which_rights",
     ),
     "each right that a program asked for is that to write": (
-        "const char said[3] = {(char)('0' + asked), given",
-        "const char said[3] = {'2', given",
+        "const char said[2] = {(char)('0' + asked), given",
+        "const char said[2] = {'2', given",
         "which_rights",
     ),
     "each right that a program asked for was refused": (
-        "given ? '1' : '0', 0};",
-        "'0', 0};",
+        "given ? '1' : '0'};",
+        "'0'};",
         "somebody_else_took",
     ),
     "an open for writing that was refused notes nothing": (
