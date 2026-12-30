@@ -668,7 +668,7 @@ func (s *incrementalParitySide) asStored(out *SparseDocument, runs []BlockRun) (
 	return out.Replacing(stored), readErr
 }
 
-func parityMarksOnce(t *testing.T, doc *crdt.Doc) string {
+func parityMarksOnce(t *testing.T, doc *crdt.Doc) *Node {
 	t.Helper()
 	tree, err := ReadForRendering(doc.GetXmlFragment("prosemirror"))
 	if err != nil {
@@ -678,11 +678,34 @@ func parityMarksOnce(t *testing.T, doc *crdt.Doc) string {
 		node.Marks = slices.CompactFunc(node.Marks, func(left, right Mark) bool { return left.Type == right.Type })
 		return true
 	})
-	token, err := parityToken(tree)
+	return tree
+}
+
+func parityStoredMarksOnce(t *testing.T, wholeDoc, incrementalDoc *crdt.Doc, want parityAnswer) bool {
+	t.Helper()
+	once := parityMarksOnce(t, incrementalDoc)
+	if want.token != "" {
+		whole, err := parityToken(parityMarksOnce(t, wholeDoc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		incremental, err := parityToken(once)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return whole == incremental
+	}
+	before, err := ReadForRendering(wholeDoc.GetXmlFragment("prosemirror"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return token
+	previous, _, _ := measuredReadbackLayout(t, before)
+	markdown, _, _ := measuredReadbackLayout(t, once)
+	verdict, err := RefuseMisreadStored(before, previous, once, markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return verdict.Refusal != nil && want.stored == fmt.Sprint(verdict.Block, parityError(verdict.Refusal), verdict.Excused)
 }
 
 func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work parityWork, installs int) {
@@ -790,7 +813,7 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema, totals bool) (work 
 			held = made
 			work.add(did)
 		}
-		if op.kind == "move" && kept && want.token != got.token && parityMarksOnce(t, wholeDoc) == parityMarksOnce(t, incrementalDoc) {
+		if op.kind == "move" && kept && want.token != got.token && parityStoredMarksOnce(t, wholeDoc, incrementalDoc, want) {
 			if want.found != got.found {
 				t.Fatalf("%s step %d move: whole found %s, incremental %s", c.name, step, want.found, got.found)
 			}

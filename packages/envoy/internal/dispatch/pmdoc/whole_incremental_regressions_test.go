@@ -116,23 +116,25 @@ func parityRegressionRows(t *testing.T) []parityCase {
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: parityTwice + "marked", Marks: []Mark{mark}}}}
 	}
 	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com")}}}
+	spliced, whole := parityWork{written: 1, spliced: 1, fromBlocks: 1}, parityWork{written: 1, unmeasured: 1}
 	rows := []parityCase{
-		parityRow("an edit after a line break alone that follows an empty first paragraph", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
-		parityRow("an edit after a line break alone that follows a first paragraph", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
-		parityRow("an edit before a line break alone in the last paragraph", document(paragraph("One."), paragraph("Two."), breakOnly()), replace("One.", "Un.")),
-		parityRow("an edit after a first paragraph that holds a line break alone", document(breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
-		parityRow("a deleted paragraph that holds a line break alone", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1)),
-		parityRow("two edits after a deleted line break alone", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1), replace("Two.", "Deux."), replace("One.", "Un.")),
+		doing(parityRow("an edit after a line break alone that follows an empty first paragraph", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")), spliced),
+		doing(parityRow("an edit after a line break alone that follows a first paragraph", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")), spliced),
+		doing(parityRow("an edit before a line break alone in the last paragraph", document(paragraph("One."), paragraph("Two."), breakOnly()), replace("One.", "Un.")), spliced),
+		doing(parityRow("an edit after a first paragraph that holds a line break alone", document(breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")), spliced),
+		doing(parityRow("a deleted paragraph that holds a line break alone", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1)), spliced),
+		doing(parityRow("two edits after a deleted line break alone", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1), replace("Two.", "Deux."), replace("One.", "Un.")), parityWork{written: 3, spliced: 3, fromBlocks: 3}),
+		doing(parityRow("a move that uncovers a line break alone after a text that carries strike_through twice", document(twice(Mark{Type: "strike_through"}), breakOnly(), paragraph("One.")), moveTop(2, "marked", false)), whole),
 	}
 	for _, mark := range []Mark{{Type: "strike_through"}, {Type: "strong"}, {Type: "emphasis"}, {Type: "inlineCode"}, link} {
 		rows = append(rows,
-			parityRow("an edit after a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
-			parityRow("an edit of the block after a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One."), paragraph("Two.")), replace("One.", "Un.")),
-			parityRow("an edit after a first text that carries "+mark.Type+" twice", document(twice(mark), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
-			parityRow("an edit before a last text that carries "+mark.Type+" twice", document(paragraph("One."), paragraph("Two."), twice(mark)), replace("One.", "Un.")),
-			parityRow("an edit of a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One.")), replace("marked", "changed")),
-			parityRow("a deleted text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One.")), deleteTop(1), replace("One.", "Un.")),
-			parityRow("an edit after a list item that carries "+mark.Type+" twice", document(paragraph("Intro."), bulletList(false, listItem(false, twice(mark))), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+			doing(parityRow("an edit after a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")), whole),
+			doing(parityRow("an edit of the block after a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One."), paragraph("Two.")), replace("One.", "Un.")), whole),
+			doing(parityRow("an edit after a first text that carries "+mark.Type+" twice", document(twice(mark), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")), whole),
+			doing(parityRow("an edit before a last text that carries "+mark.Type+" twice", document(paragraph("One."), paragraph("Two."), twice(mark)), replace("One.", "Un.")), whole),
+			doing(parityRow("an edit of a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One.")), replace("marked", "changed")), parityWork{}),
+			doing(parityRow("a deleted text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One.")), deleteTop(1), replace("One.", "Un.")), parityWork{written: 2, spliced: 1, fromBlocks: 1, unmeasured: 1}),
+			doing(parityRow("an edit after a list item that carries "+mark.Type+" twice", document(paragraph("Intro."), bulletList(false, listItem(false, twice(mark))), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")), whole),
 		)
 	}
 	return append(rows, []parityCase{
