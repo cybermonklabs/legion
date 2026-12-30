@@ -1175,9 +1175,10 @@ impl World {
     }
 
     /// The recorder could not read the call's memory. EFAULT is the call's own fault: the kernel refuses it too, so the
-    /// call asked nothing. Nor did that of a thread that has died since, for which the kernel can give any other error too.
+    /// call asked nothing. Nor did that of a thread that has died since or is ending, for which the kernel can give any other
+    /// error too.
     fn unread(&self, call: &Call, error: i32) {
-        if error != EFAULT && error != ESRCH && !mem::is_dead(call.tid) {
+        if error != EFAULT && error != ESRCH && !mem::is_ending(call.tid) {
             let what = format!("error {error} at a read of a process's memory, at call {}", call.nr);
             self.gap(call.tid, "process", what);
         }
