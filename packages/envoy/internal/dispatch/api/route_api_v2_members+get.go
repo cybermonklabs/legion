@@ -3,23 +3,24 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/members", Caller: callerRule{Kind: callerAdmin},
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/members", Caller: core.CallerRule{Kind: core.CallerAdminForAPI},
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "List the people Dispatch holds, in email order, each with their member kind: full, or restricted to " +
 			"the projects whose lists name them. Only an administrator (DISPATCH_ADMINS) signed in as themselves reads it: " +
 			"an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any other caller. " +
 			"limit 1 to 100 (default 100) and offset; {items, total, limit, offset}.",
-		Handler:  s.listMembers,
-		Read:     readNoHistory,
-		Query:    pageQuery{},
-		List:     listBounds{Default: maxMemberPage, Max: maxMemberPage},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.Member]{}},
-		Resource: "members", Kind: kindCollection, Key: "{email}",
-		Refusals: listRefusals(adminRequiredRefusal),
+		Handler:  (&server{Server: s}).listMembers,
+		Read:     core.ReadNoHistory,
+		Query:    core.PageQuery{},
+		List:     core.ListBoundsForAPI{Default: maxMemberPage, Max: maxMemberPage},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Member]{}},
+		Resource: "members", Kind: core.KindCollectionForAPI, Key: "{email}",
+		Refusals: core.ListRefusals(adminRequiredRefusal),
 	}
 })
