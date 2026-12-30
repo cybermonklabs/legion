@@ -160,6 +160,7 @@ bun_test(
         "tests/table-actions.ts",
         "tests/table-alignment-room.ts",
         "tests/two-editors.ts",
+        "tests/window-resize-observer.ts",
     ],
     tags = ["resources:memory:1200"],
 )
