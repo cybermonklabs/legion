@@ -17,6 +17,8 @@ go packages/envoy/internal/dispatch/api/tests/checks ^TestSettlementRefusesEachB
 go packages/envoy/internal/dispatch/api/tests/checks ^TestEachCIRecordCaseGivesItsState$ packages/envoy/internal/dispatch/api/tests/checks/check_states_ci_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestEachCIRecordCaseGivesItsStateInLegacyMode$ packages/envoy/internal/dispatch/api/tests/checks/check_states_ci_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_dispatch_runs_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_map_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeadsInLegacyMode$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_map_test.go
 go packages/envoy/internal/dispatch/cichecks ^TestParseRefusesEachRule$ packages/envoy/internal/dispatch/cichecks/cichecks_test.go
 go packages/envoy/internal/dispatch/cichecks ^TestReadHeadsFailsOnlyTheRepositoryWhoseStoredVersionNamesASelfPostedCheck$ packages/envoy/internal/dispatch/cichecks/read_heads_test.go
 go packages/envoy/internal/dispatch/cievents ^TestARunDispatchWritesIsNoCIEvidence$ packages/envoy/internal/dispatch/cievents/selection_test.go
