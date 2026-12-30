@@ -2,22 +2,22 @@ package api
 
 import (
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) (report.WorkflowIssueFacts, error) {
-	if _, carried := viewerFrom(ctx); carried {
+	if _, carried := core.ViewerFrom(ctx); carried {
 		var err error
-		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 			return report.WorkflowIssueFacts{}, err
 		}
 	}
@@ -31,8 +31,8 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = workflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
-	visible, err := seenIssueKeys(ctx, tx, blockedBy)
+	facts.Admission.Eligible = core.WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
+	visible, err := core.SeenIssueKeys(ctx, tx, blockedBy)
 	if err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
@@ -46,39 +46,10 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	return facts, nil
 }
 
-func workflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
-	return open && handedOver && len(blockedBy) == 0 &&
-		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
-}
-
-func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writer issueWriter) error {
-	if !writer.provesProjectDaemon(issue.Project) {
-		return errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
-	}
-	var blockedBy []string
-	if err := tx.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
-		return err
-	}
-	if !workflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {
-		return errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
-	}
-	return nil
-}
-
-// readAdmissionBlockerKeys answers the keys of the issues key is blocked by, the issues whose
-// owner locks a checked admission write takes beside its own before checkIssueAdmission reads them.
-func readAdmissionBlockerKeys(ctx context.Context, q queryer, key string) ([]string, error) {
-	rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by' order by target_key`, key)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 func readWorkflowChildren(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, parent *string, facts *report.WorkflowIssueFacts) error {
 	var parentPlan *workflowstore.Plan
 	if parent != nil {
-		seen, err := seenIssueKeys(ctx, tx, []string{*parent})
+		seen, err := core.SeenIssueKeys(ctx, tx, []string{*parent})
 		if err != nil {
 			return err
 		}
@@ -106,7 +77,7 @@ func readWorkflowChildren(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	for child := range owned {
 		keys = append(keys, child)
 	}
-	keys, err = seenIssueKeys(ctx, tx, keys)
+	keys, err = core.SeenIssueKeys(ctx, tx, keys)
 	if err != nil || len(keys) == 0 {
 		return err
 	}
