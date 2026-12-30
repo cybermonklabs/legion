@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:40.372424658 +0000
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:40.380424645 +0000
+@@ -72,7 +72,7 @@
+ }
+ 
+ func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want *Node) map[*Node]*crdt.YXmlElement {
+-	if before.inexact == nil {
++	if before.inexact == nil || len(before.inexact.nodes) > 0 {
+ 		return nil
+ 	}
+ 	old, next := before.doc.Children, want.Children

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:39.982425327 +0000
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:40.069425178 +0000
+@@ -50,7 +50,7 @@
+ 	if err := updateShape(txn, frag, want.doc); err != nil {
+ 		return err
+ 	}
+-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc))
++	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil)
+ }
+ 
+ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
