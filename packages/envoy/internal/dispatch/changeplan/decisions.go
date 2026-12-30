@@ -44,7 +44,7 @@ type operation struct {
 }
 
 var operations = []operation{
-	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones? Answer no when it only asks to change issues that exist already, such as: make A-1 P1, make A-2 a sub-issue of A-1.", "", nil},
+	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, recorded, tracked, noted, captured, jotted down or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones? Answer no when it only asks to change issues that exist already, such as: make A-1 P1, make A-2 a sub-issue of A-1.", "", nil},
 	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it?", "the status", []string{"status"}},
 	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?", "the priority", []string{"priority"}},
 	{"assignee", "Does `request` ask to assign, give or hand an existing issue to a person, or to take a person off it?", "the assignee", []string{"assignee"}},

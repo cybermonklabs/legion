@@ -48,6 +48,16 @@ func TestAValueForANamedIssueIsNoNewIssue(t *testing.T) {
 			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-2", "priority:DEMO-2": "1"},
 			want:    []string{`{"parent":"DEMO-2","project":"DEMO","title":"Write the docs"}`, `{"issue":"DEMO-2","priority":1}`},
 		},
+		"a problem to capture under an issue stays new": {
+			words: "capture the PDF export timeout under DEMO-2", titles: written, yes: []string{"op:create", "op:parent"},
+			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-2"},
+			want:    []string{`{"parent":"DEMO-2","project":"DEMO","title":"Write the docs"}`},
+		},
+		"a problem to record beside a priority stays new": {
+			words: "record the PDF export timeout under DEMO-2 and make DEMO-2 P1", titles: written, yes: []string{"op:create", "op:priority"},
+			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-2", "priority:DEMO-2": "1"},
+			want:    []string{`{"parent":"DEMO-2","project":"DEMO","title":"Write the docs"}`, `{"issue":"DEMO-2","priority":1}`},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -60,6 +70,32 @@ func TestAValueForANamedIssueIsNoNewIssue(t *testing.T) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTheWordsForANewIssue(t *testing.T) {
+	t.Parallel()
+	for words, want := range map[string]bool{
+		"make DEMO-2 P1":                                false,
+		"make this P1 and it blocks DEMO-3":             false,
+		"make DEMO-3 a sub-issue of DEMO-2":             false,
+		"make it a P1 issue":                            false,
+		"open DEMO-2 again and add DEMO-3 to it":        false,
+		"note that DEMO-2 is blocked by DEMO-3":         false,
+		"track DEMO-3 under DEMO-2":                     false,
+		"file a bug for the login loop":                 true,
+		"add a sub-issue to DEMO-2":                     true,
+		"DEMO-2 needs two docs tasks":                   true,
+		"split DEMO-2 in two":                           true,
+		"put it under DEMO-2 as a new one":              true,
+		"log the PDF timeout under DEMO-2":              true,
+		"track the PDF timeout under DEMO-2":            true,
+		"jot down the PDF timeout under DEMO-2":         true,
+		"note the PDF timeout under DEMO-2, make it P1": true,
+	} {
+		if got := asksForNew(words); got != want {
+			t.Errorf("asksForNew(%q) = %v, want %v", words, got, want)
+		}
 	}
 }
 

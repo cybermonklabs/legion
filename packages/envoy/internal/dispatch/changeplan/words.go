@@ -29,7 +29,7 @@ var (
 	spelledNumber = map[string]int{"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4}
 	monthNames    = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 	issueNoun     = regexp.MustCompile(`^(?:sub-?issues?|issues?|bugs?|tasks?|tickets?|follow-?ups?|child|children|stor(?:y|ies)|epics?|chores?|parts?)$`)
-	creating      = []string{"create", "file", "log", "open", "add", "raise", "write", "report", "make", "draft"}
+	creating      = []string{"create", "file", "log", "open", "add", "raise", "write", "report", "make", "draft", "record", "track", "note", "capture", "jot"}
 	counting      = []string{"a", "an", "another", "one", "two", "three", "four", "five", "some"}
 	pointing      = []string{"this", "it", "that", "them", "these", "those", "here"}
 	recasting     = []string{"make", "mark", "turn", "set", "call"}
