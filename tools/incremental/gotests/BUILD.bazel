@@ -52,6 +52,7 @@ go_test(
         "behind_test.go",
         "compiler_test.go",
         "contract_test.go",
+        "digest_test.go",
         "doubts_test.go",
         "engine_test.go",
         "events_test.go",

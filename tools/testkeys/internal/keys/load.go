@@ -51,6 +51,7 @@ type pkgState struct {
 
 func (r *run) read() error {
 	byID := map[string]*pkgState{}
+	var sources []string
 	for _, p := range r.bin.Packages {
 		st := &pkgState{pkg: p, embeds: map[string]string{}}
 		for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
@@ -83,9 +84,20 @@ func (r *run) read() error {
 			}
 		}
 		st.inputs = store.Key(parts...)
+		sources = append(sources, st.inputs)
+		if p.Own {
+			for _, f := range p.Others {
+				b, err := os.ReadFile(f)
+				if err != nil {
+					return err
+				}
+				sources = append(sources, filepath.Base(f), hashBytes(b))
+			}
+		}
 		byID[p.ID] = st
 		r.states = append(r.states, st)
 	}
+	r.sources = store.Key(sources...)
 	return nil
 }
 

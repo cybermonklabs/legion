@@ -109,6 +109,9 @@ type Result struct {
 	Summaries []*summary.Summary
 	// Repository is a directory of the repository whose list of files the analysis looked through, or empty.
 	Repository string
+	// Sources hashes each file of the repository's own packages that the go command hashes for them, comments too, and names
+	// every other package. Two binaries with the same Sources and settings have the same bytes.
+	Sources string
 }
 
 // AnalyserVersion identifies the running binary by the hash of its bytes.
@@ -140,6 +143,7 @@ type run struct {
 	audited    []link
 	repo       []string
 	searched   string
+	sources    string
 	variant    string
 	analysed   []string
 	mu         sync.Mutex
@@ -219,7 +223,7 @@ func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.
 	r.stats.Own = len(r.own)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched}
+	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched, Sources: r.sources}
 }
 
 func (r *run) packages() []Package {

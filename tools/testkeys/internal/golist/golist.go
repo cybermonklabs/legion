@@ -4,6 +4,7 @@ package golist
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -166,6 +167,10 @@ type Options struct {
 	Env  []string
 }
 
+// Unlisted are the variables that the go command puts into its keys of a package and of a binary, and that go env does not list.
+// It says what some of them are where it is asked by name, from its own file of settings too, and nothing for the others.
+var Unlisted = []string{"FC", "GOCLOBBERDEADHASH", "GOCOMPILEDEBUG", "GOSSADIR", "GOSSAFUNC", "GO_EXTLINK_ENABLED"}
+
 // Load lists the test binary of the one package pattern names, as a go test run from dir with
 // these options builds it.
 func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error) {
@@ -176,20 +181,32 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 	if opt.Race {
 		args = append(args, "-race")
 	}
-	var settings, list []byte
-	var envErr, listErr error
+	var settings, unlisted, list []byte
+	var envErr, unlistedErr, listErr error
 	var wg sync.WaitGroup
 	wg.Go(func() { settings, envErr = goCommand(ctx, dir, opt.Env, "env", "-json") })
+	wg.Go(func() {
+		unlisted, unlistedErr = goCommand(ctx, dir, opt.Env, append([]string{"env", "-json"}, Unlisted...)...)
+	})
 	wg.Go(func() { list, listErr = goCommand(ctx, dir, opt.Env, append(args, "--", pattern)...) })
 	wg.Wait()
-	if err := errors.Join(envErr, listErr); err != nil {
+	if err := errors.Join(envErr, unlistedErr, listErr); err != nil {
 		return nil, err
 	}
 	b := &Binary{Tags: opt.Tags, Race: opt.Race}
 	if err := json.Unmarshal(settings, &b.Env); err != nil {
 		return nil, fmt.Errorf("go env: %w", err)
 	}
-	var err error
+	var more map[string]string
+	err := json.Unmarshal(unlisted, &more)
+	if err != nil {
+		return nil, fmt.Errorf("go env: %w", err)
+	}
+	for _, name := range Unlisted {
+		if value := cmp.Or(more[name], os.Getenv(name)); value != "" {
+			b.Env[name] = value
+		}
+	}
 	if b.Workspace, err = workspaceLines(b.Env["GOWORK"]); err != nil {
 		return nil, err
 	}

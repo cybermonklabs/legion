@@ -372,7 +372,7 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[
 	if file := settings["GOENV"]; file != "" && file != "off" {
 		add("file", file)
 	}
-	variables := slices.Clone(elsewhere)
+	variables := slices.Concat(elsewhere, analysis.Unlisted)
 	for name := range settings {
 		variables = append(variables, name)
 	}

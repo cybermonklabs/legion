@@ -1214,6 +1214,8 @@ func TestOther(t *testing.T) { t.Log(Unused()) }
 	w.expect("no further edit")
 	w.edit("p.go", "Unused() int { return 2 }", "Unused() int { return 1 }")
 	w.expect("the edit was taken back")
+	w.edit("p.go", "Used() int { return 1 }\n\n", "Used() int { return 1 } // a word\n\n")
+	w.expect("an edit of a comment, whose hash is in the binary", "TestReads", "TestStarts")
 }
 
 // A process whose own parent has ended goes on for the test. What it uses counts for that test alone, and it is gone once it

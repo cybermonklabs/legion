@@ -29,7 +29,7 @@ type Place = keys.Place
 type Package = golist.Package
 
 // Format names the encoding and the meaning of a Binary.
-const Format = "go-analysis/v5"
+const Format = "go-analysis/v6"
 
 // Options are how the test binary is built, and where the analysis of its packages is kept.
 type Options struct {
@@ -87,7 +87,9 @@ type Binary struct {
 	Parallel []string          `json:"parallel,omitempty"`
 	Keys     map[string]string `json:"keys"`
 	// Dirs are the directories of the packages in which Uses stand, by the packages' paths.
-	Dirs     map[string]string `json:"dirs"`
+	Dirs map[string]string `json:"dirs"`
+	// Sources hashes every file that the go command hashes for the binary (Bytes).
+	Sources  string            `json:"sources"`
 	Closed   map[string]string `json:"-"`
 	Packages []*golist.Package `json:"-"`
 	Stats    keys.Stats        `json:"-"`
@@ -128,7 +130,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	if err != nil {
 		return nil, err
 	}
-	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Keys: map[string]string{}, Dirs: map[string]string{}}
+	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Sources: res.Sources, Keys: map[string]string{}, Dirs: map[string]string{}}
 	for _, p := range listed.Packages {
 		if p.Own {
 			b.Dirs[p.Path] = p.Dir
@@ -166,6 +168,13 @@ func (b *Binary) Digest() string {
 	}
 	return store.Key(parts...)
 }
+
+// Bytes covers all that the bytes of the binary depend on but the directories that they name, which Paths are. The go command puts
+// a hash of each file into them, so they are other ones after an edit of a comment, and Digest is not.
+func (b *Binary) Bytes() string { return store.Key(b.Digest(), b.Sources) }
+
+// Unlisted are the variables that change these bytes and that go env does not list.
+var Unlisted = golist.Unlisted
 
 // Version is the hash of the running program, which an analysis by another program is never mixed with.
 func Version() (string, error) { return keys.AnalyserVersion() }

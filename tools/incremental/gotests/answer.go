@@ -29,6 +29,7 @@ import (
 //	processors how many processors Go code uses here
 //	total    the processors that the machine has and those that this process may use
 //	whole    all that is compiled into the test binary
+//	bytes    all that the bytes of its file depend on but paths, such as a comment, whose hash stands in them
 //	place    where a declaration of the binary stands in the source, which code can ask for; it names the declaration
 //	paths    the directories with which the paths in the binary begin
 //	limit    how long one process may take, and how many tests may run at once, which a test can ask for
@@ -43,6 +44,7 @@ const (
 	kindProcessors = "processors"
 	kindTotal      = "total"
 	kindWhole      = "whole"
+	kindBytes      = "bytes"
 	kindPlace      = "place"
 	kindPaths      = "paths"
 	kindLimit      = "limit"
@@ -96,7 +98,7 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 	for _, q := range questions {
 		of := ""
 		switch {
-		case q.kind == "own" && q.of == kindBinary:
+		case q.kind == "own" && (q.of == kindBinary || q.of == kindBytes):
 			of = q.name
 		case q.kind == "own" && (q.of == kindCode || q.of == kindPlace):
 			of = a.asker
@@ -162,8 +164,16 @@ func (a *answering) one(q question) (any, error) {
 			return nil, err
 		}
 		// The answer is not the digest of the value, which leaves the declarations out: every answer about
-		// one of them rests on this one, and has to be asked again where any of them changed.
-		return full{Answer: b.Digest() + " " + b.dir, Value: summaryOf(b), RestsOn: b.rests, Complete: b.complete}, nil
+		// one of them rests on this one, and has to be asked again where any of them changed. So has one about the directories
+		// outside of the project.
+		return full{Answer: strings.Join([]string{b.Digest(), b.dir, b.settings["GOROOT"], b.settings["GOMODCACHE"]}, " "), Value: summaryOf(b), RestsOn: b.rests, Complete: b.complete}, nil
+	case kindBytes:
+		// The answer about the binary is the same after an edit of a comment, so this one can't rest on it.
+		b, err := a.get(q.name)
+		if err != nil {
+			return nil, err
+		}
+		return full{Answer: b.Bytes(), RestsOn: b.rests, Complete: b.complete}, nil
 	case kindBuild, kindOrder, kindDir, kindWhole, kindPaths:
 		s, need := a.summary(q.name)
 		if need != nil {
