@@ -1943,6 +1943,9 @@ func TestReconcileRevisitsAnAttributedPullWithoutABaseObservationOnce(t *testing
 	t.Run("GitHub returns a base SHA of a different width", func(t *testing.T) {
 		checkReconcilePullWithoutBase(t, map[string]any{"ref": "main", "sha": strings.Repeat("b", 64)})
 	})
+	t.Run("GitHub does not know the pull request", func(t *testing.T) {
+		checkReconcilePullWithoutBase(t, nil)
+	})
 }
 
 func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
@@ -1962,6 +1965,10 @@ func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
+		if base == nil {
+			http.Error(w, `{"message": "Not Found"}`, http.StatusNotFound)
+			return
+		}
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": issue + " the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/73",

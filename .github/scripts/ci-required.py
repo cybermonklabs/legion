@@ -28,6 +28,14 @@ CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_fil
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
 
+GAZELLE_INPUTS = (
+    '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
+    *(':(glob)**/' + name for name in (
+        '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
+        '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
+    )),
+)
+
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
@@ -259,11 +267,38 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def gazelle_changed(base, head):
+    diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
+        return True
+    fields = iter(git('diff', '--name-status', *diff).split('\0')[:-1])
+    changes = list(zip(fields, fields, strict=True))
+    for commit, statuses in ((head, 'AMT'), (base, 'D')):
+        changed = [(status, path) for status, path in changes
+                   if status in statuses and (path.endswith('.go') or status in 'AD')]
+        if not changed:
+            continue
+        builds, paths = tree_files(commit)
+        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        for status, path in changed:
+            parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+            if path.endswith('.go'):
+                package = next((parent for parent in parents if parent in builds), '')
+                if 'testdata' not in PurePosixPath(path.removeprefix(package + '/' if package else '')).parts[:-1]:
+                    return True
+            scope = False
+            for directory in reversed(parents):
+                scope = (scope and directory not in builds) or directory in go
+            if scope and status in 'AD':
+                return True
+    return False
+
+
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed = changed_inputs(base, head)
     models, previous = set(), set()
-    gazelle = mode == 'required' and build_changed
+    gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
         models = model_targets(changed, new_tree)

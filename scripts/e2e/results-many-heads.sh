@@ -299,6 +299,7 @@ start_stack() {
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
     NATS_URLS="$nats_url"
+    ENVOY_MACHINE_ID=dispatch-local
   )
   start_dispatch
   RESULTS_MANY_HEADS_PROXY_PORT=$proxy_port RESULTS_MANY_HEADS_PROXY_UPSTREAM=$dispatch_url \

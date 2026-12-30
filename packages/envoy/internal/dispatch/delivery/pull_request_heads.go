@@ -467,11 +467,13 @@ func markHeadNotStored(err error) error {
 // (leaveHeadUnread). A read of GitHub takes the sequence's newest number before it asks
 // (unreadMarksMade), and its write leaves unread a row that holds a higher one (headLaidRules), as
 // its stamp does (MarkPullRequestHeadChecked and applyFailedHistory): GitHub can have answered
-// before the change that the mark tells of. An event's own write is not held back; legacy recovery
-// from GitHub's payload is a read instead. A write that a mark holds back owes the merge window a
-// read of the pull request, since the window judges no unread row and a link's mark often lands
-// during the window's own read of the link. Where a write drops a second row of the pull request,
-// the mark goes to the row that stays (rekeyAndDropHead).
+// before the change that the mark tells of. An event takes no number, and a mark holds it back only
+// where it says open and the row is still unread: it can be an edit from before a merge whose closed
+// event never comes, and the read that the mark causes is then all that learns of the merge. Legacy
+// recovery from GitHub's payload is a read instead. A write that a mark holds back owes the merge
+// window a read of the pull request, since the window judges no unread row and a link's mark often
+// lands during the window's own read of the link. Where a write drops a second row of the pull
+// request, the mark goes to the row that stays (rekeyAndDropHead).
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
 // commit list GitHub refused for good included (a status that is no outage, a page past
@@ -1261,7 +1263,7 @@ func (c headComparisons) rule(issue string) string {
 	return "case when " + c.hasIssue(issue) + " then " + c.creditedRule + " else " + c.uncreditedRule + " end"
 }
 
-func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, marksRead, identityDue string, compare headComparisons) (rules []string, guard, facts string) {
+func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, laterMark, identityDue string, compare headComparisons) (rules []string, guard, facts string) {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
 	stateDiffers := writeState + " <> " + rowState
@@ -1287,7 +1289,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, mark
 		state = "case when " + unordered + " then 'open' else excluded.state end"
 		moved := "(" + noNewer + " and " + headDiffers + ")"
 		baseConflict := headEventBaseConflict(fromEvent)
-		marked := "(" + isRead + " and stored.unread_marks > " + marksRead + ")"
+		marked := "(" + laterMark + " and (" + isRead + " or stored.checked_at is null and " + writeState + " = 'open'))"
 		unread := unordered + " or " + moved + " or " + baseConflict + " or " + readConflict + " or " + marked
 		checked = "case when " + unread + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
 		facts = "case when " + unread + " or " + noNewer + " then stored.facts_at else excluded.checked_at end"
@@ -1346,8 +1348,10 @@ func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
 
 const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at)`
 
+const upsertHeadLaterMark = `stored.unread_marks > $26::bigint`
+
 var upsertHeadRules, upsertHeadGuard, upsertHeadFacts = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "excluded.read_via is not null",
-	"$17::boolean", "stored.head_before_sha", "$26::bigint", upsertHeadEnvelopeIdentityDue, headComparisons{
+	"$17::boolean", "stored.head_before_sha", upsertHeadLaterMark, upsertHeadEnvelopeIdentityDue, headComparisons{
 		headColumn: "head_sha", stateColumn: "state", merged: "'merged'", otherPull: upsertHeadOtherPull,
 		creditedRule: "$14::integer", uncreditedRule: "$27::integer",
 		hasIssue: func(issue string) string { return "(" + issue + ") is not null" },
@@ -1472,7 +1476,7 @@ var upsertHeadQuery = `
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end
 	where ` + upsertHeadGuard + `
-	returning ` + headCreditColumns + `, $12::timestamptz is not null and not $17::boolean and stored.unread_marks > $26::bigint as marked`
+	returning ` + headCreditColumns + `, $12::timestamptz is not null and stored.checked_at is null and ` + upsertHeadLaterMark + ` as marked`
 
 func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (headCredit, bool, error) {
 	mergeCommit, mergedAt := "", (*time.Time)(nil)
