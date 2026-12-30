@@ -4779,7 +4779,8 @@ impl<'a> Engine<'a> {
             said => said,
         };
         let mut miss = |missing: Missing| {
-            if complete == Complete::Yes {
+            // The first gap says why, and where the run did not say whether anything is missing, it says more than that.
+            if matches!(complete, Complete::Yes | Complete::Unsaid) {
                 complete = Complete::No(missing);
             }
         };
@@ -4875,6 +4876,11 @@ impl<'a> Engine<'a> {
         if let Some(why) = self.doubt_of_loose(held, changed) {
             moved = true;
             miss(why);
+        }
+        // A run that did not say whether anything is missing is not complete, here as in the file: a store that stays open
+        // between runs serves this record as it is ([`Store::again`]), and one that is read anew reads that from the file.
+        if complete == Complete::Unsaid {
+            complete = Complete::No(Missing::unsaid());
         }
         // Without its standpoint the asker is asked, which is always right.
         let is_steady =

@@ -95,7 +95,8 @@ impl Writer {
         let missing = match complete {
             Complete::Yes => return self.0.push(0),
             Complete::No(missing) => serde_json::to_vec(missing),
-            Complete::Unsaid => serde_json::to_vec(&Missing::new(Gap::Unsaid, "nobody said that it is complete")),
+            // A finished record says one or the other (`Engine::record`); this says what that one place says.
+            Complete::Unsaid => serde_json::to_vec(&Missing::unsaid()),
         };
         self.0.push(2);
         self.bytes(&missing.expect("a reason has only texts and questions"));
