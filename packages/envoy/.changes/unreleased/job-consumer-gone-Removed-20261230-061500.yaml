@@ -3,7 +3,7 @@ body: |-
   Dispatch no longer reads the job events of a running deploy run, because it acknowledged each one
   before the work and so could lose it. A deploy now shows when its run ends. The delivery reconcile
   deletes the consumer `delivery-jobs` that an older build made, once no process holds it. A process
-  that runs all roles opens up to 137 connections to Postgres, three fewer.
+  that runs all roles opens up to 141 connections to Postgres, three fewer.
 time: 2026-12-30T06:15:00Z
 custom:
   Issue: job-consumer-gone
