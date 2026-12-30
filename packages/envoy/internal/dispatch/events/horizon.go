@@ -945,7 +945,7 @@ func (h *Horizon) Newest() int64 {
 func (h *Horizon) HeldBack(safe int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.recorded == 0 || h.gapLocked() != GapNone || h.safe > safe
+	return h.gapLocked() != GapNone || h.safe > safe
 }
 
 // Mark is one observation of the event log that a reader keeps for itself: Newest, the newest id
