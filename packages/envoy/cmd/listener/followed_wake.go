@@ -145,13 +145,13 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 	return true, nil
 }
 
-func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
+func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack, lost bool) {
 	if cfg.edge != nil || (cfg.private == nil && cfg.consumerGrant.knownRefused()) {
-		return false
+		return false, false
 	}
 	stopped := cfg.registry.MatchStopped(item.Topic)
 	if len(owned) == 0 && len(stopped) == 0 {
-		return false
+		return false, false
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
@@ -231,5 +231,6 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	for _, interest := range stopped {
 		report(interest.SessionID)
 	}
-	return (reports.Wait() != nil || undecided) && canRetry
+	failed := reports.Wait() != nil || undecided
+	return failed && canRetry, failed && !canRetry
 }

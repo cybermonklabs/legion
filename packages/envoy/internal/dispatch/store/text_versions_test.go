@@ -417,7 +417,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	past := reach.Add(time.Microsecond)
 
 	var refusal *TextVersionsNotReachedError
-	if _, err := store.TextVersionsAt(ctx, reach); !errors.As(err, &refusal) || refusal.Reached {
+	if _, err := store.TextVersionsAt(ctx, reach, RoleStatementTimeout); !errors.As(err, &refusal) || refusal.Reached {
 		t.Fatalf("TextVersionsAt with no cursor row = %v, want a refusal that has reached nothing", err)
 	}
 	if got, want := refusal.Error(), "the keyword table's fill has reached no time yet"; got != want {
@@ -439,7 +439,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	}
 
 	refusal = nil
-	if _, err := store.TextVersionsAt(ctx, reach); !errors.As(err, &refusal) || refusal.Reached {
+	if _, err := store.TextVersionsAt(ctx, reach, RoleStatementTimeout); !errors.As(err, &refusal) || refusal.Reached {
 		t.Fatalf("TextVersionsAt at the reach of a row of rules %d = %v, want a refusal that has reached nothing", TextVersionsRules-1, err)
 	}
 	if _, reached, err := store.TextVersionsReach(ctx); err != nil || reached {
@@ -449,7 +449,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 		t.Fatalf("record the rules the relation needs: %v", err)
 	}
 
-	_, err := store.TextVersionsAt(ctx, past)
+	_, err := store.TextVersionsAt(ctx, past, RoleStatementTimeout)
 	wrapped := fmt.Errorf("search at %s: %w", past, err)
 	refusal = nil
 	if !errors.As(wrapped, &refusal) {
@@ -464,7 +464,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	}
 
 	for _, cut := range []time.Time{reach.In(time.FixedZone("UTC-8", -8*60*60)), reach.Add(999 * time.Nanosecond)} {
-		versions, err := store.TextVersionsAt(ctx, cut)
+		versions, err := store.TextVersionsAt(ctx, cut, RoleStatementTimeout)
 		if err != nil {
 			t.Fatalf("TextVersionsAt(%s) at the reach %s: %v", cut.Format(time.RFC3339Nano), reach, err)
 		}
@@ -476,7 +476,7 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update search_text_versions_fill set event_id = (select max(id) from events)`); err != nil {
 		t.Fatalf("move the cursor past the event: %v", err)
 	}
-	if _, err := store.TextVersionsAt(ctx, past); err != nil {
+	if _, err := store.TextVersionsAt(ctx, past, RoleStatementTimeout); err != nil {
 		t.Fatalf("TextVersionsAt one microsecond past the stored reach, with nothing left unwritten: %v", err)
 	}
 	computed, reached, err := store.TextVersionsReach(ctx)

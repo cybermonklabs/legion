@@ -21,9 +21,9 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 		entry.Capabilities = append([]string{}, body.Capabilities...)
 	}
 	entry.SelfSubscribed, entry.Host, entry.TmuxPlace = body.SelfSubscribed, body.Host, body.TmuxPlace
-	entry.MachineLabel = strings.TrimSpace(body.MachineLabel)
-	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
-	entry.ClientInstanceID = strings.TrimSpace(body.ClientInstanceID)
+	entry.MachineLabel = strings.Clone(strings.TrimSpace(body.MachineLabel))
+	entry.Plugin, entry.PluginVersion = strings.Clone(strings.TrimSpace(body.Plugin)), strings.Clone(strings.TrimSpace(body.PluginVersion))
+	entry.ClientInstanceID = strings.Clone(strings.TrimSpace(body.ClientInstanceID))
 	entry.Delivery, entry.Epoch, entry.ConsumerStart, entry.ConfirmsGap = "", "", 0, false
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer

@@ -458,7 +458,10 @@ type TurnEndAck struct {
 	TurnEnd uint64 `json:"turnEnd"`
 }
 
-const PromptStatusCompleted = "completed"
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`
