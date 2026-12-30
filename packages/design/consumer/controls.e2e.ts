@@ -138,6 +138,8 @@ const FOCUSABLE = [
   "Edit",
   "Reject",
   "More",
+  "Approve",
+  "Decline",
   "Title",
   "Key",
   "Summary",
@@ -208,8 +210,48 @@ for (const width of [1440, 390]) {
   });
 }
 
+const radioRows = (page: Page) =>
+  page
+    .getByTestId("radio-list")
+    .locator("label")
+    .evaluateAll((rows) => {
+      const list = rows[0]?.parentElement?.getBoundingClientRect();
+      return rows.map((row, index) => {
+        const box = row.getBoundingClientRect();
+        const above = rows[index - 1]?.getBoundingClientRect().bottom ?? list?.top;
+        return {
+          fills: box.width === list?.width,
+          gap: box.top - (above ?? 0),
+          height: box.height,
+        };
+      });
+    });
+
+for (const [width, height] of [
+  [390, 36],
+  [1440, 28],
+] as const) {
+  test(`a list of radios has rows of ${height} px over its whole width at ${width}`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const row = { fills: true, gap: 0, height };
+    expect(await radioRows(page)).toEqual([row, row]);
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const width of [390, 1440]) {
+    test(`a list of radios has rows of 44 px and no gap at ${width}`, async ({ page }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const row = { fills: true, gap: 0, height: 44 };
+      expect(await radioRows(page)).toEqual([row, row]);
+    });
+  }
 
   test("a touch screen keeps 28 px faces at 1440 and 44 px targets", async ({ page }) => {
     await open(page, 1440);
@@ -405,6 +447,27 @@ test("a checkbox, radio and switch wrap a label wider than their line at 390 px"
   }
 });
 
+for (const scheme of SCHEMES) {
+  test(`a success-outline and a danger-outline button draw a line and words in their colour in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Approve", "success"],
+      ["Decline", "danger"],
+    ] as const) {
+      const button = page.getByRole("button", { name, exact: true });
+      await expect(button).toHaveCSS(
+        "border-top-color",
+        roles[`callout-${role}-line`] ?? "no such role"
+      );
+      await expect(button).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+}
+
 test("a refused button keeps its label and focus", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");
@@ -427,6 +490,20 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Merge" })).toHaveAccessibleDescription(
     "Checks have not passed"
   );
+});
+
+test("Enter held on a button presses it once, and Space once when it goes up", async ({ page }) => {
+  await open(page, 1440);
+  const presses = page.getByRole("status");
+  await page.getByRole("button", { name: "Accept" }).focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(presses).toHaveText("Presses: 1");
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(presses).toHaveText("Presses: 2");
+  await page.keyboard.press("Enter");
+  await expect(presses).toHaveText("Presses: 3");
 });
 
 test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({
