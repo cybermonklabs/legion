@@ -4460,8 +4460,7 @@ tool_harness_test(
 tool_harness_test(
     name = "loadtest_restore_proof_run",
     size = "large",
-    src = "restore-proof.sh",
-    args = ["@restore-proof.request"],
+    src = "restore-proof-trial.sh",
     checkout = True,
     data = ["common.sh"],
     deadline = 1800,
