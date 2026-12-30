@@ -583,7 +583,7 @@ class ReleaseFixtures:
             '  *) printf "fixture bun: unsupported command %s\\n" "$1" >&2; exit 2 ;;\n'
             'esac\n')
         bun_double.chmod(0o755)
-        for name in ("release-bump.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("release-bump.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-resolve-version.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -1643,7 +1643,7 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     trusted_setup.mkdir(parents=True)
     (root / ".github/scripts").mkdir()
     (selected / ".github/scripts").mkdir(parents=True)
-    for name in ("ci-tools.sh", "release-version-args.jq"):
+    for name in ("ci-tools.sh", "release-resolve-version.sh", "release-version-args.jq"):
         shutil.copy(workflows.parent / "scripts" / name, root / ".github/scripts")
     shutil.copyfile(workflows.parent / "release-version-args.json", root / ".github/release-version-args.json")
     for helper in ("home-rc.sh", "downloader.cfg"):
