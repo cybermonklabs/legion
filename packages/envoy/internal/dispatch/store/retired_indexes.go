@@ -23,6 +23,7 @@ type retiredIndex struct {
 	definition            string
 	build                 string
 	droppedBy             string
+	meaningGraph          bool
 }
 
 var retiredIndexes = []retiredIndex{{
@@ -92,7 +93,7 @@ var retiredPartitionIndexes = []retiredPartitionIndex{{
 }}
 
 func (r retiredPartitionIndex) on(partition string) retiredIndex {
-	return retiredIndex{schema: r.schema, table: partition, name: partition + r.suffix, definition: strings.Replace(r.definition, "%s", partition, 1)}
+	return retiredIndex{schema: r.schema, table: partition, name: partition + r.suffix, definition: strings.Replace(r.definition, "%s", partition, 1), meaningGraph: true}
 }
 
 const retiredPartitionIndexOwedSQL = `select c.relname::text from pg_inherits h
@@ -264,13 +265,17 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
 				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), index.qualifiedTable(), strings.Join(state.builds, "; "))
 		}
-		searching, err := heldIndexBuildKeys(ctx, conn, searchIndexBuildKey)
+		keys := []indexBuildKey{searchIndexBuildKey, meaningGraphBuildsKey}
+		if index.meaningGraph {
+			keys = append(keys, meaningVectorsIndexBuildKey)
+		}
+		building, err := heldIndexBuildKeys(ctx, conn, keys...)
 		if err != nil {
 			return dropped, err
 		}
-		if len(searching) != 0 {
+		if len(building) != 0 {
 			return dropped, fmt.Errorf("%w: %s wait while a session holds %s, since that build's last wait would wait for the snapshot of a drop",
-				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), searchIndexBuildKey.name)
+				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), building[0].name)
 		}
 		next := owed[0]
 		if done[next.name] {

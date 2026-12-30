@@ -783,10 +783,12 @@ The retiring release lists the index in the store's retired-index list (`store.R
 Find it by its partition's name and not by a pattern, because in `LIKE` an underscore matches any character, so `meaning_vectors_p_%_hnsw` matches the graph of one kind too.
 Do not queue a concurrent drop behind an index build of the same table: the drop holds an older snapshot while waiting for the build's table lock, and the build can wait for that snapshot, forming a deadlock.
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
+A meaning graph build cannot meet it: it takes `store.MeaningGraphBuildsKey` before it reads the retirement's key, and the retirement takes its own key before it reads the graph builds', so one of the two always finds the other and waits.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
-Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
-The search key's read follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": a search index build's last wait would wait for the snapshot a queued drop holds.
-While a session holds that key, the retirement's WARN line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its why.
+Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
+For a retired graph of a `meaning_vectors` partition it reads the graph pass's key (`MVECIDXB`) too, because its drop between two graphs of a pass would end that pass.
+The read of those keys follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": the last wait of a search index build or a graph build would wait for the snapshot a queued drop holds.
+While a session holds one of them, the retirement's WARN line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its why.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 
 Only retirement takes a marked build's index out of the owed set ([Background index builds](background-index-builds.md)).
@@ -1115,9 +1117,14 @@ The queue uses `embedqueue.commitChunkRows` because a 96-row statement took 26.5
 ### The graphs
 
 Each project's partition holds one graph for each kind of `store.MeaningGraphKinds`.
-The issue, ask and message graphs are partial on their kind, so every other concurrent index build in the database waits for theirs before it turns valid, which is accepted because they take minutes.
-The document and comment graphs take hours at ten times production's size, so keep them without a predicate, so that no other build waits for them: each indexes a bits column that is null on every other row.
-Ship no index migration while graphs build: its concurrent build waits for a running partial one up to `pgmigrate.IndexBuildLockTimeout` and then fails, and the migrate run or the step-off boot fails with it.
+The issue, ask and message graphs are partial on their kind, so a concurrent build of another index would wait for theirs before it turns valid, and they take minutes.
+The document and comment graphs take hours at ten times production's size, so keep them without a predicate, so that no build which runs beside them waits for them: each indexes a bits column that is null on every other row.
+Each graph build's session holds `store.MeaningGraphBuildsKey` until its backend ends, also where its process has stopped, and while a session holds it the search index build, the owed index build and the index retirement start nothing ([Background index builds](background-index-builds.md)).
+Before each graph build, and again right before its statement, the build's session reads whether a session holds the owed index build's key or the search index build's, and whether another session of the database builds a partial or expression index, whose table scan its last wait would wait for.
+It passes over the sessions that hold `store.MeaningGraphBuildsKey`, so two graphs build at one time.
+Where either read finds such a session, the pass starts no more builds and logs `dispatch: the meaning graph pass starts no more builds; it ends once its builds in flight return` with the reason, and once those builds have ended the task (`api.RunMeaningVectorIndexBuild`) logs `dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass`, both at INFO.
+Each minute's pass takes its own session under the meaning-vector build's key (`MVECIDXB`): a pass that finds that key held, or `store.MeaningGraphBuildsKey`, builds nothing and logs `dispatch: another session holds the meaning vector index build's advisory lock …` at INFO, since another process's pass or a search index build holds the first key, and a graph build whose process has stopped holds the second.
+A marked index migration that ships while graphs build is recorded as owed where its table is large, and the job builds it once no session holds the key; on a small table the step's build waits for a running partial graph build within the step's budget and is then recorded as owed too.
 A build at `m = 48` and `ef_construction = 400` took about ten times as long as one at 16 and 64, and a walk 1.6 to 2.3 times as long, at the same recall.
 The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector, and a bits column 136.
 `meaningWalkVector` must make a query's bits as pgvector's `binary_quantize` makes the stored ones: a bit is one only above zero.

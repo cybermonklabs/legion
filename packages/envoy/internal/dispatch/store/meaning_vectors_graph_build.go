@@ -172,6 +172,9 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			launched, err := sc.launcher.launch(ctx, graph, done)
 			if err != nil {
 				launchErr = err
+				if errors.Is(err, ErrIndexBuildDeferred) {
+					slog.Info(meaningGraphPassStopsLine, "reason", err.Error(), "in_flight", len(inFlight), "pending", len(pending))
+				}
 				break
 			}
 			if launched.stop != "" {
@@ -206,10 +209,14 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			if running.cpu {
 				cpus -= 1 + sc.budget.Workers
 			}
-			if r.err != nil {
-				errs = append(errs, r.err)
-			} else {
+			switch {
+			case r.err == nil:
 				built = append(built, running.graph.Index.Index)
+			case launchErr == nil && errors.Is(r.err, ErrIndexBuildDeferred):
+				launchErr = r.err
+				slog.Info(meaningGraphPassStopsLine, "reason", r.err.Error(), "in_flight", len(inFlight), "pending", len(pending))
+			case !errors.Is(r.err, ErrIndexBuildDeferred):
+				errs = append(errs, r.err)
 			}
 		case <-tick:
 			timer = nil
@@ -234,7 +241,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			stopped = nil
 		}
 	}
-	if launchErr != nil {
+	if launchErr != nil && (len(errs) == 0 || !errors.Is(launchErr, ErrIndexBuildDeferred)) {
 		errs = append(errs, launchErr)
 	}
 	if len(errs) == 0 && ctx.Err() != nil {
@@ -275,9 +282,8 @@ const (
 )
 
 const (
-	graphStopFill        = "the meaning vector fill is not done or is paused"
-	graphStopConnection  = "no connection of the shared pool came within the bound"
-	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
+	graphStopFill       = "the meaning vector fill is not done or is paused"
+	graphStopConnection = "no connection of the shared pool came within the bound"
 )
 
 const graphPassReserve = 2
@@ -371,15 +377,11 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if err := readyMeaningGraphBuildSession(ctx, conn); err != nil {
 		return graphLaunch{}, errors.Join(fmt.Errorf("ready meaning graph %s's session: %w", build.Index, err), p.s.endGraphBuildSession(ctx, pooled, nil))
 	}
-	held, err := advisoryKeyHeld(ctx, p.coordinator, SearchIndexLockKey)
-	if err != nil {
-		return graphLaunch{}, errors.Join(fmt.Errorf("read whether a search index build runs: %w", err), p.s.endGraphBuildSession(ctx, pooled, nil))
-	}
-	if held {
-		return graphLaunch{stop: graphStopSearchBuild}, p.s.endGraphBuildSession(ctx, pooled, nil)
+	if err := deferGraphBuild(ctx, conn); err != nil {
+		return graphLaunch{}, p.s.endGraphBuildSession(ctx, pooled, err)
 	}
 	settings := graph.settings(p.workers)
-	build.Settings = &settings
+	build.Settings, build.Before = &settings, deferGraphBuild
 	if graph.overCap() {
 		slog.Warn(meaningGraphOverBudgetLine, "index", build.Index, "need", graph.need, "budget", graph.memory)
 	}
@@ -402,6 +404,13 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		done <- graphReturn{backend: backend, err: err}
 	}()
 	return graphLaunch{started: true, backend: backend}, nil
+}
+
+func deferGraphBuild(ctx context.Context, conn *pgx.Conn) error {
+	if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, searchIndexBuildKey, indexRetirementKey); err != nil {
+		return err
+	}
+	return deferToPartialBuildsOf(ctx, conn, partialIndexBuildsBesideGraphsSQL)
 }
 
 func (p *graphPass) pastBuild(ctx context.Context, backends []uint32) ([]uint32, error) {
