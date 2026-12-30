@@ -6,6 +6,13 @@ SHORT = {'ACME-1': 'T1', 'ACME-2': 'T2', 'ACME-3': 'T3', 'OPS-4': 'T4', 'ACME-9'
 topics = lambda s: {SHORT[m] for m in re.findall(r'(ACME-\d|OPS-\d|7\.ci)', s)}
 SILENT = ('mode_not_taken', 'mode_is_a_number', 'foreign_order', 'malformed_order', 'order_of_a_later_kind', 'order_of_another_project')
 UNREAD = ('newer', 'broken', 'unknown_kind', 'newer_by_a_huge_number', 'newer_by_a_fraction', 'newer_by_the_largest_number', 'newer_past_the_largest_number')
+# A call of the list: the number of its base, its words, which the runs write in the order of the alphabet, and how many topics it
+# adds and ends. A line that begins so and has another form is an error, since a call that nobody saw changes what the rest means.
+def calledList(l):
+    if not l.startswith('list on '): return None
+    m = re.fullmatch(r'list on (\d+)\s+((?:(?:new|start|whole) )*)\s*\+(\d+) -(\d+) saved \d+', l)
+    if not m: raise ValueError('a call of the list that cannot be read: ' + l[:120])
+    return int(m[1]), set(m[2].split()), int(m[3]), int(m[4])
 def test(lines):
     ev = []
     for l in lines:
@@ -49,8 +56,8 @@ def test(lines):
                 if x in handled:
                     h = handled[x]; done = next((a for a, n in places if a > h[0] and n >= h[1]), None)
                     second = [s for s in seen[x] if s[1] == boxAt(t) and s[3]]
-                    top = max([s[2] for s in second if done and ev[i0][0] < s[0] < done] or [0]); at = [n for a, n in places if a < t]
-                    if done and top > h[1] and at and max(n for a, n in places if h[0] < a < t) < top and not any(done < c < t for c in copied): hit('2', t, names(r'^once: ', x + ' '), x)
+                    top = max([s[2] for s in second if done and ev[i0][0] < s[0] < done] or [0]); since = [n for a, n in places if a > h[0]]
+                    if done and top > h[1] and max(since) < top and not any(done < c < t for c in copied): hit('2', t, names(r'^once: ', x + ' '), x)
                     elif pageNone and h[0] < pageNone < t and not any(h[0] < s[0] < t for s in seen[x]): hit('6', t, names(r'^once: ', x + ' '))
                 if x in refused and refused[x] == 'answered': hit('N0', t, names(r'refused for good', x + ' '))
                 gave[x] = t; state[x] = 'open'; handled.pop(x, None); continue
@@ -131,10 +138,11 @@ def test(lines):
                     if m[1] == 'follow': follows[x] = t
                     if m[1] == 'unfollow': ends[x] = t; follows.pop(x, None)
                 continue
-            m = re.match(r'list on (\d+)\s+(start )?(new )?(whole )?\+(\d+) -(\d+)', l)
+            m = calledList(l)
             if m:
-                if pendNull and mark and not m[4]: hit('13', t, names(r'^add back: '))
-                pendNull = None; sent.append([t, int(m[1]), bool(m[2]), bool(m[4]), int(m[5]), int(m[6]), None]); continue
+                base, words, adds, removes = m
+                if pendNull and mark and 'whole' not in words: hit('13', t, names(r'^add back: '))
+                pendNull = None; sent.append([t, base, 'start' in words, 'whole' in words, adds, removes, None]); continue
             if l.startswith('the host is asked'): pendNull = None; continue
             m = re.match(r'list (\d+): (\w+)(?: (\d+) \[([^\]]*)\])?', l)
             if m:
@@ -186,26 +194,3 @@ def test(lines):
         for t, w in said:
             if 'goes out without a reason' in w and any(t - 6 <= a <= t and re.search(r'^refuse \d|answers m\d+: never', l) for a, l in ev): hit('3, the other half', t, True)
     return reached, named, any(re.match(r'== restore', l) for _, l in ev), any(l.startswith('== copy_again') for _, l in ev)
-if __name__ == '__main__':
-    table = {}
-    for part in ('drawn', 'more'):
-        files = sorted(glob.glob(f'out/{name}-{part}.?.gz'))
-        if not files: continue
-        runs = 0; hits = collections.defaultdict(list)
-        def done(cur, lines):
-            r, n, rest, again = test(lines)
-            for o in r: hits[o].append((len(lines), cur, o in n, rest, again))
-        for f in files:
-            cur, lines = None, []
-            for l in gzip.open(f, 'rt'):
-                if l.startswith('=== RUN'):
-                    if cur: done(cur, lines)
-                    cur, lines = l.split()[2][2:], []; runs += 1
-                else: lines.append(l)
-            if cur: done(cur, lines)
-        table[part] = {o: sorted(h) for o, h in hits.items()}
-        print(f'#### {part}: {runs} runs'); print('| Order | Reached | Named by the judge | Named, and no restore in the run | Shortest named | Shortest not named |\n| --- | --- | --- | --- | --- | --- |')
-        for o in [str(i) for i in range(1, 16)] + ['N0', 'panic']:
-            h = sorted(hits.get(o, [])); y = [x for x in h if x[2]]; no = [x for x in h if not x[2]]
-            print(f"| {o} | {len(h)} | {len(y)} | {sum(1 for x in y if not x[3])} | {y[0][1][:60] if y else '-'} | {no[0][1][:60] if no else '-'} |")
-    json.dump(table, open(f'out/{name}-exact.json', 'w'))

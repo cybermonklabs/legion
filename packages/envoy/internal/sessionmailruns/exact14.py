@@ -1,6 +1,13 @@
 # exact14.py NAME: the fourteen orders of 883cfe51 in out/NAME-drawn and out/NAME-more, each by the wrong act that the log shows.
 # "Reached" is a run in which the library did it, "named" one of these in which the judge says so at that time.
 import re, gzip, glob, sys, collections, json, multiprocessing
+# A call of the list: the number of its base, its words, which the runs write in the order of the alphabet, and how many topics it
+# adds and ends. A line that begins so and has another form is an error, since a call that nobody saw changes what the rest means.
+def calledList(l):
+    if not l.startswith('list on '): return None
+    m = re.fullmatch(r'list on (\d+)\s+((?:(?:new|start|whole) )*)\s*\+(\d+) -(\d+) saved \d+', l)
+    if not m: raise ValueError('a call of the list that cannot be read: ' + l[:120])
+    return int(m[1]), set(m[2].split()), int(m[3]), int(m[4])
 def test(lines):
     ev = []
     for l in lines:
@@ -36,18 +43,18 @@ def test(lines):
                     if m[1] == 'follow': follows.setdefault(x, []).append(t)
                     else: follows.pop(x, None)
                 continue
-            m = re.match(r'list on (\d+)\s+(start )?(new )?(whole )?\+(\d+) -(\d+)', l)
+            m = calledList(l)
             if m:
-                change, whole = int(m[5]) + int(m[6]), bool(m[4])
+                _, words, adds, removes = m; change, whole, start = adds + removes, 'whole' in words, 'start' in words
                 if asked is not None and not whole: hit('1', t, r'^add back: .* before the host has named|^sign-in: .* has the base')
-                if lacks and change and not m[2]: hit('3', t, r'^sign-in: .* carries a change over a list with other rights')
+                if lacks and change and not start: hit('3', t, r'^sign-in: .* carries a change over a list with other rights')
                 if failLog and not whole: hit('4', t, r'^add back: ')
                 failLog = None
                 for x, (a, again) in list(laters.items()):
-                    if a <= t < a + 0.9 and int(m[5]) and not any(k != x and any(f > (sentAt or 0) - 1e-6 for f in v) for k, v in follows.items()):
+                    if a <= t < a + 0.9 and adds and not any(k != x and any(f > sentAt - 1e-6 for f in v) for k, v in follows.items()):
                         hit('6b' if again else '6a', t, r'^waits: list .* names ' + x, x)
                     laters.pop(x)
-                if low and not change and not m[2] and not re.search(r'saved [1-9]', l): hit('6c', t, r'^sign-in: list .* carries nothing')
+                if low and not change and not start and not re.search(r'saved [1-9]', l): hit('6c', t, r'^sign-in: list .* carries nothing')
                 sentAt = t; lacks = low = False; continue
             m = re.match(r'list (\d+): (\w+)(?: (\d+) \[([^\]]*)\])?(?: in (l\.\d+))?', l)
             if m:
@@ -124,32 +131,3 @@ def test(lines):
         if w.startswith('panic:'): reached['panic'] = a; named.add('panic')
     return reached, named, any(re.match(r'== restore', l) for _, l in ev), about
 def follows_ended(ev, x, t): return {x} if any(re.match(r'== unfollow .*\b' + x + r'\b', l) and a <= t for a, l in ev) else set()
-def one(f):
-    hits = collections.defaultdict(list); runs = 0; cur = None; lines = []
-    def done():
-        r, n, rest, about = test(lines)
-        for o in r: hits[o].append((len(lines), cur, o in n, rest, about.get(o, '')))
-    for l in gzip.open(f, 'rt'):
-        if l.startswith('=== RUN'):
-            if cur: done()
-            cur, lines = l.split()[2][2:], []; runs += 1
-        else: lines.append(l)
-    if cur: done()
-    return runs, dict(hits)
-ORDERS = ['1', '2', '3', '4', '5', '6a', '6b', '6c', '7a', '7b', '8', '9', '10', '11', 'neighbour', 'panic']
-if __name__ == '__main__':
-    name = sys.argv[1]; table = {}
-    for part in ('drawn', 'more'):
-        files = sorted(glob.glob(f'out/{name}-{part}.?.gz'))
-        if not files: continue
-        hits = collections.defaultdict(list); runs = 0
-        with multiprocessing.Pool(3) as pool:
-            for n, h in pool.imap_unordered(one, files):
-                runs += n
-                for o, v in h.items(): hits[o] += v
-        table[part] = {o: sorted(h) for o, h in hits.items()}
-        print(f'#### {part}: {runs} runs'); print('| Order | Reached | Named by the judge | Named, and no restore in the run | Shortest named | Shortest not named |\n| --- | --- | --- | --- | --- | --- |')
-        for o in ORDERS:
-            h = sorted(hits.get(o, [])); y = [x for x in h if x[2]]; no = [x for x in h if not x[2]]
-            print(f"| {o} | {len(h)} | {len(y)} | {sum(1 for x in y if not x[3])} | {y[0][1][:60] if y else '-'} | {no[0][1][:60] if no else '-'} |")
-    json.dump(table, open(f'out/{name}-exact14.json', 'w'))
