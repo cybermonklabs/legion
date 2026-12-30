@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -375,11 +376,6 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
-// Listener hands out a connection of its own, outside the shared pool: one taken while every shared
-// connection is held is still served, it receives notifications, and once it is closed the next
-// call is served too. The shared pool here holds four connections rather than store.sharedPoolSize:
-// the property is the same at any size, and holding every connection of the shared pool while
-// the other packages' tests share the server would push a default Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -734,8 +730,7 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			},
 			stepFailed: false,
 			want: func(err error) bool {
-				var refused *pgconn.PgError
-				return errors.As(err, &refused) && refused.Code == "23505"
+				return ReadSQLState(err).Is(pgerrcode.UniqueViolation)
 			},
 		},
 	} {
@@ -819,6 +814,37 @@ func TestAClientEndedBeforeCommitRollsBackWithoutRunningItsSteps(t *testing.T) {
 	}
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from stopped_commit_probe`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("probe rows = %d (%v), want none after the rollback", rows, err)
+	}
+}
+
+func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T) {
+	t.Parallel()
+	database := openEmptyTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table canceled_commit_probe (id int)`); err != nil {
+		t.Fatalf("create the probe table: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `insert into canceled_commit_probe values (1)`); err != nil {
+		t.Fatalf("write the probe row: %v", err)
+	}
+	cancel()
+	err = Commit(ctx, tx)
+	if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
+		t.Fatalf("Commit = %v (%T), want the cancellation with its original message", err, err)
+	}
+	var notSent *CommitNotSentError
+	if !errors.As(err, &notSent) || !CommitWasNotSent(err) {
+		t.Fatalf("Commit = %v (%T), want proof that COMMIT was never sent", err, err)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from canceled_commit_probe`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("probe rows = %d (%v), want none after the rollback", rows, err)
 	}
 }

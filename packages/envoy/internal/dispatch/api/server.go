@@ -60,12 +60,12 @@ import (
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
 // live socket and document socket close later: the answer each check reuses holds until its
-// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
-// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// introspection's send plus the validity the broker stated, of which at most six seconds count
+// (ciphertoken.ValidFor), and that send comes no later than the revoke. The check at that answer's end asks the
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
-// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
+// the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
 // the live socket's sight gate holds in its viewer read is checked so too, since its checks run
 // from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
 // either figure.
@@ -253,7 +253,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -340,10 +340,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	return deps, nil
 }
 
-// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
-// package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
-// reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in tests a
+// routing.RecordingMux, which also keeps the pattern of each. A write mounted beside the table runs
+// outside keyedWrites.
 type RouteMux interface {
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
@@ -880,6 +879,7 @@ func routeLayerTable() []routeLayer {
 		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgeBodyDrain},
+		{applies: everyRoute, wrap: (*server).withRouteOwnerRules, judge: (*server).judgeOwnerRules},
 	}
 }
 
@@ -966,7 +966,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(r.Context())), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -1584,17 +1584,3 @@ func fieldScopeRefusal(credential *model.Credential, scope string) error {
 	return core.MissingScopeError(scope, fmt.Sprintf(
 		"this request's credential does not hold the %s scope, which this field requires", scope))
 }
-
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check
-// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
-// person's answer text would stop the person answering the ask, which the rule exists to keep
-// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
-	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
-)

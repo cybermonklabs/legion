@@ -82,7 +82,7 @@ func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record
 	if len(kept) == 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(repairStatus(issue.Status), fact.Status, stoppedWhileVerifying(issue.Key, kept)))
+	return e.queueOrdinaryStatus(ctx, tx, issue.Key, repairStatus(issue.Status), fact.Status, stoppedWhileVerifying(issue.Key, kept))
 }
 
 func (e *Engine) keepStopWhileVerifying(ctx context.Context, tx pgx.Tx, s TaskScope) error {
