@@ -58,9 +58,14 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsAudience",
 			"agentSecretsAudience must name one broker audience, with no whitespace and no control character")
 	}
+	owner, name, _ := strings.Cut(read.repository, "/")
+	nameWithoutGitSuffix := strings.TrimSuffix(strings.ToLower(name), ".git")
 	target, err := cipherclient.NewGitHubRepositoryTarget(read.repository)
-	if err != nil {
-		return dispatchGitHubRead{}, core.InputErrorf("githubReadRepository", "githubReadRepository must be a GitHub repository name (owner/name)")
+	if err != nil || nameWithoutGitSuffix == "" || nameWithoutGitSuffix == "." || nameWithoutGitSuffix == ".." {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadRepository", "githubReadRepository must be a GitHub repository name (owner/name) with a valid name before any trailing .git")
+	}
+	if _, err := policy.ParseGitHubLogin(owner); err != nil {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadRepository", "githubReadRepository must name a repository with an unreserved GitHub owner")
 	}
 	if !record.ValidService(read.service) {
 		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerService", "githubReadBrokerService must be a valid broker service name")

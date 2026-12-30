@@ -1091,6 +1091,8 @@ read one GitHub repository through the broker. The reader uses the token project
 
 - `githubReadRepository` names the repository as `owner/name` and sets
   `DISPATCH_GITHUB_READ_REPOSITORY`.
+  The broker reserves `none` as an owner name.
+  The repository name must still be valid after removal of one trailing `.git`.
 - `githubReadBrokerService` sets `DISPATCH_GITHUB_READ_BROKER_SERVICE`. Choose a service name
   other than `shared` or `person`. In `BROKER_SERVICE_LOGINS`, assign it to Dispatch's dedicated
   Kubernetes account, `system:serviceaccount:<namespace>:<hostname>`. Choose a `hostname` other

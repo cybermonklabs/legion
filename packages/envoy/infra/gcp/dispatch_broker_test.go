@@ -196,6 +196,29 @@ func TestDispatchGitHubReaderRequiresDirectReleaseProfiles(t *testing.T) {
 	})
 }
 
+func TestDispatchGitHubReaderValidatesTheRepositoryTarget(t *testing.T) {
+	t.Parallel()
+	for _, repository := range []string{"NoNe/widgets", "example/.Git", "example/..git", "example/...GiT"} {
+		t.Run(repository, func(t *testing.T) {
+			inputs := dispatchGitHubReaderInputs()
+			inputs["githubReadRepository"] = property.New(repository)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.Zero(t, len(m.Registrations()))
+			require.ErrorContains(t, err, "githubReadRepository")
+			require.NotContains(t, strings.ToLower(err.Error()), strings.ToLower(repository))
+		})
+	}
+	for _, repository := range []string{"example/NoNe", "none-other/widgets", "example/.github", "example/widgets.git"} {
+		t.Run(repository, func(t *testing.T) {
+			inputs := dispatchGitHubReaderInputs()
+			inputs["githubReadRepository"] = property.New(repository)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.NoError(t, err)
+			require.Equal(t, repository, appEnv(t, m)["DISPATCH_GITHUB_READ_REPOSITORY"])
+		})
+	}
+}
+
 func TestDispatchGitHubReaderRendersALoopbackBrokerURL(t *testing.T) {
 	t.Parallel()
 	const brokerURL = "http://127.0.0.1:8765"
