@@ -375,14 +375,14 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		return nil, turnLock{}, err
 	}
 	tx = &turnTx{Tx: opened, writer: w, opening: true}
+	if err := w.takeKnown(ctx, tx, known, inLine); err != nil {
+		return nil, tx.elsewhere, err
+	}
 	within, release, err := startTurnTransaction(ctx, tx.Tx)
 	if err != nil {
 		return nil, turnLock{}, err
 	}
 	defer release()
-	if err := w.takeKnown(within, tx, known, inLine); err != nil {
-		return nil, tx.elsewhere, err
-	}
 	err = w.opening(within, tx)
 	if tx.busy {
 		return nil, tx.elsewhere, errTurnBusy
