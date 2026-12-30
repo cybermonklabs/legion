@@ -123,10 +123,15 @@ ci_bazel_run() {
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
     # A stopped client (a timeout, Bazel's 8, a signal) can leave its server still writing the files, so
-    # they stay private: snapshot_sizes counts what the server wrote until then, and publish_events runs
-    # after it.
-    if [[ -n ${ci_bazel_remote[*]-} ]] && (( status != 8 && status != 124 && status < 128 )) &&
-      ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+    # they stay private until snapshot_sizes has counted what the server wrote, and publish_events runs
+    # after it. ci_bazel_held tells the rest of "Build and test": a later command in this shell, and the
+    # record it saves before its last build, a child of this shell. It is in no file, so a full disk
+    # cannot lose it, and the steps after "Build and test" do not see it.
+    if [[ -z ${ci_bazel_remote[*]-} ]]; then
+      :
+    elif (( status == 8 || status == 124 || status >= 128 )); then
+      export ci_bazel_held=1
+    elif [[ -z ${ci_bazel_held-} ]] && ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
       echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2 || :
     fi
     trap - INT TERM
@@ -160,8 +165,8 @@ phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
 # snapshot_sizes saves each event file's size now ("Release report disk reserve"). Bazel can outlive
 # "Build and test", and the clean-up after it can make Bazel report false failures, so the record of a
 # stopped command counts only the events written before this moment (record_phase's --stopped-at). A
-# file that a stopped "Build and test" left unpublished is still in build-service.sh's private
-# directory. publish keeps every byte at its offset, so the private file's size bounds the published
+# file that a stopped command or a stopped "Build and test" left unpublished is still in build-service.sh's
+# private directory. publish keeps every byte at its offset, so the private file's size bounds the published
 # file the same way. A pull request's run takes this script from its base, and a base older than this
 # function refuses `sizes`, so the workflow then takes the published files' sizes itself.
 snapshot_sizes() {
@@ -246,7 +251,9 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     1:sizes) snapshot_sizes ;;
     1:publish) publish_events ;;
     3:record)
-      publish_events
+      # "Build and test" saves this record before its last build, as a child of its shell, and a stopped
+      # command's files are held then (ci_bazel_held).
+      if [[ -z ${ci_bazel_held-} ]]; then publish_events; fi
       record "$2" "$3"
       ;;
     *)
