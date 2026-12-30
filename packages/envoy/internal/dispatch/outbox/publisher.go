@@ -2357,6 +2357,13 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
 			consider(sessionID)
 		}
+	case model.NodeChangedEventType:
+		if !event.Notify {
+			break
+		}
+		for _, author := range changedNodeAuthors(event.Payload) {
+			consider(author)
+		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
 			authors, err := look.documentAuthors(document)
@@ -2709,6 +2716,24 @@ func payloadString(payload any, key string) string {
 	}
 	value, _ := values[key].(string)
 	return value
+}
+
+func changedNodeAuthors(payload any) []string {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	var changed model.NodeChangedEventPayload
+	if json.Unmarshal(encoded, &changed) != nil {
+		return nil
+	}
+	var sessions []string
+	for _, node := range changed.Nodes {
+		if session := node.Author.ActingSession(); session != "" && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
 }
 
 func payloadBool(payload any, key string) bool {
