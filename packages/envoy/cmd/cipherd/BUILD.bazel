@@ -1127,6 +1127,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_CONNECTION_CUT_LIVE_TESTS),
+        "-test.parallel=8",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
@@ -1157,6 +1158,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_LIST_LOOK_LIVE_TESTS),
+        "-test.parallel=8",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
