@@ -251,27 +251,14 @@ func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testin
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
 	writeSpecVersion(t, ctx, store.Pool, key, 2, "The Tyrrhenian portolan.", nil)
 	conn := connectForTest(t, ctx, store)
-	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`
-		alter function issue_embedding_spec(text) rename to issue_embedding_spec_ungated;
-		create function issue_embedding_spec(p_issue_key text) returns text
-		language plpgsql volatile as $body$
-		declare previous_timeout text;
-		begin
-		  if pg_backend_pid() = %d then
+	interceptSpecReads(t, ctx, store, fmt.Sprintf(`if pg_backend_pid() = %d then
 		    if exists (select 1 from pg_locks where pid = pg_backend_pid()
 		               and relation = 'artifact_versions'::regclass and granted
 		               and mode in ('ShareRowExclusiveLock', 'AccessExclusiveLock')) then
 		      raise exception 'issue text read while version writers are excluded';
 		    end if;
-		    previous_timeout := current_setting('lock_timeout');
-		    perform set_config('lock_timeout', '0', true);
 		    perform pg_advisory_xact_lock(736409);
-		    perform set_config('lock_timeout', previous_timeout, true);
-		  end if;
-		  return issue_embedding_spec_ungated(p_issue_key);
-		end $body$`, conn.PgConn().PID())); err != nil {
-		t.Fatal(err)
-	}
+		  end if;`, conn.PgConn().PID()))
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -322,14 +309,7 @@ func TestTheSpecTriggersDownFileKeepsARefusedSwitchRecordedInBothPsqlModes(t *te
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
 	seedCoreWithADefaultAssignee(t, store)
-	holder, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, "lock table artifact_versions in row exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
+	holdLock(t, store, "artifact_versions", "row exclusive")
 	before := versionTriggersFunction(t, ctx, store)
 	name := strings.TrimSuffix(downCommitsInItsDo, ".down.sql")
 	for _, run := range psqlRuns {
@@ -367,8 +347,12 @@ func TestTheSpecTriggersDownFileReadsAgainAfterWaitingForAnIssue(t *testing.T) {
 			}
 			name := downCommitsInItsDo
 			text := readMigrationText(t, name)
+			patient := strings.Replace(text, "set local lock_timeout = '500ms'", "set local lock_timeout = '1min'", 1)
+			if patient == text {
+				t.Fatal("the file does not set its lock_timeout for an issue where this test lengthens it")
+			}
 			ran := make(chan error, 1)
-			go func() { ran <- runDownFile(ctx, conn, name, text) }()
+			go func() { ran <- runDownFile(ctx, conn, name, patient) }()
 			if err, early := awaitBlockedBy(t, store, writer.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
 				t.Fatalf("rollback answered before waiting for the stale issue: %v", err)
 			}
@@ -398,19 +382,12 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
-	holder, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, "lock table artifact_versions in row exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
+	holder := holdLock(t, store, "artifact_versions", "row exclusive")
 	conn := connectForTest(t, ctx, store)
 	ran := make(chan error, 1)
 	text := readMigrationText(t, downCommitsInItsDo)
 	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
-	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+	if err, early := awaitBlockedBy(t, store, holder, conn.PgConn().PID(), ran); early {
 		t.Fatalf("rollback answered before waiting for the version writer: %v", err)
 	}
 	writer, err := store.Pool.Begin(ctx)
@@ -445,8 +422,6 @@ func TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum(t *testing.T) {
 	}
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
-	// One row to a page and a pause at each page keep the autovacuum at work past both runs below.
-	// Its settings come after the rows, so that it does not start on a table of one row.
 	for _, statement := range []string{
 		"alter table artifact_versions set (fillfactor = 10)",
 		`insert into artifact_versions (artifact_id, number, markdown, authors)

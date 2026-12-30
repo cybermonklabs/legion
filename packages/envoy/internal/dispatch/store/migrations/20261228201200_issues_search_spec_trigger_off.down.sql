@@ -17,8 +17,10 @@
 -- nothing. Run it again once that autovacuum has ended. Or end its process first, as a superuser or
 -- as a member of both pg_signal_autovacuum_worker and pg_read_all_stats (without the second, this
 -- query finds no row), and run the file at once, before PostgreSQL starts another:
---   select pg_terminate_backend(pid) from pg_stat_progress_vacuum
---   where datname = current_database() and relid = 'artifact_versions'::regclass;
+--   select pg_terminate_backend(v.pid)
+--   from pg_stat_progress_vacuum v join pg_stat_activity a using (pid)
+--   where v.datname = current_database() and v.relid = 'artifact_versions'::regclass
+--     and a.backend_type = 'autovacuum worker';
 --
 -- Each write of an issue's words waits at most 500 ms for a lock. Its commit has no such limit: it
 -- notifies, so it waits for the notifying commits ahead of it, and a timeout there would end the run.
