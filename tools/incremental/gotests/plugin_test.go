@@ -201,13 +201,24 @@ func (c *talk) askWith(asker string, held map[question]json.RawMessage, question
 
 // environ is what the plug-in's process is given: of this one's variables those that the go command needs, without those
 // of unset, and env. The rest stays here: a session's environment can hold a password, and a store keeps what a test read.
+// The user's cache is the host's own, and the go command's build cache stays where it is without that.
 func (h *host) environ() []string {
 	kept := slices.DeleteFunc(os.Environ(), func(e string) bool {
 		name, _, _ := strings.Cut(e, "=")
 		return name != "PATH" && !slices.Contains(given, name) || slices.Contains(h.unset, name) || name == "XDG_CACHE_HOME"
 	})
+	if _, set := os.LookupEnv("GOCACHE"); !set && !slices.Contains(h.unset, "GOCACHE") {
+		kept = append(kept, "GOCACHE="+buildCache())
+	}
 	return append(append(kept, "XDG_CACHE_HOME="+h.cache), h.env...)
 }
+
+var buildCache = sync.OnceValue(func() string {
+	cmd := exec.Command("go", "env", "GOCACHE")
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "XDG_CACHE_HOME=") })
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
+})
 
 // settle runs what does not hold, and gives the word of each unit that ran, by the unit's test.
 func (h *host) settle() map[string]string {
