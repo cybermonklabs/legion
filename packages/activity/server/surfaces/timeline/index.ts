@@ -683,13 +683,12 @@ export function routes({
       handle(context) {
         const generation = param(context.url, "generation", identifier);
         const compactions = param(context.url, timelineCompactionsParam, z.literal("1")) === "1";
-        const identifiers = compactions ? [timelineCompactionsParam] : [];
         if (context.selection.scope.kind === "experiments") {
           return withPage(
             model,
             context,
             experimentPosition,
-            identifiers,
+            [],
             (page) => {
               const read = new TimelineRead(model, page.read);
               const groups = read.experiments(page.after, pageSize + 1);
@@ -727,7 +726,7 @@ export function routes({
           model,
           context,
           issuePosition,
-          identifiers,
+          [],
           (page) => {
             const read = new TimelineRead(model, page.read);
             const issues = read.issues(page.after, pageSize + 1);

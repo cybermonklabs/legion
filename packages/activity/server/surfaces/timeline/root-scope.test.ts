@@ -1,10 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
-import { timelineMoreSchema, timelineSchema, workTimeClassification } from "../../../shared/timeline";
+import {
+  timelineMoreSchema,
+  timelineSchema,
+  workTimeClassification,
+} from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
 import type { IssueRecord, MarkerRecord, MembershipRecord, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
+import { preparedTargets } from "./target-work";
 
 const start = Date.UTC(2025, 3, 6);
 const hour = 3_600_000;
@@ -160,6 +165,7 @@ test("reports a paged-away descendant's compactions once per event across the cu
   );
   await exercise(inputs, async (_model, get) => {
     const legacy = timelineSchema.parse(await (await get({ root, ...markerWindow })).json());
+    expect(legacy).not.toHaveProperty("recordedCompactions");
     expect(legacy.issues.rows.some(({ key }) => key === hidden || key === alsoHidden)).toBe(false);
     const response = await get({ root, ...markerWindow, compactions: "1" });
     expect(response.status).toBe(200);
@@ -176,9 +182,9 @@ test("reports a paged-away descendant's compactions once per event across the cu
     expect(timelineMoreSchema.parse(laterBody).issues.rows.some(({ key }) => key === hidden)).toBe(
       true
     );
-    const wrongQuery = await get(continuation);
-    expect(wrongQuery.status).toBe(400);
-    expect(await wrongQuery.json()).toMatchObject({ error: { code: "invalid_cursor" } });
+    const withoutOptIn = await get(continuation);
+    expect(withoutOptIn.status).toBe(200);
+    expect(await withoutOptIn.json()).toEqual(laterBody);
   });
 });
 
@@ -204,55 +210,75 @@ test("reports a scoped compaction when a pull takes its lane's bucket", async ()
   await exercise(inputs, async (_model, get) => {
     const legacy = await (await get({ root, ...markerWindow })).json();
     expect(legacy).not.toHaveProperty("recordedCompactions");
-    expect(timelineSchema.parse(legacy).issues.rows.find(({ key }) => key === descendant)?.marks).toEqual([
-      { bucket: 0, kind: "pull.merged" },
-    ]);
+    expect(
+      timelineSchema.parse(legacy).issues.rows.find(({ key }) => key === descendant)?.marks
+    ).toEqual([{ bucket: 0, kind: "pull.merged" }]);
     const response = await get({ root, ...markerWindow, compactions: "1" });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ recordedCompactions: 1 });
   });
 });
 
-test("counts only compactions attributed to a descendant at the event time", async () => {
-  const descendant = child(0);
-  const at = start + hour;
-  const membership: FixtureMembership = {
-    ...link(descendant, "worker", start, start + 3 * hour),
-    evidence: ["claim"],
-    claimPeriods: [{ from: at + 1, to: at + 3 }],
-  };
-  const inputs = sources(
-    [issue(root), issue(descendant, [root])],
-    [membership],
-    [
-      mark(descendant, "before-claim", at, "worker"),
-      mark(descendant, "inside-claim", at + 1, "worker"),
-      mark(descendant, "released", at + 3, "worker"),
-      {
-        issueKey: descendant,
-        id: "no-session",
-        at: at + 2,
-        kind: "compaction",
-        label: "Context compacted",
-        href: null,
-      },
-    ],
-    false
-  );
-  await exercise(inputs, async (model, get) => {
-    const params = { root, ...markerWindow, compactions: "1" };
-    const prepared = await get(params);
-    expect(prepared.status).toBe(200);
-    expect(await prepared.json()).toMatchObject({ recordedCompactions: 1 });
+test.each(["prepared", "fallback"] as const)(
+  "counts only compactions attributed to a descendant at the event time (%s)",
+  async (selection) => {
+    const descendant = child(0);
+    const claimStart = start + hour + 1;
+    const claimRelease = claimStart + 2;
+    const membership: FixtureMembership = {
+      ...link(descendant, "worker", start, start + 3 * hour),
+      evidence: ["claim"],
+      claimPeriods: [{ from: claimStart, to: claimRelease }],
+    };
+    const inputs = sources(
+      [issue(root), issue(descendant, [root])],
+      [membership],
+      [
+        mark(descendant, "before-claim", claimStart - 1, "worker"),
+        mark(descendant, "on-claim-start", claimStart, "worker"),
+        mark(descendant, "on-claim-release", claimRelease, "worker"),
+        {
+          issueKey: descendant,
+          id: "no-session",
+          at: claimStart + 1,
+          kind: "compaction",
+          label: "Context compacted",
+          href: null,
+        },
+      ],
+      false
+    );
+    await exercise(inputs, async (model, get) => {
+      const generation = model.current();
+      assert(generation);
+      if (selection === "fallback")
+        model.db.run("UPDATE timeline_work_generation SET generation_id = 'previous'");
+      expect(preparedTargets(model.db, generation.id, claimStart - 1)).toBe(
+        selection === "prepared"
+      );
 
-    model.db.run("UPDATE timeline_work_generation SET generation_id = 'previous'");
-    const unprepared = await get(params);
-    expect(unprepared.status).toBe(200);
-    expect(await unprepared.json()).toMatchObject({ recordedCompactions: 1 });
-  });
-});
+      async function countAt(at: number) {
+        const response = await get({
+          root,
+          from: new Date(at).toISOString(),
+          to: new Date(at + 1).toISOString(),
+          compactions: "1",
+        });
+        expect(response.status).toBe(200);
+        return timelineSchema.parse(await response.json()).recordedCompactions;
+      }
 
-test("reads a sealed root week without transferring a row per measured session-hour", async () => {
+      expect({
+        beforeClaim: await countAt(claimStart - 1),
+        atClaimStart: await countAt(claimStart),
+        withoutSession: await countAt(claimStart + 1),
+        atRelease: await countAt(claimRelease),
+      }).toEqual({ beforeClaim: 0, atClaimStart: 1, withoutSession: 0, atRelease: 0 });
+    });
+  }
+);
+
+test.each([false, true])("reads a root week within the row cap (shared: %s)", async (shared) => {
   const descendants = Array.from({ length: 56 }, (_, index) => issue(child(index), [root]));
   const memberships = Array.from({ length: 224 }, (_, index) => {
     const from = start + Math.floor(index / 32) * day;
@@ -264,39 +290,66 @@ test("reads a sealed root week without transferring a row per measured session-h
       index % 2 === 0 ? "fixture-east" : "fixture-west"
     );
   });
-  const inputs = sources([issue(root), ...descendants, issue(outsider)], [
-    ...memberships,
-    link(outsider, "outside", start, end),
-  ]);
+  if (shared) {
+    const repeated = memberships[0];
+    assert(repeated);
+    memberships.push({ ...repeated, issueKey: child(1) });
+  }
+  const inputs = sources(
+    [issue(root), ...descendants, issue(outsider)],
+    [...memberships, link(outsider, "outside", start, end)]
+  );
   await exercise(inputs, async (model, get) => {
     const query = model.db.query.bind(model.db);
+    const rowBudget = 2_500;
     let transferred = 0;
-    const meter = spyOn(model.db, "query").mockImplementation(
-      ((sql: string) =>
-        new Proxy(query(sql), {
-          get(statement, key) {
-            if (key === "all" || key === "values") {
-              return (...args: Parameters<typeof statement.all>) => {
-                const rows = statement[key](...args);
-                transferred += rows.length;
-                return rows;
-              };
-            }
-            if (key === "iterate") {
-              return function* (...args: Parameters<typeof statement.iterate>) {
-                for (const row of statement.iterate(...args)) {
-                  transferred++;
-                  yield row;
-                }
-              };
-            }
-            const value = Reflect.get(statement, key, statement);
-            return typeof value === "function" ? value.bind(statement) : value;
-          },
-        })) as typeof model.db.query
-    );
+    let workRowsTransferred = 0;
+    const meter = spyOn(model.db, "query").mockImplementation(((sql: string) => {
+      const readsWork = /\b(?:timeline_target_hours|work_hours)\b/.test(sql);
+      function countRows(count: number) {
+        transferred += count;
+        if (readsWork) workRowsTransferred += count;
+      }
+      return new Proxy(query(sql), {
+        get(statement, key) {
+          if (key === "all" || key === "values") {
+            return (...args: Parameters<typeof statement.all>) => {
+              const rows = statement[key](...args);
+              countRows(rows.length);
+              return rows;
+            };
+          }
+          if (key === "get") {
+            return (...args: Parameters<typeof statement.get>) => {
+              const row = statement.get(...args);
+              if (row !== null) countRows(1);
+              return row;
+            };
+          }
+          if (key === "iterate") {
+            return function* (...args: Parameters<typeof statement.iterate>) {
+              for (const row of statement.iterate(...args)) {
+                countRows(1);
+                yield row;
+              }
+            };
+          }
+          const value = Reflect.get(statement, key, statement);
+          return typeof value === "function" ? value.bind(statement) : value;
+        },
+      });
+    }) as typeof model.db.query);
     try {
-      const response = await get({ root, hours: "168" });
+      const rawWork = model.db
+        .query("SELECT * FROM work_hours WHERE session_id LIKE 'worker-%'")
+        .all();
+      expect(rawWork).toHaveLength(5_600);
+      expect(workRowsTransferred).toBe(rawWork.length);
+      expect(transferred).toBeGreaterThanOrEqual(rowBudget);
+      transferred = 0;
+      workRowsTransferred = 0;
+
+      const response = await get({ root, hours: "168", compactions: "1" });
       expect(response.status).toBe(200);
       const week = timelineSchema.parse(await response.json());
       expect(week.receipt.window).toEqual({
@@ -310,7 +363,8 @@ test("reads a sealed root week without transferring a row per measured session-h
         partialWorkSessions: 0,
       });
       expect(week.issues.rows.some(({ key }) => key === outsider)).toBe(false);
-      expect(transferred).toBeLessThan(2_500);
+      expect(workRowsTransferred).toBeGreaterThan(0);
+      expect(transferred).toBeLessThan(rowBudget);
       const dayResponse = await get({ root, hours: "24" });
       expect(dayResponse.status).toBe(200);
       const lastDay = timelineSchema.parse(await dayResponse.json());
@@ -328,11 +382,13 @@ test("a root week uses the union of overlapping claims on different descendants"
     [first, start + 1, start + 3 * hour],
     [second, start + 2 * hour, start + 4 * hour + 11],
   ] as const;
-  const links = memberships.map(([key, from, to]): FixtureMembership => ({
-    ...link(key, "shared", start, end),
-    evidence: ["claim"],
-    claimPeriods: [{ from, to }],
-  }));
+  const links = memberships.map(
+    ([key, from, to]): FixtureMembership => ({
+      ...link(key, "shared", start, end),
+      evidence: ["claim"],
+      claimPeriods: [{ from, to }],
+    })
+  );
   const inputs = sources([issue(root), issue(first, [root]), issue(second, [root])], links);
   await exercise(inputs, async (_model, get) => {
     const response = await get({ root, hours: "168" });

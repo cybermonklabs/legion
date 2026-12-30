@@ -259,7 +259,12 @@ export class TimelineRead {
   /** Whether the prepared target periods and sums describe this generation and cover the window:
    * while a fill in parts is not complete, an earlier window is read from the core tables. */
   private get prepared(): boolean {
-    this.preparedRows ??= preparedTargets(this.db, this.receipt.generation, this.selection.from);
+    this.preparedRows ??=
+      this.db
+        .query(
+          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'timeline_work_generation'"
+        )
+        .get() !== null && preparedTargets(this.db, this.receipt.generation, this.selection.from);
     return this.preparedRows;
   }
 
@@ -529,33 +534,50 @@ export class TimelineRead {
 
   private preparedRootWork() {
     if (this.receipt.scope.kind !== "roots" || !this.prepared) return undefined;
-    const shared = this.all(`WITH ${this.scoped}
-      SELECT 1 FROM scoped s CROSS JOIN timeline_ties t
-      ON t.kind = 'issue' AND t.target = s.issue_key
-      WHERE t.from_at < $to AND t.to_at > $from
-      GROUP BY t.host, t.session_id HAVING min(t.target) <> max(t.target) LIMIT 1`);
-    if (shared.length > 0) return undefined;
+    const partition = this.all<{ issue_key: string; shared: number }>(`WITH ${this.scoped},
+      scoped_ties AS MATERIALIZED (
+        SELECT t.target, t.host, t.session_id
+        FROM scoped s CROSS JOIN timeline_ties t ON t.kind = 'issue' AND t.target = s.issue_key
+        WHERE t.from_at < $to AND t.to_at > $from
+      ),
+      shared_sessions AS (
+        SELECT host, session_id FROM scoped_ties GROUP BY host, session_id
+        HAVING min(target) <> max(target)
+      ),
+      shared_issues AS (
+        SELECT DISTINCT t.target
+        FROM shared_sessions s CROSS JOIN scoped_ties t USING (host, session_id)
+      )
+      SELECT s.issue_key, i.target IS NOT NULL AS shared
+      FROM scoped s LEFT JOIN shared_issues i ON i.target = s.issue_key`);
+    const independent: string[] = [];
+    const shared: string[] = [];
+    for (const { issue_key, shared: sharesSession } of partition)
+      (sharesSession ? shared : independent).push(issue_key);
 
-    const keys = this.all<{ issue_key: string }>(
-      `WITH ${this.scoped} SELECT issue_key FROM scoped`
-    ).map(({ issue_key }) => issue_key);
-    return targetWork(
-      this.db,
-      this.receipt.generation,
-      "issue",
-      keys,
-      this.selection.from,
-      this.selection.to
-    )?.map((row) => ({ ...row, rowKey: "" }));
+    const { from, to } = this.selection;
+    const prepared =
+      independent.length === 0
+        ? []
+        : targetWork(this.db, this.receipt.generation, "issue", independent, from, to);
+    if (prepared === undefined) return undefined;
+    const work = prepared.map((row) => ({ ...row, rowKey: "" }));
+    if (shared.length > 0) {
+      const { sql, values } = this.targets("issue", shared, "");
+      work.push(...readWork(this.db, `WITH population AS (${sql})`, { ...values, from, to }));
+    }
+    return { count: partition.length, work };
   }
 
   totals(density: boolean): { totals: Summary["totals"]; buckets: number[] } {
-    const counts = this.all<{ count: number }>(
-      `WITH ${this.scoped} SELECT count(*) AS count FROM scoped`
-    );
-    const measures = this.metrics(this.scopePopulation(), density, this.preparedRootWork()).get("");
+    const root = this.preparedRootWork();
+    const count =
+      root?.count ??
+      this.all<{ count: number }>(`WITH ${this.scoped} SELECT count(*) AS count FROM scoped`)[0]
+        ?.count ??
+      0;
+    const measures = this.metrics(this.scopePopulation(), density, root?.work).get("");
     const { buckets, ...totals } = measures ?? this.emptyMeasures(density);
-    const count = counts[0]?.count ?? 0;
     return {
       totals:
         this.memberKey === "experiment_id"
@@ -647,15 +669,22 @@ export class TimelineRead {
   recordedCompactions(): number {
     const periods = this.prepared
       ? `SELECT from_at, to_at FROM timeline_ties
-          WHERE kind = 'issue' AND (target, host, session_id) = (m.issue_key, m.host, m.session_id)`
-      : this.members("(issue_key, host, session_id) = (m.issue_key, m.host, m.session_id)");
-    return this.all<{ count: number }>(`WITH ${this.scoped}
-      SELECT count(*) AS count FROM (
-        SELECT DISTINCT m.host, m.session_id, m.id
-        FROM scoped s CROSS JOIN ${this.markerTable} m ON m.issue_key = s.issue_key
-        WHERE m.kind = 'compaction' AND m.at >= $from AND m.at < $to
-          AND EXISTS (SELECT 1 FROM (${periods}) p WHERE m.at >= p.from_at AND m.at < p.to_at)
-      )`)[0]?.count ?? 0;
+          WHERE kind = 'issue' AND (target, host, session_id) =
+            (marker.issue_key, marker.host, marker.session_id)`
+      : this.members(
+          "(issue_key, host, session_id) = (marker.issue_key, marker.host, marker.session_id)"
+        );
+    return (
+      this.all<{ count: number }>(`WITH ${this.scoped}
+        SELECT count(*) AS count FROM (
+          SELECT DISTINCT marker.host, marker.session_id, marker.id
+          FROM scoped s CROSS JOIN ${this.markerTable} marker ON marker.issue_key = s.issue_key
+          WHERE marker.kind = 'compaction' AND marker.at >= $from AND marker.at < $to
+            AND EXISTS (
+              SELECT 1 FROM (${periods}) p WHERE marker.at >= p.from_at AND marker.at < p.to_at
+            )
+        )`)[0]?.count ?? 0
+    );
   }
 
   emptyMeasures(density = true): Measures {

@@ -1086,7 +1086,7 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
           {selection.scope.kind === "project"
             ? "Experiment results are unavailable under a project scope."
             : "Experiment results are unavailable under an issue-tree scope."}{" "}
-          Choose an experiment scope or switch to all projects to browse experiments.
+          Switch to all projects to browse experiments, or choose one in the Scope menu.
         </p>
         <Button
           variant="secondary-compact"

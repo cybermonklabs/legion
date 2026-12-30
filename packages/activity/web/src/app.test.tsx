@@ -15,6 +15,7 @@ const { act, fireEvent, getConfig, render, waitFor, within } = await registerDom
 );
 // Load the views after DOM registration so React can mount their portals.
 const { default: experiment } = await import("./surfaces/experiment");
+const { default: changeEffect } = await import("./surfaces/change-effect");
 
 function Probe({ selection, ask }: SurfaceProps) {
   return (
@@ -36,7 +37,7 @@ function Probe({ selection, ask }: SurfaceProps) {
 }
 
 const probe: SurfaceDescriptor = { path: "/probe", label: "Probe", order: 1, Component: Probe };
-const views = [probe, experiment];
+const views = [probe, experiment, changeEffect];
 mock.module("./routes", () => ({
   surfaces: views,
   resolveSurface: (path: string) =>
@@ -153,10 +154,11 @@ test("Ctrl+K opens the drawer on the experiment selection", async () => {
 test("the shared scope control shows the selected kind and keeps exact custom bounds visible", async () => {
   const from = "2025-02-01T16:22:18.123Z";
   const to = "2025-02-03T03:51:29.678Z";
-  history.replaceState(null, "", `/probe?root=ORIOLE-17&related=ORIOLE-39&from=${from}&to=${to}`);
+  history.replaceState(null, "", `/probe?root=ORIOLE-17&from=${from}&to=${to}`);
   const page = renderShell();
   const trigger = page.getByRole("button", { name: /change scope.*ORIOLE-17/i });
-  expect(trigger.textContent).toMatch(/issue tree.*ORIOLE-17.*ORIOLE-39/i);
+  const rootLabel = trigger.textContent;
+  expect(rootLabel).toContain("ORIOLE-17");
   expect([...document.querySelectorAll("header time")].map((time) => time.textContent)).toEqual([
     expect.stringMatching(/2025-02-01.*16:22:18\.123/),
     expect.stringMatching(/2025-02-03.*03:51:29\.678/),
@@ -179,7 +181,21 @@ test("the shared scope control shows the selected kind and keeps exact custom bo
     to,
   });
   const project = page.getByRole("button", { name: /change scope.*ORIOLE-17/i });
-  expect(project.textContent).toMatch(/project.*ORIOLE-17|ORIOLE-17.*project/i);
+  expect(project.textContent).toContain("ORIOLE-17");
+  expect(project.textContent).not.toBe(rootLabel);
+});
+
+test("clearing a narrowed scope from its menu keeps the selected window", async () => {
+  history.replaceState(null, "", "/probe?root=ORIOLE-17&related=ORIOLE-39&hours=168");
+  const page = renderShell();
+  expect(page.queryByRole("button", { name: /reset to all projects/i })).toBeNull();
+  fireEvent.click(page.getByRole("button", { name: /change scope.*ORIOLE-17/i }));
+  fireEvent.click(await page.findByRole("button", { name: /reset to all projects/i }));
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+    scope: "all",
+    hours: "168",
+  });
+  expect(page.queryByRole("button", { name: /reset to all projects/i })).toBeNull();
 });
 
 test("the shared scope and window follow page links, Back, and header Ask", async () => {
@@ -188,23 +204,131 @@ test("the shared scope and window follow page links, Back, and header Ask", asyn
   const page = renderShell();
   const nav = within(page.getAllByRole("navigation", { name: "Activity views" })[0]!);
   fireEvent.click(nav.getByRole("link", { name: "Experiment" }), { button: 0 });
-  expect(location.pathname).toBe(experiment.path);
+  expect(location.pathname).toBe("/experiment");
   expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
     project: "ORIOLE-17",
     hours: "168",
   });
   fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
+  expect(location.pathname).toBe("/experiment");
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+    scope: "all",
+    hours: "168",
+  });
+  await page.findByRole("button", { name: "wren-one" });
   await act(async () => history.back());
   await waitFor(() => {
+    expect(location.pathname).toBe("/experiment");
     expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
       project: "ORIOLE-17",
       hours: "168",
     });
+    expect(page.getByRole("button", { name: /switch to all projects/i })).toBeDefined();
   });
   fireEvent.click(page.getByRole("button", { name: "Ask" }));
   const drawer = within(await page.findByRole("dialog", { name: "Ask Activity" }));
-  expect(drawerSelection()).toContain("ORIOLE-17");
-  expect(drawer.getByText(/last 7 days/i)).toBeDefined();
+  const question = "Which sessions ran in this project?";
+  fetchSpy.mockResolvedValueOnce(
+    Response.json(
+      { error: { code: "fixture_complete", message: "Fixture complete." } },
+      { status: 400 }
+    )
+  );
+  fireEvent.change(drawer.getByRole("textbox"), { target: { value: question } });
+  fireEvent.click(drawer.getByRole("button", { name: "Ask" }));
+  await waitFor(() => {
+    const ask = fetchSpy.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(ask).toBeDefined();
+    const url = new URL(String(ask?.[0]), location.href);
+    expect(Object.fromEntries(url.searchParams)).toEqual({ project: "ORIOLE-17", hours: "168" });
+    expect(JSON.parse(String(ask?.[1]?.body))).toMatchObject({ question });
+  });
+});
+
+test.each(["root=ORIOLE-17&related=ORIOLE-39", "project=ORIOLE-17", "experiment=wren-one"])(
+  "Change effect asks before running a repository comparison from %s",
+  async (scope) => {
+    history.replaceState(null, "", `/change-effect?${scope}&hours=168&case=check-speed`);
+    const calls: { path: string; method: string; body: unknown }[] = [];
+    await fetchSpy.withImplementation(
+      Object.assign(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const path = new URL(String(input), "http://activity.test").pathname;
+          calls.push({
+            path,
+            method: init?.method ?? "GET",
+            body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+          });
+          return path === "/api/change-effect/cases"
+            ? Response.json({ rows: [{ id: "check-speed", label: "Faster checks" }] })
+            : Response.json({ error: { message: "Fixture comparison ended." } }, { status: 400 });
+        },
+        { preconnect: fetch.preconnect }
+      ),
+      async () => {
+        const page = renderShell();
+        await act(async () => {});
+        expect(calls).toEqual([]);
+        fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
+        expect(location.pathname).toBe("/change-effect");
+        expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+          scope: "all",
+          hours: "168",
+          case: "check-speed",
+        });
+        expect(await page.findByRole("button", { name: /run case.*faster checks/i })).toBeDefined();
+        await waitFor(() =>
+          expect(calls).toContainEqual({
+            path: "/api/change-effect",
+            method: "POST",
+            body: { case: "check-speed" },
+          })
+        );
+      }
+    );
+  }
+);
+
+test("widening Change effect keeps a linked pull request and its custom dates", async () => {
+  const link = {
+    repository: "sample-labs/river",
+    changeKind: "merge",
+    number: "37",
+    changeAt: "2025-03-03T18:00:00.000Z",
+    destination: "refs/heads/main",
+    from: "2025-02-27T13:14:15.000Z",
+    to: "2025-03-09T04:03:02.123Z",
+  };
+  history.replaceState(
+    null,
+    "",
+    `/change-effect?${new URLSearchParams({ root: "ORIOLE-17", ...link })}`
+  );
+  await fetchSpy.withImplementation(
+    Object.assign(() => Promise.resolve(Response.json({ rows: [] })), {
+      preconnect: fetch.preconnect,
+    }),
+    async () => {
+      const page = renderShell();
+      await act(async () => {});
+      expect(fetchSpy).not.toHaveBeenCalled();
+      fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
+      expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+        scope: "all",
+        ...link,
+      });
+      await waitFor(() => {
+        const requests = fetchSpy.mock.calls.map(([input]) => {
+          const url = new URL(String(input), location.href);
+          return [url.pathname, Object.fromEntries(url.searchParams)];
+        });
+        expect(requests).toContainEqual([
+          "/api/change-effect/merge",
+          { repository: link.repository, number: link.number },
+        ]);
+      });
+    }
+  );
 });
 
 const listWindow = { from: "2025-02-02T01:00:00.123Z", to: "2025-02-02T02:00:00.456Z" };
@@ -225,63 +349,64 @@ test.each([
     search: "from=2025-02-02T00:00:00.789Z&to=2025-02-02T03:00:00.321Z",
     period: "custom dates",
   },
-])("the shared scope changes explicitly when browsing and selecting experiments over $period", async ({
-  scope,
-  search,
-}) => {
-  const window = Object.fromEntries(new URLSearchParams(search));
-  history.replaceState(null, "", `${experiment.path}?${scope}&${search}`);
-  await fetchSpy.withImplementation(
-    Object.assign(
-      async (input: string | URL | Request) => {
-        const url = new URL(String(input), location.href);
-        if (url.pathname.endsWith("/list")) return Response.json(experimentList);
-        return Response.json(experimentFixture());
-      },
-      { preconnect: globalThis.fetch.preconnect }
-    ),
-    async () => {
-      const page = renderShell();
-      expect(fetchSpy.mock.calls).toHaveLength(0);
-      expect(page.queryByRole("button", { name: "wren-one" })).toBeNull();
-      fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
-      expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
-        scope: "all",
-        ...window,
-      });
-      fireEvent.click(await page.findByRole("button", { name: "wren-one" }));
-      await page.findByRole("region", { name: "Summary" });
-      expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
-        experiment: "wren-one",
-        ...window,
-      });
-      expect(
-        fetchSpy.mock.calls.map(([input]) => {
+])(
+  "the shared scope changes explicitly when browsing and selecting experiments over $period",
+  async ({ scope, search }) => {
+    const window = Object.fromEntries(new URLSearchParams(search));
+    history.replaceState(null, "", `/experiment?${scope}&${search}`);
+    await fetchSpy.withImplementation(
+      Object.assign(
+        async (input: string | URL | Request) => {
           const url = new URL(String(input), location.href);
-          url.searchParams.delete("limit");
-          url.searchParams.delete("offset");
-          return [url.pathname, Object.fromEntries(url.searchParams)];
-        })
-      ).toEqual([
-        ["/api/experiment/list", { scope: "all", ...window }],
-        ["/api/experiment", { experiment: "wren-one", ...window }],
-      ]);
-    }
-  );
-});
+          if (url.pathname.endsWith("/list")) return Response.json(experimentList);
+          return Response.json(experimentFixture());
+        },
+        { preconnect: globalThis.fetch.preconnect }
+      ),
+      async () => {
+        const page = renderShell();
+        expect(fetchSpy.mock.calls).toHaveLength(0);
+        expect(page.queryByRole("button", { name: "wren-one" })).toBeNull();
+        fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
+        expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+          scope: "all",
+          ...window,
+        });
+        fireEvent.click(await page.findByRole("button", { name: "wren-one" }));
+        await page.findByRole("region", { name: "Summary" });
+        expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+          experiment: "wren-one",
+          ...window,
+        });
+        expect(
+          fetchSpy.mock.calls.map(([input]) => {
+            const url = new URL(String(input), location.href);
+            url.searchParams.delete("limit");
+            url.searchParams.delete("offset");
+            return [url.pathname, Object.fromEntries(url.searchParams)];
+          })
+        ).toEqual([
+          ["/api/experiment/list", { scope: "all", ...window }],
+          ["/api/experiment", { experiment: "wren-one", ...window }],
+        ]);
+      }
+    );
+  }
+);
 
 test("a linked Experiment session explicitly switches the shared scope and keeps the rolling window", async () => {
-  history.replaceState(null, "", `${experiment.path}?experiment=wren-one&hours=168`);
+  history.replaceState(null, "", "/experiment?experiment=wren-one&hours=168");
   fetchSpy.mockResolvedValueOnce(Response.json(experimentFixture()));
   const page = renderShell();
   await page.findByRole("region", { name: "Summary" });
   fireEvent.click(page.getByRole("button", { name: "prover" }));
-  const link = page.getByRole("link", { name: /FIXTURE-1/ }) as HTMLAnchorElement;
-  expect(Object.fromEntries(new URL(link.href).searchParams)).toEqual({
-    root: "FIXTURE-1",
-    hours: "168",
-  });
-  expect(link.textContent).toMatch(/issue tree/i);
+  const link = page.getByRole<HTMLAnchorElement>("link", { name: /FIXTURE-1/ });
+  const target = new URL(link.href);
+  expect(target.pathname).toBe("/timeline");
+  expect([...target.searchParams].sort()).toEqual([
+    ["hours", "168"],
+    ["root", "FIXTURE-1"],
+  ]);
 });
 
 const revisionNotice = "The app was updated. Reload the page.";

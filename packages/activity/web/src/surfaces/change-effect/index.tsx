@@ -126,8 +126,8 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
   return (
     <main className="grid min-w-0 gap-4">
       <p className="max-w-2xl text-text-muted">
-        Compare the same measure before and after a merge or deployment. The comparison uses the
-        exact repository, not the scope or the window above.
+        Compare the same measure before and after a merge or deployment. The comparison uses one
+        repository and its own before and after dates.
       </p>
 
       {cases.data && cases.data.rows.length > 0 && (
@@ -214,7 +214,27 @@ function Workspace({ entry, openCase }: { entry: EffectRoute; openCase: (id: str
   );
 }
 
-function ChangeEffectView({ queryParameters, setQueryParameters }: SurfaceProps) {
+function ChangeEffectView({
+  selection,
+  setSelection,
+  queryParameters,
+  setQueryParameters,
+}: SurfaceProps) {
+  if (selection.scope.kind !== "all") {
+    return (
+      <main className="grid min-w-0 justify-items-start gap-3">
+        <p className="max-w-2xl text-text-muted">
+          Change effect compares one repository and cannot be limited to the selected scope.
+        </p>
+        <Button
+          variant="secondary-compact"
+          onClick={() => setSelection({ ...selection, scope: { kind: "all" } })}
+        >
+          Switch to all projects to compare a repository
+        </Button>
+      </main>
+    );
+  }
   const entry = readEffectRoute(queryParameters);
   return (
     <Workspace

@@ -35,7 +35,7 @@ function currentAddress() {
   return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters);
 }
 
-function scopeLabel(scope: Scope) {
+function scopeLabel(scope: Scope): string {
   switch (scope.kind) {
     case "roots":
       return `${scope.roots.length === 1 ? "Issue tree" : "Issue trees"}: ${scope.roots.join(" + ")}`;
@@ -107,9 +107,13 @@ function ScopePicker({
     >
       <PopoverTrigger
         aria-label={`Change scope: ${label}`}
-        className={`${secondaryButtonCompact} max-w-full min-w-0 text-start`}
+        className={`${secondaryButtonCompact} inline-flex max-w-full min-w-0 items-center gap-2 text-start`}
       >
+        <span className={textMutedOnSurface} aria-hidden="true">
+          Scope
+        </span>
         <span className="wrap-anywhere whitespace-normal">{label}</span>
+        <span aria-hidden="true">▾</span>
       </PopoverTrigger>
       <PopoverPopup align="end" className="picker-popup">
         <form onSubmit={submit}>
@@ -155,9 +159,23 @@ function ScopePicker({
               {error}
             </p>
           )}
-          <Button type="submit" variant="primary">
-            Apply scope
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="primary">
+              Apply scope
+            </Button>
+            {scope.kind !== "all" && (
+              <Button
+                type="button"
+                variant="secondary-compact"
+                onClick={() => {
+                  commit(new URLSearchParams({ scope: "all" }));
+                  setOpen(false);
+                }}
+              >
+                Reset to all projects
+              </Button>
+            )}
+          </div>
         </form>
       </PopoverPopup>
     </Popover>
@@ -431,11 +449,11 @@ export function App() {
                 {"from" in selection.window && (
                   <p className={`min-w-0 wrap-anywhere text-xs tabular-nums ${textMutedOnSurface}`}>
                     <time dateTime={selection.window.from}>
-                      {selection.window.from.replace("T", " ").slice(0, -1)}
+                      {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
                     </time>{" "}
                     to{" "}
                     <time dateTime={selection.window.to}>
-                      {selection.window.to.replace("T", " ").slice(0, -1)}
+                      {selection.window.to.replace("T", " ").replace(/(?:\.000)?Z$/, "")}
                     </time>{" "}
                     UTC
                   </p>

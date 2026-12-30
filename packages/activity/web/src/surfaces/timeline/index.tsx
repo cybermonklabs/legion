@@ -689,6 +689,14 @@ function TimelineRows({
   );
 }
 
+function windowIsClipped(requested: Selection["window"], served: Window) {
+  const from = Date.parse(served.from);
+  const to = Date.parse(served.to);
+  return "hours" in requested
+    ? to - from < requested.hours * 3_600_000
+    : from > Date.parse(requested.from) || to < Date.parse(requested.to);
+}
+
 function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
   const experimentScope = selection.scope.kind === "experiments";
   const query = useActivityPages(
@@ -756,6 +764,17 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first?.receipt.coverage.filter(
       ({ source, state }) => state !== "complete" && sessionCutCoverageSources.includes(source)
     ) ?? [];
+  const compactionCoverageIncomplete =
+    sessionCoverage.length > 0 ||
+    first?.receipt.coverage.some(
+      ({ source, state }) =>
+        state !== "complete" &&
+        (source === "transcripts" ||
+          source === "memberships" ||
+          source === "issue links" ||
+          source === "issue snapshots" ||
+          source === sessionsBeingAddedSource)
+    );
   const sessionCountUnknown =
     first?.totals.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
   // The sources whose incomplete coverage leaves the page's own numbers short. A refresh that
@@ -820,11 +839,17 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 : countLabel(first.totals.sessions, "linked session")}
             </span>
             {first.recordedCompactions !== undefined && (
-              <span>
-                {first.recordedCompactions > 0
-                  ? countLabel(first.recordedCompactions, "recorded compaction")
-                  : "Compaction count unverified"}
-              </span>
+              <output>{countLabel(first.recordedCompactions, "recorded compaction")}</output>
+            )}
+            {first.recordedCompactions !== undefined && compactionCoverageIncomplete && (
+              <button
+                type="button"
+                className="text-link work-coverage-link"
+                aria-controls="timeline-coverage"
+                onClick={openCoverage}
+              >
+                Compaction coverage is incomplete
+              </button>
             )}
             {sessionCountUnknown ? (
               <span>Active effort: Unknown</span>
@@ -851,7 +876,13 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               </button>
             )}
             <span className="window-caption">
-              {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
+              Showing{" "}
+              <time dateTime={first.receipt.window.from}>{stamp(first.receipt.window.from)}</time>
+              {" – "}
+              <time dateTime={first.receipt.window.to}>{stamp(first.receipt.window.to)}</time> UTC
+              {windowIsClipped(selection.window, first.receipt.window) && (
+                <span> · The available window is shorter than requested.</span>
+              )}
             </span>
           </div>
           {coverage?.alarm && (

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Scope, Selection } from "../../../../shared/contract";
-import type { Timeline } from "../../../../shared/timeline";
+import type { Timeline, TimelinePage } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 
 const { act, fireEvent, render, within } = await registerDom("http://activity.test/timeline");
@@ -10,6 +10,7 @@ const { default: timeline } = await import("./index");
 const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
 const nextScope: Scope = { kind: "roots", roots: ["SAMPLE-2"] };
 const window = { from: "2025-04-06T00:00:00.000Z", to: "2025-04-06T00:00:30.000Z" };
+const generation = "fixture-generation";
 const measures = {
   timeByState: null,
   timeByPart: null,
@@ -32,7 +33,7 @@ function page(scope: Scope, key: string, next: string | null = null): Timeline {
       scope,
       window,
       label: key,
-      generation: "fixture-generation",
+      generation,
       publishedAt: window.to,
       refreshError: null,
       coverage: [
@@ -46,8 +47,8 @@ function page(scope: Scope, key: string, next: string | null = null): Timeline {
   };
 }
 
-function view(client: QueryClient, scope: Scope) {
-  const selection: Selection = { scope, window };
+function view(client: QueryClient, scope: Scope, requested: Selection["window"] = window) {
+  const selection: Selection = { scope, window: requested };
   return (
     <QueryClientProvider client={client}>
       <timeline.Component
@@ -62,78 +63,159 @@ function view(client: QueryClient, scope: Scope) {
   );
 }
 
-test("the Timeline reports recorded compactions above the lanes and qualifies missing evidence", async () => {
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+function timelineQuery(root: string, pagination: Record<string, string> = {}) {
+  const params = new URLSearchParams({ root, ...window, compactions: "1", ...pagination });
+  params.sort();
+  return params.toString();
+}
+
+function mockTimelineFetch(
+  replies: Record<string, (signal: AbortSignal | null | undefined) => Response | Promise<Response>>
+) {
+  return spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
-      async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://activity.test");
-        const first = url.searchParams.get("root") === "SAMPLE-1";
-        const reply = page(first ? firstScope : nextScope, first ? "SAMPLE-10" : "SAMPLE-20");
-        return Response.json({
-          ...reply,
-          ...(url.searchParams.get("compactions") === "1" && { recordedCompactions: first ? 2 : 0 }),
-        });
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+        url.searchParams.sort();
+        const reply =
+          url.pathname === "/api/timeline" ? replies[url.searchParams.toString()] : undefined;
+        return reply
+          ? reply(init?.signal)
+          : Response.json(
+              { error: { code: "not_found", message: `Unexpected URL: ${url}` } },
+              { status: 404 }
+            );
       },
       { preconnect: fetch.preconnect }
     )
   );
+}
+
+test("the Timeline reports the count and shows a coverage action when transcript evidence is partial", async () => {
+  const partialScope: Scope = { kind: "roots", roots: ["SAMPLE-3"] };
+  const partial = page(partialScope, "SAMPLE-30");
+  partial.receipt.coverage.push({
+    source: "transcripts",
+    host: "sample-host",
+    state: "partial",
+    through: window.from,
+    detail: "Transcript import is behind.",
+  });
+  const fetchMock = mockTimelineFetch({
+    [timelineQuery("SAMPLE-1")]: () =>
+      Response.json({ ...page(firstScope, "SAMPLE-10"), recordedCompactions: 2 }),
+    [timelineQuery("SAMPLE-2")]: () =>
+      Response.json({ ...page(nextScope, "SAMPLE-20"), recordedCompactions: 0 }),
+    [timelineQuery("SAMPLE-3")]: () => Response.json({ ...partial, recordedCompactions: 17 }),
+  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     const { container, rerender } = render(view(client, firstScope));
     const screen = within(container);
+    const count = () =>
+      Number.parseInt(container.querySelector(".scope-summary output")?.textContent ?? "", 10);
     await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
-    expect(screen.getByText("2 recorded compactions")).toBeDefined();
+    expect(count()).toBe(2);
     rerender(view(client, nextScope));
     await screen.findByRole("button", { name: "Inspect SAMPLE-20" });
-    expect(screen.getByText("Compaction count unverified")).toBeDefined();
-    expect(screen.queryByText("2 recorded compactions")).toBeNull();
+    expect(count()).toBe(0);
+    expect(screen.queryByRole("button", { name: /compaction.*coverage/i })).toBeNull();
+    rerender(view(client, partialScope));
+    await screen.findByRole("button", { name: "Inspect SAMPLE-30" });
+    expect(count()).toBe(17);
+    fireEvent.click(screen.getByRole("button", { name: /compaction.*coverage/i }));
+    expect(container.querySelector<HTMLDetailsElement>("#timeline-coverage")?.open).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   } finally {
     client.clear();
     fetchMock.mockRestore();
   }
 });
 
-test("switching Timeline roots discards the previous root's in-flight continuation", async () => {
-  const former = page(firstScope, "SAMPLE-10", "former-next");
+test.each([
+  { requested: { hours: 168 }, query: "compactions=1&hours=168&root=SAMPLE-1" },
+  {
+    requested: { from: "2025-04-05T12:00:00.000Z", to: "2025-04-06T12:00:00.000Z" },
+    query:
+      "compactions=1&from=2025-04-05T12%3A00%3A00.000Z&root=SAMPLE-1&to=2025-04-06T12%3A00%3A00.000Z",
+  },
+])(
+  "shows the served UTC dates when the requested window is clipped",
+  async ({ requested, query }) => {
+    const fetchMock = mockTimelineFetch({
+      [query]: () => Response.json(page(firstScope, "SAMPLE-10")),
+      [timelineQuery("SAMPLE-1")]: () => Response.json(page(firstScope, "SAMPLE-10")),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container, rerender } = render(view(client, firstScope, requested));
+      const screen = within(container);
+      await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
+      const caption = container.querySelector(".window-caption");
+      expect(caption?.textContent).toMatch(/showing.*utc/i);
+      expect([...(caption?.querySelectorAll("time") ?? [])].map((part) => part.dateTime)).toEqual([
+        window.from,
+        window.to,
+      ]);
+      expect(screen.getByText(/shorter than requested/i)).toBeDefined();
+      rerender(view(client, firstScope));
+      await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
+      expect(screen.queryByText(/shorter than requested/i)).toBeNull();
+    } finally {
+      client.clear();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { outcome: "appends a held continuation under its original root", switchRoots: false },
+  { outcome: "discards a held continuation after switching roots", switchRoots: true },
+])("Timeline $outcome", async ({ switchRoots }) => {
+  const cursor = "opaque-continuation-from-server";
+  const former = page(firstScope, "SAMPLE-10", cursor);
   const later = page(nextScope, "SAMPLE-20");
+  const continuation: TimelinePage = {
+    receipt: former.receipt,
+    issues: { rows: [row("SAMPLE-11")], next: null },
+  };
   const pending = Promise.withResolvers<Response>();
-  const pageRead = Promise.withResolvers<URLSearchParams>();
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(
-      async (input: RequestInfo | URL) => {
-        const params = new URL(String(input), "http://activity.test").searchParams;
-        if (params.has("cursor")) {
-          pageRead.resolve(params);
-          return pending.promise;
-        }
-        return Response.json(params.get("root") === "SAMPLE-1" ? former : later);
-      },
-      { preconnect: fetch.preconnect }
-    )
-  );
+  const pageRead = Promise.withResolvers<AbortSignal | null | undefined>();
+  const fetchMock = mockTimelineFetch({
+    [timelineQuery("SAMPLE-1")]: () => Response.json(former),
+    [timelineQuery("SAMPLE-1", { cursor, generation })]: (signal) => {
+      pageRead.resolve(signal);
+      return pending.promise;
+    },
+    [timelineQuery("SAMPLE-2")]: () => Response.json(later),
+  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     const { container, rerender } = render(view(client, firstScope));
     const screen = within(container);
     await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
-    fireEvent.click(screen.getByRole("button", { name: "Load more issues" }));
-    const query = await pageRead.promise;
-    expect([query.get("root"), query.get("cursor"), query.get("generation")]).toEqual([
-      "SAMPLE-1",
-      "former-next",
-      "fixture-generation",
-    ]);
-    rerender(view(client, nextScope));
-    await screen.findByRole("button", { name: "Inspect SAMPLE-20" });
-    await act(async () => {
-      pending.resolve(
-        Response.json({ receipt: former.receipt, issues: { rows: [row("SAMPLE-11")], next: null } })
-      );
-      await pending.promise;
-    });
-    expect(screen.queryByRole("button", { name: "Inspect SAMPLE-10" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /load more issues/i }));
+    const signal = await pageRead.promise;
+    expect(signal?.aborted).toBe(false);
     expect(screen.queryByRole("button", { name: "Inspect SAMPLE-11" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Load more issues" })).toBeNull();
+    if (switchRoots) {
+      rerender(view(client, nextScope));
+      await screen.findByRole("button", { name: "Inspect SAMPLE-20" });
+      expect(signal?.aborted).toBe(true);
+    }
+    await act(async () => {
+      pending.resolve(Response.json(continuation));
+    });
+    if (switchRoots) {
+      expect(screen.getByRole("button", { name: "Inspect SAMPLE-20" })).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Inspect SAMPLE-10" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Inspect SAMPLE-11" })).toBeNull();
+    } else {
+      await screen.findByRole("button", { name: "Inspect SAMPLE-11" });
+      expect(screen.getByRole("button", { name: "Inspect SAMPLE-10" })).toBeDefined();
+    }
+    expect(screen.queryByRole("button", { name: /load more issues/i })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(switchRoots ? 3 : 2);
   } finally {
     pending.resolve(Response.error());
     client.clear();
