@@ -17,6 +17,7 @@ const HANDS: RowHands = {
   draft: () => undefined,
   leave: () => undefined,
   menuAct: () => undefined,
+  quote: () => undefined,
   stopAnswer: () => undefined,
 };
 

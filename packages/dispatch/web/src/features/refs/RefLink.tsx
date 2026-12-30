@@ -23,6 +23,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -286,10 +287,6 @@ function linkPassReads(node: Node, root: Node): boolean {
     current = current.parentNode;
   }
   return true;
-}
-
-function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person";
 }
 
 function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
@@ -569,12 +566,30 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    /** A row of a conversation tree has no page of its own: the tree it stands in takes the press
+        and goes to the row, so the words keep an element that names the row. */
+    const inTree = route.kind === "requirement" || route.kind === "check";
+    if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
     let link: HTMLElement = anchor;
-    if (path === undefined) {
+    if (path === undefined && inTree) {
+      /** A row of this tree opens no page, so the link carries no href: it keeps the anchor the
+          words are written with, which draws it as every other reference beside it, and it takes
+          the keyboard as a link, Enter included, where the tree's own keys never see the press. */
+      anchor.removeAttribute("href");
+      anchor.setAttribute("data-dispatch-ref", reference);
+      anchor.setAttribute("role", "link");
+      anchor.setAttribute("tabindex", "0");
+      anchor.classList.add("cursor-pointer");
+      anchor.addEventListener("keydown", (event: KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        anchor.click();
+      });
+    } else if (path === undefined) {
       link = document.createElement("span");
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);

@@ -19,6 +19,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { QuotableText } from "../threads/SelectedWordsBar";
 import {
   closedOf,
   isOpenQuestion,
@@ -38,6 +39,7 @@ export type RowAct = "accept" | "edit" | "reject";
 
 export interface RowHands {
   act(id: string, act: RowAct): void;
+  quote(id: string, blocks: readonly string[]): void;
   menuAct(id: string, act: BulletAct): void;
   closeMenu(id: string): void;
   draft(id: string, text: string): void;
@@ -656,11 +658,13 @@ function Words({
   row,
   issueKey,
   near,
+  onQuote,
   beside = false,
 }: {
   readonly row: Row;
   readonly issueKey: string;
   readonly near: boolean;
+  readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
   /** True where the words wrap beside the options an answer chose. There the line is a narrow
    *  strip, and a word the strip cannot hold must go below the options whole: both anywhere and
    *  break-word (the class the drawn markdown carries) draw it in two pieces there, so the words
@@ -679,20 +683,22 @@ function Words({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
-    <div
-      className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
-    >
-      {near ? (
-        <MarkdownBody
-          markdown={row.text}
-          source={source}
-          taskComments={WHOLE_TEXT}
-          tree={row.tree}
-        />
-      ) : (
-        <span className="whitespace-pre-wrap">{row.text}</span>
-      )}
-    </div>
+    <QuotableText onQuote={onQuote}>
+      <div
+        className={`min-w-0 ${beside ? "[overflow-wrap:normal] [&_.dispatch-markdown]:[overflow-wrap:normal]" : "[overflow-wrap:anywhere]"} ${tone}`}
+      >
+        {near ? (
+          <MarkdownBody
+            markdown={row.text}
+            source={source}
+            taskComments={WHOLE_TEXT}
+            tree={row.tree}
+          />
+        ) : (
+          <span className="whitespace-pre-wrap">{row.text}</span>
+        )}
+      </div>
+    </QuotableText>
   );
 }
 
@@ -758,6 +764,7 @@ function TreeRowView({
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
+  const quote = mayWrite ? (blocks: readonly string[]) => hands.quote(row.id, blocks) : undefined;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -839,10 +846,16 @@ function TreeRowView({
                 {row.chosen.join(", ")}
               </span>
             ) : null}
-            <Words beside={row.chosen.length > 0} issueKey={issueKey} near={isNear} row={row} />
+            <Words
+              beside={row.chosen.length > 0}
+              issueKey={issueKey}
+              near={isNear}
+              onQuote={quote}
+              row={row}
+            />
           </div>
         ) : (
-          <Words issueKey={issueKey} near={isNear} row={row} />
+          <Words issueKey={issueKey} near={isNear} onQuote={quote} row={row} />
         )}
         {row.kind === "question" && closed === undefined ? (
           mayAnswer ? (

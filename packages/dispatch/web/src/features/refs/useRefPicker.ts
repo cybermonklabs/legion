@@ -55,9 +55,13 @@ import { bodyWordsOf } from "./tree-fragment";
 
 export { KEYSTROKE_DEBOUNCE_MS as SEARCH_DEBOUNCE_MS } from "../search/useTieredSearch";
 
+const NO_ROWS: readonly RefPickerRow[] = [];
+
 export interface RefPickerOptions {
   readonly text: string;
   readonly caret: number;
+  /** Rows the page holds itself, which no search finds: the tree's own requirements and checks. */
+  readonly extraRows?: readonly RefPickerRow[];
   readonly delivers?: boolean;
   readonly doors?: readonly RefPickerDoor[];
   readonly issueKey?: string;
@@ -273,6 +277,7 @@ function partiesState(live: {
 export function useRefPicker({
   caret,
   delivers = false,
+  extraRows = NO_ROWS,
   doors = REF_PICKER_DOORS,
   enabled = true,
   issueKey,
@@ -435,21 +440,30 @@ export function useRefPicker({
         ];
       });
     }
-    return rankPickerRows(
-      [
-        ...(searching
-          ? searchRows(search.data?.results ?? []).map((row) =>
-              holdingSearchRows ? { ...row, held: true } : row
-            )
-          : []),
-        ...listed.filter((row) => matchesQuery(row, query)),
-      ].filter((row) => matchesPickerDoor(row.kind, door)),
-      query,
-      componentProject
+    /** The rows the caller offers are the ones the writer is looking at: the tree's own
+        requirements and checks stand before what search finds, which ranks after them. */
+    const beside = extraRows.filter(
+      (row) => matchesQuery(row, query) && matchesPickerDoor(row.kind, door)
     );
+    return [
+      ...beside,
+      ...rankPickerRows(
+        [
+          ...(searching
+            ? searchRows(search.data?.results ?? []).map((row) =>
+                holdingSearchRows ? { ...row, held: true } : row
+              )
+            : []),
+          ...listed.filter((row) => matchesQuery(row, query)),
+        ].filter((row) => matchesPickerDoor(row.kind, door)),
+        query,
+        componentProject
+      ),
+    ];
   }, [
     componentProject,
     door,
+    extraRows,
     holdingSearchRows,
     listed,
     open,
