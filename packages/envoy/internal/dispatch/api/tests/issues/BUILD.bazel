@@ -348,6 +348,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/threadpage",

@@ -86,21 +86,8 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 	if _, err := gate.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock(7287001::bigint)`); err != nil {
 		t.Fatalf("hold the large statement's gate: %v", err)
 	}
-	if _, err := watch.Exec(ctx, `
-		create schema lockshadow;
-		create function lockshadow.cardinality(anyarray) returns integer language plpgsql as $$
-		begin
-			perform pg_catalog.pg_sleep(30);
-			return pg_catalog.cardinality($1);
-		end
-		$$`); err != nil {
-		t.Fatalf("hold argument overwrites until the late cancel: %v", err)
-	}
-	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
-	pool := abortPool(t, database, func(config *pgxpool.Config) {
-		proxy.Carries(1)(config)
-		config.ConnConfig.RuntimeParams["search_path"] = "public, lockshadow, pg_catalog"
-	})
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
+	pool := abortPool(t, database, proxy.Carries(1))
 	warmConnections(t, pool.pool, 1)
 	before := pool.pool.Stat().NewConnsCount()
 	logs := captureLogs(t)
@@ -128,12 +115,13 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the large statement's gate: %v", err)
 	}
-	aborttest.ForwardDuringRelease(t, watch, proxy, held, "select cardinality(array[")
+	awaitIdle(t, watch, backend)
+	proxy.Reset(t, held)
 	if err := request.Answer(t, "the large statement's release"); err != nil {
 		t.Fatalf("the statement or replacement acquire answered %v, want no error", err)
 	}
-	aborttest.RequireBackendGone(t, watch, backend)
-	if lines := logs.Lines("could not give back a large statement's arguments"); lines != "" {
+	requireBackendGoneWithin(t, watch, backend, request.Ended(), AbortedStatementBound)
+	if lines := logs.Lines("could not give back what its statements left"); lines != "" {
 		t.Errorf("the abort-marked release logged a warning:\n%s", lines)
 	}
 	if next == backend {
@@ -142,6 +130,7 @@ func TestAnAbortMarkedReleaseOverwritesNoLargeArguments(t *testing.T) {
 	if after := pool.pool.Stat().NewConnsCount(); after != before+1 {
 		t.Errorf("the pool dialed %d connections after the release, want 1", after-before)
 	}
+	requireDropped(t, pool, "requests", DroppedCancelUndelivered)
 }
 
 type statementRun func(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error
