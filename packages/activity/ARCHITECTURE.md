@@ -353,7 +353,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Ask's drawer lives in `web/src/surfaces/ask/drawer.tsx`, outside page discovery.
    A page whose first read the server can start in the HTML answer keeps it in `web/src/surfaces/<name>/first-read.ts`, a module with no React that exports a `FirstRead` as `firstRead`.
    The page builds its own first query from it, and the server starts the same read in the page's HTML answer (`server/preload.ts`), so a started read is the read the page sends.
-   Source runs discover these files by path, and the production bundle imports them at build time, as it does the server entries.
+   Source runs discover these files by path; the production build writes the same paths into the bundle's loader, as it does for the server entries, and both loaders import the files when they run.
    Both loaders validate the same first-read export before the server uses it to start a request.
 
 3. Export `migrations` from the server surface entry for the tables it owns.

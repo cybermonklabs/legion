@@ -4,8 +4,9 @@ import { surfacePaths, webSurfaceDirectory } from "./surface-paths";
 
 /**
  * The pages' first reads: the `firstRead` export of each `web/src/surfaces/<name>/first-read.ts`,
- * so a page adds its file and edits no list. The build replaces this module with static imports of
- * the same files (`surfaceIndexPlugin` in build.ts): the compiled server has no source tree.
+ * so a page adds its file and edits no list. The build replaces this module with a loader that
+ * names the same files in `import()` calls (`surfaceIndexPlugin` in build.ts), so the bundle holds
+ * them and the compiled server, which has no source tree, imports them when the loader runs.
  */
 export async function loadFirstReads(directory = webSurfaceDirectory): Promise<FirstRead[]> {
   return Promise.all(
