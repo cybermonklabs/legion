@@ -25,7 +25,7 @@ replace github.com/sjawhar/envoy => ../packages/envoy
 
 // Keep this equal to the replace in packages/envoy/go.mod: the root go.work refuses conflicting
 // replacements of ygo, and a build with GOWORK=off reads only this one.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.35.0.20261229202032-30f2c65ef8a1
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.35.0.20261230003248-3958b2c656d1
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace.

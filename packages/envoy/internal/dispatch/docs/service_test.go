@@ -82,6 +82,7 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	deps := testServiceDeps(database)
 	deps.Logger = logger
 	service := New(deps)
+	service.recordsMessageFacts = true
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)

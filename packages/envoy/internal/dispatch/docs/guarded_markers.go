@@ -453,7 +453,7 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 
 func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
 	return queryGuardedCuts(ctx, q, `
-		select retained.version, ` + markerColumns + `
+		select retained.version, `+markerColumns+`
 		from doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
@@ -776,7 +776,7 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, head
 		return nil, nil
 	}
 	stored, err := queryGuardedCuts(ctx, q, `
-		select 0::bigint, ` + markerColumns + `
+		select 0::bigint, `+markerColumns+`
 		from doc_guarded_ranges g where g.artifact_id = $1::uuid and g.version <= $2
 	`, room, head)
 	if err != nil {

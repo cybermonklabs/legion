@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,6 +329,9 @@ const (
 type fullRoom struct {
 	sizeRoom
 	predecessor, waiting, first, last []byte
+	// landingFails makes the check of the waiting message's landing panic. The page's frame brings what
+	// that message waits for, so if it lands, the frame's end has space at once.
+	landingFails *atomic.Bool
 }
 
 type fullRoomFixture struct {
@@ -341,8 +345,8 @@ type fullRoomFixture struct {
 
 const unopenedRoot = "unopened"
 
-// openFullRoom has a message that waits for predecessor and fills the queue of waiting parts, and a
-// frame of another page: first can go at once, and last follows the waiting message.
+// openFullRoom has a message that waits for predecessor and fills the queue of waiting parts, and the
+// parts of another page's frame: first can go at once, and last follows the waiting message.
 func openFullRoom(t *testing.T, firstHidden, lastHidden int) (fullRoom, *statusFramePage) {
 	t.Helper()
 	return openFullRoomOf(t, fullRoomFixture{firstHidden: firstHidden, lastHidden: lastHidden})
@@ -351,6 +355,12 @@ func openFullRoom(t *testing.T, firstHidden, lastHidden int) (fullRoom, *statusF
 func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFramePage) {
 	t.Helper()
 	r := storeSizeRoom(t, "Earlier.\n", nil)
+	landingFails := &atomic.Bool{}
+	r.service.pageCheckJudged = func(item crdt.InsertedItem) {
+		if item.ID.Client == repeatedClient && landingFails.Load() {
+			panic("the check of the waiting message's landing")
+		}
+	}
 	if fixture.stored != nil {
 		fixture.stored(r)
 	}
@@ -361,7 +371,7 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 	r.service.maxPendingItems, r.service.srv.MaxPendingItems = structs, structs
 	r.url = newTestServer(t, r.service).URL
 	holder, page := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
-	full := fullRoom{sizeRoom: r, predecessor: typedPredecessor(t, r, 1180, "before")}
+	full := fullRoom{sizeRoom: r, predecessor: typedPredecessor(t, r, 1180, "before"), landingFails: landingFails}
 	copyWith := func(client crdt.ClientID, updates ...[]byte) *crdt.Doc {
 		doc := r.writer(t, client)
 		for _, update := range updates {
@@ -382,11 +392,15 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 	writer := copyWith(replayClient, full.predecessor, full.waiting)
 	fragment := writer.GetXmlFragment(fragmentName)
 	earlier, repeated := xmlTextWithPrefix(t, fragment, "Earlier."), xmlTextWithPrefix(t, fragment, "mbefore")
-	full.first = docspeer.Transact(writer, func(tx *crdt.Transaction) { earlier.Insert(tx, 0, "n", authorMark(strings.Repeat("n", fixture.firstHidden))) })
+	full.first = docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		earlier.Insert(tx, 0, "n", authorMark(strings.Repeat("n", fixture.firstHidden)))
+	})
 	if fixture.unopened != "" {
 		full.last = full.unopenedRest(t, fixture.unopened)
 	} else {
-		full.last = docspeer.Transact(writer, func(tx *crdt.Transaction) { repeated.Insert(tx, 1, "t", authorMark(strings.Repeat("t", fixture.lastHidden))) })
+		full.last = docspeer.Transact(writer, func(tx *crdt.Transaction) {
+			repeated.Insert(tx, 1, "t", authorMark(strings.Repeat("t", fixture.lastHidden)))
+		})
 	}
 
 	answered := len(holder.statuses)
@@ -409,17 +423,46 @@ func (r fullRoom) unopenedRest(t *testing.T, text string) []byte {
 	return docspeer.Transact(writer, func(tx *crdt.Transaction) { root.Insert(tx, 1, text, nil) })
 }
 
-func (r fullRoom) saveStart(t *testing.T, page *statusFramePage) {
+// restBehindUnsent is the end of the page's frame in a paragraph that no page has sent yet, and the
+// edit that adds the paragraph. The end takes the same clocks as last, so it is the same message's.
+func (r fullRoom) restBehindUnsent(t *testing.T, at sizeRoom, hidden int) (unsent, rest []byte) {
 	t.Helper()
-	if err := crdt.ApplyUpdateV1(page.doc, r.predecessor, nil); err != nil {
+	unsent = typedPredecessor(t, at, 1198, "unsent")
+	writer := at.writer(t, replayClient)
+	if err := decodeStoredState(writer, unsent); err != nil {
 		t.Fatal(err)
 	}
+	run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "unsent")
+	rest = docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		run.Insert(tx, 0, "t", authorMark(strings.Repeat("t", hidden)))
+	})
+	want, err := insertedRanges(r.last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clocks, err := insertedRanges(rest); err != nil || !slices.Equal(clocks, want) {
+		t.Fatalf("the moved end has the clocks %v (%v), want those of the first sending, %v", clocks, err, want)
+	}
+	return unsent, rest
+}
+
+func (r fullRoom) frame(t *testing.T) []byte {
+	t.Helper()
+	return mergedEdits(t, r.predecessor, r.waiting, r.first, r.last)
+}
+
+// saveStart sends the page's frame while the waiting message cannot land, so the document saves the
+// frame's start and the page keeps its end.
+func (r fullRoom) saveStart(t *testing.T, page *statusFramePage) {
+	t.Helper()
+	r.landingFails.Store(true)
 	answered := len(page.statuses)
-	page.sendOwnEdit(mergedEdits(t, r.waiting, r.first, r.last))
+	page.sendOwnEdit(r.frame(t))
 	page.awaitAnsweredZero(answered, "the frame whose end has no space")
+	r.landingFails.Store(false)
 	waitForLandedAppends(t, r.service, r.room)
-	if text := r.text(t); !strings.Contains(text, "nEarlier.") {
-		t.Fatalf("the frame left %q, want the start that could go saved", text)
+	if text := r.text(t); !strings.Contains(text, "nEarlier.") || strings.Contains(text, "mbefore") {
+		t.Fatalf("the frame left %q, want its start saved and the other message still waiting", text)
 	}
 	loaded, err := loadRoomHistory(context.Background(), NewPgVersioned(r.service.store), r.room)
 	if err != nil {
@@ -435,11 +478,16 @@ func (r fullRoom) saveStart(t *testing.T, page *statusFramePage) {
 
 func requireMessageEnd(t *testing.T, r sizeRoom, page *statusFramePage, answered int, saved bool) {
 	t.Helper()
+	requireRestEnd(t, r, page, answered, saved, "mtbefore")
+}
+
+func requireRestEnd(t *testing.T, r sizeRoom, page *statusFramePage, answered int, saved bool, rest string) {
+	t.Helper()
 	if saved {
 		done := page.readUntilWithin(resyncWait, func() bool {
 			return len(page.statuses) > answered && page.statuses[len(page.statuses)-1] == 1
 		})
-		if text := r.text(t); !done || !strings.Contains(text, "mtbefore") || !strings.Contains(text, "nEarlier.") {
+		if text := r.text(t); !done || !strings.Contains(text, rest) || !strings.Contains(text, "nEarlier.") {
 			t.Fatalf("the text is %q after the statuses %v (socket end %v), want every part saved and a last answer of 1", text, page.statuses, page.ended)
 		}
 	} else {
@@ -479,7 +527,8 @@ func TestTheRestOfASavedStartIsJudgedWithIt(t *testing.T) {
 						t.Fatalf("the room asked the page for its state again after %v answers, and nothing left the queue", page.step1At)
 					}
 					answered := len(page.statuses)
-					other.sendSync(ygsync.EncodeUpdate(full.predecessor))
+					// Only a page that repeats the waiting message has it tried again.
+					other.sendSync(ygsync.EncodeUpdate(full.waiting))
 					requireMessageEnd(t, full.sizeRoom, page, answered, size.saved)
 					return
 				}
@@ -488,7 +537,7 @@ func TestTheRestOfASavedStartIsJudgedWithIt(t *testing.T) {
 				r := sizeRoom{service: service, room: full.room, url: newTestServer(t, service).URL}
 				again := r.dial(t, currentPageCapabilities)
 				answered := len(again.statuses)
-				again.sendOwnEdit(mergedEdits(t, full.predecessor, full.waiting, full.first, full.last))
+				again.sendOwnEdit(full.frame(t))
 				requireMessageEnd(t, r, again, answered, size.saved)
 			})
 		}
@@ -569,7 +618,6 @@ func TestARestThatComesBackInLongerCharactersIsJudgedByItsBytes(t *testing.T) {
 					t.Fatalf("the sender keeps %v beside %d hidden bytes, want %v beside the %d of the saved start alone", owes, kept.size.hidden, original, startHidden)
 				}
 
-				requireSaved(t, r.dial(t, currentPageCapabilities), "what the waiting message waits for", full.predecessor)
 				again := r.dial(t, currentPageCapabilities)
 				answered := len(again.statuses)
 				again.sendOwnEdit(mergedEdits(t, full.waiting, full.first, changed))
@@ -610,15 +658,16 @@ func storedMarkers(t *testing.T, db *store.Store, room string) string {
 	return digest
 }
 
-func TestAStartWhoseRestIsPastTheLimitIsRefusedBeforeItCommits(t *testing.T) {
+func TestAStartWhoseRestCannotBeStoredIsRefusedBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		others int
-		fits   bool
-	}{{197, true}, {198, false}} {
-		t.Run(fmt.Sprintf("beside %d other ranges", row.others), func(t *testing.T) {
+		others        int
+		records, fits bool
+	}{{197, true, true}, {198, true, false}, {197, false, false}} {
+		t.Run(fmt.Sprintf("beside %d other ranges, in a process that records sizes %t", row.others, row.records), func(t *testing.T) {
 			t.Parallel()
 			full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: 100, lastHidden: 100, stored: func(r sizeRoom) {
+				r.service.recordsMessageFacts = row.records
 				owedFiller(t, r.service.store, r.room, row.others)
 			}})
 			waitForLandedAppends(t, full.service, full.room)
@@ -643,12 +692,9 @@ func TestAStartWhoseRestIsPastTheLimitIsRefusedBeforeItCommits(t *testing.T) {
 			}
 			readDocument()
 			updates := other.updates
-			if err := crdt.ApplyUpdateV1(page.doc, full.predecessor, nil); err != nil {
-				t.Fatal(err)
-			}
 			answered := len(page.statuses)
-			page.sendOwnEdit(mergedEdits(t, full.waiting, full.first, full.last))
-			page.awaitAnsweredZero(answered, "the frame whose rest is past the limit")
+			page.sendOwnEdit(full.frame(t))
+			page.awaitAnsweredZero(answered, "the frame whose rest cannot be stored")
 			if clock := live.StateVector()[replayClient]; clock != 0 {
 				t.Fatalf("the start committed through clock %d, and the document cannot store what its sender keeps", clock)
 			}

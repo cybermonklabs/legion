@@ -292,7 +292,7 @@ replace github.com/sjawhar/envoy => ../envoy
 
 replace github.com/cybermonklabs/legion/packages/daemon/stockgit => ./stockgit
 
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.35.0.20261229202032-30f2c65ef8a1
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.35.0.20261230003248-3958b2c656d1
 
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 

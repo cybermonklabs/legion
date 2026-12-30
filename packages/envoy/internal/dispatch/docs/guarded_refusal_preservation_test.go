@@ -177,7 +177,7 @@ func failTheFirstRefusalWrite(t *testing.T, r sizeRoom) {
 func openInRecordingProcess(t *testing.T, r sizeRoom) sizeRoom {
 	t.Helper()
 	service := newTestServiceOn(t, storetest.SecondProcess(t, r.service.store))
-	service.settle, service.recordsMessageFacts = time.Hour, true
+	service.settle = time.Hour
 	if err := service.warmLiveDocument(context.Background(), r.room); err != nil {
 		t.Fatal(err)
 	}
@@ -188,12 +188,10 @@ const savedStartText = "mbefore\n\nnEarlier.\n"
 
 func openBeforeRefusedRest(t *testing.T) (fullRoom, sizeRoom) {
 	t.Helper()
-	full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: 600_000, lastHidden: 600_000,
-		stored: func(r sizeRoom) { r.service.recordsMessageFacts = true }})
+	full, page := openFullRoom(t, 600_000, 600_000)
 	full.saveStart(t, page)
 	closeWaitingRoom(t, full.sizeRoom)
 	r := openInRecordingProcess(t, full.sizeRoom)
-	requireSaved(t, r.dial(t, currentPageCapabilities), "the predecessor", full.predecessor)
 	waitForLandedAppends(t, r.service, r.room)
 	requireText(t, r.service, r.room, savedStartText)
 	return full, r
@@ -259,7 +257,7 @@ func TestAPageKeepsItsEditWhenItsRefusalIsNotStored(t *testing.T) {
 			requireText(t, r.service, r.room, savedStartText)
 			again := r.dial(t, currentPageCapabilities)
 			answered = len(again.statuses)
-			again.sendOwnEdit(mergedEdits(t, full.predecessor, full.waiting, full.first, full.last))
+			again.sendOwnEdit(full.frame(t))
 			requireMessageEnd(t, r, again, answered, false)
 			requireText(t, r.service, r.room, savedStartText)
 		})

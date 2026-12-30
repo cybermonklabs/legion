@@ -796,7 +796,10 @@ func TestAMessageBehindARefusedOneStaysRefusedAfterProcessLoss(t *testing.T) {
 		t.Run(fmt.Sprintf("beside an unrelated message %t", beside), func(t *testing.T) {
 			t.Parallel()
 			r := openSizeRoom(t, "Earlier.\n", nil)
-			r.service.recordsMessageFacts = true
+			// The page's writers copy the room's document, so the room is open before them.
+			if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
+				t.Fatal(err)
+			}
 			release, stored := make(chan struct{}), make(chan error, 8)
 			var decisions atomic.Int32
 			r.service.beforeGuardedRefusal = func(string) {
@@ -858,10 +861,9 @@ func TestAProcessThatRecordsNoSizesJudgesTheRestOfASavedStart(t *testing.T) {
 		saved  bool
 	}{{400_000, true}, {600_000, false}} {
 		for _, waits := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%d hidden bytes in each part, before its predecessor %t", row.hidden, waits), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d hidden bytes in each part, the rest waits %t", row.hidden, waits), func(t *testing.T) {
 				t.Parallel()
-				full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: row.hidden, lastHidden: row.hidden,
-					stored: func(r sizeRoom) { r.service.recordsMessageFacts = true }})
+				full, page := openFullRoom(t, row.hidden, row.hidden)
 				full.saveStart(t, page)
 				closeWaitingRoom(t, full.sizeRoom)
 				service := newTestServiceOn(t, storetest.SecondProcess(t, full.service.store))
@@ -878,17 +880,18 @@ func TestAProcessThatRecordsNoSizesJudgesTheRestOfASavedStart(t *testing.T) {
 				}
 				r := sizeRoom{service: service, room: full.room, url: newTestServer(t, service).URL}
 				again := r.dial(t, currentPageCapabilities)
-				answered := len(again.statuses)
+				rest, text := full.last, "mtbefore"
+				var unsent []byte
 				if waits {
-					if err := crdt.ApplyUpdateV1(again.doc, full.predecessor, nil); err != nil {
-						t.Fatal(err)
-					}
-					again.sendOwnEdit(mergedEdits(t, full.waiting, full.first, full.last))
-					again.awaitAnsweredZero(answered, "the whole message before its predecessor")
+					unsent, rest = full.restBehindUnsent(t, r, row.hidden)
+					text = "tunsent"
+				}
+				answered := len(again.statuses)
+				again.sendOwnEdit(mergedEdits(t, full.predecessor, full.waiting, full.first, rest))
+				if waits {
+					again.awaitAnsweredZero(answered, "the rest before what it waits for")
 					answered = len(again.statuses)
-					requireSaved(t, r.dial(t, currentPageCapabilities), "the predecessor", full.predecessor)
-				} else {
-					again.sendOwnEdit(mergedEdits(t, full.predecessor, full.waiting, full.first, full.last))
+					requireSaved(t, r.dial(t, currentPageCapabilities), "what the rest waits for", unsent)
 				}
 				if !row.saved && !waits {
 					if !again.readUntilEndWithin(resyncWait) {
@@ -900,7 +903,7 @@ func TestAProcessThatRecordsNoSizesJudgesTheRestOfASavedStart(t *testing.T) {
 						t.Fatalf("the page read its refusal while the database held the refused clients %v (%v)", refused, err)
 					}
 				}
-				requireMessageEnd(t, r, again, answered, row.saved)
+				requireRestEnd(t, r, again, answered, row.saved, text)
 			})
 		}
 	}
