@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -376,9 +377,15 @@ func TestTheEndOfARunKeepsItsStateWithoutAReasonThatNamesAHiddenIssue(t *testing
 	client, lease := e4Lease(t, w.server, strings.TrimPrefix(paths[hidden], commandBarRuns+"/"))
 	end := func(run, lease, reason string) {
 		t.Helper()
-		if err := client.End(t.Context(), agentwire.EndRequest{Run: run, LeaseToken: lease, State: agentwire.StateFailed, Reason: reason}); err != nil {
-			t.Fatalf("end the run with %q: %v", reason, err)
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: run, LeaseToken: lease,
+			State: agentwire.StateFailed, Reason: agentwire.CodeCallFailed}); err != nil {
+			t.Fatalf("end the run: %v", err)
 		}
+		seedExec(t, w.db, "let the stored reason name the issue",
+			`update going_runs set stop_reason = $2 where id = $1::uuid`, run, reason)
+		seedExec(t, w.db, "let the stored end event name the issue",
+			`update going_run_events set data = jsonb_set(data, '{reason}', to_jsonb($2::text))
+			where run_id = $1::uuid and name = 'end'`, run, reason)
 	}
 	end(lease.Run, lease.LeaseToken, hidden)
 	paths[open] = w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})
@@ -532,5 +539,120 @@ func TestAKeptPlanReviewIsNotReplayedOnceItsSummaryNamesAHiddenIssue(t *testing.
 	w.leaveVault(t, private)
 	if res := w.approveUnderKey(t, path, plan, "approve"); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), private) {
 		t.Errorf("after alice lost VAULT the same key answers HTTP %d %s, want 404", res.Code, res.Body)
+	}
+}
+
+func TestThePlanOfARunNamesNoIssueInItsOwnRowsThatItsReaderLost(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue, private := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work"), w.vaultIssue(t)
+	title := "Rename for " + private
+	path, _ := w.propose(t, "rename it", e4Rename(t, issue, title))
+	control := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+	requireCommandStatus(t, "read the plan", control, http.StatusOK)
+	if !strings.Contains(control.Body.String(), title) {
+		t.Fatalf("control: alice reads the plan %s, want the new title %q in it", control.Body, title)
+	}
+	w.leaveVault(t, private)
+	if plan := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, ""); plan.Code != http.StatusNotFound ||
+		strings.Contains(plan.Body.String(), private) {
+		t.Errorf("after alice lost VAULT the plan answers HTTP %d %s, want 404 that names no issue", plan.Code, plan.Body)
+	}
+	res := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+	requireCommandStatus(t, "read the run", res, http.StatusOK)
+	body := res.Body.String()
+	if run := decodeBody[goingRunWithPlan](t, res); run.Plan != nil || strings.Contains(body, private) {
+		t.Errorf("after alice lost VAULT the run reads %s, want it without the plan", body)
+	}
+}
+
+func TestTheEndOfARunTellsItsReaderOnlyWordsDispatchWrote(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	path := w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})
+	client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+	const told = "upstream transport failure: diagnostic-marker-419"
+	end := func(reason string) error {
+		return client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+			State: agentwire.StateFailed, Reason: reason})
+	}
+	var refusal *agentwire.Error
+	if err := end(told); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest {
+		t.Errorf("the worker ended the run with words of its own, and Dispatch answered %v", err)
+	} else if err := end(agentwire.CodeCallFailed); err != nil {
+		t.Fatalf("end the run with a code Dispatch knows: %v", err)
+	}
+	const want = "CALL_FAILED: the agent could not finish this run"
+	res := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+	requireCommandStatus(t, "read the ended run", res, http.StatusOK)
+	body := res.Body.String()
+	run := decodeBody[goingRunWithPlan](t, res)
+	events := strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want || !strings.Contains(events, "end ") {
+		t.Errorf("the run reads %s and replays %q, want it failed with the reason %q", body, events, want)
+	}
+	if strings.Contains(body, told) || strings.Contains(events, told) {
+		t.Errorf("the worker's own words reached the reader: the run reads %s and replays %q", body, events)
+	}
+}
+
+func TestTheEndOfARunTakesNoReasonThatNamesAProjectInTheWorkersWords(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	private := w.vaultIssue(t)
+	path := w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})
+	client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+	const told = "CALL_FAILED: could not read vault"
+	end := func(reason string) error {
+		return client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+			State: agentwire.StateFailed, Reason: reason})
+	}
+	var refusal *agentwire.Error
+	if err := end(told); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest {
+		t.Errorf("the worker ended the run with words that name a project in lower case, and Dispatch answered %v", err)
+	} else if err := end(agentwire.CodeCallFailed); err != nil {
+		t.Fatalf("end the run with a code Dispatch knows: %v", err)
+	}
+	w.leaveVault(t, private)
+	res := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+	requireCommandStatus(t, "read the ended run", res, http.StatusOK)
+	body := res.Body.String()
+	events := strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+	if strings.Contains(body, told) || strings.Contains(events, told) {
+		t.Errorf("the words of the worker reached a reader who lost VAULT: the run reads %s and replays %q", body, events)
+	}
+}
+
+func TestAnEventOfARunCarriesOnlyANameDispatchKnows(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	private := w.vaultIssue(t)
+	path := w.ask(t, goingRunInput{Words: "close the login bugs", Line: "do"})
+	id := strings.TrimPrefix(path, commandBarRuns+"/")
+	client, lease := e4Lease(t, w.server, id)
+	working := commandJSON(t, map[string]string{"state": "working"})
+	var refusal *agentwire.Error
+	if _, err := client.Frames(t.Context(), agentwire.FramesRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+		Frames: []agentwire.Frame{{Name: private, Data: working}}}); !errors.As(err, &refusal) {
+		t.Errorf("a worker's frame named %s was taken: %v", private, err)
+	}
+	var stored int
+	if err := w.db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events where run_id = $1::uuid`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Errorf("the run holds %d events after the worker's frame, want none", stored)
+	}
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+		State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	w.tell(t, path, goingrun.Frame{Name: private, Data: working}, calledFrame(t, "Read the login bugs"))
+	told := strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+	if !strings.Contains(told, "Read the login bugs") {
+		t.Fatalf("control: the replay tells %q, want the event whose name Dispatch knows in it", told)
+	}
+	if strings.Contains(told, private) {
+		t.Errorf("the replay tells %q, want no event named %s", told, private)
 	}
 }
