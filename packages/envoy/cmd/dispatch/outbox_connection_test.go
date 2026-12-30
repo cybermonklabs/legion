@@ -206,7 +206,7 @@ func readyzOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, re
 
 func serveHealth(database *store.Store, outbox outboxStatus, deadline clock.Deadline) (int, map[string]any, error) {
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, nil, issuers{}, nil).
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, nil, issuers{}, nil, "").
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
