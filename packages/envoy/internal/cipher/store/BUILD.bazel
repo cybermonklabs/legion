@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags cipher_test_time_unit
+
 go_library(
     name = "store",
     srcs = [
@@ -7,6 +9,7 @@ go_library(
         "chainverifier.go",
         "github_event_subscriptions.go",
         "grantlog.go",
+        "later_migrations.go",
         "person_signin.go",
         "person_signin_approve.go",
         "person_standing.go",
@@ -16,6 +19,7 @@ go_library(
         "secretstore_database.go",
         "session_lock.go",
         "signin_status.go",
+        "silence.go",
         "store.go",
         "testhooks.go",
         "token_issuer.go",
@@ -47,6 +51,7 @@ go_test(
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
+        "export_test.go",
         "grantlog_test.go",
         "guards_search_path_test.go",
         "iam_test.go",
@@ -54,6 +59,7 @@ go_test(
         "isolation_test.go",
         "migrate_concurrent_test.go",
         "migrate_guard_test.go",
+        "migrate_quiet_test.go",
         "migrations_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
@@ -63,6 +69,7 @@ go_test(
         "policy_revisions_test.go",
         "project_standing_test.go",
         "signin_status_test.go",
+        "signin_tables_test.go",
         "store_test.go",
         "testmain_test.go",
         "token_issuer_test.go",

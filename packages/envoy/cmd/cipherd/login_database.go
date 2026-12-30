@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,21 +20,37 @@ import (
 )
 
 const (
-	loginDatabaseWait      = 5 * time.Second
-	loginDatabasePause     = 2 * time.Second
-	loginDatabaseDial      = 5 * time.Second
-	loginDatabaseRead      = 5 * time.Second
-	loginDatabaseMigration = 2 * pgmigrate.MigrationStatementTimeout
+	loginDatabasePause = 2 * time.Second
+	loginDatabaseDial  = 5 * time.Second
+	loginDatabaseRead  = 5 * time.Second
+	loginServeEvery    = 3 * time.Second
+
+	// loginDatabaseAway is the unanswered questions, each on a connection of its own, after which the
+	// database counts as away. A single one can be a connection that went silent.
+	loginDatabaseAway = 2
 )
 
 type loginDatabase struct {
 	*logindb.Database
 	own     bool
+	process string
 	metrics *natscallout.Metrics
 	label   atomic.Pointer[func(kind, id string) string]
 	unread  atomic.Pointer[natscallout.ReadResult]
 	ready   chan struct{}
-	due     sync.Once
+	joins   chan struct{}
+	join    func()
+	asked   chan struct{}
+	due     bool
+	told    sync.Once
+
+	heldBack sync.Once
+}
+
+func newLoginDatabase(database *logindb.Database, own bool, metrics *natscallout.Metrics) *loginDatabase {
+	joins := make(chan struct{})
+	return &loginDatabase{Database: database, own: own, process: rand.Text(), metrics: metrics,
+		ready: make(chan struct{}), joins: joins, join: sync.OnceFunc(func() { close(joins) }), asked: make(chan struct{})}
 }
 
 func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
@@ -42,7 +59,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return &loginDatabase{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
+		return newLoginDatabase(logindb.In(broker, schema), false, metrics), nil
 	}
 	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {
@@ -52,7 +69,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &loginDatabase{Database: database, own: true, metrics: metrics, ready: make(chan struct{})}, nil
+	return newLoginDatabase(database, true, metrics), nil
 }
 
 func (l *loginDatabase) close() {
@@ -63,24 +80,32 @@ func (l *loginDatabase) close() {
 
 func (l *loginDatabase) start(ctx context.Context) error {
 	if !l.own {
-		return l.prepare(ctx)
+		return l.prepareOverSilence(ctx)
 	}
 	refused := make(chan error, 1)
 	go l.keepPreparing(ctx, refused)
-	wait := time.NewTimer(loginDatabaseWait)
-	defer wait.Stop()
 	select {
 	case err := <-refused:
 		return err
-	case <-l.ready:
-	case <-wait.C:
+	case <-l.joins:
+	case <-l.asked:
 	case <-ctx.Done():
 	}
 	return nil
 }
 
+func (l *loginDatabase) prepareOverSilence(ctx context.Context) error {
+	for {
+		err := l.prepare(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return err
+		}
+		slog.Warn("the NATS login's database gave no answer; the start asks again over a new connection", "error", err)
+	}
+}
+
 func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error) {
-	failing, refusing := false, false
+	failing, refusing, unanswered := false, false, 0
 	for {
 		err := l.prepare(ctx)
 		refusal := pgmigrate.IsRefusal(err)
@@ -97,16 +122,26 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 			}
 		}
 		if !failing || refusal && !refusing {
-			slog.Error("the NATS login's database cannot be read: the hub admits the operator alone until it can", "error", err)
+			slog.Error("the NATS login's database is not ready: this copy lets the operator alone in at the hub, or stays out of the hub while another copy serves, until it is", "error", err)
 			failing, refusing = true, refusal
 		}
-		pause := time.NewTimer(loginDatabasePause)
-		select {
-		case <-ctx.Done():
-			pause.Stop()
-			return
-		case <-pause.C:
+		if unanswered++; unanswered >= loginDatabaseAway && !l.due {
+			l.join()
 		}
+		if !paused(ctx, loginDatabasePause) {
+			return
+		}
+	}
+}
+
+func paused(ctx context.Context, pause time.Duration) bool {
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -134,6 +169,7 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 	l.label.Store(&label)
 	l.metrics.CountRead(natscallout.ReadLabelKey, natscallout.ReadOK)
 	close(l.ready)
+	l.join()
 	return nil
 }
 
@@ -141,15 +177,62 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	checking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
 	due, err := l.MigrationDue(checking)
 	cancel()
-	if err != nil || !due {
+	if err != nil {
 		return err
 	}
-	l.due.Do(func() {
-		slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema, "limit", loginDatabaseMigration.String())
-	})
-	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
-	defer cancel()
-	return l.Migrate(migrating)
+	if l.due = due; !due {
+		return nil
+	}
+	l.told.Do(func() { slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema) })
+	migrating, stop := context.WithCancel(ctx)
+	defer stop()
+	if l.own {
+		go l.joinWhereNoneServes(migrating)
+	}
+	if err := l.Migrate(migrating); err != nil {
+		return err
+	}
+	l.due = false
+	return nil
+}
+
+func (l *loginDatabase) joinWhereNoneServes(ctx context.Context) {
+	for {
+		asking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+		serves, err := l.AnotherServes(asking, l.process)
+		cancel()
+		if err == nil && !serves {
+			l.join()
+			return
+		}
+		l.heldBack.Do(func() { close(l.asked) })
+		if !paused(ctx, loginDatabasePause) {
+			return
+		}
+	}
+}
+
+func (l *loginDatabase) keepServing(ctx context.Context, answers func() bool) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-l.ready:
+	}
+	failing := false
+	for {
+		if answers() {
+			writing, cancel := context.WithTimeout(ctx, loginServeEvery)
+			err := l.Serve(writing, l.process)
+			cancel()
+			if err != nil && !failing && ctx.Err() == nil {
+				slog.Warn("the NATS login's database: a new copy cannot see that this one serves", "error", err)
+			}
+			failing = err != nil
+		}
+		if !paused(ctx, loginServeEvery) {
+			return
+		}
+	}
 }
 
 func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscallout.ReadResult) {
