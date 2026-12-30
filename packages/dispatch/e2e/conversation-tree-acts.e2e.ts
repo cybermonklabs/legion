@@ -204,9 +204,127 @@ const SHAPES = [
 ] as const;
 
 // SLOW(>=2s): one page load; three answers sent, one of each shape, while every frame is measured.
-test("tree-answer-still: an open question draws its answer field at load, so pressing an option moves nothing, and its answer row takes the field's place at the same height, for an option only, words only, and both", async ({
+for (const copy of [1, 2, 3, 4, 5, 6]) test(`tree-answer-still #${copy}: an open question draws its answer field at load, so pressing an option moves nothing, and its answer row takes the field's place at the same height, for an option only, words only, and both`, async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    const log: string[] = [];
+    const w = window as unknown as Record<string, unknown>;
+    w.timeline = log;
+    const now = () => Math.round(performance.now());
+    const plain = (url: string) => url.replace(location.origin, "").slice(0, 90);
+    const fetched = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = plain(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+      log.push(`${now()} FETCH> ${method} ${url}`);
+      try {
+        const response = await fetched(input, init);
+        log.push(`${now()} FETCH< ${response.status} ${method} ${url}`);
+        return response;
+      } catch (error) {
+        log.push(`${now()} FETCH! ${method} ${url} ${String(error).slice(0, 60)}`);
+        throw error;
+      }
+    };
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", (event) => {
+          let kind = "";
+          try {
+            const data = JSON.parse(String(event.data));
+            const one = (item: Record<string, unknown>) => String(item.type ?? item.kind ?? Object.keys(item).join(","));
+            kind = Array.isArray(data) ? data.map(one).join("|") : one(data);
+            if (data?.payload?.id) kind += ` id=${String(data.payload.id).slice(0, 8)}`;
+          } catch {
+            kind = String(event.data).slice(0, 80);
+          }
+          log.push(`${now()} WS ${kind.slice(0, 160)}`);
+        });
+      }
+    } as typeof WebSocket;
+    addEventListener("scroll", () => log.push(`${now()} SCROLL sy=${scrollY} sh=${document.documentElement.scrollHeight}`), true);
+    const named = (element: EventTarget | null) => element instanceof Element ? `${element.tagName}[${element.getAttribute("data-tree-row") ?? element.getAttribute("aria-label") ?? element.getAttribute("data-ask-action") ?? ""}]` : String(element);
+    addEventListener("focusin", (event) => log.push(`${now()} FOCUSIN ${named(event.target)}`), true);
+    addEventListener("focusout", (event) => log.push(`${now()} FOCUSOUT ${named(event.target)} -> ${named((event as FocusEvent).relatedTarget)}`), true);
+    const heights = () => {
+      const map = new Map<Element, string>();
+      for (const element of document.body.querySelectorAll("*")) {
+        const box = element.getBoundingClientRect();
+        map.set(element, `${Math.round(box.height)}@${Math.round(box.top + scrollY)}`);
+      }
+      return map;
+    };
+    const describe = (element: Element) => `${element.tagName.toLowerCase()}${element.id ? "#" + element.id : ""}[${[...element.attributes].filter((a) => a.name.startsWith("data-") || a.name === "role" || a.name === "aria-live").map((a) => a.name + (a.value ? "=" + a.value.slice(0, 30) : "")).join(" ")}] cls=${(element.getAttribute("class") ?? "").slice(0, 70)} txt=${(element.textContent ?? "").trim().slice(0, 50)}`;
+    addEventListener("keydown", (event) => {
+      log.push(`${now()} KEYDOWN ${event.key} ctrl=${event.ctrlKey} on ${named(event.target)}`);
+      if (event.key !== "Enter" || !event.ctrlKey) return;
+      const was = heights();
+      const compare = (label: string) => {
+        const is = heights();
+        let shown = 0;
+        for (const [element, value] of is) {
+          const old = was.get(element);
+          if (old === value) continue;
+          if (shown++ > 14) break;
+          log.push(`${now()} ${label} ${old ?? "NEW"} -> ${value} ${describe(element)}`);
+        }
+        for (const [element, value] of was) if (!is.has(element) && element.isConnected === false && shown++ <= 20) log.push(`${now()} ${label} GONE ${value} ${describe(element)}`);
+      };
+      requestAnimationFrame(() => setTimeout(() => compare("DIFF1"), 0));
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => compare("DIFF2"), 0)));
+    }, true);
+    const caller = () => (new Error().stack ?? "").split(String.fromCharCode(10)).slice(2, 6).map((line) => line.trim().replace(/https?:[^ )]*\/assets\//, "")).join(" < ");
+    const topSetter = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    Object.defineProperty(Element.prototype, "scrollTop", {
+      configurable: true,
+      get() { return topSetter?.get?.call(this); },
+      set(value: number) {
+        log.push(`${now()} SET scrollTop ${(this as Element).tagName} ${topSetter?.get?.call(this)} -> ${value} @ ${caller()}`);
+        topSetter?.set?.call(this, value);
+      },
+    });
+    const into = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions) {
+      const before = scrollY;
+      into.call(this, arg);
+      log.push(`${now()} INTO ${this.tagName}[${this.getAttribute("data-tree-row") ?? this.getAttribute("data-ask-answer") ?? ""}] ${JSON.stringify(arg)} sy ${before}->${scrollY} @ ${caller()}`);
+    };
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      const before = scrollY;
+      focus.call(this, options);
+      log.push(`${now()} FOCUS ${this.tagName}[${this.getAttribute("data-tree-row") ?? this.getAttribute("aria-label") ?? ""}] ${JSON.stringify(options ?? null)} sy ${before}->${scrollY} @ ${caller()}`);
+    };
+    for (const name of ["scrollTo", "scrollBy", "scroll"] as const) {
+      const original = window[name].bind(window) as (...args: unknown[]) => void;
+      (window as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        log.push(`${now()} WIN ${name} ${JSON.stringify(args)} @ ${caller()}`);
+        original(...args);
+      };
+    }
+    const docTop = (selector: string) => {
+      const element = document.querySelector(selector);
+      return element === null ? "-" : Math.round(element.getBoundingClientRect().top + scrollY);
+    };
+    let last = "";
+    const frame = () => {
+      const qs = w.watchSel as string | undefined;
+      const q = qs === undefined ? null : document.querySelector(qs);
+      const answer = qs === undefined ? null : document.querySelector(qs.replace('"]', '/answer"]'));
+      const held = q?.querySelector("div[aria-hidden].flow-root");
+      const below = w.belowSel === undefined ? null : document.querySelector(w.belowSel as string);
+      const line = `top=${below === null ? "-" : Math.round(below.getBoundingClientRect().top)} sy=${scrollY} sh=${document.documentElement.scrollHeight} tabs=${docTop('[role="tablist"]')} tree=${docTop('[role="tree"]')} form=${q?.querySelector("[data-ask-answer]") != null} held=${held ? Math.round(held.getBoundingClientRect().height) : "-"} qh=${q === null ? "-" : Math.round(q.getBoundingClientRect().height)} ans=${answer === null ? "-" : Math.round(answer.getBoundingClientRect().height)}`;
+      const boxes = q === null ? "" : [...q.querySelectorAll("[data-ask-answer], [data-ask-action], [data-control=split-button], form")].map((element) => `${element.tagName.toLowerCase()}:${Math.round(element.getBoundingClientRect().height)}`).join(",");
+      const full = `${line} boxes=${boxes}`;
+      if (full !== last) log.push(`${now()} FRAME ${full}`);
+      last = `${line} boxes=${q === null ? "" : [...q.querySelectorAll("[data-ask-answer], [data-ask-action], [data-control=split-button], form")].map((element) => `${element.tagName.toLowerCase()}:${Math.round(element.getBoundingClientRect().height)}`).join(",")}`;
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
   await page.setViewportSize({ height: 900, width: 800 });
   await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
   const key = await newIssue("An answer that keeps its place");
@@ -226,9 +344,39 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     ids.push(((await response.json()) as { readonly id: string }).id);
   }
   const after = await comment(key, `dispatch://${key}`, "A post after the questions.");
+  let landed = false;
+  let stale: { body: Buffer; headers: Record<string, string>; status: number } | undefined;
+  if (process.env.HOLD === "stale") {
+    await page.route("**/api/**", async (route) => {
+      const request = route.request();
+      const url = request.url();
+      if (request.method() === "POST" && url.includes("/answer")) {
+        const response = await route.fetch();
+        await route.fulfill({ response });
+        landed = true;
+        return;
+      }
+      if (request.method() === "GET" && url.includes("/tree?view=conversation")) {
+        if (landed && stale !== undefined) {
+          landed = false;
+          console.log("PROBE served a stale tree read");
+          await route.fulfill(stale);
+          return;
+        }
+        const response = await route.fetch();
+        const body = await response.body();
+        if (!landed) stale = { body, headers: response.headers(), status: response.status() };
+        await route.fulfill({ body, headers: response.headers(), status: response.status() });
+        return;
+      }
+      await route.continue();
+    });
+  }
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const below = rowOf(page, `comment/${after}`);
   await expect(below).toBeVisible();
+  if (process.env.PROBE_NOANCHOR) await page.addStyleTag({ content: "html { overflow-anchor: none; }" });
+  await page.evaluate((selector) => Object.assign(window, { belowSel: selector }), `[data-tree-row="comment/${after}"]`);
   for (const id of ids) {
     const field = rowOf(page, `ask/${id}`).locator("[data-ask-answer]");
     await expect(field, "the field is drawn before any press").toBeVisible();
@@ -278,6 +426,8 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
       Math.abs((await topOf(below)) - before),
       `starting the answer moved nothing (${shape})`
     ).toBeLessThan(1);
+    await page.evaluate((selector) => Object.assign(window, { watchSel: selector }), `[data-tree-row="ask/${id}"]`);
+    const from = await page.evaluate(() => performance.now() - 400);
     if (words !== "") await field.fill(words);
     await field.press("Control+Enter");
     const answer = rowOf(page, `ask/${id}/answer`);
@@ -293,6 +443,33 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
       return seen.splice(0, seen.length);
     });
     const moved = tops.filter((top) => Math.abs(top - before) >= 1).map((top) => top - before);
+    if (process.env.PROBE_SHOT) await page.screenshot({ path: `${process.env.PROBE_SHOT}/${copy}-${index}.png` });
+    console.log(`PROBE TABS #${copy} ${shape}: ${await page.evaluate(() => {
+      const bar = document.querySelector('[data-testid="issue-tabs"] [role="tablist"]') ?? document.querySelector('[data-testid="issue-tabs"]');
+      if (bar === null) return "no bar";
+      const box = bar.getBoundingClientRect();
+      const tabs = [...document.querySelectorAll('[data-testid="issue-tabs"] [role="tab"]')].map((tab) => { const r = tab.getBoundingClientRect(); return `${(tab.textContent ?? "").trim()}@${r.left.toFixed(2)}-${r.right.toFixed(2)},${(r.top + scrollY).toFixed(1)}`; });
+      return `bar ${box.left.toFixed(2)}-${box.right.toFixed(2)} | ${tabs.join(" ")}`;
+    })}`);
+    if (process.env.PROBE_SHOT) {
+      await page.screenshot({ fullPage: true, path: `${process.env.PROBE_SHOT}/${copy}-${index}-full.png` });
+      console.log(`PROBE MAP ${await page.evaluate(() => {
+        const out: string[] = [];
+        const walk = (element: Element, depth: number) => {
+          const box = element.getBoundingClientRect();
+          if (box.top + scrollY > 300 || depth > 7) return;
+          out.push(`${" ".repeat(depth)}${element.tagName.toLowerCase()}${element.id ? "#" + element.id : ""} ${Math.round(box.top + scrollY)}+${Math.round(box.height)} pos=${getComputedStyle(element).position} ${(element.getAttribute("data-testid") ?? "")} ${(element.getAttribute("class") ?? "").slice(0, 60)} | ${(element.textContent ?? "").trim().slice(0, 40)}`);
+          for (const child of element.children) walk(child, depth + 1);
+        };
+        walk(document.body, 0);
+        return out.join(String.fromCharCode(10));
+      })}`);
+    }
+    console.log(`PROBE #${copy} ${shape}: ${moved.length} moved frames, before=${before}`);
+    if (moved.length > 0 || process.env.PROBE_ALL) {
+      const lines = await page.evaluate((start) => (window as unknown as { timeline: string[] }).timeline.filter((line) => Number(line.split(" ")[0]) >= start), from);
+      console.log(lines.map((line) => `PROBE #${copy} | ${line}`).join(String.fromCharCode(10)));
+    }
     expect(moved, `no painted frame drew the row below anywhere else (${shape})`).toEqual([]);
   }
 });
