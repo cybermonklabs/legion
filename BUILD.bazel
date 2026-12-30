@@ -903,7 +903,7 @@ _PACK_CONTENT_TOOLS = [
         args = ["release_pack_content_test." + case],
         checkout = True,
         data = _PACK_CONTENT_DATA,
-        tags = ["no-sandbox"],
+        tags = ["no-sandbox", "resources:memory:5120"],
         tools = _PACK_CONTENT_TOOLS,
     )
     for name, case in [
