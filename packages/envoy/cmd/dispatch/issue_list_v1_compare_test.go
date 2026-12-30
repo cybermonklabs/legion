@@ -984,7 +984,8 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // Where ISSUE_LIST_V1_SCALE=1, the Job's v1-same mode, it reads the unpaged listings of Scale(7558)
 // and Scale(75580) from two builds on a database of each.
 //
-// It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
+// Where DISPATCH_BASE_SERVER is unset, as CI leaves it, TestMain leaves it out of the run
+// (testwait.SkipChildTests); run with that variable unset, it skips and names the build of the base.
 func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	t.Parallel()
 	baseServer := os.Getenv(v1CompareBaseServerEnv)

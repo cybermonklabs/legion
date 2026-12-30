@@ -1779,6 +1779,9 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	if os.Getenv(v1CompareBaseServerEnv) == "" {
+		testwait.SkipChildTests("TestEveryChangedV1IssueListFormAnswersTheBaseBytes")
+	}
 	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
