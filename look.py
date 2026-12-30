@@ -4,12 +4,13 @@ if sys.argv[1] == 'take':
     port, rows, places, out, state = sys.argv[2], json.load(open(sys.argv[3])), json.load(open(sys.argv[4])), open(sys.argv[5], 'a'), sys.argv[6]; asked = []
     for row in rows:
         if row['kinds'] not in ('all', 'issue') and 'issue' not in row['kinds'].split(','): continue
-        base = re.sub(r'&kind=[^&]*', '', row['target'].replace('keywords_only=true&', '')); base = base.replace('?', '?keywords_only=true&', 1); kinds = '' if row['kinds'] == 'all' else '&kind=' + row['kinds']
-        asked += [('planted, its kinds', row['n'], base + kinds, row['as_of']), ('planted, issues alone', row['n'], base + '&kind=issue', row['as_of'])]
+        path, _, query = row['target'].partition('?'); kept = [(k, v) for k, v in u.parse_qsl(query, keep_blank_values=True) if k != 'keywords_only']; named = lambda kinds: path + '?' + u.urlencode([('keywords_only', 'true')] + [(k, v) for k, v in kept if k != 'kind'] + kinds)
+        asked += [('planted, its kinds', row['n'], named([(k, v) for k, v in kept if k == 'kind']), row['as_of']), ('planted, issues alone', row['n'], named([('kind', 'issue')]), row['as_of'])]
     words = json.loads(r.urlopen(f'http://127.0.0.1:{port}/_queries').read()); print('LOOK queries of real words:', len(words or [])); words or sys.exit('PROVES NOTHING: the server has no queries of real words')
     for q in words[:12]:
         for name in ('early', 'middle', 'recent'):
             for kind in ('', '&kind=issue'): asked.append((f"real words, {name}, {'issues alone' if kind else 'every kind'}", q, '/api/v1/search/results?keywords_only=true&limit=50&q=' + u.quote(q) + kind, places['times'][name]))
+    if state == 'show': print(json.dumps(asked)); sys.exit(0)
     bad = 0
     for turn in range(6):
         for group, n, target, at in asked:
