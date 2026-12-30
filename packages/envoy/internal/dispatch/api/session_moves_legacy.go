@@ -9,19 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-// SessionMoveLegacy limits legacy moves to one named issuer and subject.
-type SessionMoveLegacy struct {
-	Watch   ServiceSubject
-	Account string
-}
-
-func (c SessionMoveLegacy) admits(caller model.Actor) bool {
-	return c.Watch.Issuer != "" && c.Account != "" && caller.Service != nil && caller.Credential != nil &&
-		c.Watch == (ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
-}
 
 type sessionMoveAssigned struct {
 	sessionMoveConsumed
@@ -38,17 +27,17 @@ var (
 )
 
 func (s *server) readLegacyMoveRegistration(ctx context.Context, sessionID string) (*oauthwire.PriorRegistration, error) {
-	if s.deps.Envoy == nil {
+	if s.Deps.Envoy == nil {
 		return nil, errSessionMoveLegacyRegistry
 	}
-	registration, err := s.deps.Envoy.StoppedMoveRegistration(ctx, sessionID)
+	registration, err := s.Deps.Envoy.StoppedMoveRegistration(ctx, sessionID)
 	if err != nil {
 		return nil, errSessionMoveLegacyRegistry
 	}
 	switch {
 	case registration.Principal == "" && registration.KeyThumbprint == "":
 		return nil, nil
-	case registration.Principal == "service:"+s.deps.SessionMoveLegacy.Account && registration.KeyThumbprint != "":
+	case registration.Principal == "service:"+s.Deps.SessionMoveLegacy.Account && registration.KeyThumbprint != "":
 		return &oauthwire.PriorRegistration{Principal: registration.Principal, KeyThumbprint: registration.KeyThumbprint}, nil
 	default:
 		return nil, errSessionMoveLegacyRegistration
@@ -56,14 +45,14 @@ func (s *server) readLegacyMoveRegistration(ctx context.Context, sessionID strin
 }
 
 func (s *server) recordLegacySessionMove(ctx context.Context, input sessionMoveAssignInput, sandbox, source uuid.UUID, generation time.Time) (sessionMoveAssigned, error) {
-	pool := s.deps.Store.Pool
-	before, err := currentSessionMove(ctx, pool, input.SessionID)
+	pool := s.Deps.Store.Pool
+	before, err := core.CurrentSessionMove(ctx, pool, input.SessionID)
 	if err != nil {
 		return sessionMoveAssigned{}, err
 	}
 	var prior *oauthwire.PriorRegistration
 	readErr := errSessionMoveLegacyRegistry
-	if !before.matchesAssignment(input.SandboxUID, generation) {
+	if !before.MatchesAssignment(input.SandboxUID, generation) {
 		prior, readErr = s.readLegacyMoveRegistration(ctx, input.SessionID)
 	}
 
@@ -77,14 +66,14 @@ func (s *server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
 			return err
 		}
-		current, err := currentSessionMove(ctx, tx, input.SessionID)
+		current, err := core.CurrentSessionMove(ctx, tx, input.SessionID)
 		if err != nil {
 			return err
 		}
-		if current.sandbox != "" && current.person != input.Person {
+		if current.Sandbox != "" && current.Person != input.Person {
 			return errSessionMoveOwnerConflict
 		}
-		if current.matchesAssignment(input.SandboxUID, generation) {
+		if current.MatchesAssignment(input.SandboxUID, generation) {
 			var principal, thumbprint *string
 			err := tx.QueryRow(ctx, `
 				select prior_registration_principal, prior_registration_key_thumbprint from session_moves
@@ -97,7 +86,7 @@ func (s *server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 			}
 			return nil
 		}
-		if current.sandbox != "" && (current.sandbox != assignment.LegacySourceSandboxUID || !generation.After(current.generation)) {
+		if current.Sandbox != "" && (current.Sandbox != assignment.LegacySourceSandboxUID || !generation.After(current.Generation)) {
 			return errStaleSessionMoveGeneration
 		}
 		var held, pending bool
