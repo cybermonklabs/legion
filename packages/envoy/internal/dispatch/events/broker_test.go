@@ -203,7 +203,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			name: "a stored rank order with a member that does not decode",
 			event: model.Event{Type: "project.updated", Actor: person, Payload: model.UndecodedEventPayload(
 				`{"key":7,"changed":["rank_order"],"rank_order":{"revision":17,"keys":["T-2","T-1"]}}`)},
-			quiet: true,
+			quiet: false,
 		},
 		{
 			name:  "a person's write of a project's setting",

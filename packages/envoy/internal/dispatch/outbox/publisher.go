@@ -2385,9 +2385,11 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType &&
-		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
-		return nil
+	if event.Type == model.RoleUndeliveredEventType {
+		undelivered, err := model.RoleUndelivered.Payload(event)
+		if err != nil || undelivered.EventType == model.ControllerFeedEventType {
+			return nil
+		}
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}

@@ -146,7 +146,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			}
 		}
 		if !visible.every {
-			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Payload) {
+			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Type, line.Payload) {
 				continue
 			}
 			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
@@ -254,8 +254,13 @@ func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (v
 
 func (v visibleProjects) sees(project string) bool { return slices.Contains(v.keys, project) }
 
-func (v visibleProjects) seesChild(payload json.RawMessage) bool {
-	project, named := contracts.IssueProject(model.StoredPayloadString(payload, contracts.DispatchChildKeyField))
+func (v visibleProjects) seesChild(eventType string, stored json.RawMessage) bool {
+	payload, err := model.DecodeEventPayload(eventType, stored)
+	if err != nil {
+		return false
+	}
+	child, _ := model.SecondIssue(model.Event{Type: eventType, Payload: payload})
+	project, named := contracts.IssueProject(child)
 	return named && v.sees(project)
 }
 
