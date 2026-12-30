@@ -189,6 +189,14 @@ func placeAgain(pull int) string {
 		select issue_key, run_id, 2, task, kind, place, start_no, session, gen_random_uuid(), jsonb_set(placement, '{pull_request}', '%d') from workflow_run_launches where issue_key = $1`, pull)
 }
 
+func placeTheEarlierAttempt(pull int) string {
+	return fmt.Sprintf(`with earlier as (
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+			select issue_key, gen_random_uuid(), 2, task, kind, place, start_no, session, gen_random_uuid(), jsonb_set(placement, '{pull_request}', '%d')
+			from workflow_run_launches where issue_key = $1 returning run_id)
+		update workflow_task_slots set result_attempt = earlier.run_id from earlier where issue_key = $1 and attempt is not null`, pull)
+}
+
 func changeReport(change string) string {
 	return `update workflow_run_reports set ` + change + ` where issue_key = $1`
 }
@@ -243,6 +251,7 @@ func blockerVariants() []blockerVariant {
 			deliverOneMerge(t, rig, key)
 			rig.pull(t, key, 2, "open", "other", "")
 		}, byStatus: true, counted: true},
+		{name: "a merge that lands through no other", status: "in_progress", deliver: deliverThroughMerges(0), byStatus: true, counted: true},
 		{name: "a merge that lands through eight more", status: "in_progress", deliver: deliverThroughMerges(8), byStatus: true},
 		{name: "a merge that lands through nine more", status: "in_progress", deliver: deliverThroughMerges(9), byStatus: true, counted: true},
 	}
@@ -254,6 +263,10 @@ func blockerVariants() []blockerVariant {
 	}{
 		{"with an ordinary close and then a verified one", model.IssueCloseOrdinary, false, closeAgain(2, model.IssueCloseVerified), false},
 		{"with a verified close and then an ordinary one", model.IssueCloseVerified, false, closeAgain(2, model.IssueCloseOrdinary), true},
+		{"with an ordinary close and then an event of another type", model.IssueCloseOrdinary, false, func(t *testing.T, rig *eligibilityRig, key string) {
+			t.Helper()
+			rig.event(t, key, 2, "issue.updated", map[string]any{"status": "done", "changed": []string{"title"}})
+		}, true},
 		{"with an ordinary close past its last event", "", false, closeAgain(3, model.IssueCloseOrdinary), false},
 		{"with an ordinary close and one delivered merge", model.IssueCloseOrdinary, false, deliverOneMerge, false},
 		{"as a child with an ordinary close and one delivered merge", model.IssueCloseOrdinary, true, deliverOneMerge, true},
@@ -282,6 +295,11 @@ func deliveryVariants() []blockerVariant {
 			from workflow_run_reports r join pull_request_heads h using (issue_key, pull_request_id) where r.issue_key = $1`
 		returnASecondReport = `insert into workflow_run_reports (issue_key, run_id, launch, after_receipt, summary, verdict, commit_id, failed_tasks, state, reason)
 			select issue_key, run_id, launch, id, summary, verdict, commit_id, failed_tasks, 'returned', 'Do it again.' from workflow_run_reports where issue_key = $1`
+		reportInAnotherIssue = `with slot as (update workflow_task_slots set issue_key = 'PUB-1' where issue_key = $1 and attempt is not null),
+				launch as (update workflow_run_launches set issue_key = 'PUB-1' where issue_key = $1)
+			update workflow_run_reports set issue_key = 'PUB-1' where issue_key = $1`
+		finalizeInAnotherIssue = `update events set issue_key = 'PUB-1', seq = (select coalesce(max(seq), 0) + 1 from events where issue_key = 'PUB-1')
+			where issue_key = $1 and type = 'pull_request.finalized'`
 
 		sameRepository = "pull_repository_id"
 	)
@@ -307,6 +325,7 @@ func deliveryVariants() []blockerVariant {
 		} {
 			add(merge.name+", finalized "+finalized.name, held, merge.deliver, changeFinalized(finalized.change))
 		}
+		add(merge.name+", finalized under another issue", held, merge.deliver, finalizeInAnotherIssue)
 		add(merge.name+", never finalized", held, merge.deliver, `delete from events where issue_key = $1 and type = 'pull_request.finalized'`)
 		add(merge.name+", later judged unprotected", held, merge.deliver, judgeAgain(4, false))
 		add(merge.name+", judged unprotected and then protected", met, merge.deliver, judgeAgain(4, false), judgeAgain(5, true))
@@ -336,6 +355,10 @@ func deliveryVariants() []blockerVariant {
 	add("a merge its newest launch was not placed on", held, deliverAsReported(0, 1), placeAgain(9))
 	add("a merge its newest launch alone was placed on", met, deliverAsReported(0, 9), placeAgain(1))
 	add("a merge that a returned report names", held, deliverAsReported(1, 0), changeReport(`state = 'returned', reason = 'Do it again.'`))
+	add("a merge that the report of a released attempt names", met, deliverAsReported(1, 0), changeAttempt(`result_attempt = attempt, attempt = null`))
+	add("a merge that the report of an earlier attempt names", held, deliverAsReported(1, 0), changeAttempt(`result_attempt = attempt, attempt = gen_random_uuid()`))
+	add("a merge that a launch of a released attempt was placed on", met, deliverAsReported(0, 1), changeAttempt(`result_attempt = attempt, attempt = null`))
+	add("a merge that a launch of an earlier attempt was placed on", held, deliverAsReported(0, 0), placeTheEarlierAttempt(1))
 
 	add("an open pull request that an accepted report names", met, deliverBesideAnOpenPull("accepted", 2, 0))
 	add("an open pull request that an applied report names", met, deliverBesideAnOpenPull("applied", 2, 0))
@@ -347,6 +370,10 @@ func deliveryVariants() []blockerVariant {
 	add("an open pull request whose number a report names in another repository", held, deliverBesideAnOpenPull("accepted", 2, 0), changeReport(`result_pull_request = result_pull_request || '{"repository": "acme/other"}'`))
 	add("an open pull request that the report of a released attempt names", met, deliverBesideAnOpenPull("accepted", 2, 0), changeAttempt(`result_attempt = attempt, attempt = null`))
 	add("an open pull request that the report of an earlier attempt names", held, deliverBesideAnOpenPull("accepted", 2, 0), changeAttempt(`result_attempt = attempt, attempt = gen_random_uuid()`))
+	add("an open pull request that another issue's report names", held, deliverBesideAnOpenPull("accepted", 2, 0), reportInAnotherIssue)
+	add("an open pull request that the newest launch alone was placed on", met, deliverBesideAnOpenPull("accepted", 0, 9), placeAgain(2))
+	add("an open pull request that a launch of a released attempt was placed on", met, deliverBesideAnOpenPull("accepted", 0, 2), changeAttempt(`result_attempt = attempt, attempt = null`))
+	add("an open pull request that a launch of an earlier attempt was placed on", held, deliverBesideAnOpenPull("accepted", 0, 0), placeTheEarlierAttempt(2))
 
 	add("a merge through another by an applied report", met, through, changeReport(`state = 'applied'`))
 	add("a merge through another by a returned report", held, through, changeReport(`state = 'returned', reason = 'Do it again.'`))
@@ -364,7 +391,7 @@ func deliveryVariants() []blockerVariant {
 	add("a source pull request with no repository identity", held, through, changePull(1, `pull_repository_id = 0`), changePull(2, `pull_repository_id = 0`), changeReport(`pull_repository_id = 0`))
 	add("a landed pull request of incomplete attribution", held, through, changePull(2, `attribution_complete = false`))
 	add("a landed pull request of no issue", held, through, changePull(2, `issue_key = null`))
-	add("a landed pull request finalized in another issue", met, through, changePull(2, `issue_key = 'PUB-1'`), `update events set issue_key = 'PUB-1' where issue_key = $1 and type = 'pull_request.finalized'`)
+	add("a landed pull request finalized in another issue", met, through, changePull(2, `issue_key = 'PUB-1'`), finalizeInAnotherIssue)
 	add("a landed pull request that is closed", held, through, changePull(2, `state = 'closed'`))
 	add("a landed pull request with no merge commit", held, through, changePull(2, `merge_commit_sha = ''`), changeFinalized(`{"merge": ""}`))
 	add("a landed pull request on another base", held, through, changePull(2, `base_ref = 'other'`), changeFinalized(`{"base": "other"}`))
@@ -377,6 +404,7 @@ func deliveryVariants() []blockerVariant {
 	add("a merge beside a later merged pull request at its commit", met, through, addPull(9, "merged", "issue_key", "commit-1", "commit-9", sameRepository))
 	add("a merge beside an earlier merged pull request at its commit", held, through, addPull(0, "merged", "issue_key", "commit-1", "commit-9", sameRepository))
 	add("a landed merge that another repository identity's pull request carries on", held, through, addPull(9, "closed", "issue_key", "commit-2", "", "pull_repository_id + 1000"))
+	add("a landed merge that another repository identity's pull request carries on to another base", met, through, addPull(9, "closed", "issue_key", "commit-2", "", "pull_repository_id + 1000"), changePull(9, `base_ref = 'other'`))
 
 	add("another commit that the merge includes", met, through, reportAnotherCommit, includeTheReport)
 	for _, change := range []string{
