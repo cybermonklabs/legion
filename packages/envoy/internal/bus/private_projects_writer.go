@@ -423,7 +423,10 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			case entry.Key() == PrivateProjectsSyncedKey:
 				standing.marker = entry.Revision()
 				if entry.Operation() == nats.KeyValuePut && !slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
-					block, err := p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
+					block, err := askLeader(ctx, p.kv, func(_ []byte, err error) bool { return !notTheLeaders(err) },
+						func(ctx context.Context) ([]byte, error) {
+							return p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
+						})
 					if errors.Is(err, ErrNoMessage) {
 						changed = true
 						continue

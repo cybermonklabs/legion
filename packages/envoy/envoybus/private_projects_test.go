@@ -948,9 +948,8 @@ func TestARefusedWriteOverAnEntryThatOnlyACopyGaveIsAnError(t *testing.T) {
 			require.False(t, synced.Again, "the refusal passes for another writer's entry, so the pass runs again at once")
 			require.Equal(t, row.put, synced.Put, "the refused key keeps another project's entry from being written")
 			require.Equal(t, marker, hub.marked(t), "the list is marked complete without the refused write")
-			unread.Heal()
 			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: row.putAfter}, stands)
-			require.Greater(t, hub.marked(t), marker)
+			require.Greater(t, hub.marked(t), marker, "control: the server takes the next write")
 		})
 	}
 }
