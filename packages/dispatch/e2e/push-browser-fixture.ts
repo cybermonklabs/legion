@@ -89,6 +89,32 @@ async function deliver(page: Page, push: unknown) {
   }
 }
 
+async function deliverHandled(page: Page, worker: Worker, push: unknown): Promise<void> {
+  const key = "dispatchPushHandled";
+  await worker.evaluate((key) => {
+    const handled = Promise.withResolvers<void>();
+    self.addEventListener(
+      "push",
+      (event) => {
+        const wait = (event as Event & { waitUntil(work: Promise<unknown>): void }).waitUntil;
+        Object.defineProperty(event, "waitUntil", {
+          value: (work: Promise<unknown>) => {
+            wait.call(event, work);
+            work.then(() => handled.resolve(), handled.reject);
+          },
+        });
+      },
+      { capture: true, once: true }
+    );
+    Reflect.set(self, key, handled.promise);
+  }, key);
+  await deliver(page, push);
+  await worker.evaluate(async (key) => {
+    await Reflect.get(self, key);
+    Reflect.deleteProperty(self, key);
+  }, key);
+}
+
 interface Shown {
   readonly title: string;
   readonly tag: string;
@@ -309,6 +335,7 @@ export {
   answer,
   controlledPage,
   deliver,
+  deliverHandled,
   deliverRaw,
   newSubscription,
   notifications,

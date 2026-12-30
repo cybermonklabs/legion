@@ -4,6 +4,7 @@ import { createAsk, createIssue, createProject } from "./api";
 import {
   alice,
   deliver,
+  deliverHandled,
   deliverRaw,
   newSubscription,
   notifications,
@@ -105,7 +106,7 @@ pushTest(
       const latest = push("first", ["first", "second"], 2_000, "First ask waits again");
 
       await deliverRacing(page, worker, latest, older);
-      await deliver(page, middle);
+      await deliverHandled(page, worker, middle);
       await expect.poll(() => tags(worker)).toEqual(["ask-first", "ask-second"]);
       expect((await notifications(worker)).find((row) => row.tag === "ask-first")).toMatchObject({
         body: latest.notification.body,
