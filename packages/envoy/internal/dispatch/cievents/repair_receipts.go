@@ -413,12 +413,13 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
 			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason in ('no_handler', 'lock_conflict'))
-			and exists (select 1 from ci_receipt_uncovered u where
-				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
+			and exists (select 1 from ci_receipt_uncovered u
+				join ci_receipt_debts r using (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
+				where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				($1, $2, $3, $4, $5, $6, $7)
 				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq
 				and u.raw_stream = $14
-				and ($14 <> $15 or (ci_receipt_exact_copy_seq(u.copy_seq, u.raw_seq) = $21 and $21 <= $9))
+				and ($14 <> $15 or (ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) = $21 and $21 <= $9))
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
 		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
