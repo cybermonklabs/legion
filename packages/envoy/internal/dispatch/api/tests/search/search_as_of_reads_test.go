@@ -106,8 +106,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		plan := searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: sql, Args: core.SearchAsOfWordsArgumentsForTest(parameters)}, []string{
 			"drop index public.search_text_versions_search", "set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off",
 		}, "analyze")
-		nodes := explaintest.Nodes(t, plan)
-		for _, node := range nodes {
+		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Relation != "search_text_versions" {
 				continue
 			}

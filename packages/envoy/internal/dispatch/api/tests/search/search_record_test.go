@@ -1286,8 +1286,7 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 
 // The statement step keeps the work before and after the candidate read and loses only the read's
 // own time. The times are set on the clocks rather than slept. Negative control: a statement clock
-// restarted at the read's end, as finishRead first did, holds none of the work before the read,
-// and the bound below refuses it.
+// restarted at the read's end holds none of the work before the read, and the bound below refuses it.
 func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
