@@ -10,7 +10,6 @@ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind, plainWrite } from "../writes/write-store";
 import { storeAgentState } from "./unread";
 
 interface PinPress {
@@ -53,39 +52,31 @@ function withPin(state: UserAgentState | undefined, pinned: boolean, at: string)
   return pinned ? { ...rest, pinned_at: at } : rest;
 }
 
-function cannotBeMarked(refusal: unknown): boolean {
+export type PinWriteEnd = "agent unseen" | "failed" | "written";
+
+// On a write of `pinned: true` alone this code means that the person cannot mark that id.
+function refusesUnseenAgent(refusal: unknown): boolean {
   return refusal instanceof ApiError && refusal.code === "INVALID_STATE";
 }
 
-const unaskedPinWrite = defineWriteKind<null>({
-  kept: (_value): _value is null => false,
-  name: "unasked-pin",
-});
-
-/**
- * Nobody pressed for an unasked pin, and the browser's old key holds it until its write ends. So the refusal of an id
- * that cannot be marked is not shown, and a reload does not take the write up again beside the old key's own.
- */
 export interface AgentPinWriteOptions {
+  /** Nobody pressed for these pins, so the refusal of an agent that the person cannot see is not shown to them. */
   readonly unasked?: boolean;
 }
 
-/** The write answers whether it is done with the pin: Dispatch stored it, or refused its id as one that cannot be marked. */
 export function useAgentPinWrite({
   unasked = false,
-}: AgentPinWriteOptions = {}): (sessionId: string, pinned: boolean) => Promise<boolean> {
+}: AgentPinWriteOptions = {}): (sessionId: string, pinned: boolean) => Promise<PinWriteEnd> {
   const queryClient = useQueryClient();
   const reread = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
   }, [queryClient]);
   const { mutateAsync } = useKeyedWrite<UserAgentState, PinPress>({
-    detail: () => null,
     holds: ({ sessionId }) => ({
       endsOn: agentStateWritten(sessionId),
       keys: [userAgentStateQuery().queryKey],
     }),
-    inline: (_press, refusal) => unasked && cannotBeMarked(refusal),
-    kind: unasked ? unaskedPinWrite : plainWrite,
+    inline: (_press, refusal) => unasked && refusesUnseenAgent(refusal),
     label: ({ pinned, sessionId }) =>
       `${pinned ? "Pin" : "Unpin"} ${resolveAgent({ sessionId, storedTitle: undefined }, registryTitlesNow(queryClient)).name}`,
     onError: reread,
@@ -105,7 +96,10 @@ export function useAgentPinWrite({
   });
   return useCallback(
     (sessionId: string, pinned: boolean) =>
-      mutateAsync({ pinned, sessionId }).then(() => true, cannotBeMarked),
+      mutateAsync({ pinned, sessionId }).then(
+        () => "written",
+        (refusal: unknown) => (refusesUnseenAgent(refusal) ? "agent unseen" : "failed")
+      ),
     [mutateAsync]
   );
 }
