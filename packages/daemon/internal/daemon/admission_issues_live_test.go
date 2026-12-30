@@ -112,7 +112,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	r.board.show(r.accepting, "needs_review")
 	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.board.place(child, "backlog", r.root, false)
+		r.board.place(child, "backlog", r.root, true)
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
@@ -189,7 +189,7 @@ func (r *admissionIssuesLive) seedTrees() {
 		}
 		writePrompt(t, r.cfg, architect)
 	}
-	r.note("seeded: %s at admitted with its gate approved, its slot given back for its wait on %s and %s, filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot held",
+	r.note("seeded: %s at admitted with its gate approved, its slot given back for its wait on %s and %s, filed beneath it in backlog with the legion label; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot held",
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)
 }
 
@@ -404,7 +404,7 @@ func (r *admissionIssuesLive) freedSlotsGoToTheReturnAndTheParent() {
 
 func (r *admissionIssuesLive) publishStatus(key, status, parent, session string) {
 	r.t.Helper()
-	r.board.place(key, status, parent, false)
+	r.board.place(key, status, parent, true)
 	r.seq++
 	actor := map[string]string{"kind": "session", "id": session}
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
@@ -412,7 +412,7 @@ func (r *admissionIssuesLive) publishStatus(key, status, parent, session string)
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
-			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			"labels": liveDispatchLabels(true), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			"changed": []string{"status"},
 		},
 	})
