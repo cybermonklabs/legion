@@ -180,7 +180,7 @@ func requireLastPayload(t *testing.T, database *store.Store, left Ask, beside []
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := json.Marshal(left)
+	want, err := json.Marshal(left.Wire())
 	if err != nil {
 		t.Fatal(err)
 	}
