@@ -509,7 +509,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
-    !isFinalGitHubProxyError(error)
+    !isFinalGitHubProxyError(error) &&
+    !isAgentHistoryNoAnswer(error)
   );
 }
 

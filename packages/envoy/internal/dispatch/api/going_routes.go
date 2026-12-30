@@ -115,7 +115,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		// A restricted member's token is held to what its person reads on a private project, as
 		// projectScopeRefusal holds it, so the answer is a missing project's.
 		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) ||
-			private && viewer.Restricted && !core.ViewerReads(viewer, project) {
+			private && viewer.Restricted && !viewer.Reads(project) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
@@ -211,10 +211,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSearch(origin, request.Project, request.Author, caller)
-	if s.Deps.GoingFrozenSearch != nil {
-		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
-	}
+	search := s.goingSeed(request.ID, request.Project, request.Words, s.goingSearch(origin, request.Project, request.Author, caller))
 	err := s.Deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,

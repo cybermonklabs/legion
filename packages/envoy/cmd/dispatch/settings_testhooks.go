@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -28,6 +29,7 @@ const testSettingsTaken = true
 type bootTestSettings struct {
 	TestSignInDomainIssuer    bool
 	TestPasskeyLinksAvailable bool
+	BlockIndexTestWake        bool
 	ExtraLeaseCaller          string
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
@@ -37,6 +39,7 @@ type bootTestSettings struct {
 	OIDCGiveUp                clock.Deadline
 	CreateStaged              bool
 	DeliveryCommit            string
+	GoingFrozenSearch         *core.GoingFrozenSearch
 }
 
 var testSettingRows = []setting{

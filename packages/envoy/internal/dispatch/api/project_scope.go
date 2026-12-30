@@ -220,7 +220,7 @@ func (s *server) projectScopeRefusal(
 	// project they are not listed on gets the refusal of a missing one whatever the token lists. A
 	// full member's token writes by its list there (R3).
 	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route)) || private && reads.Restricted) &&
-		!core.ViewerReads(reads, belongsTo) {
+		!reads.Reads(belongsTo) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
@@ -229,7 +229,7 @@ func (s *server) projectScopeRefusal(
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-			(route.HidesRow != nil || checkPrivate && reads.Restricted) && !core.ViewerReads(reads, checkProject) {
+			(route.HidesRow != nil || checkPrivate && reads.Restricted) && !reads.Reads(checkProject) {
 			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}
