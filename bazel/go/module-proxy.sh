@@ -45,9 +45,6 @@ else
     xargs -0 -r cat) > "$work/sums"
 fi
 
-# GOPATH is empty, so go takes $HOME/go and drops it rather than fail where the path holds a colon,
-# GOPATH's list separator: the scratch can sit below Bazel's output base, a path the user chooses.
-# GOMODCACHE, the one directory go would otherwise take from GOPATH here, is set.
 export GOROOT="${go%/bin/go}" GOMODCACHE="$modcache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
   GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
   GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH=
