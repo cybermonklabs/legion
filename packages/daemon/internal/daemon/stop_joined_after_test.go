@@ -118,13 +118,12 @@ func (b *gcBoard) reparent(key, parent string) {
 // they ran: no stop mark, no stop fence for gcStopped, no release, no
 // suspend and no request that ends a session, also after the daemon's walk. The controls the tree
 // held at the move end stopped by gcStopped: the child sjaEarly, the root sjaBefore put under it
-// before the move, and the grandchild beneath the closed or unrecorded intermediate. Two writers
-// stop the late work today: the custody write marks what lifecycleIssues
-// walks of Dispatch's children now (task_reconcile.go), and the workflow's stop walks this daemon's
-// records (linger.go ApplyStop, treeStops), which place the late work beneath gcStopped where the
-// records moved it. Both are E6's: every case stays red until E6 applies
-// delayed-stop-scope-task-reconcile.unapplied.diff (the walk leaves out what joined after the move)
-// and, where the records moved, delayed-stop-scope-linger.unapplied.diff (stopLeavesJoined).
+// before the move, and the grandchild beneath the closed or unrecorded intermediate. The issue worker
+// reads the move and the notices with the lifecycle handlers production composes (readWithAdmission):
+// admission records the move on gcStopped, its status and sequence. With the workflow engine alone
+// that record stays behind Dispatch after the managing parent's park, which marks nothing, and the
+// daemon's walk then takes the park again from Dispatch's current facts (recoverTaskStopFromRead, R53)
+// as a stop no delivered event applied: that stop marks gcStopped and all that now stands beneath it.
 func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
@@ -157,7 +156,9 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 						if noticesFirst {
 							first = slices.Concat(notices, []intake.IssueHint{move})
 						}
-						r.readAll(first)
+						for _, hint := range first {
+							r.readWithAdmission(hint)
+						}
 						for _, stage := range []string{"after the stop, which reached the daemon after work joined beneath it", "after the daemon's walk"} {
 							if stage == "after the daemon's walk" {
 								r.walk()
