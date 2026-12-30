@@ -21,6 +21,7 @@ import {
   executePhaseOp,
   phaseOpParameters,
   pluginBuildOf,
+  replayPendingTaskReports,
 } from "@legion/pi-shared/legion-phase-ops"
 import { REGISTER_RETRY_BUDGET_MS } from "@legion/pi-shared/register-retry-budget"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -259,6 +260,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
   server.onclose = () => stopping.abort()
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }))
   let waitDeclaration = Promise.resolve()
+  let replayed = false
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     if (request.params.name !== tool.name) throw new Error("Unknown Legion tool")
     const operation = ToolOp.safeParse(request.params.arguments)
@@ -266,6 +268,15 @@ async function serveRole(config: RoleConfig): Promise<void> {
       throw new Error("This operation is unavailable to the Codex implementer")
     }
     const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
+    if (!replayed) {
+      replayed = true
+      void replayPendingTaskReports({
+        session: claim.sessionID,
+        dispatch: () => roleDispatch(claim.sessionID),
+        signal: stopping.signal,
+        warn: (message) => process.stderr.write(`legion: ${scrub(message)}\n`),
+      })
+    }
     const daemon = config.daemon
     const cancelled = AbortSignal.any([signal, stopping.signal])
     const untilCancelled = { home: config.home, ...claim, retryLockedUntil: cancelled }

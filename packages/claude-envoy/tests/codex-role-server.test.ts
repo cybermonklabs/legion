@@ -421,6 +421,7 @@ test.each(["pod", "pane"] as const)(
     const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
     const calls: string[] = []
     let submitted: unknown
+    let loseReply = false
     const server = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -458,6 +459,7 @@ test.each(["pod", "pane"] as const)(
               return new Response(null, { status: 403 })
             }
             submitted = await request.json()
+            if (loseReply) return new Response(null, { status: 502 })
             return Response.json(receipt)
           default:
             return new Response(null, { status: 404 })
@@ -496,6 +498,7 @@ test.each(["pod", "pane"] as const)(
           }),
     }
     const client = new Client({ name: "codex-app-server-fixture", version: "0" })
+    const restarted = new Client({ name: "codex-app-server-fixture", version: "0" })
     const commandArgs = ["--no-env-file", "--config=/dev/null", entry]
     try {
       if (kind === "pane") {
@@ -568,7 +571,31 @@ test.each(["pod", "pane"] as const)(
         commit: head,
         body,
       })
+
+      const laterReceipt = "00000000-0000-4000-8000-000000000105"
+      loseReply = true
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: { ...args, task_report: { ...args.task_report, after_receipt: laterReceipt } },
+          _meta: { threadId },
+        }),
+      ).rejects.toThrow("Dispatch did not confirm the task report.")
+      await client.close()
+      loseReply = false
+      submitted = undefined
+      await restarted.connect(
+        new StdioClientTransport({ command: process.execPath, args: commandArgs, cwd: root, env }),
+      )
+      await restarted.callTool({
+        name: "legion",
+        arguments: { op: "read_build" },
+        _meta: { threadId },
+      })
+      await until("the restarted server to send the saved report", () => submitted !== undefined)
+      expect(submitted).toMatchObject({ after_receipt: laterReceipt, commit: head })
     } finally {
+      await restarted.close()
       await client.close()
       await server.stop(true)
     }
