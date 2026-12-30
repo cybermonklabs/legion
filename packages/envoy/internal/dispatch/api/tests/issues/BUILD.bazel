@@ -159,6 +159,7 @@ go_test(
         "issue_tree_work_test.go",
         "issues_test.go",
         "main_test.go",
+        "new_issue_settings_privacy_test.go",
         "new_issue_settings_test.go",
         "parent_status_concurrent_writes_test.go",
         "parent_status_create_owner_lock_test.go",

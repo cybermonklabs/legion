@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -282,8 +283,7 @@ func settlementBoundHit(ctx context.Context, err error) bool {
 	if apiMoveCore.SweepPassError(ctx, err) == nil {
 		return true
 	}
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") && apiMoveCore.SweepStopped(ctx)
+	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled) && apiMoveCore.SweepStopped(ctx)
 }
 
 type settlementTx struct {

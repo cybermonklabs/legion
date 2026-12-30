@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -18,6 +19,49 @@ import (
 
 func sqlstateSiteError(code string) error {
 	return fmt.Errorf("statement failed: %w", &pgconn.PgError{Code: code})
+}
+
+type refusedSavepointEnd struct {
+	pgx.Tx
+	code string
+	ends int
+}
+
+func (tx *refusedSavepointEnd) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	if !strings.HasPrefix(sql, "rollback to savepoint ") {
+		return pgconn.CommandTag{}, nil
+	}
+	tx.ends++
+	if tx.ends == 1 {
+		return pgconn.CommandTag{}, sqlstateSiteError(tx.code)
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
+	t.Parallel()
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
+	for _, tt := range []struct {
+		name  string
+		ctx   context.Context
+		code  string
+		again bool
+	}{
+		{"statement timeout", live, pgerrcode.QueryCanceled, true},
+		{"query canceled after caller left", ended, pgerrcode.QueryCanceled, false},
+		{"different code", live, pgerrcode.UniqueViolation, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tx := &refusedSavepointEnd{code: tt.code}
+			readErr, lostErr := core.ReadOnSavepoint(tt.ctx, tx, func(pgx.Tx) error { return nil })
+			if again := tx.ends == 2; again != tt.again || (readErr != nil) != tt.again || (lostErr == nil) != tt.again {
+				t.Errorf("ReadOnSavepoint whose first rollback answered %s = %v, %v after %d rollbacks, want a second rollback and only the read's error: %v",
+					tt.code, readErr, lostErr, tx.ends, tt.again)
+			}
+		})
+	}
 }
 
 func TestClosureBoundHitReadsTheBound(t *testing.T) {

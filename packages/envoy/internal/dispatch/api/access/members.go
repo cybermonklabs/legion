@@ -52,7 +52,7 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 	var owns *access.MemberOwns
 	switch {
 	case errors.As(err, &owns):
-		s.writeMemberOwns(w, r, owns)
+		s.WriteMemberOwns(w, r, owns)
 		return
 	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrMemberKindInput):
 		core.WriteError(w, r, apicode.MemberInput, err.Error())
@@ -71,7 +71,7 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, member)
 }
 
-func (s *Server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {
+func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

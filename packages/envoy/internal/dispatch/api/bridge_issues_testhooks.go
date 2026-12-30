@@ -59,6 +59,12 @@ var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
 var ServerAskUsesForTest = (*server).AskUses
 
+var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
+
+func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.deleteNewIssueSettings
+}
+
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
 var ServerFinishIssueListingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 []displaymodel.IssueSummary, arg3 bool, arg4 *apiMoveCore.RouteRoster) bool {

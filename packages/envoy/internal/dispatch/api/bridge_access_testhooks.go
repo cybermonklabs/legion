@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -68,6 +70,10 @@ var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
 var ServerWriteMeInboxForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 apiinbox.MeInbox) {
 	(&apiinbox.Server{Server: apiMoveServer.Server}).WriteMeInbox(arg0, arg1, arg2)
+}
+
+var ServerWriteMemberOwnsForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 *access.MemberOwns) {
+	(&apiaccess.Server{Server: apiMoveServer.Server}).WriteMemberOwns(arg0, arg1, arg2)
 }
 
 var SightClassRefusalsForTest = sightClassRefusals
