@@ -232,7 +232,12 @@ test("tree-quote-link: a quote of a link to a requirement is stored with the wor
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("Quote a link to a requirement");
-  const rule = await propose(key, `dispatch://${key}`, "Each reader reads its own lease.");
+  const source = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${source}`,
+    "Each reader reads its own lease."
+  );
   const worded = await comment(
     key,
     `dispatch://${key}`,
