@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -263,6 +264,59 @@ func TestAPushWhoseLostCloseWriteFailsStillImportsOnItsFirstDelivery(t *testing.
 	}
 	if got := reads.Load(); got != 1 {
 		t.Fatalf("after replay the push made %d GitHub requests; want the first import's one request", got)
+	}
+}
+
+func TestAPushWhoseHeadExhaustsItsBudgetStillHandsOffItsSource(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedPushedSource(t, ctx, pool)
+	pushHeads(t, ctx, pool)
+	capHeadWriteDeliveriesAt(t, 1)
+	ackWaitPastTheRun(t)
+	tuning := tuningFor(t)
+	tuning.messageTimeout = 3 * time.Second
+	pushes := &markingPushes{}
+	client := intakeTestClient(t)
+	in := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	in.pushes = pushes
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+
+	locker, pid := oneConnectionPool(t, pool)
+	lock, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, `select number from pull_request_heads
+		where repo = 'acme/widgets' and number = 81 for update`); err != nil {
+		t.Fatal(err)
+	}
+	envelope := closingPushEnvelope(t)
+	if err := client.Publish(envelope); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		var blocked bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where $1 = any(pg_blocking_pids(pid)) and query like '%update pull_request_heads%')`, pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	}, func() string { return "the push's lost-close update never waited on the held head row" })
+	awaitAcknowledged(t, client)
+
+	if got := readPushWrites(t, ctx, pool, envelope.SourceEventID); got != (pushWrites{due: true, claimed: true}) {
+		t.Fatalf("after the head exhausted its deadline, the acknowledged push left %+v; want the source due, its receipt stored, and the head still checked", got)
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}}
+	if got := pushes.imports(); !slices.Equal(got, want) {
+		t.Fatalf("the timed-out head write left the push with imports %+v; want %+v", got, want)
+	}
+	if delivered := deliveryConsumerInfo(t, client).Delivered.Consumer; delivered != 1 {
+		t.Fatalf("the push took %d deliveries; want one", delivered)
 	}
 }
 
