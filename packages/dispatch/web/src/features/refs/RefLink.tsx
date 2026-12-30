@@ -556,10 +556,13 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     }
     const text = anchor.textContent ?? "";
     const bare = anchor.getAttribute("data-dispatch-bare");
+    const holdsPicture =
+      anchor.querySelector("img, [data-dispatch-picture], [data-dispatch-doc-picture]") !== null;
     const textUrl = wordsAreAddress(text, href);
-    const route = textUrl
-      ? referenceRouteFromHref(href, appOrigins)
-      : nodeRouteFromHref(href, appOrigins);
+    const route =
+      textUrl && !holdsPicture
+        ? referenceRouteFromHref(href, appOrigins)
+        : nodeRouteFromHref(href, appOrigins, anchor.baseURI);
     if (route === undefined) {
       if (href.startsWith("dispatch://")) {
         anchor.replaceWith(...anchor.childNodes);
@@ -572,7 +575,6 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       }
       continue;
     }
-    const holdsPicture = anchor.querySelector("img, [data-dispatch-picture]") !== null;
     const reads = holdsPicture
       ? "words"
       : referenceReading({
@@ -601,7 +603,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
         const quoteHref =
           canonicalRoute !== undefined && referenceHref(canonicalRoute) === path
             ? reference
-            : new URL(href, appOrigins[0]).href;
+            : new URL(href, anchor.baseURI).href;
         anchor.setAttribute("data-dispatch-authored-link", quoteHref);
       } else {
         anchor.removeAttribute("data-dispatch-authored-link");

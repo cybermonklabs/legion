@@ -286,32 +286,34 @@ export function referenceRouteFromHref(
 
 export function nodeRouteFromHref(
   href: string,
-  appOrigins: readonly string[] = dispatchOrigins()
+  appOrigins: readonly string[] = dispatchOrigins(),
+  sourceBase?: string
 ): DispatchReferenceRoute | undefined {
   if (href.startsWith("dispatch://")) {
     return parseNodeReference(href);
   }
-  const routes = pageRoutes(href, appOrigins);
+  const routes = pageRoutes(href, appOrigins, sourceBase);
   return routes?.block ?? routes?.page;
 }
 
 function pageRoutes(
   href: string,
-  appOrigins: readonly string[]
+  appOrigins: readonly string[],
+  sourceBase?: string
 ): { page: DispatchReferenceRoute; block: DispatchReferenceRoute | undefined } | undefined {
   if (hasControlCharacter(href)) {
     return undefined;
   }
   let url: URL;
   try {
-    url = new URL(href, appOrigins[0]);
+    url = new URL(href, sourceBase ?? appOrigins[0]);
   } catch {
     return undefined;
   }
   if (!appOrigins.includes(url.origin)) {
     return undefined;
   }
-  const route =
+  let route =
     parseIssuePath(url.pathname, url.search) ??
     parseProjectPath(url.pathname, url.search) ??
     parseAgentArtifactPath(url.pathname, url.search);
@@ -343,11 +345,26 @@ function pageRoutes(
       return { block: undefined, page: { id: item.id, key: route.key, kind: item.kind } };
     }
     if (route.kind === "spec" && version !== "") {
-      return { block: undefined, page: artifactRoute(route.key, "spec", version) ?? route };
+      const saved = artifactRoute(route.key, "spec", version);
+      if (saved === undefined || sourceBase === undefined) {
+        return { block: undefined, page: saved ?? route };
+      }
+      route = saved;
     }
   }
   const id = url.hash.startsWith("#b-") ? decodeBlockId(url.hash.slice(3)) : undefined;
-  return { block: id === undefined ? undefined : withBlock(route, id), page: route };
+  if (id === undefined) return { block: undefined, page: route };
+  if (
+    sourceBase !== undefined &&
+    (route.kind === "artifact" || route.kind === "document") &&
+    route.version !== undefined
+  ) {
+    return {
+      block: withBlock({ ...route, version: undefined }, id, String(route.version)),
+      page: route,
+    };
+  }
+  return { block: withBlock(route, id), page: route };
 }
 
 export function buildDispatchReference(route: DispatchReferenceRoute): string {

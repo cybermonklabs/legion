@@ -240,6 +240,38 @@ test("a quoted linked picture keeps its source and the authored saved-version de
   ).toEqual(["[![chart](dispatch://PANE/artifact/chart-png)](dispatch://PANE-5/spec#b-chart@v2)"]);
 });
 
+test("quoting a failed linked picture keeps the selected fallback words and its link", () => {
+  expect(
+    markdownOf(
+      '<p><a href="https://example.com/chart"><span data-dispatch-doc-picture="dispatch://PANE/artifact/chart-png">' +
+        "<span>PANE chart-png</span></span></a></p>",
+      (root) => between(root, "chart", "chart")
+    )
+  ).toEqual(["[chart](https://example.com/chart)"]);
+});
+
+test("quoting a linked picture resolves both relative addresses against the source reader", () => {
+  const source = new URL("./chart.png", document.baseURI).href;
+  const target = new URL("#chart", document.baseURI).href;
+  expect(
+    markdownOf('<p><a href="#chart"><img data-link="#chart" src="./chart.png" alt="chart"></a></p>')
+  ).toEqual([`[![chart](${source})](${target})`]);
+});
+
+test("a rendered linked picture keeps the exact saved block after it is quoted", () => {
+  const path = "/issues/PANE-5/artifacts/spec?v=2#b-chart";
+  const source = "https://example.com/chart.png";
+  const html = `<p><a href="${path}"><img data-link="${path}" src="${source}" alt="chart"></a></p>`;
+  const quoted = markdownOf(html, (root) => {
+    const [reference] = collectReferenceAnchors(root);
+    expect(reference?.anchor.getAttribute("href")).toBe(path);
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    return range;
+  });
+  expect(quoted).toEqual([`[![chart](${source})](dispatch://PANE-5/artifact/spec#b-chart@v2)`]);
+});
+
 test("each list item is a block with its own mark, numbered by its place in the list", () => {
   expect(markdownOf("<ul><li><p>one</p></li><li><p>two <code>2</code></p></li></ul>")).toEqual([
     "- one",

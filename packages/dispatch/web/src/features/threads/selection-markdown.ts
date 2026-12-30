@@ -109,6 +109,11 @@ function destination(href: string): string {
 
 const LINKED_PICTURE = "img[data-link], [data-dispatch-picture], [data-dispatch-doc-picture]";
 
+function pictureAddress(address: string, node: Element): string {
+  if (address === "" || URL.canParse(address)) return address;
+  return URL.canParse(address, node.baseURI) ? new URL(address, node.baseURI).href : address;
+}
+
 interface Context {
   readonly prefix: string;
   readonly keepsLines: boolean;
@@ -327,21 +332,24 @@ export function readSelectionMarkdown(range: Range, root: Node) {
       writer.append(reference, ctx, anchor);
       return;
     }
-    const href =
+    const address =
       anchor.getAttribute("data-dispatch-href") ?? (authored || anchor.getAttribute("href") || "");
-    if (linked !== null && range.intersectsNode(linked)) {
-      const image = linked.matches("img") ? linked : linked.querySelector("img");
+    const href =
+      linked === null
+        ? address
+        : pictureAddress(authored === null ? (reference ?? address) : address, anchor);
+    const image = linked === null || linked.matches("img") ? linked : linked.querySelector("img");
+    if (linked !== null && image !== null && range.intersectsNode(image)) {
       const source =
         linked.getAttribute("data-dispatch-picture") ??
         linked.getAttribute("data-dispatch-doc-picture") ??
         linked.getAttribute("src") ??
         "";
       const alt = escapeMarkdownText(
-        image?.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
+        image.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
       );
-      const picture = `![${alt}](${destination(source)})`;
-      const target = authored === null ? (reference ?? href) : href;
-      writer.append(target === "" ? picture : `[${picture}](${destination(target)})`, ctx, anchor);
+      const picture = `![${alt}](${destination(pictureAddress(source, image))})`;
+      writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx, anchor);
       return;
     }
     const picture = anchor.querySelector("img");
