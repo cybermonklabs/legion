@@ -88,9 +88,6 @@ func renderWhole(doc *Node) wholeRendering {
 	return wholeRendering{markdown, offsets, layout, err}
 }
 
-// layoutsEqual and offsetsEqual answer what reflect.DeepEqual answers for these types, a nil
-// slice apart from an empty one included, at a small part of its cost.
-// TestSpliceEqualityComparesEveryField fails when either type gains a field they do not compare.
 func layoutsEqual(a, b *Layout) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -123,6 +120,12 @@ func TestSpliceEqualityComparesEveryField(t *testing.T) {
 	}
 	if fields := reflect.TypeFor[BlockOffset]().NumField(); fields != 5 {
 		t.Errorf("BlockOffset has %d fields and offsetsEqual compares 5: compare the new one there and give it a sample here", fields)
+	}
+	value := reflect.TypeFor[blockwire.BlockAttributeValue]()
+	for index := range value.NumField() {
+		if field := value.Field(index); field.Type.Kind() != reflect.String {
+			t.Errorf("BlockAttributeValue.%s is a %s; offsetsEqual compares attribute values with ==, so this test requires every field to be a string", field.Name, field.Type)
+		}
 	}
 
 	layout := func(change func(*Layout)) *Layout {
@@ -203,8 +206,6 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 	return assertSpliceIsWholeRender(t, name, markdown, offsets, layout, next, runs, func() wholeRendering { return renderWhole(next) })
 }
 
-// assertSpliceIsWholeRender is assertSpliceIsWhole with the whole render of next from whole,
-// which a caller gives when it already holds that render.
 func assertSpliceIsWholeRender(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, next *Node, runs []BlockRun, whole func() wholeRendering) bool {
 	t.Helper()
 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
@@ -516,43 +517,297 @@ func isTextEdit(kind string, block *Node) bool {
 	return (kind == "insert" || kind == "delete") && (block.Type == "paragraph" || block.Type == "heading" || isList(block))
 }
 
-// blockRenders holds the whole renders of doc with the block at index replaced, by the block put in
-// its place. Rendering reads only the nodes, so a block equal to the original renders to the
-// document's own render, and a block equal to one rendered before renders to that render.
+func deepCopy[T any](v T) T {
+	var out T
+	copyValue(reflect.ValueOf(&out).Elem(), reflect.ValueOf(&v).Elem())
+	return out
+}
+
+func copyValue(dst, src reflect.Value) {
+	if !dst.CanSet() {
+		dst = reflect.NewAt(dst.Type(), unsafe.Pointer(dst.UnsafeAddr())).Elem()
+	}
+	switch src.Kind() {
+	case reflect.Pointer:
+		if !src.IsNil() {
+			copied := reflect.New(src.Type().Elem())
+			copyValue(copied.Elem(), src.Elem())
+			dst.Set(copied)
+		}
+	case reflect.Interface:
+		if !src.IsNil() {
+			copied := reflect.New(src.Elem().Type()).Elem()
+			copyValue(copied, src.Elem())
+			dst.Set(copied)
+		}
+	case reflect.Slice:
+		if !src.IsNil() {
+			copied := reflect.MakeSlice(src.Type(), src.Len(), src.Cap())
+			for index := range src.Len() {
+				copyValue(copied.Index(index), src.Index(index))
+			}
+			dst.Set(copied)
+		}
+	case reflect.Map:
+		if !src.IsNil() {
+			copied := reflect.MakeMapWithSize(src.Type(), src.Len())
+			for entries := src.MapRange(); entries.Next(); {
+				key, value := reflect.New(src.Type().Key()).Elem(), reflect.New(src.Type().Elem()).Elem()
+				copyValue(key, entries.Key())
+				copyValue(value, entries.Value())
+				copied.SetMapIndex(key, value)
+			}
+			dst.Set(copied)
+		}
+	case reflect.Struct:
+		for index := range src.NumField() {
+			copyValue(dst.Field(index), src.Field(index))
+		}
+	case reflect.Array:
+		for index := range src.Len() {
+			copyValue(dst.Index(index), src.Index(index))
+		}
+	case reflect.String:
+		dst.SetString(src.String())
+	case reflect.Bool:
+		dst.SetBool(src.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		dst.SetInt(src.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		dst.SetUint(src.Uint())
+	case reflect.Float32, reflect.Float64:
+		dst.SetFloat(src.Float())
+	case reflect.Complex64, reflect.Complex128:
+		dst.SetComplex(src.Complex())
+	default:
+		panic(fmt.Sprintf("deepCopy cannot copy a %s", src.Type()))
+	}
+}
+
+func same[T any](a, b T) bool {
+	return sameValue(reflect.ValueOf(&a).Elem(), reflect.ValueOf(&b).Elem())
+}
+
+func sameValue(a, b reflect.Value) bool {
+	switch a.Kind() {
+	case reflect.Pointer:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+		return sameValue(a.Elem(), b.Elem())
+	case reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+		return a.Elem().Type() == b.Elem().Type() && sameValue(a.Elem(), b.Elem())
+	case reflect.Slice:
+		if a.IsNil() != b.IsNil() || a.Len() != b.Len() || a.Cap() != b.Cap() {
+			return false
+		}
+		for index := range a.Len() {
+			if !sameValue(a.Index(index), b.Index(index)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Map:
+		if a.IsNil() != b.IsNil() || a.Len() != b.Len() {
+			return false
+		}
+		for entries := a.MapRange(); entries.Next(); {
+			key := reflect.New(a.Type().Key()).Elem()
+			copyValue(key, entries.Key())
+			if value := b.MapIndex(key); !value.IsValid() || !sameValue(entries.Value(), value) {
+				return false
+			}
+		}
+		return true
+	case reflect.Struct:
+		for index := range a.NumField() {
+			if !sameValue(a.Field(index), b.Field(index)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for index := range a.Len() {
+			if !sameValue(a.Index(index), b.Index(index)) {
+				return false
+			}
+		}
+		return true
+	case reflect.String:
+		return a.String() == b.String()
+	case reflect.Bool:
+		return a.Bool() == b.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return a.Int() == b.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return a.Uint() == b.Uint()
+	case reflect.Float32, reflect.Float64:
+		return a.Float() == b.Float()
+	case reflect.Complex64, reflect.Complex128:
+		return a.Complex() == b.Complex()
+	default:
+		panic(fmt.Sprintf("same cannot compare a %s", a.Type()))
+	}
+}
+
+func nodeSet(doc *Node) (map[*Node]bool, bool) {
+	nodes := map[*Node]bool{}
+	distinct := true
+	var visit func(*Node)
+	visit = func(node *Node) {
+		if node == nil || nodes[node] {
+			distinct = false
+			return
+		}
+		nodes[node] = true
+		for _, child := range node.Children {
+			visit(child)
+		}
+	}
+	visit(doc)
+	return nodes, distinct
+}
+
+func TestDeepCopySharesNoStorage(t *testing.T) {
+	t.Parallel()
+	serves := []any{"a", "b"}
+	shared := &Node{Type: "text", Text: "shared"}
+	doc := &Node{Type: "doc", Children: []*Node{
+		{
+			Type:  "heading",
+			Attrs: Attrs{BlockID: Some("h1"), Core: HeadingAttrs{Level: Some(2.0)}, Block: BlockValues{"serves": serves}},
+			Children: []*Node{
+				{Type: "text", Text: "one", Marks: []Mark{{Type: "strong"}}},
+				{Type: "text", Text: "two", Marks: []Mark{}},
+			},
+		},
+		{Type: "paragraph", Children: []*Node{shared, shared}},
+	}}
+	copied := deepCopy(doc)
+	if !reflect.DeepEqual(copied, doc) {
+		t.Fatal("deepCopy answers a tree unequal to its source")
+	}
+	if copied.Children[0].Children[1].Marks == nil {
+		t.Error("deepCopy answers a nil slice for an empty one")
+	}
+	nodes, distinct := nodeSet(doc)
+	if distinct || len(nodes) != 6 {
+		t.Errorf("nodeSet of a tree holding one node twice = %d nodes, distinct %v; want 6, false", len(nodes), distinct)
+	}
+	for node := range nodes {
+		Walk(copied, func(copiedNode *Node) bool {
+			if copiedNode == node {
+				t.Errorf("deepCopy answers the source's %s node itself", node.Type)
+			}
+			return true
+		})
+	}
+
+	serves[0] = "changed"
+	doc.Children[0].Attrs.Block["added"] = "x"
+	doc.Children[0].Children[0].Marks[0].Type = "em"
+	doc.Children[1].Children[0].Text = "changed"
+	heading := copied.Children[0]
+	if got := heading.Attrs.Block["serves"].([]any)[0]; got != "a" {
+		t.Errorf("a change to the source's serves list reached the copy: %v", got)
+	}
+	if _, ok := heading.Attrs.Block["added"]; ok || heading.Children[0].Marks[0].Type != "strong" || copied.Children[1].Children[0].Text != "shared" {
+		t.Error("a change to the source's attributes, marks or text reached the copy")
+	}
+	if reflect.DeepEqual(copied, doc) {
+		t.Error("the copy still equals its changed source")
+	}
+}
+
+type documentRendering struct {
+	snapshot *Node
+	root     *Node
+	nodes    map[*Node]bool
+	distinct bool
+	render   wholeRendering
+}
+
+func renderDocumentCopy(t *testing.T, name string, doc *Node, markdown string, offsets []BlockOffset, layout *Layout) *documentRendering {
+	t.Helper()
+	nodes, distinct := nodeSet(doc)
+	document := &documentRendering{snapshot: deepCopy(doc), nodes: nodes, distinct: distinct}
+	if !distinct {
+		return document
+	}
+	document.root = replaceBlocks(document.snapshot, nil)
+	document.render = renderWhole(replaceBlocks(deepCopy(doc), nil))
+	if rendered := document.render; rendered.err != nil || rendered.markdown != markdown || !offsetsEqual(rendered.offsets, offsets) ||
+		!layoutsEqual(rendered.layout, layout) || layoutSize(rendered.layout) != layoutSize(layout) {
+		t.Fatalf("%s: a copy of the document renders otherwise than the document (err=%v), so one whole render cannot serve an equal tree", name, rendered.err)
+	}
+	return document
+}
+
+func (d *documentRendering) assertUnchanged(t *testing.T, name string, doc *Node) {
+	t.Helper()
+	nodes, distinct := nodeSet(doc)
+	if !same(doc, d.snapshot) || distinct != d.distinct || !maps.Equal(nodes, d.nodes) {
+		t.Errorf("%s: the document's own nodes changed while its edits were spliced and rendered", name)
+	}
+}
+
+func (d *documentRendering) keeps(next *Node, index int) bool {
+	if !d.distinct || len(next.Children) != len(d.root.Children) || cap(next.Children) != cap(d.root.Children) {
+		return false
+	}
+	if _, distinct := nodeSet(next); !distinct {
+		return false
+	}
+	root, want := *next, *d.root
+	root.Children, want.Children = nil, nil
+	if !same(root, want) {
+		return false
+	}
+	for at, child := range next.Children {
+		if at != index && !same(child, d.root.Children[at]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *documentRendering) whole(index int, block, next *Node) func() wholeRendering {
+	return func() wholeRendering {
+		if _, distinct := nodeSet(block); distinct && d.distinct && same(block, d.root.Children[index]) && d.keeps(next, index) {
+			return d.render
+		}
+		return renderWhole(next)
+	}
+}
+
 type blockRenders struct {
-	doc      *Node
+	document *documentRendering
 	index    int
-	original wholeRendering
 	blocks   []*Node
 	renders  []wholeRendering
 }
 
 func (b *blockRenders) whole(block, next *Node) func() wholeRendering {
 	return func() wholeRendering {
-		if reflect.DeepEqual(block, b.doc.Children[b.index]) {
-			return b.original
+		if !b.document.keeps(next, b.index) {
+			return renderWhole(next)
 		}
-		for at, rendered := range b.blocks {
-			if reflect.DeepEqual(block, rendered) {
+		if same(block, b.document.root.Children[b.index]) {
+			return b.document.render
+		}
+		for at, earlier := range b.blocks {
+			if same(block, earlier) {
 				return b.renders[at]
 			}
 		}
+		key := deepCopy(block)
 		rendered := renderWhole(next)
-		b.blocks, b.renders = append(b.blocks, block), append(b.renders, rendered)
+		b.blocks, b.renders = append(b.blocks, key), append(b.renders, rendered)
 		return rendered
 	}
-}
-
-// originalRendering answers doc's whole render for blockRenders. It renders doc again from a copy
-// built as replaceBlocks builds a trial's tree, every node new, and fails when the copy renders
-// otherwise: a whole render serves another tree only because equal trees render alike.
-func originalRendering(t *testing.T, name string, doc *Node, markdown string, offsets []BlockOffset, layout *Layout) wholeRendering {
-	t.Helper()
-	copied := renderWhole(replaceBlocks(cloneNode(doc), nil))
-	if copied.err != nil || copied.markdown != markdown || !offsetsEqual(copied.offsets, offsets) || !layoutsEqual(copied.layout, layout) {
-		t.Fatalf("%s: a copy of the document renders otherwise than the document (err=%v), so one whole render cannot serve an equal tree", name, copied.err)
-	}
-	return wholeRendering{markdown: markdown, offsets: offsets, layout: layout}
 }
 
 func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds int, seed uint64, tally *spliceTally) {
@@ -564,9 +819,9 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 	tally.countDocument()
 	rng := rand.New(rand.NewPCG(seed, uint64(len(markdown))))
 	texts := insertionsFor(doc)
-	original := originalRendering(t, name, doc, markdown, offsets, layout)
+	document := renderDocumentCopy(t, name, doc, markdown, offsets, layout)
 	for index, block := range doc.Children {
-		renders := &blockRenders{doc: doc, index: index, original: original}
+		renders := &blockRenders{document: document, index: index}
 		for trial := range perBlock {
 			kind := mutationKinds[(index+trial)%len(mutationKinds)]
 			changed := cloneNode(block)
@@ -588,6 +843,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
 		tally.count("several", false, ok)
 	}
+	document.assertUnchanged(t, name, doc)
 }
 
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
@@ -597,8 +853,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	if testing.Short() {
 		perBlock, rounds = 7, 10
 	}
-	// The documents run one after another, so the case's time is its own work and not a wait for
-	// the binary's -test.parallel slots behind every other case.
+	// Not parallel: each document's trials are CPU-bound work of this one case.
 	t.Run("documents", func(t *testing.T) {
 		for index, fx := range loadFixtures(t) {
 			name := "fixture " + fx.Name
@@ -724,8 +979,8 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			t.Fatalf("generated document holds no %s", kind)
 		}
 	}
-	original := originalRendering(t, "generated document", doc, markdown, offsets, layout)
 	started := time.Now()
+	document := renderDocumentCopy(t, "generated document", doc, markdown, offsets, layout)
 	tally := newSpliceTally()
 	stride, rounds := 1, 20
 	if testing.Short() {
@@ -733,8 +988,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
-	// The trials run one after another, so the case's time is its own work and not a wait for the
-	// binary's -test.parallel slots behind every other case.
+	// Not parallel: each trial is CPU-bound work of this one case.
 	t.Run("trials", func(t *testing.T) {
 		for index := 0; index < len(doc.Children); index += stride {
 			block := doc.Children[index]
@@ -744,8 +998,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large block %d %s", index, kind)
 			t.Run(name, func(t *testing.T) {
 				next := replaceBlocks(doc, map[int]*Node{index: changed})
-				renders := &blockRenders{doc: doc, index: index, original: original}
-				ok := assertSpliceIsWholeRender(t, name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}), renders.whole(changed, next))
+				ok := assertSpliceIsWholeRender(t, name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{index}), document.whole(index, changed, next))
 				tally.count(kind, isTextEdit(kind, block), ok)
 			})
 		}
@@ -765,6 +1018,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			})
 		}
 	})
+	document.assertUnchanged(t, "generated document", doc)
 	tally.countDocument()
 	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
 	assertMostTextEditsSplice(t, tally)
