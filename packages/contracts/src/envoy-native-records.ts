@@ -642,12 +642,16 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
     ...(kept ? { kept } : {}),
   };
   if (!open) return { ...base, state, ...last };
+  const step = reader.oneOf("step", ENVOY_TRANSFER_STEPS);
+  const request = reader.has("request") ? decodeRequest(reader.object("request")) : undefined;
+  if (deletes !== (step === "delete")) reader.fail("delete and the step delete come together");
+  if (deletes && request?.to === "legacy") reader.fail("delete beside a request to the old side");
   return {
     ...base,
     state,
-    step: reader.oneOf("step", ENVOY_TRANSFER_STEPS),
+    step,
     step_since: reader.time("step_since"),
-    ...(reader.has("request") ? { request: decodeRequest(reader.object("request")) } : {}),
+    ...(request === undefined ? {} : { request }),
     path_link: reader.matching("path_link", isDigestHex, LINK),
     ...(deletes ? { delete: deletes } : {}),
     ...last,

@@ -86,6 +86,45 @@
       }
     },
     {
+      "name": "open with the delete permitted, asking for the new side again after a restore of the sign-in",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"request\":{\"to\":\"native\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "record": {
+        "v": 2,
+        "state": "open",
+        "session": "ses_a",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "to": "native",
+        "opened_at": "2026-12-29T10:02:11Z",
+        "run": "00112233445566778899aabbccddeeff",
+        "log": "n7Kd2pQwZr9xLmTa",
+        "step": "delete",
+        "step_since": "2026-12-29T10:14:13Z",
+        "request": {
+          "to": "native",
+          "after": "2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        "path_link": "2222222222222222222222222222222222222222222222222222222222222222",
+        "delete": true,
+        "change": {
+          "transfer": "0123456789abcdef0123456789abcdef",
+          "place": 1,
+          "link": "2222222222222222222222222222222222222222222222222222222222222222",
+          "at": "2026-12-29T10:02:12.123456Z",
+          "side": "native",
+          "start": 48210077,
+          "source": "server",
+          "log": "n7Kd2pQwZr9xLmTa",
+          "floor_unknown": false,
+          "topics": [
+            "notifications.dispatch.issue.DEMO.DEMO-1.>",
+            "notifications.github.example.app.>"
+          ]
+        }
+      }
+    },
+    {
       "name": "open with the delete permitted, the old side owing nothing",
       "sid": "ses_a",
       "key": "ses_a",
@@ -630,6 +669,36 @@
       "name": "the delete permitted by the change of an earlier move",
       "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"fedcba9876543210fedcba9876543210\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
       "reason": "delete without this move's own change to native"
+    },
+    {
+      "name": "the delete permitted at the step ask",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"ask\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "delete and the step delete come together"
+    },
+    {
+      "name": "the delete permitted at the step logins",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"logins\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "delete and the step delete come together"
+    },
+    {
+      "name": "the delete permitted at the step read",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"read\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "delete and the step delete come together"
+    },
+    {
+      "name": "the delete permitted at the step old_side",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"old_side\",\"step_since\":\"2026-12-29T10:14:13Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "delete and the step delete come together"
+    },
+    {
+      "name": "the step delete without the permission",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:02:11Z\",\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\"}}",
+      "reason": "delete and the step delete come together"
+    },
+    {
+      "name": "the delete permitted beside a request to the old side",
+      "value": "{\"v\":2,\"state\":\"open\",\"session\":\"ses_a\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"to\":\"native\",\"opened_at\":\"2026-12-29T10:02:11Z\",\"run\":\"00112233445566778899aabbccddeeff\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"step\":\"delete\",\"step_since\":\"2026-12-29T10:14:13Z\",\"request\":{\"to\":\"legacy\",\"after\":\"2222222222222222222222222222222222222222222222222222222222222222\"},\"path_link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"delete\":true,\"change\":{\"transfer\":\"0123456789abcdef0123456789abcdef\",\"place\":1,\"link\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"at\":\"2026-12-29T10:02:12.123456Z\",\"side\":\"native\",\"start\":48210077,\"source\":\"server\",\"log\":\"n7Kd2pQwZr9xLmTa\",\"floor_unknown\":false,\"topics\":[\"notifications.dispatch.issue.DEMO.DEMO-1.>\",\"notifications.github.example.app.>\"]}}",
+      "reason": "delete beside a request to the old side"
     },
     {
       "name": "a reason beside a known place",
