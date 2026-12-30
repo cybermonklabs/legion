@@ -47,6 +47,7 @@ const PAGE_PALETTE: Readonly<Record<string, string>> = {
   link: "page-ink",
   "on-primary": "page-paper",
   primary: "page-ink",
+  success: "page-passed",
   surface: "page-paper",
   "surface-hover": "page-mark",
   "surface-recessed": "page-paper",

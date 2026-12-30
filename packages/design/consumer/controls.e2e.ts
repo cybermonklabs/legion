@@ -273,6 +273,29 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
+    page,
+  }) => {
+    await open(page, 390);
+    await page.addStyleTag({ content: "button { min-width: 44px; min-height: 44px; }" });
+    const plain = await page.getByRole("button", { name: "Merge" }).boundingBox();
+    expect(plain?.height, "the floor on a plain button").toBe(44);
+    for (const [role, name, size] of [
+      ["checkbox", "Notify", { height: 16, width: 16 }],
+      ["radio", "Low", { height: 16, width: 16 }],
+      ["switch", "Live", { height: 20, width: 32 }],
+    ] as const) {
+      const mark = page.getByRole(role, { exact: true, name });
+      expect(await mark.boundingBox(), `${role}: its size`).toMatchObject(size);
+      const target = await mark.evaluate((button) => {
+        const label = button.closest("label") as HTMLElement;
+        const { minHeight } = getComputedStyle(label, "::before");
+        return Math.max(label.getBoundingClientRect().height, Number.parseFloat(minHeight) || 0);
+      });
+      expect(target, `${role}: px of its label's target`).toBeGreaterThanOrEqual(44);
+    }
+  });
+
   test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
     page,
   }) => {
