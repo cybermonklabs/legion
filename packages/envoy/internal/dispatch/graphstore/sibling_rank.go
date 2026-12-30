@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindMessage + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
-	treeUnderKinds  = `'` + KindIssue + `', ` + treePlacedKinds
-)
+const treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindMessage + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
+
+// TreeUnderKindsSQL lists, as SQL literals, the kinds IsTreeUnderKind names.
+const TreeUnderKindsSQL = `'` + KindIssue + `', ` + treePlacedKinds
 
 // IsTreeUnderKind reports whether a part_of to a node of kind places a node in an issue's
 // conversation tree: one to the issue itself or to a node the tree places, and no part_of to a
@@ -39,7 +39,7 @@ func treePlacedUnder(kind, id string) string {
 	return `(select p.to_kind || '/' || p.to_id from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`'
-				and t.to_kind <> '`+KindValue+`' and t.to_kind in (`+treeUnderKinds+`)`) + `
+				and t.to_kind <> '`+KindValue+`' and t.to_kind in (`+TreeUnderKindsSQL+`)`) + `
 		) p
 		where p.asserted
 		order by p.seq desc

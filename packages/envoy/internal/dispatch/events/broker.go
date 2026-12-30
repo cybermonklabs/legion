@@ -475,7 +475,7 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case model.NodeChangedEventType:
-		return !nodeChangedByPerson(e.Payload)
+		return !nodeChangedByPerson(e.Payload) || nodeChangedMovesPostsAlone(e.Payload)
 	case "artifact.version":
 		return !namedVersion(e.Payload)
 	}
@@ -563,6 +563,29 @@ func nodeChangedByPerson(payload any) bool {
 	default:
 		return false
 	}
+}
+
+// nodeChangedMovesPostsAlone reports whether every node a node.changed names is an ask or a
+// comment it moved (model.ChangedNode.MovesPost): a move of a question or a post wakes nobody.
+func nodeChangedMovesPostsAlone(payload any) bool {
+	var nodes []model.ChangedNode
+	switch changed := payload.(type) {
+	case model.NodeChangedEventPayload:
+		nodes = changed.Nodes
+	case *model.NodeChangedEventPayload:
+		if changed != nil {
+			nodes = changed.Nodes
+		}
+	case map[string]any:
+		listed, _ := changed["nodes"].([]any)
+		for _, entry := range listed {
+			node, _ := entry.(map[string]any)
+			kind, _ := node["kind"].(string)
+			act, _ := node["act"].(string)
+			nodes = append(nodes, model.ChangedNode{Kind: kind, Act: act})
+		}
+	}
+	return len(nodes) > 0 && !slices.ContainsFunc(nodes, func(node model.ChangedNode) bool { return !node.MovesPost() })
 }
 
 func quietCheckState(payload any) bool {

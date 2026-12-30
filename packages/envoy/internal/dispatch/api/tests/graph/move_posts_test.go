@@ -50,7 +50,7 @@ func commentThreadColumns(t *testing.T, rig treeOrderRig, address string) [3]str
 
 // An ask of an issue takes a new place in its conversation tree: under a requirement, under a
 // comment, after a named node there, and back under the issue itself, where it stands as a root
-// again. One part_of says where it stands, and the move appends no event.
+// again. One part_of says where it stands, and each move appends one node.changed and no other event.
 func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
@@ -61,7 +61,7 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 	above := rig.post("Above the question.", requirement, "")
 	rig.wantOrder("the question stands as a root", issue, source, question)
 
-	before := eventRows(t, rig)
+	before, changedBefore := eventRows(t, rig), len(nodeChangedEvents(t, rig.database, rig.issue))
 	rig.write("move the question under the requirement", "alice", moveOp(question, requirement))
 	rig.wantOrder("the question moved under the requirement", requirement, above, question)
 	rig.wantOrder("the roots the question left", issue, source)
@@ -85,8 +85,8 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 	}
 	rig.write("move the question first among the roots", "alice", moveOp(question, issue, "after", issue))
 	rig.wantOrder("the question stands first", issue, question, source)
-	if after := eventRows(t, rig); after != before {
-		t.Errorf("the moves appended %d events, want none", after-before)
+	if after, changed := eventRows(t, rig), len(nodeChangedEvents(t, rig.database, rig.issue)); after-before != 5 || changed-changedBefore != 5 {
+		t.Errorf("the five moves appended %d events, %d of them node.changed, want five node.changed and nothing else", after-before, changed-changedBefore)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.database, "over an ask moved in its tree")
 }

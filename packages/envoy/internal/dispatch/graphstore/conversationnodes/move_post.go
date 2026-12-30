@@ -45,6 +45,16 @@ func postNodeOf(issue, address string) (nodeKey, bool) {
 	return node, true
 }
 
+// NamedNode is the node an op that is not create names on issue - a requirement or a check, or the
+// ask or the comment a move names - keyed as Apply answers it (Written).
+func NamedNode(issue, address string) (kind, id string, ok bool) {
+	node, ok := parseNodeAddress(address)
+	if !ok {
+		node, ok = postNodeOf(issue, address)
+	}
+	return node.kind, node.id, ok
+}
+
 func article(kind string) string {
 	if kind == graphstore.KindAsk {
 		return "an " + kind
