@@ -29,6 +29,7 @@ An issue, project or document event carries that reading as `sent_visibility` an
 A private event of these families has no public copy, and keeps the message identity of its public project-keyed subject.
 Legion plan and step record payloads go to one record subject selected by the issue project's visibility.
 Missing visibility leaves the event owed for retry and produces no public copy.
+A reading that fails, or takes longer than one second, is asked once for its batch: the sends that need it wait with no attempt counted, and copies to agents and roles go on.
 
 A dependency wake uses the target project's private lane when that project is private.
 A source in another project that must take the private lane, by its visibility or by a newest switch that disagrees with it, wakes no target.

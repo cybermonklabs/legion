@@ -76,22 +76,36 @@ type ownerLanes struct {
 	batch    bus.Sender
 	projects map[string]int64
 	reading  *visibilityReading
+	unread   error
 	windows  []bus.Sender
 }
 
 func newOwnerLanes(deps Deps, batch bus.Sender, chains []*chain) *ownerLanes {
-	projects := map[string]int64{}
+	lanes := &ownerLanes{deps: deps, batch: batch, projects: map[string]int64{}}
 	for _, c := range chains {
 		for _, send := range c.sends {
 			if lane := send.dest.lane; lane != nil {
-				projects[lane.project] = 0
+				lanes.projects[lane.project] = 0
 				if lane.source != "" {
-					projects[lane.source] = 0
+					lanes.projects[lane.source] = 0
+				}
+				if send.event.privacyUnread != nil {
+					lanes.unread = send.event.privacyUnread
 				}
 			}
 		}
 	}
-	return &ownerLanes{deps: deps, batch: batch, projects: projects}
+	return lanes
+}
+
+func (d Deps) readVisibility(ctx context.Context, projects map[string]int64) (map[string]access.ProjectPrivacy, error) {
+	bounded, cancel := context.WithTimeout(ctx, publisherHoldOptions.Renew)
+	defer cancel()
+	read, err := access.ReadPrivacy(bounded, d.Store.Pool, projects)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errVisibilityUnread, err)
+	}
+	return read, nil
 }
 
 func (l *ownerLanes) read(ctx context.Context) (*visibilityReading, error) {
@@ -101,14 +115,18 @@ func (l *ownerLanes) read(ctx context.Context) (*visibilityReading, error) {
 	if _, refused := l.batch.BatchRefusals(nil); refused != nil {
 		return nil, refused
 	}
+	if l.unread != nil {
+		return nil, l.unread
+	}
 	reading := &visibilityReading{}
 	if err := l.deps.lanes.statement(func() error {
 		reading.until = l.deps.laneNow().Add(visibilityReadingLife)
 		var err error
-		reading.projects, err = access.ReadPrivacy(ctx, l.deps.Store.Pool, l.projects)
+		reading.projects, err = l.deps.readVisibility(ctx, l.projects)
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("%w: %w", errVisibilityUnread, err)
+		l.unread = err
+		return nil, err
 	}
 	reading.window = l.deps.Publisher.WindowUntil(func() time.Time {
 		if held := l.deps.holdDeadline; held != nil {

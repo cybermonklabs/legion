@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -186,8 +185,8 @@ type Deps struct {
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
 	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
-	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
-	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
+	// claimTimeout and the visibility reading's, through context.WithTimeout) and the renewal of the
+	// intents' claims (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
@@ -1384,6 +1383,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// Where the visibility of the wakes' source projects cannot be read, every wake is planned, for its
+// send to decide, and each event says so to the sends (batchEvent.privacyUnread).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1426,7 +1427,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var dependentIssues map[string][]taskDependentIssue
 	var grantTargets map[int64]taskDependentIssue
 	var joinedTargets map[int64][]taskDependentIssue
-	var dependencyErr error
+	var dependencyErr, privacyUnread error
 	wakesFrom := &visibilityReading{}
 	if err := deps.lanes.statement(func() error {
 		var err error
@@ -1445,7 +1446,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
 		}
 		if projects := wakeProjects(resolvable); dependencyErr == nil && len(projects) != 0 {
-			wakesFrom.projects, dependencyErr = access.ReadPrivacy(ctx, deps.Store.Pool, projects)
+			wakesFrom.projects, privacyUnread = deps.readVisibility(ctx, projects)
 		}
 		return nil
 	}); err != nil {
@@ -1496,6 +1497,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		event.destinationsOf, event.resolveErr = to.list, err
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
+		event.privacyUnread = privacyUnread
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}

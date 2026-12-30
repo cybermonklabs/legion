@@ -675,6 +675,114 @@ func TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted(t *testing.T) {
 	requireSentCopies(t, sentCopies(t, scene.conn), map[int64][]string{written.ID: copiesOf(written, false, "public@0")})
 }
 
+func failVisibilityReadings(t *testing.T, database *store.Store) (answerAgain func()) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `alter table project_privacy_preparations rename to project_privacy_preparations_unreadable`); err != nil {
+		t.Fatalf("take the projects' switches away: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `alter table project_privacy_preparations_unreadable rename to project_privacy_preparations`); err != nil {
+			t.Fatalf("put the projects' switches back: %v", err)
+		}
+	}
+}
+
+func hangVisibilityReadings(t *testing.T, database *store.Store) (answerAgain func()) {
+	t.Helper()
+	lock, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the projects' switches: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `lock table project_privacy_preparations in access exclusive mode`); err != nil {
+		t.Fatalf("lock the projects' switches: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if err := lock.Rollback(t.Context()); err != nil {
+			t.Fatalf("release the projects' switches: %v", err)
+		}
+	}
+}
+
+// TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch takes the answer about the
+// projects' visibility away while a batch holds an agent's message and the events of 21 owners, with
+// and without a dependency wake to plan, and gives it back for the next batch.
+func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		stopAnswers      func(*testing.T, *store.Store) (answerAgain func())
+		wakes            bool
+		answeredReadings int
+	}{
+		{"it fails", failVisibilityReadings, false, 1},
+		{"it hangs", hangVisibilityReadings, false, 1},
+		{"it fails as a wake is planned", failVisibilityReadings, true, 2},
+		{"it hangs as a wake is planned", hangVisibilityReadings, true, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			scene := newSendLaneScene(t)
+			if _, err := scene.database.Pool.Exec(ctx, `update issues set route = $1 where key = 'TT-1'`, "session:"+laneReader); err != nil {
+				t.Fatalf("route the issue to an agent: %v", err)
+			}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			message := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
+				Payload: model.Message{ID: "lane-message", IssueKey: new("TT-1"), Body: "for the agent"}})
+			agentCopy := laneReaderSubject() + " unstamped"
+			want := map[int64][]string{message.ID: append(copiesOf(message, false, "public@0"), agentCopy)}
+			versions := make([]model.Event, 20)
+			for number := range versions {
+				document := seedDocument(t, scene.database, nil, fmt.Sprintf("notes-%d", number), alice)
+				versions[number] = model.Event{ArtifactID: &document, Type: "artifact.version", Actor: model.Actor{Kind: "system", ID: "lane-writer"},
+					Payload: map[string]any{"artifact_id": document}}
+			}
+			for number, version := range appendEvents(t, scene.database, scene.broker, versions...) {
+				want[version.ID] = []string{fmt.Sprintf("notifications.dispatch.document.TT.notes-%d.artifact.version public@0", number)}
+			}
+			if row.wakes {
+				source := scene.appendWakeSource(t)
+				want[source.ID] = append(copiesOf(source, false, "public@0"), waitingIssueWake)
+			}
+			queries := &statementTracer{}
+			deps := scene.outbox.deps
+			deps.Store, deps.laneClock = tracedStore(t, scene.database, queries), scene.time.Now
+			runBatch := func(readings int) {
+				t.Helper()
+				before := len(queries.matching("project_privacy_preparations"))
+				if _, err := scanBatch(ctx, deps, unfenced{}, scene.outbox.instance); err != nil {
+					t.Fatalf("run the batch: %v", err)
+				}
+				if made := len(queries.matching("project_privacy_preparations")) - before; made != readings {
+					t.Fatalf("the batch asked for its projects' visibility %d times, want %d", made, readings)
+				}
+			}
+
+			answerAgain := row.stopAnswers(t, scene.database)
+			runBatch(1)
+			requireSentCopies(t, sentCopies(t, scene.conn), map[int64][]string{message.ID: {agentCopy}})
+			for id := range want {
+				if held := readEventRow(t, scene.database, id); held.publishedAt != nil || held.attempts != 0 || held.nextAttempt == nil {
+					t.Fatalf("event %d is left as %+v, want it waiting with no attempt counted", id, held)
+				}
+			}
+
+			answerAgain()
+			scene.makeDue(t)
+			runBatch(row.answeredReadings)
+			requireSentCopies(t, sentCopies(t, scene.conn), want)
+			for id := range want {
+				if done := readEventRow(t, scene.database, id); done.publishedAt == nil || done.attempts != 0 {
+					t.Fatalf("event %d is left as %+v, want it published with no attempt counted", id, done)
+				}
+			}
+		})
+	}
+}
+
 // TestAPrivateProjectsEventsReachItsOwnReadersAlone sends each family of events under the
 // publisher's production grant to a reader of public subjects and to one of the private project.
 func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {

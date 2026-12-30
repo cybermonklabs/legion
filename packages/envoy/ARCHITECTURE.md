@@ -528,6 +528,8 @@ The three share one module, which pins their dependency versions, and one image;
   The bound does not hold for bytes that a stopped process or a blocked connection keeps between the bus's last check and the wire.
   A project whose visibility disagrees with its newest switch takes the private subject.
   An event with no stored project, or whose project's visibility cannot be read, waits and is tried again, never sent in public.
+  The query may take 1 second, the bound of the publisher hold's renewal on the same pool (`publisherHoldOptions.Renew`).
+  A batch asks no second time after a query that failed or took longer, whether the planning of its wakes or a send made it: every send of the batch that still needs a reading waits with no attempt counted, and copies to agents and roles go on.
 
 - The outbox sends a Legion plan or step record on exactly one record subject: the public record subject for a public project, its private form for a private one.
   NATS cannot require a private wrapper's project token to equal the event subject's project token, so the outbox and readers enforce that equality.

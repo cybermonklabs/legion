@@ -344,7 +344,11 @@ An owning build leaves a stream stamped with a higher generation than its own as
 Dispatch publishes a private project's events only under `private.<PROJECT>.notifications.dispatch.` ([How Dispatch's events arrive](/legion/dispatch/envoy/#how-dispatchs-events-arrive)).
 So before you roll this release, the notification stream must capture those subjects, and the NATS server's grant must let Dispatch's own login, and no other, publish on them.
 While either is missing, such a send fails and the event stays owed: the outbox tries it again with its usual backoff, and later events of the same issue, document or project wait behind it.
-The events of every other issue, document and project go on, and no private event goes out on a public subject instead.
+The events of every other issue, document and project go on, and this release sends no private event on a public subject instead.
+
+Every Dispatch process that may publish must run this release before the first project turns private, and no older one may start while a project is private.
+An older process knows only the public subjects, so it sends a private project's events there.
+That includes an event whose private copy already went out while another delivery of it is still owed: an older process that takes the event over sends it again, in public.
 
 ## Native GitHub cost receipts
 

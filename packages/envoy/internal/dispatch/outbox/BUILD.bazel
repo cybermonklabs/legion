@@ -38,6 +38,7 @@ PRIVATE_LANE = [
     "TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain",
     "TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted",
     "TestAStampedCopyKeepsItsFrame",
+    "TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch",
     "TestEachReadingGivesAnIssueEventTheSubjectsOfItsLane",
 ]
 
