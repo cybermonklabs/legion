@@ -142,6 +142,7 @@ test("a saved Inbox search key also applies to the drawer", async ({ context, pa
     const drawer = other.getByRole("dialog", { name: "Inbox" });
     const close = drawer.getByRole("button", { exact: true, name: "Close" });
     const search = drawer.getByRole("searchbox", { name: "Search asks" });
+    await expect(search).toHaveAttribute("aria-keyshortcuts", "Alt+F7");
     await expect(close).toBeFocused();
     await other.keyboard.press("f");
     await expect(close).toBeFocused();
