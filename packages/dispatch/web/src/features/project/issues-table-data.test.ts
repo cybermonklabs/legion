@@ -220,8 +220,10 @@ test.each([
       expect(first()?.data).toBeDefined();
 
       const again = Promise.withResolvers<void>();
+      const wholeAgain = Promise.withResolvers<never>();
+      restores.push(() => wholeAgain.reject(noAnswer()));
       pages.mockImplementation(async (options) => {
-        await (readsWhole(options) ? new Promise(() => {}) : again.promise);
+        await (readsWhole(options) ? wholeAgain.promise : again.promise);
         return issuePageOf(rows, options);
       });
       const { result: back } = renderPages(client);
