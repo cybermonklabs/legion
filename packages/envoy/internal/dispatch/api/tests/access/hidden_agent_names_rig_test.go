@@ -211,8 +211,8 @@ func (w *agentWorld) as(t *testing.T, login, method, path string, body any) *htt
 func requireNamesNoSecret(t *testing.T, what, body string) {
 	t.Helper()
 	for _, secret := range []string{secretAgent, secretTitle, strings.Fields(secretTitle)[0], apitest.SightHidden} {
-		if strings.Contains(strings.ToLower(body), strings.ToLower(secret)) {
-			t.Errorf("%s names %q of an agent that its caller may not see: %s", what, secret, body)
+		if at := strings.Index(strings.ToLower(body), strings.ToLower(secret)); at >= 0 {
+			t.Errorf("%s names %q of an agent that its caller may not see: …%s…", what, secret, body[max(0, at-200):min(len(body), at+200)])
 		}
 	}
 }

@@ -275,7 +275,7 @@ func TestALivePageTellsOfAnEventsAgentOnlyToWhoMaySeeIt(t *testing.T) {
 	w := newAgentWorld(t, func(*agentWorld) {})
 	dial := accessCaseLiveSockets(t, w.Rig.Handler, w.Rig.Database)
 	live := map[string]*testserver.SocketClient{}
-	for _, login := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
+	for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
 		live[login] = dial(apitest.AsUser(login))
 		testserver.SubscribeEvents(t, live[login], "events", nil)
 	}

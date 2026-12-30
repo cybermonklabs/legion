@@ -2024,6 +2024,9 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	apitest.SeedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
+	apitest.SeedExec(t, database, "the sessions placed in the public project", `
+		insert into session_projects (session_id, project_key) select unnest($1::text[]), 'TEST'
+	`, []string{"planner", "watcher", "reviewer"})
 	topic := contracts.LegacyDispatchIssueSubject(key, ">")
 	hiddenTopic := contracts.LegacyDispatchIssueSubject(hiddenKey, ">")
 	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
