@@ -304,7 +304,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 		left join lateral (
 			select (e.payload->>'closed_at')::timestamptz = i.closed_at as standing,
 			       e.payload->'close'->>'disposition' as disposition,
-			       e.actor->>'kind' = 'user' and coalesce(e.actor->'act', 'null'::jsonb) = 'null'::jsonb as direct
+			       e.actor->>'kind' = 'user' as direct
 			from events e where i.closed_at is not null and e.issue_key = i.key and e.type = 'issue.closed'
 			order by e.seq desc limit 1
 		) closer on true
