@@ -65,7 +65,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			call.rankVisibility = access.VisibilityArgument(caller.Viewer)
 		}
 	}
-	read, err := readIssueWrite(ctx, q, call)
+	read, err := ReadIssueWrite(ctx, q, call)
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +134,9 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 		}
 	}
 	if err := issueSequenceRefusal(input.ExpectedSeq, before, step != nil); err != nil {
+		return nil, err
+	}
+	if err := checkIssueAdmission(ctx, q, call, before); err != nil {
 		return nil, err
 	}
 	if step != nil && step.Leaves != nil {

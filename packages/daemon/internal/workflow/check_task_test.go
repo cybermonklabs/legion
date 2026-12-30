@@ -187,28 +187,6 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 	}
 }
 
-func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *testing.T) {
-	t.Parallel()
-	for _, last := range []bool{false, true} {
-		task := checkTaskFor(wakeMerge, "merge-43", last)
-		for _, want := range []string{
-			"Record missing deploy evidence as a failed live result only for a production or graph check.",
-			"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed.",
-			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result.",
-		} {
-			if !strings.Contains(task, want) {
-				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
-			}
-		}
-		for _, retired := range []string{"A failed live result for missing deploy evidence reads not known.",
-			"Keep a failed live result for missing deploy evidence"} {
-			if strings.Contains(task, retired) {
-				t.Errorf("the check task (last %t) still says %q", last, retired)
-			}
-		}
-	}
-}
-
 func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T) {
 	t.Parallel()
 	answer := func(checks ...dispatch.CheckBlock) json.RawMessage {

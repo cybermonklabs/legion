@@ -83,7 +83,7 @@ func TestACloseBindsItsLiveChecksToTheCapturedApprovalSelector(t *testing.T) {
 					flip.off()
 					flip.stage.Store(1)
 				}
-				answer := closeRequestClose(t, handler, issue, path.statusChange)
+				answer := closeRequestClose(t, handler, issue, path)
 				if flips {
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k2 (no, no_result)")
 					if got := flip.stage.Load(); got != 4 {
@@ -146,7 +146,7 @@ func TestAClosePreservesAFrozenRefusalAtAnExistingPullRequestNumber(t *testing.T
 					}
 					return nil
 				}
-				apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+				apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
 				if got := confirmations.Load(); row.changes && got < 2 {
 					t.Errorf("the changed stored proof was confirmed %d times, want a reread", got)
 				}

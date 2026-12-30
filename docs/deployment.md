@@ -49,7 +49,7 @@ Legion's text for a role is its files joined whole, in a fixed order, with one b
 The daemon ignores `role_prompt_files` in `legion.yaml` and warns; use the repository's built-in role file instead.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
-The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
+When it needs to read a role file from GitHub, the daemon uses the implement App's read-only token, which needs `contents: read`.
 A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
 
 
@@ -516,7 +516,8 @@ A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a w
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
 The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare `request_id` and carry it in their run names.
-To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>`.
+To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with a commit descended from the latest published daemon release on `main`.
+The workflow checks rollback compatibility against that release. A refusal stops publication of all test images in the run.
 The release workflow builds the worker, Listener, merge window, intake receiver and NATS hub images from that commit without registry write permission.
 It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
 It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
@@ -1267,7 +1268,7 @@ matching `<NAME>_FILE` pointer, here `ENVOY_TOKEN_FILE` (`secretFiles`, `WriteSe
 
 The deployment's private-name rule file is a launch secret too, `LEGION_PRIVATE_NAME_RULES`, which
 the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemon reads the file
-once at boot, from `private_name_rules_file` in `legion.yaml` or else
+at boot, from `private_name_rules_file` in `legion.yaml` or else
 `LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
 pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
 restarts and that pane launches again.
@@ -1326,8 +1327,9 @@ a person's `named` token's for the same project: it writes another project's obj
 that names no project does, and an object of a private project that the entry does not name gets
 the answer of an object that does not exist. A write that belongs to the deployment, such as a
 project create, is refused `403 PROJECT_SCOPE_DEPLOYMENT`. A token whose entry names
-`public` writes wherever a token that names no project may, and its list limits no write at
-this release. A GitHub Actions job trades its run's token with
+`public` writes wherever a token that names no project may, and in the private projects the entry
+lists; an object of a private project that it does not list gets the answer of an object that does
+not exist. A GitHub Actions job trades its run's token with
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` and sends its requests with `dispatch api`
 (`packages/envoy-client/README.md`, "The `dispatch` command"). A machine's token that names a
 service under the project scope `person`, of a machine nobody has signed in on and no job entry
@@ -1392,7 +1394,9 @@ Legion records the role with that plan version, so later readers take it as a ro
 A later version keeps that definition while the plan in force still holds the role from a file.
 To change the role's model, define the same role in a `plan_role` block in the new version, subject to the same restrictions as any role change on a running task.
 A file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text or holds a NUL byte, or one with no front matter, no type, an empty type, a type outside the role grammar or no prompt, refuses the plan with `409 PLAN_REFUSED`, naming the file, the commit and what is wrong, beside the plan's other reasons in one answer.
-A read of GitHub that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file, and the same registration given again reads the file again; unlike a launch, `register_plan` never takes a copy of the file kept from an earlier read, since the plan records the role it defines.
+A read that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file.
+A retry can reuse a file kept at the branch head that the daemon resolved for the registration.
+If the daemon cannot resolve the head or read the file at that commit, the registration fails.
 A step that names a role neither Legion, the plan nor a role file of the repository defines refuses the plan, naming the step and the role.
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 

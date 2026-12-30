@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -15,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -84,14 +83,18 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	mergeWindowReposValid := err == nil
 	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
 	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
-	// A refused repository list withholds membership checks, not the settings' own syntax,
-	// values or uniqueness rules.
 	if mergeWindowReposValid {
 		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
 	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
@@ -128,12 +131,22 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeWindowApprovalCheckWithoutRepos(env)
 	}
 	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if !mergeWindowReposValid && boot.NATSDisabled && !problems.stop() {
+		collectMergeWindowMembership(env, nil, problems)
+	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
 			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))
 		} else {
 			boot.ClosePullRequests = true
 		}
+	}
+	switch strings.TrimSpace(env.get("DISPATCH_SESSION_COPY_FORM")) {
+	case "":
+	case "on":
+		boot.SessionCopyForm = true
+	default:
+		problems.invalid("DISPATCH_SESSION_COPY_FORM", errors.New("DISPATCH_SESSION_COPY_FORM is neither on nor unset"))
 	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
@@ -239,6 +252,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	collectResultsGitHub(env, &boot, problems)
+	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
+	problems.invalid("DISPATCH_INVOCATIONS", err)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
@@ -610,7 +625,7 @@ func proofOriginEntries(value string) ([]string, error) {
 }
 
 // parseTrustedProxyRanges reads DISPATCH_TRUSTED_PROXY_RANGES: each comma-separated entry,
-// trimmed, a range netaddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
+// trimmed, a range cipheraddr.TrustedRange takes: a CIDR, IPv4 or IPv6 but no IPv4-mapped IPv6 prefix,
 // which no peer's address is ever inside, written as the network it names (10.129.0.0/23, not
 // 10.129.0.5/23, so the setting trusts what it says), with a prefix longer than /0, since
 // 0.0.0.0/0 or ::/0 would trust every peer's X-Forwarded-For and let any caller pick the address
@@ -627,15 +642,15 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 		if entry == "" {
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d is empty", index+1, len(entries))
 		}
-		prefix, err := netaddr.TrustedRange(entry)
+		prefix, err := cipheraddr.TrustedRange(entry)
 		switch {
-		case errors.Is(err, netaddr.ErrRangeNotCIDR):
+		case errors.Is(err, cipheraddr.ErrRangeNotCIDR):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d must be a CIDR such as 192.0.2.0/24 or 2001:db8::/64", index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeMapped):
+		case errors.Is(err, cipheraddr.ErrRangeMapped):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d is an IPv4-mapped IPv6 prefix, which no peer's address is ever inside, since the server reads each peer's address as the IPv4 address it holds: write it as an IPv4 prefix", index+1, len(entries))
-		case errors.Is(err, netaddr.ErrRangeNotNetwork):
+		case errors.Is(err, cipheraddr.ErrRangeNotNetwork):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d must be written as the network it names, %s", index+1, len(entries), prefix.Masked())
-		case errors.Is(err, netaddr.ErrRangeEveryPeer):
+		case errors.Is(err, cipheraddr.ErrRangeEveryPeer):
 			return nil, fmt.Errorf("DISPATCH_TRUSTED_PROXY_RANGES entry %d of %d trusts every peer's X-Forwarded-For, so any caller would pick the address it is logged and rate limited by: name the proxies' own ranges", index+1, len(entries))
 		}
 		ranges[index] = prefix

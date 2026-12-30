@@ -226,8 +226,9 @@ type CloseCheckRead struct {
 	edit         *delivery.CloseBasisEdit
 	storedShared bool
 	basisRefused bool
-	Verified     bool  `json:"-" dispatch:"private"`
-	Refusal      error `json:"-" dispatch:"private"`
+	Verified     bool             `json:"-" dispatch:"private"`
+	Refusal      error            `json:"-" dispatch:"private"`
+	Deploys      closeDeployReads `json:"-" dispatch:"private"`
 	copies       closeCopies
 	run          *closeRun
 	authorize    CloseAuthority
@@ -298,6 +299,12 @@ func (run *closeRun) queries(edit *delivery.CloseBasisEdit, copies closeCopies) 
 }
 
 func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize CloseAuthority) (*CloseCheckRead, error) {
+	return s.ReadProjectedCloseChecks(ctx, key, edit, authorize, nil)
+}
+
+func (s *Server) ReadProjectedCloseChecks(
+	ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize CloseAuthority, projection *IssueStateVerification,
+) (*CloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
@@ -328,7 +335,7 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery
 		return nil, err
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs})
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
 		read.storedShared = reader.Live().storedShared
 		request := reader.Live().requestOf(ctx)
@@ -348,6 +355,7 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery
 	if reader == nil {
 		return read, nil
 	}
+	read.Deploys = CheckedDeployReads(results.Checks, reader.Deploys)
 	flushed, err := s.runCloseChecks(ctx, pool, key, read, reader, results.Checks)
 	if err != nil {
 		return nil, err
@@ -458,7 +466,7 @@ func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key str
 	if err != nil || read == nil || read.basisRefused || read.Inputs.artifact == "" {
 		return read, err
 	}
-	results, _, err := s.discoverIssueChecksView(store.WithoutBeforeCommit(ctx), key, NoCommitNamed, true, nil, nil, ResultsView{})
+	results, _, err := s.discoverIssueChecks(store.WithoutBeforeCommit(ctx), key, NoCommitNamed, true, nil, nil, ResultsView{}, nil)
 	if err != nil {
 		read.Refusal = err
 		return read, nil
@@ -759,20 +767,14 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	if err := ConfirmContainingMerges(ctx, q, read.copies.containing); err != nil {
 		return false, err
 	}
+	for repo, before := range read.Deploys {
+		current, found := view.deploys[repo]
+		if !found || current.err != nil || !before.stillCurrent(current.deploys) {
+			return false, ErrStaleCloseChecks
+		}
+	}
 	if read.Verified {
 		return recheck, read.Refusal
-	}
-	for repo, before := range read.copies.deploys {
-		if before.err != nil {
-			continue
-		}
-		current, found := view.deploys[repo]
-		if !found || current.err != nil {
-			return false, ErrStaleCloseChecks
-		}
-		if !slices.EqualFunc(before.deploys, current.deploys, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
-			return false, ErrStaleCloseChecks
-		}
 	}
 	for repo, before := range read.copies.defaults {
 		branch, access := s.Branches.CachedDefaultBranch(repo)

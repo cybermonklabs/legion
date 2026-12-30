@@ -45,7 +45,7 @@ type StatusChangeAnswer struct {
 
 type StatusChangeEntry struct {
 	Key             string       `json:"key"`
-	Status          string       `json:"status"`
+	Status          string       `json:"status" closedset:"issue_status"`
 	Parent          *string      `json:"parent"`
 	PreviousLastSeq int          `json:"previous_last_seq"`
 	Issue           *model.Issue `json:"issue,omitempty"`
@@ -109,10 +109,11 @@ type StatusChangeStep struct {
 	IssueWriteStep `dispatch:"private"`
 	Option         string `json:"-" dispatch:"private"`
 	LastSeq        int    `json:"-" dispatch:"private"`
+	ProvenSessions bool   `json:"-" dispatch:"private"`
 }
 
 func (step StatusChangeStep) Closes() bool {
-	return step.changesStatus() && *step.StatusAfter == "done"
+	return step.ChangesStatus() && *step.StatusAfter == "done"
 }
 
 type StatusChangeRead struct {

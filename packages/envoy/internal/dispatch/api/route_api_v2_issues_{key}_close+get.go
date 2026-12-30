@@ -104,7 +104,7 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			}
 			request, err := readNewestCloseRecord(ctx, tx, key)
 			if request != nil {
-				visible := readerCloseRecord(*request, sees)
+				visible := core.ReaderCloseRecord(*request, sees)
 				answer.Request = &visible
 			}
 			return err

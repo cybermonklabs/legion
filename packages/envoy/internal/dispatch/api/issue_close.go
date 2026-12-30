@@ -7,8 +7,6 @@ import (
 	"maps"
 	"net/http"
 
-	"strings"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -48,7 +46,7 @@ var (
 	closeAskRefusal          = apicode.Refusal{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen}
 )
 
-func (s *server) writeCloseRecord(w http.ResponseWriter, record core.IssueCloseRecord) {
+func (s *server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record core.IssueCloseRecord) {
 	if wrapped, ok := w.(*core.WriteRecipientWriter); ok {
 		w = wrapped.Unwrap()
 	}
@@ -56,7 +54,11 @@ func (s *server) writeCloseRecord(w http.ResponseWriter, record core.IssueCloseR
 		core.WriteJSON(w, http.StatusOK, record)
 		return
 	}
-	core.WriteJSON(w, http.StatusConflict, issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason})
+	code, _ := apicode.ByName(*record.Code)
+	core.WriteBody(w, r, code, 0, func(name string) any {
+		record.Code = &name
+		return issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason}
+	})
 }
 
 func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*core.IssueCloseRecord, error) {
@@ -69,38 +71,6 @@ func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*
 		return nil, fmt.Errorf("read the newest close request of %s: %w", issue, err)
 	}
 	return &record, nil
-}
-
-func legacyCloseDeliveryReason(reason string) string {
-	beforeWait, afterWait, waited := strings.Cut(reason, core.CloseProtectedMergeWait)
-	if !waited {
-		return reason
-	}
-	base, links, _ := strings.Cut(beforeWait, ". ")
-	hidden := map[string]struct{}{}
-	for link := range strings.SplitSeq(strings.TrimSuffix(links, "."), ". ") {
-		if _, pull, joined := strings.Cut(link, " merged through "); joined {
-			hidden[pull] = struct{}{}
-		}
-	}
-	return base + "." + core.CloseJoinWait(len(hidden)) + afterWait
-}
-
-func readerCloseRecord(record core.IssueCloseRecord, sees func(string) bool) core.IssueCloseRecord {
-	if record.Code == nil {
-		return record
-	}
-	switch *record.Code {
-	case apicode.CloseChildOpen.Name():
-		record.Reason, _ = core.CloseChildReason(record.Issue, record.ReasonDetails, sees)
-	case apicode.CloseDeliveryMissing.Name():
-		if len(record.ReasonDetails) > 0 && record.ReasonDetails[0].Delivery != nil {
-			record.Reason = record.ReasonDetails[0].Delivery.Render(sees)
-		} else {
-			record.Reason = legacyCloseDeliveryReason(record.Reason)
-		}
-	}
-	return record
 }
 
 func (s *server) readVerifiedCloseState(ctx context.Context, issueKey string) (*core.VerifiedCloseCheckRead, error) {
@@ -131,7 +101,7 @@ func (s *server) readVerifiedCloseState(ctx context.Context, issueKey string) (*
 	read.Containing = reader.ContainingMerges
 	read.Branches = maps.Clone(reader.Live().Observed)
 	read.ExactCommits = reader.ExactCommits
-	read.Deploys = core.CheckedDeployReads(checks, reader.Deploys)
+	read.Close.Deploys = core.CheckedDeployReads(checks, reader.Deploys)
 	return read, nil
 }
 
@@ -146,7 +116,7 @@ func (s *server) verifiedCloseStateBlockers(ctx context.Context, q pgx.Tx, issue
 	if !read.Close.Inputs.Equal(inputs) {
 		return nil, core.ErrStaleCloseChecks
 	}
-	if err := read.ConfirmDeploys(ctx, q); err != nil {
+	if err := read.Close.Deploys.Confirm(ctx, q); err != nil {
 		return nil, err
 	}
 	if err := core.ConfirmContainingMerges(ctx, q, read.Containing); err != nil {

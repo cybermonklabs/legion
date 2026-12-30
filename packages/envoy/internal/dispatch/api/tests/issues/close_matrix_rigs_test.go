@@ -292,7 +292,8 @@ func closeBranchFromAnswerRig(t *testing.T, _ closePath) closeRig {
 	apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", passed, false)
 	closeHolds(t, rig.database, apitest.CloseCheckRepo, passed, merged, true)
 	pull := apitest.AfterMergePull(other, 91, fetched, "legion/other", "main", passed, "2026-11-21T12:00:00Z")
-	pull["base"] = map[string]any{"ref": "main", "repo": map[string]any{"full_name": apitest.CloseCheckRepo}}
+	repositoryID, _ := apitest.TestPullIDs(apitest.CloseCheckRepo, 91)
+	pull["base"] = map[string]any{"ref": "main", "repo": map[string]any{"id": repositoryID, "full_name": apitest.CloseCheckRepo}}
 	body, err := json.Marshal([]map[string]any{pull})
 	if err != nil {
 		t.Fatal(err)
@@ -1997,10 +1998,7 @@ func closeHeldLandingRig(storedPasses bool) func(t *testing.T, path closePath) c
 			newHead     = "2a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
 			newMerge    = "2a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 		)
-		answer := fmt.Sprintf(`[{"number":6,"title":"An integration landing","body":"","html_url":"https://github.com/%s/pull/6",
-			"state":"closed","merged":true,"merged_at":"2026-11-22T12:00:00Z","merge_commit_sha":%q,"updated_at":"2026-11-22T12:00:00Z",
-			"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
-			apitest.CloseCheckRepo, newMerge, integration, newHead, apitest.CloseCheckRepo, apitest.CloseCheckRepo)
+		answer := closeMergedPull(apitest.CloseCheckRepo, 6, "An integration landing", integration, newHead, newMerge, "2026-11-22T12:00:00Z")
 		var armed atomic.Bool
 		rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true},
 			closeBehind([2]string{newHead, side}, [2]string{landingHead, side}, [2]string{"main", newMerge}, [2]string{"main", passed}),

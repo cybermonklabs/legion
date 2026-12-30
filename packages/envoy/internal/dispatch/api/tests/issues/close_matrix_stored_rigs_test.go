@@ -806,7 +806,7 @@ func TestACloseStoresItsPreRunsWholeReadRequestsWhenALaterStatementFails(t *test
 			}
 
 			closing.Store(true)
-			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			answer := closeRequestClose(t, handler, issue, path)
 			if answer.Code == http.StatusOK {
 				t.Fatalf("the close whose pre-run statement failed answered 200: %s", answer.Body.String())
 			}

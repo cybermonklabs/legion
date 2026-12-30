@@ -282,7 +282,7 @@ export const issueFieldWrites = ({
             "Remove one exact URL and keep all other links, including their kind and order. " +
               "The URL must already be linked. This uses expected_sequence or the sequence from the command's own read. " +
               "Without a valid sequence, nothing is written. On ISSUE_CHANGED, read the issue again before retrying. " +
-              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; the catalogue refuses this field with GOING_INPUT."
+              "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; no route of the catalogue takes this field."
           )
           .optional(),
         route: z

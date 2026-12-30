@@ -372,6 +372,50 @@ func requireV2ApprovalRefusal(
 	}
 }
 
+func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsItRemoved(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	first, second := rig.backends(t)
+	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession("session-behind-a-removal")
+	for _, write := range []struct {
+		name, route string
+		caller      apitest.OutsideCaller
+		body        map[string]any
+	}{
+		{name: "a review", route: "reviews", caller: alice, body: map[string]any{"state": "approved"}},
+		{name: "an approval request", route: "approval-requests", caller: session},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(write.name+" on "+version, func(t *testing.T) {
+				issue := apitest.CreateOutsideIssue(t, rig.handler, "BEHIND", "Behind a removal: "+write.name+" on "+version, "A spec.\n")
+				document := apitest.EmptyDocument(t, rig.handler, issue.Key, "notes.md").ID
+				at := "/api/" + version + "/artifacts/" + document
+
+				answers := rig.queue(t, issue.Key,
+					outsideWriter{backend: first, send: func(handler http.Handler) *httptest.ResponseRecorder {
+						return alice.Send(t, handler, http.MethodDelete, at, nil)
+					}},
+					outsideWriter{backend: second, send: func(handler http.Handler) *httptest.ResponseRecorder {
+						return write.caller.Send(t, handler, http.MethodPost, at+"/"+write.route, write.body)
+					}})
+
+				if answers[0].Code != http.StatusNoContent {
+					t.Fatalf("the removal: status=%d body=%s, want 204", answers[0].Code, answers[0].Body.String())
+				}
+				requireAgreementRefusal(t, write.name, answers[1], http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+				after := write.caller.Send(t, rig.handler, http.MethodPost, at+"/"+write.route, write.body)
+				requireAgreementRefusal(t, write.name+" sent after the removal", after, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+				if asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
+					t.Errorf("the refusal leaves the asks %s, want none", apitest.AsJSON(t, asks))
+				}
+				if events := outsideEventsOf(t, rig.handler, issue.Key); events[len(events)-1].Type != "artifact.removed" {
+					t.Errorf("the last event of the issue is %s, want the removal's: the refusal writes none", events[len(events)-1].Type)
+				}
+			})
+		}
+	}
+}
+
 func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
@@ -382,24 +426,24 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
 		map[string]any{"state": "answered", "text": "West.", "expected_edited_at": nil}, http.StatusOK)
-	documents := map[string]string{"the document of the question": issue.Spec, "a copy of it": copied}
-	approved := map[string]int{}
-	for name, document := range documents {
-		rig.Settle(t, document)
-		approved[name] = apitest.ReviewDocument(t, rig.handler, document, "alice", "approved", "").Version
+	documents := []struct{ name, id string }{{"the document of the question", issue.Spec}, {"a copy of it", copied}}
+	approved := make([]int, len(documents))
+	for index, document := range documents {
+		rig.Settle(t, document.id)
+		approved[index] = apitest.ReviewDocument(t, rig.handler, document.id, "alice", "approved", "").Version
 	}
 	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
 
-	for name, document := range documents {
-		t.Run(name, func(t *testing.T) {
-			before := approved[name]
-			apitest.ReviseDocument(t, rig.handler, document, "A spec.", "Another spec.", before+1)
-			apitest.ReviseDocument(t, rig.handler, document, "Another spec.", "A spec.", before+2)
+	for index, document := range documents {
+		t.Run(document.name, func(t *testing.T) {
+			before := approved[index]
+			apitest.ReviseDocument(t, rig.handler, document.id, "A spec.", "Another spec.", before+1)
+			apitest.ReviseDocument(t, rig.handler, document.id, "Another spec.", "A spec.", before+2)
 
-			if text := testserver.VersionMarkdown(t, rig.handler, document, before+2); !strings.Contains(text, `answered_by="alice"`) {
+			if text := testserver.VersionMarkdown(t, rig.handler, document.id, before+2); !strings.Contains(text, `answered_by="alice"`) {
 				t.Fatalf("version %d reads\n%s\nwant it to show alice's answer, which the graph alone still holds", before+2, text)
 			}
-			apitest.RequireCarriedTo(t, rig.handler, document, before, before+2, "with the approved text back")
+			apitest.RequireCarriedTo(t, rig.handler, document.id, before, before+2, "with the approved text back")
 		})
 	}
 }

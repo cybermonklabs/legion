@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -79,15 +78,17 @@ type receiptDebt struct {
 	delivery   string
 }
 
-const headReceiptGaps = `select context, bool_and(kind = 'status') as from_status from ci_receipt_uncovered
-	where repo = ci_head.repo and head_sha = ci_head.sha group by context order by context`
+func applyReceiptGaps(records []headRecord) {
+	for i := range records {
+		records[i].addReceiptGaps()
+	}
+}
 
-func (h *Head) assembleReceiptGaps(gaps []Gap) {
-	for _, gap := range gaps {
-		gap.Reason = GapCICopyNotApplied
-		h.Missing = append(h.Missing, gap)
-		if gap.Name != "" {
-			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
+func (r *headRecord) addReceiptGaps() {
+	for i, name := range r.lane.receiptContexts {
+		r.Missing = append(r.Missing, Gap{Name: name, Reason: GapCICopyNotApplied, FromStatus: r.lane.receiptFromStatus[i]})
+		if name != "" {
+			r.Statuses = slices.DeleteFunc(r.Statuses, func(st cievidence.Status) bool { return st.Context == name })
 		}
 	}
 }

@@ -162,7 +162,7 @@ type ciPolicy struct {
 }
 
 type ciSource interface {
-	Read(context.Context, string, string) (cievents.Head, error)
+	eventHeads(context.Context, []cievents.HeadRef) []ciEventsRead
 	recordReader() delivery.CIRecords
 	listings(context.Context, []delivery.NewestHead, map[ciHeadKey]bool) []ciListing
 	lineWordsAndServing(context.Context) (LineWords, bool, error)
@@ -179,7 +179,7 @@ type liveCISource struct {
 	server   *Server
 	q        Queryer
 	request  *closeRequest
-	evidence cievents.Reader
+	evidence cievents.HeadsReader
 	records  delivery.CIRecords
 	asked    *closeKeySet
 	requests bool
@@ -213,16 +213,31 @@ func (c *liveCISource) wantWholeRead(read delivery.CIWholeRead) {
 
 func (*viewCISource) wantWholeRead(delivery.CIWholeRead) {}
 
-func (c *liveCISource) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	key := ciHeadKeyOf(repo, sha)
-	c.asked.ciHead(key)
-	if read, held := c.request.events[key]; held {
-		return read.head, read.err
+func (c *liveCISource) eventHeads(ctx context.Context, asks []cievents.HeadRef) []ciEventsRead {
+	reads := make([]ciEventsRead, len(asks))
+	var fetch []int
+	var refs []cievents.HeadRef
+	for index, ask := range asks {
+		key := ciHeadKeyOf(ask.Repo, ask.SHA)
+		c.asked.ciHead(key)
+		if read, held := c.request.events[key]; held {
+			reads[index] = read
+			continue
+		}
+		fetch, refs = append(fetch, index), append(refs, ask)
 	}
-	var read ciEventsRead
-	read.head, read.err = c.evidence.Read(ctx, repo, sha)
-	keepAnswer(&c.request.events, key, read)
-	return read.head, read.err
+	if len(fetch) == 0 {
+		return reads
+	}
+	heads, err := c.evidence.ReadHeads(ctx, refs)
+	for i, index := range fetch {
+		read := ciEventsRead{err: err}
+		if err == nil {
+			read.head = heads[i]
+		}
+		reads[index] = keepAnswer(&c.request.events, ciHeadKeyOf(refs[i].Repo, refs[i].SHA), read)
+	}
+	return reads
 }
 
 func (c *liveCISource) recordReader() delivery.CIRecords {
@@ -316,14 +331,19 @@ func (c *viewCISource) miss() error {
 	return errCloseFactMissing
 }
 
-func (c *viewCISource) Read(_ context.Context, repo, sha string) (cievents.Head, error) {
-	key := ciHeadKeyOf(repo, sha)
-	head, held := c.view.records.Head(key.repo, key.commit)
-	if !held {
-		c.misses.keys.ciHead(key)
-		return cievents.Head{}, errCloseFactMissing
+func (c *viewCISource) eventHeads(_ context.Context, asks []cievents.HeadRef) []ciEventsRead {
+	reads := make([]ciEventsRead, len(asks))
+	for index, ask := range asks {
+		key := ciHeadKeyOf(ask.Repo, ask.SHA)
+		head, held := c.view.records.Head(key.repo, key.commit)
+		if !held {
+			c.misses.keys.ciHead(key)
+			reads[index].err = errCloseFactMissing
+			continue
+		}
+		reads[index].head = head
 	}
-	return head, nil
+	return reads
 }
 
 func (c *viewCISource) recordReader() delivery.CIRecords {

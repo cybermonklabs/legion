@@ -31,6 +31,7 @@ type closeLockRetry struct {
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
 	ctx = WithCloseRequest(ctx, call.Key)
+	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -56,12 +57,7 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 				if !errors.Is(err, errCloseLocksContended) {
 					return err
 				}
-				delay := s.Clock().NewTimer(closeLockRetryDelay)
-				select {
-				case <-delay.C():
-				case <-retry.ctx.Done():
-				}
-				delay.Stop()
+				_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
 				read = nil
 			}
 		})

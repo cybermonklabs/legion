@@ -61,7 +61,7 @@ type diffStored struct {
 }
 
 func closeDifferentialLive(ctx context.Context, s *api.ServerForTest, key string) (map[string]string, *core.ComparisonReader, error) {
-	results, reader, err := core.ServerDiscoverIssueChecksViewForTest(s.Server, ctx, key, core.NoCommitNamedForTest, false, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}))
+	results, reader, err := core.ServerDiscoverIssueChecksForTest(s.Server, ctx, key, core.NoCommitNamedForTest, false, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
 	if reader != nil {
 		if flushErr := core.CloseRequestFlushWholeReadsForTest(core.LiveFactsRequestOfForTest(reader.Live(), ctx), ctx, (*api.ServerDepsForTest(s)).Store.Pool); flushErr != nil {
 			return nil, nil, flushErr

@@ -3,6 +3,7 @@
 package checks_test
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type gitHubCallKinds struct {
@@ -118,6 +120,37 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 		}
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the reads of a record that cannot be read")
+}
+
+// An issue can have many open pull requests, so a read of its results takes the record of all their heads in one call.
+func TestAResultsReadTakesTheRecordOfEveryHeadInOneCall(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.Store = storetest.Open(t)
+	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: options.Store.Pool}, reads: map[string]int{}}
+	options.CiEvidence = evidence
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
+	issue := testserver.IssueInRepository(t, handler, "RESCO", repo, "Many open heads")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	heads := map[string]int{}
+	for number := 70; number < 76; number++ {
+		apitest.WriteHead(t, database, repo, number, apitest.CiRecordSHA(number), "open", issue.Key)
+		heads[repo+"@"+apitest.CiRecordSHA(number)] = 1
+	}
+	for _, route := range testserver.CiReadsRoutes {
+		evidence.mu.Lock()
+		evidence.calls, evidence.reads = 0, map[string]int{}
+		evidence.mu.Unlock()
+		route.Checks(t, handler, issue.Key)
+		evidence.mu.Lock()
+		calls, reads := evidence.calls, evidence.reads
+		evidence.mu.Unlock()
+		if calls != 1 || !maps.Equal(reads, heads) {
+			t.Errorf("%s: %d calls read %v; want one call that reads each of %v once", route.Name, calls, reads, heads)
+		}
+	}
 }
 
 // TestAResultsReadLogsTheCIHeadsItRead: c1, a check CI proves, is read at three open heads: #70 at

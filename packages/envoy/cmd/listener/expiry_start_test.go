@@ -15,11 +15,12 @@ import (
 func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
+	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
-	info := rig.reads.Withhold(causeInfoSubject(fixedConsumerName(t, rig.sessionID)), "")
+	info := rig.calls.Withhold(causeInfoSubject(fixedConsumerName(t, rig.sessionID)), "")
 	t.Cleanup(info.Release)
 	standIn := rig.attach(t, answerDone)
 	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
@@ -36,6 +37,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
+	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -44,16 +46,14 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	silent.receive(t, 1)
 	consumer := fixedConsumerName(t, rig.sessionID)
 	create := rig.calls.Withhold("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, "")
-	info := rig.reads.Withhold(causeInfoSubject(consumer), "")
-	t.Cleanup(func() {
-		info.Release()
-		create.Release()
-	})
+	t.Cleanup(create.Release)
 	back := expiryReturn{epoch: "epoch-2", confirms: true}
 	rig.comeBack(t, back)
 	if _, made := testwait.Within(create.Held(), 20*time.Second); !made {
 		t.Fatal("UNKNOWN: a new host beside a frame that waits for its answer makes the relay's restart make no consumer")
 	}
+	info := rig.calls.Withhold(causeInfoSubject(consumer), "")
+	t.Cleanup(info.Release)
 	silent.close()
 	standIn := startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
 	body, answers := rig.registration(t, back), make(chan *httptest.ResponseRecorder, 1)

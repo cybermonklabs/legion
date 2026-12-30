@@ -70,7 +70,7 @@ func TestARefusalWhoseBranchRowTurnsAfterTheLiveReadIsReadAgain(t *testing.T) {
 			}
 
 			hook.armed.Store(true)
-			apitest.RequireTaken(t, "the close", closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			apitest.RequireTaken(t, "the close", closeRequestClose(t, handler, issue, path), http.StatusOK)
 			if !hook.fired.Load() {
 				t.Error("the close's live read never looked up whether main holds the pass")
 			}
@@ -120,7 +120,7 @@ func TestARefusalWhoseReasonChangesBeforeItsConfirmationIsReadAgain(t *testing.T
 				}
 				return nil
 			}
-			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			answer := closeRequestClose(t, handler, issue, path)
 			apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k9 (unknown, pass_and_fail)")
 			if !turned.Load() {
 				t.Error("the close confirmed no read: the branch row never turned")

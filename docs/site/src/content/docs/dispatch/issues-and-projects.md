@@ -441,10 +441,12 @@ or another, is dropped unsent. If your sign-in lapses, your changes wait, and go
 in again: the sign-in page lists them under **Kept until you sign in again as …**, a refused one
 with **Discard**, and its sign-in link leaves the page without asking. Two kinds of change are only
 in the open page, so a reload or that sign-in link drops them: one your browser could not store, such
-as an upload whose file it could not save, and the lookup, approval or denial of a machine login
+as an upload whose file it could not save, or had not saved yet when your sign-in lapsed, and the
+lookup, approval or denial of a machine login
 code, because Dispatch does not write the code to the browser's storage. The sign-in page lists
-these apart, under **Signing in drops this. Check it after you sign in as …, and do it again if
-needed**. Signing out asks you first,
+these apart, under **Leaving this page drops this. Check it after you sign in as …, and do it again
+if needed**. A stopped change that a later one replaced is listed there too, because Dispatch no
+longer keeps it. Signing out asks you first,
 listing each change it would discard, in this tab and in your other Dispatch tabs (when a tab does
 not answer at once, it says it would also discard **any unsent changes in your other Dispatch
 tabs**), and discards nothing until Dispatch has signed you out: meanwhile none of your changes

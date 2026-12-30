@@ -75,6 +75,8 @@ type BroadcastTargetForTest = broadcastTarget
 
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
+var CallerHeaderValueForTest = callerHeaderValue
+
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
@@ -207,8 +209,6 @@ var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
 
-var DocumentSubscriberBaseForTest = documentSubscriberBase
-
 var DueMarksOfForTest = dueMarksOf
 
 var EndGoingRunForTest = endGoingRun
@@ -293,6 +293,8 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldListedProjectForTest = holdListedProject
 
 var HoldsForForTest = holdsFor
@@ -336,8 +338,6 @@ type IssueRoleHolderRecordForTest = issueRoleHolderRecord
 type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
-
-var IssueSubscriberBaseForTest = issueSubscriberBase
 
 type IssueWorkflowSnapshotForTest = issueWorkflowSnapshot
 
@@ -610,6 +610,8 @@ type RelayedAttemptForTest = relayedAttempt
 
 const RequestKeyAgentTokenForTest = requestKeyAgentToken
 
+var RequestKeyMalformedRefusalForTest = requestKeyMalformedRefusal
+
 type ResolvedMentionFieldsForTest struct {
 	Delivery         string
 	ResolveError     string
@@ -634,6 +636,8 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
+
+var RoutePolicyReportForTest = &routePolicyReport
 
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
@@ -660,6 +664,8 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 var ServedAtForTest = servedAt
 
 var ServerActingPersonForTest = (*server).ActingPerson
+
+var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
 
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
 	return &v.AdviceQueryHook
@@ -730,6 +736,8 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
+
+func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
 
 func ServerDepsForTest(v *server) *core.Deps { return &v.Deps }
 
@@ -853,6 +861,8 @@ var ServerQueueIssueCommentForTest = (*server).QueueIssueComment
 
 var ServerReadCloseChecksForTest = (*server).ReadCloseChecks
 
+var ServerReadVerifiedCloseStateForTest = (*server).readVerifiedCloseState
+
 var ServerReadCommentListBasisForTest = (*server).ReadCommentListBasis
 
 var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode
@@ -864,6 +874,8 @@ var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
 var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
+
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
 
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
@@ -941,6 +953,10 @@ func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketC
 
 var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
 
+func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
+	return &v.StatusChangeAfterStep
+}
+
 var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
@@ -1007,7 +1023,7 @@ var SweepGoingRequestsForTest = sweepGoingRequests
 
 var SweepRequestKeysForTest = sweepRequestKeys
 
-const TaggedAnswerCacheControlForTest = taggedAnswerCacheControl
+const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl
 
 type TaskGateResultFieldsForTest struct {
 	Basis      workflowstore.MergeEvidenceBasis

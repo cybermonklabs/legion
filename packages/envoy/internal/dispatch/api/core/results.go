@@ -81,10 +81,11 @@ type ResultsView struct {
 	NoComparisons bool   `json:"-" dispatch:"private"`
 	closeChecks   bool
 	selected      *closeCheckInputs
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads()); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
@@ -96,7 +97,10 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) discoverIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader,
+	view ResultsView, projection *IssueStateVerification,
+) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -124,6 +128,8 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	switch {
 	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
+	case projection != nil:
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection, view.selected.approvedVersion)
 	case view.selected != nil:
 		checks, err = selectedVerificationChecks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, view.selected.approvedVersion)
 	default:
@@ -154,13 +160,24 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
 			defer func() { <-s.ResultsReads }()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
 		live := reader.Live()
 		if view.closeChecks {
 			live.trace = &factTrace{blocks: cloneCheckBlocks(checks)}
@@ -169,7 +186,11 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		if gate != nil {
 			live.gateHeads = gate.Heads
 		}
-		if ciDerived, err := DecideChecks(ctx, reader, issueKey, checks, gate); err != nil {
+		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
+		if ciDerived, err := decideLearnedChecks(ctx, reader, issueKey, checks, gate); err != nil {
 			if !ciDerived {
 				return IssueCheckResults{}, nil, err
 			}
@@ -223,6 +244,10 @@ func ValidResultRunBranch(branch string) bool {
 
 func DecideChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (ciDerived bool, err error) {
 	reader.learn(ctx, checks)
+	return decideLearnedChecks(ctx, reader, issueKey, checks, gate)
+}
+
+func decideLearnedChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (ciDerived bool, err error) {
 	headCI, err := deriveCIResults(ctx, reader, issueKey, checks, gate)
 	if err != nil {
 		return false, err
@@ -498,7 +523,11 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {

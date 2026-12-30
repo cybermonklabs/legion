@@ -4,7 +4,7 @@ package core
 
 import (
 	"context"
-	"encoding/json"
+
 	"sync/atomic"
 	"time"
 
@@ -162,6 +162,37 @@ func CloseMissesOtherForTest(v *closeMisses) *bool { return &v.other }
 
 var CloseMissesStrictForTest = closeMisses.strict
 
+// CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
+type CloseDeploySampleForTest struct {
+	Held, Implicit bool
+	Deploys        []displaymodel.Deploy
+}
+
+func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
+	read, held := reads[repo]
+	return CloseDeploySampleForTest{Held: held, Implicit: read.implicit, Deploys: read.before}
+}
+
+func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
+	return closeDeploySampleForTest(read.Deploys, repo)
+}
+
+// CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
+// sample that is not implicit names the program of each of its deploys.
+func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
+	deploys := make(closeDeployReads, len(samples))
+	for repo, sample := range samples {
+		read := closeDeployRead{implicit: sample.Implicit, before: sample.Deploys}
+		if !sample.Implicit {
+			for _, deploy := range sample.Deploys {
+				read.programs = append(read.programs, deploy.Program)
+			}
+		}
+		deploys[repo] = read
+	}
+	return &CloseCheckRead{Deploys: deploys}
+}
+
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
 type CloseRemoteFieldsForTest struct {
@@ -260,8 +291,6 @@ func CurrentDeploysAnswerDeploysForTest(v *currentDeploysAnswer) []displaymodel.
 
 func CurrentDeploysAnswerErrForTest(v *currentDeploysAnswer) error { return v.err }
 
-var DecodeIssueWaitsForTest = DecodeIssueWaits
-
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
 var DeliveryComponentKeyForTest = deliveryComponentKey
@@ -279,6 +308,8 @@ const DuplicateMinTermsForTest = duplicateMinTerms
 const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
 var ErrCloseFactMissingForTest = errCloseFactMissing
+
+var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON
 
@@ -319,11 +350,6 @@ type IssueCommentFieldsForTest struct {
 var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
 
 var IssueCrossParentSQLForTest = issueCrossParentSQL
-
-type IssueDependencyMembersFieldsForTest struct {
-	BlockedBy json.RawMessage
-	Owner     string
-}
 
 type IssueDetailForTest = IssueDetail
 
@@ -384,7 +410,7 @@ type IssueWriteCallFieldsForTest struct {
 	Writer      IssueWriter
 }
 
-func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.appended }
+func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.Appended }
 
 func IssueWriteResultIssueForTest(v *IssueWriteResult) model.Issue { return v.Issue }
 
@@ -548,10 +574,6 @@ func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
 }
 
-func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
-	return &IssueDependencyMembers{BlockedBy: f.BlockedBy, Owner: f.Owner}
-}
-
 type NewIssueSettingsForTest = NewIssueSettings
 
 func NewIssueWriteCallForTest(f IssueWriteCallFieldsForTest) *IssueWriteCall {
@@ -628,7 +650,7 @@ var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
 
-var ParkPlansStopForTest = parkPlansStop
+var ParkPlansStopForTest = ParkPlansStop
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 
@@ -674,7 +696,15 @@ type ProvedCIFieldsForTest struct {
 
 type ProvedCIForTest = provedCI
 
+var QueuedRouteRosterFinishForTest = (*queuedRouteRoster).finish
+
+type QueuedRouteRosterForTest = queuedRouteRoster
+
 func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now }
+
+func QueuedRouteRosterSentForTest(v *queuedRouteRoster) time.Time { return v.sent }
+
+func QueuedRouteRosterSetNowForTest(v *queuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
 
@@ -696,15 +726,47 @@ type ResultsViewFieldsForTest struct {
 
 type RiskTextsForTest = RiskTexts
 
-func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.builtSent }
+func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
+func RosterCacheForgetForTest(v *RosterCache) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.fetched, v.built.sent = RouteRoster{}, time.Time{}
+}
+
 type RosterCacheForTest = RosterCache
+
+var RosterCacheKeepForTest = (*RosterCache).keep
 
 var RosterCacheRememberForTest = (*RosterCache).remember
 
+func RosterCacheSetTookForTest(v *RosterCache, took time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.took = took
+}
+
+func RosterCacheStorageForTest(v *RosterCache) (storing, pending *rosterStorage) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.storing, v.pending
+}
+
 func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
+
+func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
+
+type RosterFetchForTest = rosterFetch
+
+func RosterFetchRosterForTest(v *rosterFetch) RouteRoster { return v.roster }
+
+func RosterFetchStoredForTest(v *rosterFetch) <-chan struct{} { return v.stored }
+
+func RosterStorageRosterForTest(v *rosterStorage) RouteRoster { return v.roster }
+
+func RosterStorageStoredForTest(v *rosterStorage) <-chan struct{} { return v.stored }
 
 func RouteRosterAnsweredForTest(v *RouteRoster) bool { return v.Answered }
 
@@ -728,6 +790,19 @@ var RouteRosterReachForTest = RouteRoster.Reach
 
 func RouteRosterReasonForTest(v *RouteRoster) string { return v.Reason }
 
+func RouteRosterSentAtForTest(v RouteRoster, sent time.Time) RouteRoster {
+	v.sent = sent
+	return v
+}
+
+func RouteRosterSentForTest(v RouteRoster) time.Time { return v.sent }
+
+var RouteRosterStateForTest = RouteRoster.state
+
+const RouteRosterStateQueryForTest = routeRosterStateQuery
+
+const RouteRosterStoreTimeoutForTest = routeRosterStoreTimeout
+
 const RouteRosterTimeoutForTest = RouteRosterTimeout
 
 var ScanIssueRowForTest = ScanIssueRow
@@ -738,13 +813,17 @@ var ServerCloseRunOfForTest = (*Server).closeRunOf
 
 var ServerDecideFromStorageForTest = (*Server).decideFromStorage
 
-var ServerDiscoverIssueChecksViewForTest = (*Server).discoverIssueChecksView
+var ServerDiscoverIssueChecksForTest = (*Server).discoverIssueChecks
 
 var ServerFillCloseMissesForTest = (*Server).fillCloseMisses
 
 var ServerPrepareCloseRunForTest = (*Server).prepareCloseRun
 
 var ServerRunCloseChecksForTest = (*Server).runCloseChecks
+
+var ServerSendRouteRosterForTest = (*Server).sendRouteRoster
+
+var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
 
 var ServesServiceTokenForTest = servesServiceToken
 
@@ -764,11 +843,7 @@ type ServiceSubjectListsForTest = serviceSubjectLists
 
 var SettingsScopeForTest = SettingsScope
 
-type StatusChangeEntryForTest = StatusChangeEntry
-
 type StatusChangeMoveForTest = StatusChangeMove
-
-type StatusChangeRecoveryForTest = StatusChangeRecovery
 
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
@@ -797,6 +872,8 @@ func StoredDecisionMissesForTest(v *storedDecision) *closeMisses { return &v.mis
 var StoredDecisionPassesForTest = storedDecision.passes
 
 func StoredDecisionReasonsForTest(v *storedDecision) map[string]string { return v.reasons }
+
+const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 
@@ -909,3 +986,11 @@ func ViewFactsProposedForTest(v *viewFacts) *bool { return &v.proposed }
 func ViewFactsUnstoredForTest(v *viewFacts) *closeMisses { return &v.unstored }
 
 var WriteIssueComponentsForTest = writeIssueComponents
+
+func VerifiedCloseDeploysForTest(read *VerifiedCloseCheckRead, repo string) CloseDeploySampleForTest {
+	return CloseDeploysForTest(read.Close, repo)
+}
+
+func VerifiedCloseReadsExactBranchesForTest(read *VerifiedCloseCheckRead) bool {
+	return read.readsExactBranches()
+}

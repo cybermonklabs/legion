@@ -198,68 +198,77 @@ func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresAHold(t *testing.T) {
 		shared      = "9d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d"
 		toolsRetry  = "9d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d"
 	)
-	var holdAsks atomic.Int32
-	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{apitest.CloseCheckRepo: true, closeTools: true}, nil, "main", func(base, head string) (int, string) {
-		if base == shared && head == toolsMerge {
-			holdAsks.Add(1)
-			return http.StatusOK, "behind"
-		}
-		return http.StatusOK, "diverged"
-	})
-	parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A group close whose parent's read stores a hold").Key
-	child := closeGroupMember(t, handler, parent, "The child whose linked failure a stored hold places")
-	grandchild := closeGroupMember(t, handler, child, "The grandchild the group writes first")
-	members := []string{grandchild, child, parent}
-	apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 41, childHead, child, "main", childMerge)
-	apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 42, parentHead, parent, "main", parentMerge)
-	apitest.WriteKnownMergeOnBase(t, database, closeTools, 70, toolsHead, "", "main", toolsMerge)
-	apitest.WriteKnownMergeOnBase(t, database, closeTools, 71, toolsRetry, "", "main", toolsMerge)
-	for _, commit := range []string{childMerge, parentMerge, shared} {
-		apitest.WriteBranchAnswer(t, database, apitest.CloseCheckRepo, "main", commit, true)
-	}
-	apitest.WriteBranchAnswer(t, database, closeTools, "main", toolsMerge, true)
-	apitest.WriteBranchAnswer(t, database, closeTools, "main", shared, false)
-	closeHolds(t, database, apitest.CloseCheckRepo, shared, childMerge, true)
-	closeHolds(t, database, apitest.CloseCheckRepo, shared, parentMerge, true)
-	for _, member := range []struct {
-		key, verdict string
-		link         int
-	}{{child, "fail", 70}, {parent, "pass", 71}} {
-		apitest.CloseCheckDocument(t, handler, member.key, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` when="after_merge"`))
-		apitest.LinkPullRequests(t, handler, member.key, fmt.Sprintf("https://github.com/acme/tools/pull/%d", member.link))
-		recorded := closeRig{handler: handler, database: database, issue: member.key}
-		recorded.record(t, "k1", member.verdict, shared, closeTools)
-		recorded.record(t, "k1", "pass", shared, apitest.CloseCheckRepo)
-		if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, member.key), "k1").PassStands; stands.Answer != model.PassStandsYes {
-			t.Fatalf("before the close k1 of %s stands %+v, want yes", member.key, stands)
-		}
-	}
-	if asked := holdAsks.Load(); asked != 0 {
-		t.Fatalf("the reads before the close asked GitHub %d times whether %s holds %s, want none while acme/tools' main does not hold it", asked, shared, toolsMerge)
-	}
+	for _, path := range closeRequestPaths[1:] {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			var holdAsks atomic.Int32
+			handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{apitest.CloseCheckRepo: true, closeTools: true}, nil, "main", func(base, head string) (int, string) {
+				if base == shared && head == toolsMerge {
+					holdAsks.Add(1)
+					return http.StatusOK, "behind"
+				}
+				return http.StatusOK, "diverged"
+			})
+			parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A group close whose parent's read stores a hold").Key
+			child := closeGroupMember(t, handler, parent, "The child whose linked failure a stored hold places")
+			grandchild := closeGroupMember(t, handler, child, "The grandchild the group writes first")
+			members := []string{grandchild, child, parent}
+			apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 41, childHead, child, "main", childMerge)
+			apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 42, parentHead, parent, "main", parentMerge)
+			apitest.WriteKnownMergeOnBase(t, database, closeTools, 70, toolsHead, "", "main", toolsMerge)
+			apitest.WriteKnownMergeOnBase(t, database, closeTools, 71, toolsRetry, "", "main", toolsMerge)
+			for _, commit := range []string{childMerge, parentMerge, shared} {
+				apitest.WriteBranchAnswer(t, database, apitest.CloseCheckRepo, "main", commit, true)
+			}
+			apitest.WriteBranchAnswer(t, database, closeTools, "main", toolsMerge, true)
+			apitest.WriteBranchAnswer(t, database, closeTools, "main", shared, false)
+			closeHolds(t, database, apitest.CloseCheckRepo, shared, childMerge, true)
+			closeHolds(t, database, apitest.CloseCheckRepo, shared, parentMerge, true)
+			for _, member := range []struct {
+				key, verdict string
+				link         int
+			}{{child, "fail", 70}, {parent, "pass", 71}} {
+				apitest.CloseCheckDocument(t, handler, member.key, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` when="after_merge"`))
+				apitest.LinkPullRequests(t, handler, member.key, fmt.Sprintf("https://github.com/acme/tools/pull/%d", member.link))
+				recorded := closeRig{handler: handler, database: database, issue: member.key}
+				recorded.record(t, "k1", member.verdict, shared, closeTools)
+				recorded.record(t, "k1", "pass", shared, apitest.CloseCheckRepo)
+				if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, member.key), "k1").PassStands; stands.Answer != model.PassStandsYes {
+					t.Fatalf("before the close k1 of %s stands %+v, want yes", member.key, stands)
+				}
+			}
+			if asked := holdAsks.Load(); asked != 0 {
+				t.Fatalf("the reads before the close asked GitHub %d times whether %s holds %s, want none while acme/tools' main does not hold it", asked, shared, toolsMerge)
+			}
 
-	var mu sync.Mutex
-	confirmed := map[string]int{}
-	(*api.ServerCloseConfirmingForTest(served)) = func(_ context.Context, key string) func() {
-		mu.Lock()
-		confirmed[key]++
-		turn := key == parent && confirmed[key] == 1
-		mu.Unlock()
-		if turn {
-			apitest.WriteBranchAnswer(t, database, closeTools, "main", shared, true)
-			testserver.CloseCheckResult(t, handler, parent, "k1", "pass", shared)
-		}
-		return nil
-	}
-	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(parent),
-		map[string]any{"status": "done", "include_children": true}, "alice")
-	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, child, "k1 (unknown, pass_and_fail)")
-	closeCheckNoChanges(t, answer)
-	if holdAsks.Load() == 0 {
-		t.Errorf("no read asked GitHub whether %s holds %s", shared, toolsMerge)
-	}
-	for _, key := range members {
-		apitest.CloseCheckStatus(t, database, key, "triage", false)
+			var mu sync.Mutex
+			confirmed := map[string]int{}
+			(*api.ServerCloseConfirmingForTest(served)) = func(_ context.Context, key string) func() {
+				mu.Lock()
+				confirmed[key]++
+				turn := key == parent && confirmed[key] == 1
+				mu.Unlock()
+				if turn {
+					apitest.WriteBranchAnswer(t, database, closeTools, "main", shared, true)
+					if !path.projects {
+						testserver.CloseCheckResult(t, handler, parent, "k1", "pass", shared)
+					}
+				}
+				return nil
+			}
+			answer := apitest.DispatchRequest(t, handler, path.method, path.path(parent),
+				map[string]any{path.field: "done", "include_children": true}, "alice")
+			apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, child, "k1 (unknown, pass_and_fail)")
+			if !path.projects {
+				closeCheckNoChanges(t, answer)
+			}
+			if holdAsks.Load() == 0 {
+				t.Errorf("no read asked GitHub whether %s holds %s", shared, toolsMerge)
+			}
+			for _, key := range members {
+				apitest.CloseCheckStatus(t, database, key, "triage", false)
+			}
+		})
 	}
 }
 

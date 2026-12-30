@@ -33,17 +33,22 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-var closeRequestPaths = []struct {
-	name         string
-	statusChange bool
-}{{"patch", false}, {"status_change", true}}
+type closeRequestPath struct {
+	name, method string
+	path         func(issue string) string
+	field        string
+	projects     bool
+}
 
-func closeRequestClose(t *testing.T, handler http.Handler, issue string, statusChange bool) *httptest.ResponseRecorder {
+var closeRequestPaths = []closeRequestPath{
+	{name: "patch", method: http.MethodPatch, path: func(issue string) string { return "/api/v1/issues/" + issue }, field: "status"},
+	{name: "status_change", method: http.MethodPost, path: apitest.LegionStatusChangePath, field: "status"},
+	{name: "state", method: http.MethodPut, path: apitest.IssueStatePath, field: "state", projects: true},
+}
+
+func closeRequestClose(t *testing.T, handler http.Handler, issue string, path closeRequestPath) *httptest.ResponseRecorder {
 	t.Helper()
-	if statusChange {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue), map[string]any{"status": "done"}, "alice")
-	}
-	return closeCheckPatch(t, handler, issue, "done")
+	return apitest.DispatchRequest(t, handler, path.method, path.path(issue), map[string]any{path.field: "done"}, "alice")
 }
 
 func closeRequestDiverged(string, string) (int, string) {
@@ -124,7 +129,7 @@ func TestACloseRequestReadsTheCheckRunsOfEachHeadOnce(t *testing.T) {
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			reads := closeRequestLiveReads(served)
 
-			apitest.RequireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			apitest.RequireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path), http.StatusOK)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Fatalf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
@@ -177,7 +182,7 @@ func TestARereadOfACloseComparesNoCommitsTheRequestCompared(t *testing.T) {
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			reads := closeRequestLiveReads(served)
 
-			apitest.RequireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			apitest.RequireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path), http.StatusOK)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Fatalf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
@@ -223,7 +228,7 @@ func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T
 			before := fake.Asks(apitest.CloseCheckRepo)
 			reads := closeRequestLiveReads(served)
 
-			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			answer := closeRequestClose(t, handler, issue, path)
 			if got := reads.Load(); got < 2 {
 				t.Fatalf("the close read %d times (answer %d %s), want a read again after a stale confirmation", got, answer.Code, answer.Body.String())
 			}
@@ -267,7 +272,7 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			reads := closeRequestLiveReads(served)
 
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
 			apitest.CloseCheckStatus(t, database, issue, "triage", false)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
@@ -410,7 +415,7 @@ func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testi
 			}
 			reads := closeRequestLiveReads(served)
 
-			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			answer := closeRequestClose(t, handler, issue, path)
 			if got := reads.Load(); got < 2 {
 				t.Fatalf("the close read %d times (answer %d %s), want a read again after the stale confirmation", got, answer.Code, answer.Body.String())
 			}
@@ -545,7 +550,7 @@ func TestACloseAsksAgainForAWholeReadTheReconcileClearedBetweenItsReads(t *testi
 			}
 			reads := closeRequestLiveReads(served)
 
-			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			answer := closeRequestClose(t, handler, issue, path)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Fatalf("the close read %d times and confirmed %d times (answer %d %s), want a read again after the stale confirmation",
 					got, confirmations.Load(), answer.Code, answer.Body.String())
@@ -605,7 +610,7 @@ func TestTheStoredRunAnswersTheCIOfEveryCheckOfAHeadTogether(t *testing.T) {
 				}
 			}
 
-			apitest.RequireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			apitest.RequireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path), http.StatusOK)
 		})
 	}
 }
@@ -638,7 +643,7 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 			}
 			reads := closeRequestLiveReads(served)
 
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
@@ -678,7 +683,7 @@ func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChan
 			}
 			reads := closeRequestLiveReads(served)
 
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
@@ -703,6 +708,9 @@ func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 	t.Parallel()
 	const head = "4a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
 	for _, path := range closeRequestPaths {
+		if path.projects {
+			continue
+		}
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
 			runs := apitest.NewCheckRunsFake()
@@ -738,7 +746,7 @@ func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 				return nil
 			}
 
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no")
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no")
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stored run missed #12's record", got, confirmations.Load())
 			}
@@ -778,7 +786,7 @@ func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 }
 
 type closeCIReadMutation struct {
-	read cievents.Reader
+	read cievents.HeadsReader
 	then func()
 	once sync.Once
 }
@@ -787,6 +795,12 @@ func (m *closeCIReadMutation) Read(ctx context.Context, repo, sha string) (cieve
 	head, err := m.read.Read(ctx, repo, sha)
 	m.once.Do(m.then)
 	return head, err
+}
+
+func (m *closeCIReadMutation) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads, err := m.read.ReadHeads(ctx, refs)
+	m.once.Do(m.then)
+	return heads, err
 }
 
 func TestARefusalFreezesItsLiveCIBeforeThePreRun(t *testing.T) {
@@ -811,7 +825,7 @@ func TestARefusalFreezesItsLiveCIBeforeThePreRun(t *testing.T) {
 			}}
 			reads := closeRequestLiveReads(served)
 
-			apitest.RequireTaken(t, "the close after CI passes", closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			apitest.RequireTaken(t, "the close after CI passes", closeRequestClose(t, handler, issue, path), http.StatusOK)
 			if reads.Load() < 2 {
 				t.Fatalf("the close made %d live reads, want a fresh attempt after its failed live answer changed", reads.Load())
 			}
@@ -850,7 +864,7 @@ func TestACloseFencesTheAbsentJobAttestersInputs(t *testing.T) {
 				})
 			}
 
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange),
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path),
 				http.StatusConflict, apitest.CloseCheckNotPassing, "fixture (no")
 			apitest.CloseCheckStatus(t, database, issue, "triage", false)
 			if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "fixture"); check.PassStands.Answer == model.PassStandsYes {
@@ -886,7 +900,7 @@ func TestACloseKeepsMalformedCIMapsScopedToItsCIReads(t *testing.T) {
 					update ci_check_maps set entries = '{"go-test": 1}'::jsonb where repo = $1
 				`, apitest.CloseCheckRepo)
 
-				answer := closeRequestClose(t, handler, issue, path.statusChange)
+				answer := closeRequestClose(t, handler, issue, path)
 				if ci {
 					apitest.CloseCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_UNREADABLE", "k1 (unknown, read_failed)")
 					apitest.CloseCheckStatus(t, database, issue, "triage", false)
@@ -934,7 +948,7 @@ func TestAFailedClosePrepareStillFlushesItsPendingWholeRead(t *testing.T) {
 	runs.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "success"), apitest.CompletedRun(22, apitest.CiCheckRun, "success"))
 	apitest.DeliverListenerCIRuns(t, runs.Record, apitest.CloseCheckRepo, 13, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(21, apitest.CiCheckRun, "success")})
 	ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context()))
-	checks, reader, err := core.ServerDiscoverIssueChecksViewForTest(served.Server, ctx, issue, core.NoCommitNamedForTest, false, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}))
+	checks, reader, err := core.ServerDiscoverIssueChecksForTest(served.Server, ctx, issue, core.NoCommitNamedForTest, false, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -140,8 +140,6 @@ var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
-const DownloadCacheControlForTest = downloadCacheControl
-
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
 var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
@@ -176,8 +174,6 @@ type KeyedAnswerFieldsForTest struct {
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 
-const KeyedAnswerKeptForTest = keyedAnswerKept
-
 func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
 
 func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { return v.Recipients }
@@ -187,6 +183,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 const KindLogForTest = KindLogForAPI
 
 var MarkCISupersessionForTest = MarkCISupersession
+
+const ModuleAPIForTest = ModuleAPI
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
@@ -208,6 +206,10 @@ func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
 
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
+}
+
+func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
+	return &RouteRef{Module: f.Module, Row: f.Row}
 }
 
 const NotCIResultRoleForTest = notCIResultRole
@@ -246,6 +248,11 @@ const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
 
+type RouteRefFieldsForTest struct {
+	Module string
+	Row    bool
+}
+
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
 func RouteRefModuleForTest(v *RouteRef) string { return v.Module }
@@ -259,6 +266,10 @@ var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 type RunReportRecoveryForTest = RunReportRecovery
+
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
 
 type SeenDocumentKeyForTest = seenDocumentKey
 
@@ -286,13 +297,9 @@ var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
 
-const VersionCacheControlForTest = VersionCacheControl
-
 var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
-
-var WriteErrorForTest = WriteError
 
 var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
 

@@ -249,7 +249,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "loadBlockNodes",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				nodes := map[[2]string]resolvedNode{}
-				err := loadBlockNodes(ctx, tx, textsReader, BlockNodeKind, false, noScopes, []string{node(kept)}, nodes)
+				err := loadNodes(ctx, tx, loadBlockNodes, textsReader, BlockNodeKind, false, noScopes, []string{node(kept)}, nodes)
 				return heldNode(nodes, BlockNodeKind, node(kept)), err
 			},
 			Want: "made by alice, held at 1",
@@ -258,7 +258,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "loadAskNodes",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				nodes := map[[2]string]resolvedNode{}
-				err := loadAskNodes(ctx, tx, textsReader, graphstore.KindAsk, false, noScopes, []string{textsAsk}, nodes)
+				err := loadNodes(ctx, tx, loadAskNodes, textsReader, graphstore.KindAsk, false, noScopes, []string{textsAsk}, nodes)
 				return heldNode(nodes, graphstore.KindAsk, textsAsk), err
 			},
 			Want: "made by alice, held at 1",
@@ -267,7 +267,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Name: "loadReasoningNodes",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
 				nodes := map[[2]string]resolvedNode{}
-				err := loadReasoningNodes(ctx, tx, textsReader, graphstore.KindLens, false, noScopes, []string{textsLens}, nodes)
+				err := loadNodes(ctx, tx, loadReasoningNodes, textsReader, graphstore.KindLens, false, noScopes, []string{textsLens}, nodes)
 				return heldNode(nodes, graphstore.KindLens, textsLens), err
 			},
 			Want: fmt.Sprintf("made by alice, held at %d", pin-1),

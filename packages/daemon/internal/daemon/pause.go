@@ -133,7 +133,7 @@ func (p *projectPause) pauseStands(ctx context.Context, pauseID int64) error {
 }
 
 func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, write func(context.Context) error) error {
-	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactKept(ctx, p.store.Pool(), "write a claim and the launch a pause owes it", func(ctx context.Context, tx pgx.Tx) error {
 		held, err := store.LockPauseTx(ctx, tx, pauseID)
 		if err != nil {
 			return err

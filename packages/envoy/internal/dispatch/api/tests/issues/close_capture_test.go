@@ -92,7 +92,7 @@ func TestACloseUsesCapturedMergeContainment(t *testing.T) {
 				}
 				return nil
 			}
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
 			if !mutation.fired.Load() || confirmations.Load() < 2 {
 				t.Fatalf("mutation fired=%t, confirmations=%d; want the captured refusal to cause a reread", mutation.fired.Load(), confirmations.Load())
 			}
@@ -130,7 +130,7 @@ func TestARefusalFreezesItsBranchObservationBeforeFill(t *testing.T) {
 				`, apitest.CloseCheckRepo, passed)
 			}
 			hook.armed.Store(true)
-			apitest.RequireTaken(t, "the close after its negative observation expired", closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			apitest.RequireTaken(t, "the close after its negative observation expired", closeRequestClose(t, handler, issue, path), http.StatusOK)
 			if !hook.fired.Load() {
 				t.Fatal("the live read never looked up the negative branch answer")
 			}
@@ -356,7 +356,7 @@ func TestACloseReadsAgainWhenItsApprovalSelectorChanges(t *testing.T) {
 				}
 				return nil
 			}
-			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, apitest.CloseCheckNotPassing, "k2")
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k2")
 			if got := confirmations.Load(); got < 2 {
 				t.Errorf("the close confirmed %d times, want a reread of the newly selected version", got)
 			}

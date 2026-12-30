@@ -45,11 +45,15 @@ func (run *statusChangeRun) closeEdit(key string) *delivery.CloseBasisEdit {
 }
 
 func (run *statusChangeRun) authority(key string) core.CloseAuthority {
-	if run.change.DryRun {
+	return run.server.stepCloseAuthority(run.writer, key, run.change.DryRun)
+}
+
+func (s *server) stepCloseAuthority(writer core.IssueWriter, key string, dryRun bool) core.CloseAuthority {
+	if dryRun {
 		return nil
 	}
 	return func(ctx context.Context) error {
-		return run.server.RefuseUnauthorizedStepClose(ctx, run.writer, key)
+		return s.RefuseUnauthorizedStepClose(ctx, writer, key)
 	}
 }
 

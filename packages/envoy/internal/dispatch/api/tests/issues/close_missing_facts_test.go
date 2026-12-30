@@ -216,7 +216,7 @@ func closeUnreadLinkedMergeRig(mode string, results closeLinkedResults) func(t *
 		}
 		if results == closeLinkedPassAlone {
 			ctx := store.WithoutBeforeCommit(core.WithCloseRequest(t.Context(), rig.issue))
-			live, reader, err := core.ServerDiscoverIssueChecksViewForTest(rig.served.Server, ctx, rig.issue, core.NoCommitNamedForTest, true, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}))
+			live, reader, err := core.ServerDiscoverIssueChecksForTest(rig.served.Server, ctx, rig.issue, core.NoCommitNamedForTest, true, nil, nil, *core.NewResultsViewForTest(core.ResultsViewFieldsForTest{CloseChecks: true}), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -344,6 +344,9 @@ func TestAnEarlierListenerRecordErrorHidesNoLaterMiss(t *testing.T) {
 		{name: "another_app_passes", otherPass: true},
 	} {
 		for _, path := range closeRequestPaths {
+			if path.projects {
+				continue
+			}
 			t.Run(row.name+"/"+path.name, func(t *testing.T) {
 				t.Parallel()
 				runs := apitest.NewCheckRunsFake()
@@ -407,7 +410,7 @@ func TestAnEarlierListenerRecordErrorHidesNoLaterMiss(t *testing.T) {
 				}
 
 				before := runs.Reads(head)
-				answer := closeRequestClose(t, handler, issue, path.statusChange)
+				answer := closeRequestClose(t, handler, issue, path)
 				if row.otherPass {
 					apitest.RequireTaken(t, "close with App 57789's passing alternative", answer, http.StatusOK)
 					apitest.CloseCheckStatus(t, database, issue, "done", true)

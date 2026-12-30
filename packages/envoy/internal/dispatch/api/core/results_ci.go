@@ -435,17 +435,26 @@ func readCIRecordAt(ctx context.Context, source ciSource, commit string, attribu
 	if err != nil {
 		return nil, err
 	}
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	reads := source.eventHeads(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := source.Read(ctx, head.Repo, head.HeadSHA)
-		switch {
-		case err != nil:
+		recorded, err := reads[0].head, reads[0].err
+		reads = reads[1:]
+		if err != nil {
 			at.recordErr = err
 			counts.Failed++
 			continue
+		}
+		switch {
 		case !recorded.Known:
 			counts.Unknown++
 		case recorded.Whole():

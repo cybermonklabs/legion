@@ -133,11 +133,7 @@ func TestCapturedHeadRecordsKeepTheirStatementFacts(t *testing.T) {
 	if !before.Whole() || len(before.Runs) != 1 || len(before.Statuses) != 1 || before.Placed[73010] != 1 {
 		t.Fatalf("before capture: %+v; want a whole head with its run, status and placement", before)
 	}
-	var raw []byte
-	if err := pool.QueryRow(ctx, `select `+HeadRecordsSQL(`$1::text[]`, `$2::text[]`),
-		[]string{testRepo, strings.ToUpper(testRepo), testRepo}, []string{sha, sha, unknown}).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
+	raw := captureHeads(t, pool, []string{testRepo, strings.ToUpper(testRepo), testRepo}, []string{sha, sha, unknown})
 	if _, err := pool.Exec(ctx, `update ci_check_runs set conclusion = 'failure', stream_seq = 1,
 		stream_epoch = $2 where head_sha = $1`, sha, testEpoch+1); err != nil {
 		t.Fatal(err)
@@ -176,6 +172,15 @@ func TestCapturedHeadRecordsKeepTheirStatementFacts(t *testing.T) {
 	}
 }
 
+func captureHeads(t *testing.T, q store.Queryer, repos, shas []string) []byte {
+	t.Helper()
+	var raw []byte
+	if err := q.QueryRow(t.Context(), `select `+HeadRecordsSQL(`$1::text[]`, `$2::text[]`), repos, shas).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestARecordKeepsTheTransactionsMergeGroupCutoff(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -198,9 +203,13 @@ func TestARecordKeepsTheTransactionsMergeGroupCutoff(t *testing.T) {
 		where run_id = $1`, int64(7401), began); err != nil {
 		t.Fatal(err)
 	}
-	head, err := Read(ctx, tx, testRepo, sha)
+	records, err := DecodeHeadRecords(captureHeads(t, tx, []string{testRepo}, []string{sha}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	head, held := records.Head(testRepo, sha)
+	if !held {
+		t.Fatal("the capture holds no record of the requested head")
 	}
 	if gap, held := head.Touched("ci/status"); !held || gap.Reason != GapStatusBeforeLaneGap {
 		t.Fatalf("the transaction's merge-group status gap = %+v, held=%t; want its start-time cutoff to keep the gap", gap, held)
