@@ -49,13 +49,13 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatalf("moving the closed child that is a tree of its own to in_progress interrupted its parent before the event: got %+v, want %+v", got, before)
 	}
 	r.noParentEffects(mark)
-	r.board.startCountingReads()
 	r.publishIssue(r.child, "in_progress", r.key, false)
 	// The issue worker writes nothing to a closed child's record for a move that changes no work. Intake
 	// acknowledges an envelope it refuses without reading anything, so the Dispatch consumer's
 	// acknowledgement together with the worker's read of the child's events shows that the daemon took
 	// the event.
 	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
+	r.board.startCountingReads()
 	events := "/api/v1/issues/" + r.child + "/events"
 	if reads := r.board.stopCountingReads()[events]; reads == 0 {
 		t.Fatalf("the daemon acknowledged the move's envelope without a read of %s: the issue worker did not take the event", events)

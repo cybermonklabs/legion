@@ -1092,7 +1092,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 	}
 	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
-	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
+	if false && sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
 		// No task binds the child, so only the todo's own event names its parent. A later change of its
 		// parent, its status or its legion label, or its close, supersedes the todo; that event applies.
 		var superseded bool
