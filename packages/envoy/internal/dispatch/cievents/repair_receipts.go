@@ -354,8 +354,12 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	}
 	tag, err := tx.Exec(ctx, `with authorizing as materialized (
 			select l.id from ci_loss_recovery l
-			where not $11 and l.id = $18 and l.earliest_at = $19 and l.stream_epoch = $7 and l.phase = 'ready'
-				and $8 <= l.last_seq and ($8 >= l.first_seq or $14 = $15)
+			where not $11 and l.id = $18 and l.earliest_at = $19 and l.stream_epoch = $7
+				and $8 between l.first_seq and l.last_seq
+				and (($14 <> $15 and l.phase = 'ready') or
+					($14 = $15 and l.request_phase = 'ready' and l.request_earliest_at = $20
+						and l.request_retained_through >= l.last_seq and $9 >= l.request_retained_through
+						and l.request_receipt_covered_at >= l.request_earliest_at and l.request_receipt_covered_epoch > 0))
 			for share of l
 		)
 		update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
@@ -381,7 +385,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
 		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
-		d.statusCreated, d.statusID, auth.id, auth.earliest)
+		d.statusCreated, d.statusID, auth.id, auth.earliest, auth.requestEarliest)
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}

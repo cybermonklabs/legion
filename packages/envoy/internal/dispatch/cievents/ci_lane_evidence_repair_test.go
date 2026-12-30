@@ -139,10 +139,7 @@ func laneRepairRow(t *testing.T, pool *store.Pool, epoch, first, last int64) lan
 
 func laneRepairCursors(t *testing.T, pool *store.Pool) []lossCursor {
 	t.Helper()
-	cursors, err := collect(t.Context(), pool, pendingLossRanges, func(c *lossCursor) []any {
-		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
-			&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch}
-	}, lossRangesPerPass)
+	cursors, err := collect(t.Context(), pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, false)
 	if err != nil {
 		t.Fatalf("read the pending work rows: %v", err)
 	}
@@ -343,6 +340,52 @@ func (rig *laneRepairRig) count(sql string, args ...any) int {
 	return n
 }
 
+func TestARequestRangeCanRecoverWhenItsProofWindowIsIncomplete(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLaneRepairRig(t)
+	rig.receive(laneRepairDebt{checkRun: 101, delivery: "before-range", rawSeq: 10},
+		laneRepairDebt{checkRun: 91, delivery: "lost-12", rawSeq: 12})
+	rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+		values ($1,10,14,14,$2,$2,'waiting')`, rig.epoch, rig.from)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.requests.Load(); got != 0 {
+		t.Fatalf("the proof-only range sent %d GitHub requests, want 0", got)
+	}
+	if r := rig.row(10, 14); r.phase != "ready" {
+		t.Fatalf("the proof-only range is %+v, want ready", r)
+	}
+	if err := rig.js.PurgeStream(cievidence.ReceiptsStream, &natsgo.StreamPurgeRequest{Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil || receipts.FirstSeq != 2 || receipts.FirstTime.IsZero() {
+		t.Fatalf("after removing receipt 1 the stream is %+v, %v; want receipt 2 at its start", receipts, err)
+	}
+	bound := receipts.FirstTime.Truncate(time.Microsecond).Add(time.Microsecond)
+	rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
+		values ($1,11,14,$2,$3,$3,true,false)`, rig.epoch, bound, receipts.Now)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if reads, total := rig.reads.Load(), rig.requests.Load(); reads != 1 || total != 3 {
+		t.Fatalf("the authorized range sent %d object reads and %d total GitHub requests, want 1 and 3", reads, total)
+	}
+	if r := rig.row(11, 14); r.phase != "unknown" || r.reason != CIReceiptWindowIncomplete {
+		t.Fatalf("the request recovered under proof %+v, want incomplete receipt coverage", r)
+	}
+	if n := rig.count(`select count(*) from ci_loss_recovery where stream_epoch=$1 and first_seq=11
+		and request_phase='ready' and request_receipt_covered_at >= request_earliest_at and request_receipt_covered_epoch=$2`,
+		rig.epoch, rig.receipts); n != 1 {
+		t.Fatalf("the pass saved %d covered request windows for 11..14, want 1", n)
+	}
+	if got := laneRepairClaimed(t, rig.pool, "before-range"); got != 0 {
+		t.Errorf("the receipt outside the authorized range was claimed through copy %d", got)
+	}
+}
+
 // TestAnOperatorPurgeInsideAnUnknownRangeIsCapturedAndRead pins A.2 of the design: an operator
 // purge record 11..14 inside a measured prefix 10..14, whose work row is unknown because its
 // receipt window was incomplete, is its own extent. The pass captures it as a work row of its own
@@ -524,6 +567,15 @@ func TestACapturedPurgeTakesTheNewestBoundOfItsExtent(t *testing.T) {
 	if r := laneRepairRow(t, pool, 7, 11, 14); r.phase != "waiting" || !r.earliest.Equal(f2) || !r.observed.Equal(inspectedLate) {
 		t.Errorf("the captured work row is %+v, want waiting from the newest bound %v, observed %v", r, f2, inspectedLate)
 	}
+	var requestBound time.Time
+	var requestWatermark int64
+	if err := pool.QueryRow(t.Context(), `select request_earliest_at, request_retained_through
+		from ci_loss_recovery where stream_epoch=7`).Scan(&requestBound, &requestWatermark); err != nil {
+		t.Fatal(err)
+	}
+	if !requestBound.Equal(f1) || requestWatermark != 20 {
+		t.Errorf("request authority starts from %v and reaches copy %d, want the first purge bound %v and copy 20", requestBound, requestWatermark, f1)
+	}
 }
 
 // TestAStaleRearmLosesToACoverCommittedFirst pins R-2 of the design: the re-arm judges the rows it
@@ -616,10 +668,9 @@ func TestAStaleRearmLosesToACoverCommittedFirst(t *testing.T) {
 // TestTheRearmRaisesAPurgeCapturedInTheSamePass pins R-3 of the design: the pass re-arms after it
 // captures. An operator purge record of 11..14 from F2 and a metadata prefix row of the same extent
 // from the later F3 leave no work row; one pass captures 11..14 from F2, the re-arm raises it to F3
-// before the pass reads its cursors, and the pass judges it from F3, where the receipt window is
-// complete, and reads the receipt once.
-// Mutant: the re-arm before the capture (the pass judges 11..14 from F2, before the receipt stream
-// existed: unknown, no read; fails).
+// before the pass reads its cursors. The proof window from F3 is complete. The request still
+// starts from F2, before the receipt stream existed, and sends no GitHub requests.
+// Mutant: the re-arm before the capture leaves the proof unknown from F2.
 func TestTheRearmRaisesAPurgeCapturedInTheSamePass(t *testing.T) {
 	t.Parallel()
 	rig := newLaneRepairRig(t)
@@ -642,8 +693,8 @@ func TestTheRearmRaisesAPurgeCapturedInTheSamePass(t *testing.T) {
 	if r := rig.row(11, 14); r.phase != "ready" || !r.earliest.Equal(rig.from) {
 		t.Errorf("after the pass the work row 11..14 is %+v, want ready from the metadata prefix's bound %v (the purge's is %v)", r, rig.from, older)
 	}
-	if got := rig.reads.Load(); got != 1 {
-		t.Errorf("the pass sent %d GitHub object reads, want the one of check run 91", got)
+	if got := rig.requests.Load(); got != 0 {
+		t.Errorf("the pass sent %d GitHub requests under the original purge bound, want 0", got)
 	}
 }
 
@@ -652,8 +703,7 @@ func TestTheRearmRaisesAPurgeCapturedInTheSamePass(t *testing.T) {
 // transaction; connection 1's claim of the aged debt at copy 12 under 10..14's authority waits on
 // connection 2's backend, and once the re-arm commits it claims nothing. The overlapping range
 // 12..20, still ready, does not authorize the claim made under 10..14; a claim under 12..20's own
-// authority takes the debt. On the dedicated copy stream a debt at copy 5, below 12..20's first
-// copy, is allowed under that authority too.
+// authority takes the debt. A debt at copy 5 falls outside both ranges and cannot be claimed.
 // Mutant: the authorizing range read without for share (the claim does not wait and claims under
 // a range the re-arm moved; fails).
 func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
@@ -672,10 +722,13 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 		}
 	}
 	own := laneRepairInsert(t, pool, `insert into ci_loss_recovery
-		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
-		values (701,10,14,14,$1,$2,'ready',$3,900) returning id`, t0, t0.Add(2*time.Minute), t0.Add(time.Minute))
-	overlapping := laneRepairInsert(t, pool, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values (701,12,20,20,$1,$2,'ready') returning id`, t0, t0.Add(2*time.Minute))
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values (701,10,14,14,$1,$2,'ready',$3,900,14,$1,$3,900,'ready') returning id`, t0, t0.Add(2*time.Minute), t0.Add(time.Minute))
+	overlapping := laneRepairInsert(t, pool, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values (701,12,20,20,$1,$2,'ready',20,$1,$2,900,'ready') returning id`, t0, t0.Add(2*time.Minute))
 	laneRepairExec(t, pool, `insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
 		values (701,10,14,$1,$2,$2,true,false)`, t0.Add(30*time.Minute), now)
 	publisher := &lanerepair.Publisher{RawStream: cievidence.CopiesStream}
@@ -702,7 +755,9 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 	record := newLaneRepairPause(func(sql string) bool { return strings.Contains(sql, "with authorizing as materialized") }, false)
 	claiming := &RepairStep{Pool: laneRepairPaused(t, pool, record), Publisher: publisher}
 	claimDone := make(chan claimAnswer, 1)
-	go func() { claimDone <- claim(claiming, aged, 14, lossAuthority{id: own, earliest: t0}) }()
+	go func() {
+		claimDone <- claim(claiming, aged, 14, lossAuthority{id: own, earliest: t0, requestEarliest: &t0})
+	}()
 	claimPID := laneRepairReached(t, record, "the claim", claimDone)
 	if answer, early := storetest.WaitForQueuedBehindBackend(t, database, rearmPID, claimPID, claimDone); early {
 		t.Fatalf("the claim (backend %d) answered %+v before it waited on the re-arm's open transaction (backend %d)", claimPID, answer, rearmPID)
@@ -721,20 +776,20 @@ func TestAClaimHoldsOnlyWhileItsOwnRangeIsReadyUnderItsBound(t *testing.T) {
 		t.Errorf("the debt at copy 12 is claimed through %d under a range the re-arm moved", got)
 	}
 
-	if answer := claim(step, aged, 14, lossAuthority{id: own, earliest: t0}); answer.err != nil || answer.claimed {
+	if answer := claim(step, aged, 14, lossAuthority{id: own, earliest: t0, requestEarliest: &t0}); answer.err != nil || answer.claimed {
 		t.Errorf("a claim under 10..14's authority while 12..20 is still ready answered %+v; want no claim", answer)
 	}
-	if answer := claim(step, aged, 20, lossAuthority{id: overlapping, earliest: t0}); answer.err != nil || !answer.claimed {
+	if answer := claim(step, aged, 20, lossAuthority{id: overlapping, earliest: t0, requestEarliest: &t0}); answer.err != nil || !answer.claimed {
 		t.Errorf("a claim under 12..20's own authority answered %+v; want the claim", answer)
 	}
 	if got := laneRepairClaimed(t, pool, "aged-12"); got != 20 {
 		t.Errorf("the debt at copy 12 is claimed through %d, want 20", got)
 	}
-	if answer := claim(step, below, 20, lossAuthority{id: overlapping, earliest: t0}); answer.err != nil || !answer.claimed {
-		t.Errorf("a claim of the debt at copy 5, below 12..20's first copy, on the dedicated copy stream answered %+v; want the claim", answer)
+	if answer := claim(step, below, 20, lossAuthority{id: overlapping, earliest: t0, requestEarliest: &t0}); answer.err != nil || answer.claimed {
+		t.Errorf("a claim of the debt at copy 5 under 12..20's authority answered %+v; want no claim", answer)
 	}
-	if got := laneRepairClaimed(t, pool, "below-first-5"); got != 20 {
-		t.Errorf("the debt at copy 5 is claimed through %d, want 20", got)
+	if got := laneRepairClaimed(t, pool, "below-first-5"); got != 0 {
+		t.Errorf("the debt at copy 5 is claimed through %d, want 0", got)
 	}
 }
 
@@ -761,11 +816,13 @@ func TestAnInteriorClaimWithNoAuthorityStillTakesItsRange(t *testing.T) {
 			t.Fatalf("commit a receipt: %+v", r)
 		}
 	}
-	waiting := laneRepairInsert(t, pool, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values (701,10,20,20,$1,$2,'waiting') returning id`, t0, t0.Add(2*time.Minute))
+	waiting := laneRepairInsert(t, pool, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,request_retained_through,request_earliest_at)
+		values (701,10,20,20,$1,$2,'ready',20,$1) returning id`, t0, t0.Add(2*time.Minute))
 	ready := laneRepairInsert(t, pool, `insert into ci_loss_recovery
-		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
-		values (701,10,14,14,$1,$2,'ready',$3,900) returning id`, t0, t0.Add(2*time.Minute), t0.Add(time.Minute))
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values (701,10,14,14,$1,$2,'unknown',14,$1,$3,900,'ready') returning id`, t0, t0.Add(2*time.Minute), t0.Add(time.Minute))
 	publisher := &lanerepair.Publisher{RawStream: cievidence.CopiesStream}
 	step := &RepairStep{Pool: pool, Publisher: publisher}
 	page, err := step.receiptPage(ctx, 701, 1, 20, lossPosition{}, 10)
@@ -783,13 +840,13 @@ func TestAnInteriorClaimWithNoAuthorityStillTakesItsRange(t *testing.T) {
 	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{}); err != nil || claimed {
 		t.Errorf("control: a prefix claim of the debt at copy 12 under no authority answered %t, %v; want no claim", claimed, err)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: waiting, earliest: t0}); err != nil || claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 20, false, lossAuthority{id: waiting, earliest: t0, requestEarliest: &t0}); err != nil || claimed {
 		t.Errorf("control: a prefix claim under a range that is not ready answered %t, %v; want no claim", claimed, err)
 	}
 	if got := laneRepairClaimed(t, pool, "prefix-12"); got != 0 {
 		t.Errorf("the debt at copy 12 is claimed through %d under no ready range of its own", got)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: ready, earliest: t0}); err != nil || !claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, prefix, 14, false, lossAuthority{id: ready, earliest: t0, requestEarliest: &t0}); err != nil || !claimed {
 		t.Errorf("control: a prefix claim under its own ready range answered %t, %v; want the claim", claimed, err)
 	}
 	if got := laneRepairClaimed(t, pool, "prefix-12"); got != 14 {
@@ -1005,8 +1062,10 @@ func TestAClaimBehindAHeldRangeFailsAtTheRoleDefaultAndClaimsNothing(t *testing.
 	if r := applyCommitted(t, database.Pool, NewRegistry(), splitReceipt(t, 91, "held-12", 701, 12, 1, 900))[0]; r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
 		t.Fatalf("commit the receipt: %+v", r)
 	}
-	id := laneRepairInsert(t, database.Pool, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values (701,10,14,14,$1,$1,'ready') returning id`, t0)
+	id := laneRepairInsert(t, database.Pool, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values (701,10,14,14,$1,$1,'ready',14,$1,$1,900,'ready') returning id`, t0)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
 	slow := storetest.SingleConnection(t, database)
 	if d := storetest.StatementTimeoutIn(t, slow.Pool, "on the claim's connection"); d != storetest.LockWaitRoleDefault {
@@ -1030,7 +1089,7 @@ func TestAClaimBehindAHeldRangeFailsAtTheRoleDefaultAndClaimsNothing(t *testing.
 		t.Fatalf("hold the authorizing range: %v", err)
 	}
 
-	claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: id, earliest: t0})
+	claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: id, earliest: t0, requestEarliest: &t0})
 	if !laneRepairTimedOut(err) || claimed {
 		t.Fatalf("the claim behind the held range answered claimed=%t, %v; want the statement_timeout cancel 57014", claimed, err)
 	}
@@ -1040,7 +1099,7 @@ func TestAClaimBehindAHeldRangeFailsAtTheRoleDefaultAndClaimsNothing(t *testing.
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: id, earliest: t0}); err != nil || !claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, debt, 14, false, lossAuthority{id: id, earliest: t0, requestEarliest: &t0}); err != nil || !claimed {
 		t.Fatalf("the claim once the holder let go: claimed=%t, %v; want the claim", claimed, err)
 	}
 	if got := laneRepairClaimed(t, database.Pool, "held-12"); got != 14 {
@@ -1067,8 +1126,9 @@ func TestARangeThePassCannotServeDoesNotStarveALaterRange(t *testing.T) {
 		rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
 			values ($1,$2,$2,$2,$3,$4,'waiting')`, rig.epoch, first, rig.from, now.Add(time.Hour))
 	}
-	rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values ($1,11,14,14,$2,$3,'waiting')`, rig.epoch, rig.from, now.Add(time.Hour))
+	rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		request_retained_through,request_earliest_at)
+		values ($1,11,14,14,$2,$3,'waiting',14,$2)`, rig.epoch, rig.from, now.Add(time.Hour))
 	cursors := laneRepairCursors(t, rig.pool)
 	if len(cursors) != lossRangesPerPass {
 		t.Fatalf("a pass takes %d ranges, want %d", len(cursors), lossRangesPerPass)
@@ -1135,8 +1195,9 @@ func TestDeclinedDebtsEarlyInAPageDoNotKeepALaterDebtFromBeingServed(t *testing.
 	rig.retainCopy("held-11", 15)
 	rig.retainCopy("held-12", 16)
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		values ($1,11,14,14,$2,$3,'waiting')`, rig.epoch, rig.from, now.Add(time.Hour))
+	rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		request_retained_through,request_earliest_at)
+		values ($1,11,14,14,$2,$3,'waiting',14,$2)`, rig.epoch, rig.from, now.Add(time.Hour))
 
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the first pass: %v", err)

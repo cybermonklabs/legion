@@ -336,10 +336,19 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 				if gap.epoch != reading.epoch || !gap.recoverable() {
 					continue
 				}
-				incomplete, err := cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
-					Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: reading.lastSeq,
-					Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
-				})
+				var incomplete string
+				var err error
+				if gap.measured() {
+					incomplete, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
+						stored.lastAppliedSeq, gap.from, gap.boundUnknown, bus.NotificationStreamState{
+							Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+						})
+				} else {
+					incomplete, err = cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
+						Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: reading.lastSeq,
+						Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
+					})
+				}
 				if err != nil {
 					return ciGapFinding{}, nil, err
 				}
