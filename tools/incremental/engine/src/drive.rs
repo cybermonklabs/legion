@@ -108,6 +108,7 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                                 looked_again = true;
                                 let path = path.display();
                                 crate::aside::tell(&format!("{path} changed during the run: all is decided once more"));
+                                crate::profile::event_at("all is decided once more");
                             }
                         },
                         Some((unit, read)) if went_up => {
