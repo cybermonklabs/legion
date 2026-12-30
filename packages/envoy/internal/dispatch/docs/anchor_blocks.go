@@ -251,17 +251,17 @@ func respellCommentAnchor(ctx context.Context, tx pgx.Tx, _ store.OwnerLock, id 
 
 func (s *Service) respellAnchorArtifact(ctx context.Context, target anchorSpelling, id string) (bool, error) {
 	table := target.table
-	tx, err := s.store.Pool.Begin(ctx)
+	var lock store.OwnerLock
+	var found bool
+	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		lock, found, err = refs.LockItemOwner(ctx, tx, target.kind, id)
+		return err
+	})
 	if err != nil {
 		return false, fmt.Errorf("begin the %s anchor %s spelling: %w", table, id, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	lock, found, err := refs.LockItemOwner(ctx, tx, target.kind, id)
-	switch {
-	case err != nil:
-		return false, fmt.Errorf("lock the owner of %s anchor %s: %w", table, id, err)
-	case !found:
+	if !found {
 		return false, nil
 	}
 	if written, err := target.respell(ctx, tx, lock, id); err != nil || !written {

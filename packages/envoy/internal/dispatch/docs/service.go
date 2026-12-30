@@ -1808,14 +1808,14 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
-	tx, err := s.store.Pool.Begin(storeCtx)
+	tx, err := s.store.Pool.BeginInTurn(storeCtx, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := lockArtifactOwner(ctx, tx, artifactID)
+		return err
+	})
 	if err != nil {
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(storeCtx)
-	if _, _, err := lockArtifactOwner(storeCtx, tx, artifactID); err != nil {
-		return abandon(err)
-	}
 	if err := lockDocumentRoom(storeCtx, tx, artifactID); err != nil {
 		return abandon(fmt.Errorf("lock document room: %w", err))
 	}

@@ -304,6 +304,7 @@ func TestTheAnchorBlockBackfillGivesNoBlockOfACopy(t *testing.T) {
 		kind                placesKind
 	}{
 		{name: "both places", layout: placesBoth, kind: placesResolved},
+		{name: "both places, for an open comment", layout: placesBoth, kind: placesOpenComment},
 		{name: "the copy red alone", layout: placesRedOnly, kind: placesResolved},
 		{name: "the copy red alone, for an open comment", layout: placesRedOnly, kind: placesOpenComment, block: "a red"},
 		{name: "its own words alone", layout: "separator:separator|own:the [blue]|tail:tail", kind: placesResolved, block: "the blue"},
@@ -358,6 +359,10 @@ func TestAnUploadMarksTheCommentsOwnPlaceAmongSeveral(t *testing.T) {
 			block: "a blue", quote: "blue", marked: "the azure|separator|a [blue]"},
 		{name: "a copy above, azure in its block", layout: "red:a [blue]|separator:separator|own:the [azure]",
 			block: "the azure", quote: "azure", marked: "a blue|separator|the [azure]"},
+		{name: "a copy above without the mark on its middle, azure in its block", layout: "red:a [b]lu[e]|separator:separator|own:the [azure]",
+			block: "the azure", quote: "azure", marked: "a blue|separator|the [azure]"},
+		{name: "a copy above, red and blue in its block", layout: "red:a [blue]|separator:separator|own:the [red] and [blue]",
+			block: "the red and blue", quote: "blue", marked: "a blue|separator|the red and [blue]"},
 		{name: "two edited copies, its block gone", layout: "red:a [red]|separator:separator|:the [green]",
 			quote: "blue", marked: "a red|separator|the green"},
 		{name: "red in its block, green in another, blue deleted", layout: "separator:separator|own:the [red]|red:a [green]",
