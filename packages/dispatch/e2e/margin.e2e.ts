@@ -24,6 +24,7 @@ import {
   marginCard,
   markSpan,
   needsYouCards,
+  openMarginCard,
   selectEditorText,
   setSheet,
 } from "./editor";
@@ -85,7 +86,8 @@ test("the Spec margin reads its thread and replies without downloading unanchore
     expect(answer.ok()).toBe(true);
     const card = marginCard(page, root.id);
     await expect(card.getByText("Visible margin thread", { exact: true })).toBeVisible();
-    await card.getByRole("button", { expanded: false }).click();
+    await expect(card.getByRole("button", { expanded: false })).toHaveCount(1);
+    await openMarginCard(page, root.id);
     await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
     const bytes = (await answer.body()).length;
     console.log(`Spec margin: ${reads.length} comment reads, ${bytes} decoded body bytes`);
@@ -930,20 +932,31 @@ test("a comment a verified service token wrote names its service account in the 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
-    const thread = marginCard(page, comment.id);
-    await thread.locator('button[aria-expanded="false"]').click();
+    await expect(marginCard(page, comment.id).getByRole("button", { expanded: false })).toHaveCount(
+      1
+    );
+    const thread = await openMarginCard(page, comment.id);
     await expect(thread).toContainText("Implementer (as legion/legion-worker)");
   } finally {
     await alice.close();
   }
 });
 
-for (const [pressed, quotes] of [
-  ["the only comment's card", ["projected token"]],
-  ["the newest comment's card, which the document's order moves,", ["projected token", "new key"]],
+for (const [pressed, quotes, enterOpensOther] of [
+  ["the only comment's card", ["projected token"], false],
+  [
+    "the newest comment's card, which the document's order moves,",
+    ["projected token", "new key"],
+    false,
+  ],
+  [
+    "the newest comment's card, while Enter opens the other card,",
+    ["projected token", "new key"],
+    true,
+  ],
 ] as const) {
   // SLOW(>=2s): the document is held back until the card is pressed, then drawn in full
-  test(`a press on ${pressed} opens it when the document arrives before the press ends`, async ({
+  test(`a press on ${pressed} opens it when the document arrives before the press ends${enterOpensOther ? " @webkit" : ""}`, async ({
     browser,
   }) => {
     await createProject({ key: "PRS", name: "Press" });
@@ -975,6 +988,12 @@ for (const [pressed, quotes] of [
       for (const each of cards) expect(await topOf(each)).toBeGreaterThanOrEqual(before.y);
       await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
       await page.mouse.down();
+      const other = cards[0];
+      if (enterOpensOther && other !== undefined) {
+        await other.getByRole("button", { expanded: false }).focus();
+        await page.keyboard.press("Enter");
+        await expect(other, "Enter opened the other card").toHaveAttribute("aria-expanded", "true");
+      }
       await transport.release();
       await expect(page.locator(".ProseMirror")).toContainText("Publish the new key.");
       await expect(connectedDot(page)).toHaveText("connected");

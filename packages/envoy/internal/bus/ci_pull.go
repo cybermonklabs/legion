@@ -127,10 +127,8 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 // none of which is an error. A context that has ended sends no pull, since nobody would read the
 // message that it brings. It leaves what another consumer delivered as it is and waits on.
 //
-// A message with a reply address is a stored one, whatever its headers say. PullOwn reads the inbox
-// through a channel for that: nats.go's NextMsg and Fetch take an empty stored message with Status 503
-// for the server's answer, and Fetch takes one with Status 100 for a heartbeat and publishes to the
-// subject that its Nats-Consumer-Stalled header names.
+// A message with a reply address is a stored one and goes to take, whatever its headers say. PullOwn
+// reads the inbox through a channel to tell it from the server's own answers.
 //
 // The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
 // waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
