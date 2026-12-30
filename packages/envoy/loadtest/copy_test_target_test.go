@@ -65,6 +65,16 @@ func publicProjectsFile(t testing.TB, readAt time.Time, keys ...string) string {
 	return path
 }
 
+// requireValidConstraint fails where the copy could have set the named check aside: it does so with
+// one that is not valid, and a test's check that is set aside tests nothing.
+func requireValidConstraint(t *testing.T, ctx context.Context, pool *store.Pool, name string) {
+	t.Helper()
+	var valid bool
+	if err := pool.QueryRow(ctx, `select convalidated from pg_constraint where conname = $1`, name).Scan(&valid); err != nil || !valid {
+		t.Errorf("the check %s is valid: %t, %v", name, valid, err)
+	}
+}
+
 func copyProtocolRead(t *testing.T, handler http.Handler, path, person string, out any) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, path, nil)

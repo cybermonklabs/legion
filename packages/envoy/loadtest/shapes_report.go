@@ -1151,6 +1151,9 @@ const replayArrivalDeviations = 5
 // themselves while others are missing.
 // copyKind is "" where a run is judged before its shape.json is there, and is then held to no kind.
 func (s *replaySpread) difference(r *mixScheduleRecord, window reportWindow, copyKind string) string {
+	if r.atMeanRate() {
+		return "it was " + r.MeanRate + ", as a step after the measured hour is and that hour never"
+	}
 	if s == nil {
 		if copyKind == "" || copyKind == copySourceSeed {
 			return ""
