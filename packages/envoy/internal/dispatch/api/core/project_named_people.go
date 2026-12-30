@@ -73,7 +73,8 @@ with project_issues as (
 	union all
 	select m.login from project_asks a join public.item_person_mentions m on m.ask_id = a.id
 	union all
-	select m.login from public.comments c join public.item_person_mentions m on m.comment_id = c.id
+	select m.login from public.comments c
+	cross join lateral (select login from public.item_person_mentions where comment_id = c.id offset 0) m
 	where c.deleted_at is null and (c.issue_key in (select key from project_issues) or c.artifact_id in (select id from project_documents))
 	union all
 	select m.login from project_issues i join public.messages p on p.issue_key = i.key

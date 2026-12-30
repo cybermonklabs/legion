@@ -86,7 +86,7 @@ func (s *server) readProjectsV2(ctx context.Context, key *string, limit, offset 
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
+	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
@@ -99,6 +99,23 @@ func (s *server) readProjectsV2(ctx context.Context, key *string, limit, offset 
 		}
 		return project, nil
 	})
+	if err != nil || !withDefault {
+		return projects, err
+	}
+	viewer, limited := core.RestrictedPersonViewer(ctx)
+	if !limited {
+		return projects, nil
+	}
+	for i := range projects {
+		known, err := core.ProjectNamedPeople(ctx, s.Deps.Store.Pool, viewer, projects[i].Key, []string{*projects[i].DefaultAssignee})
+		if err != nil {
+			return nil, err
+		}
+		if len(known) == 0 {
+			projects[i].DefaultAssignee = nil
+		}
+	}
+	return projects, nil
 }
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {

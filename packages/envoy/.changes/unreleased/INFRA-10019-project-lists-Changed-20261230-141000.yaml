@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v1/projects` and `GET /api/v2/projects` answer a limited member with the projects that they may see. They answered `403 RESTRICTED_MEMBER` before.
+  The rows, the open asks, the total and each page hold nothing of a project that the caller may not see.
+  With `include=default_assignee`, `GET /api/v2/projects` leaves out the default assignee of a project for a limited member who may not know that person there.
+time: 2026-12-30T14:10:00Z
+custom:
+  Issue: INFRA-10019

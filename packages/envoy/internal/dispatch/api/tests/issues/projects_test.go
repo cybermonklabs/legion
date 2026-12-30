@@ -8,15 +8,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -505,5 +510,143 @@ func TestListProjectsCountsOpenAsksOnIssuesAndDocuments(t *testing.T) {
 	projects := apitest.DecodeBody[[]model.Project](t, listed)
 	if len(projects) != 1 || projects[0].Key != "CORE" || projects[0].OpenAsks != 2 {
 		t.Fatalf("listed projects = %#v, want CORE with two open asks", projects)
+	}
+}
+
+var projectListPaths = []string{
+	"/api/v1/projects", "/api/v2/projects?include=default_assignee",
+	"/api/v2/projects?limit=1", "/api/v2/projects?limit=1&offset=1", "/api/v2/projects?limit=1&offset=2",
+}
+
+func projectListBodies(t *testing.T, f testserver.AccessFixture, login string) map[string]string {
+	t.Helper()
+	bodies := map[string]string{}
+	for _, path := range projectListPaths {
+		response := f.Send(t, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, path+" as "+login, response, http.StatusOK)
+		bodies[path] = response.Body.String()
+	}
+	return bodies
+}
+
+func wantProjectLists(t *testing.T, what string, got, want map[string]string) {
+	t.Helper()
+	for _, path := range projectListPaths {
+		if got[path] != want[path] {
+			t.Errorf("%s: %s answers %s; want %s", what, path, got[path], want[path])
+		}
+	}
+}
+
+func wantListedProjects(t *testing.T, what string, bodies map[string]string, want ...string) {
+	t.Helper()
+	var projects []model.Project
+	if err := json.Unmarshal([]byte(bodies[projectListPaths[0]]), &projects); err != nil {
+		t.Fatalf("%s: decode the /api/v1 list: %v", what, err)
+	}
+	var page core.PageForTest[api.ProjectV2ForTest]
+	if err := json.Unmarshal([]byte(bodies[projectListPaths[1]]), &page); err != nil {
+		t.Fatalf("%s: decode the /api/v2 list: %v", what, err)
+	}
+	var v1, v2 []string
+	for _, project := range projects {
+		v1 = append(v1, fmt.Sprintf("%s %d", project.Key, project.OpenAsks))
+	}
+	for _, project := range page.Items {
+		v2 = append(v2, fmt.Sprintf("%s %d", project.Key, project.OpenAsks))
+	}
+	if !slices.Equal(v1, want) || !slices.Equal(v2, want) || page.Total != len(want) {
+		t.Fatalf("%s: /api/v1 lists %q, /api/v2 lists %q of %d; want the keys and open asks %q", what, v1, v2, page.Total, want)
+	}
+}
+
+// A project that a person may not see leaves both lists as they were before it was created: rows, open asks, total and
+// each page of one. While every project is public and nobody's access is limited, turning row security on changes nothing.
+func TestProjectListsFilterRowsAndTotals(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	create := func(key string, asks int) {
+		t.Helper()
+		issue := f.Project(t, key)
+		for range asks {
+			apitest.RequireTaken(t, "ask on "+issue, f.Send(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+				map[string]any{"question": "Which way?"}, apitest.AccessOwner), http.StatusCreated)
+		}
+	}
+	create("ALLOWED", 1)
+	create("PUBLIC", 3)
+	apitest.RequireTaken(t, "list the limited member on ALLOWED", f.Send(t, http.MethodPut,
+		"/api/v2/projects/ALLOWED/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK)
+	absent := map[string]map[string]string{}
+	for login, want := range map[string][]string{apitest.AccessFull: {"ALLOWED 1", "PUBLIC 3"}, apitest.AccessRestricted: {"ALLOWED 1"}} {
+		absent[login] = projectListBodies(t, f, login)
+		wantListedProjects(t, "before HIDDEN exists, as "+login, absent[login], want...)
+	}
+
+	create("HIDDEN", 2)
+	testserver.SeedMember(t, f.Database, f.Deps, apitest.AccessRestricted, string(model.MemberFull), "")
+	var hidesNothing bool
+	if err := f.Database.Pool.QueryRow(t.Context(), `
+		select turned_on_at is null and not exists (select from people where member_kind <> 'full') from row_security_switch
+	`).Scan(&hidesNothing); err != nil || !hidesNothing {
+		t.Fatalf("the public control hides nothing with row security off: %t (%v)", hidesNothing, err)
+	}
+	public := projectListBodies(t, f, apitest.AccessFull)
+	wantListedProjects(t, "while every project is public", public, "ALLOWED 1", "HIDDEN 2", "PUBLIC 3")
+	storetest.TurnRowSecurityOn(t, f.Database)
+	wantProjectLists(t, "every project public under row security", projectListBodies(t, f, apitest.AccessFull), public)
+	testserver.SeedMember(t, f.Database, f.Deps, apitest.AccessRestricted, string(model.MemberRestricted), "")
+
+	f.MakePrivate(t, "HIDDEN")
+	for login, want := range absent {
+		wantProjectLists(t, "HIDDEN private, as "+login, projectListBodies(t, f, login), want)
+	}
+	wantListedProjects(t, "HIDDEN private, as its owner", projectListBodies(t, f, apitest.AccessOwner), "ALLOWED 1", "HIDDEN 2", "PUBLIC 3")
+}
+
+// A person who loses a private project reads both lists as before they had it. GONE sorts before KEPT, so a page of one
+// shows it while they see it.
+func TestALostProjectLeavesBothProjectLists(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "GONE")
+	f.Project(t, "KEPT")
+	f.MakePrivate(t, "GONE")
+	const group = "gone-crew"
+	by := model.Actor{Kind: "user", ID: apitest.AccessOwner}
+	writeGroup := func(members ...string) {
+		t.Helper()
+		apitest.AccessWrite(t, f.Database, "write the members of "+group, func(tx pgx.Tx) error {
+			_, _, err := access.PutGroup(t.Context(), tx, f.Deps.Events, group, apitest.AccessOwner, members, by)
+			return err
+		})
+	}
+	writeGroup()
+	apitest.AccessWrite(t, f.Database, "list "+group+" on GONE", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, f.Deps.Events, "GONE", access.PrincipalGroup, group, by)
+		return err
+	})
+	onList := func(method, key, login string) {
+		t.Helper()
+		apitest.RequireTaken(t, method+" "+login+" on "+key+"'s list", f.Send(t, method,
+			"/api/v2/projects/"+key+"/access/persons/"+login, nil, apitest.AccessOwner), http.StatusOK)
+	}
+	onList(http.MethodPut, "KEPT", apitest.AccessRestricted)
+
+	for _, login := range []string{apitest.AccessFull, apitest.AccessRestricted} {
+		without := projectListBodies(t, f, login)
+		wantListedProjects(t, "before "+login+" sees GONE", without, "KEPT 0")
+		for _, loss := range []struct {
+			name       string
+			give, take func()
+		}{
+			{"taken off GONE's list by its owner", func() { onList(http.MethodPut, "GONE", login) }, func() { onList(http.MethodDelete, "GONE", login) }},
+			{"out of a group on GONE's list", func() { writeGroup(login) }, func() { writeGroup() }},
+		} {
+			loss.give()
+			wantListedProjects(t, login+" before they are "+loss.name, projectListBodies(t, f, login), "GONE 0", "KEPT 0")
+			loss.take()
+			wantProjectLists(t, login+" "+loss.name, projectListBodies(t, f, login), without)
+		}
 	}
 }

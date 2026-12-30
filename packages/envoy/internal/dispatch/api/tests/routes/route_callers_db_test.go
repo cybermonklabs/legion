@@ -54,13 +54,16 @@ const (
 		"row security answers an issue that the caller does not see as a missing one"
 	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1: " +
 		"a limited member reads the issues of the projects it sees"
+	decisionLimitedProjects = "decided difference in R1 of dispatch://INFRA-10019/spec: " +
+		"a limited member lists the projects it sees"
 	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
 		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
 )
 
 type callerOutcome struct {
-	status int
-	code   apicode.Code
+	status       int
+	code         apicode.Code
+	cacheControl string
 }
 
 var callersOutsideTheProject = []string{"account-entry", "daemon-other", "outsider", "personal-noscope", "personal-person",
@@ -74,21 +77,29 @@ var callerIssueChanges = []struct {
 }{
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
 		mounts:   []string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/issues/{key}/state"},
-		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
-		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks"},
-		answered: callerOutcome{http.StatusNotFound, apicode.AskNotFound}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
+		answered: callerOutcome{status: http.StatusNotFound, code: apicode.AskNotFound}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues"},
-		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusOK}},
+		answered: callerOutcome{status: http.StatusForbidden, code: apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusOK}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues/resolve"},
-		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+		answered: callerOutcome{status: http.StatusForbidden, code: apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusNotFound, code: apicode.NotFound}},
+	{decision: decisionLimitedProjects, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/projects"},
+		answered: callerOutcome{status: http.StatusForbidden, code: apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusOK}},
+	{decision: decisionLimitedProjects, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v2/projects"},
+		answered: callerOutcome{status: http.StatusForbidden, code: apicode.RestrictedMember},
+		answers:  callerOutcome{status: http.StatusOK, cacheControl: api.TaggedAnswerCacheControlForTest}},
 }
 
 func (mount callerMount) outcomeOf(reply callerReply, outcome callerOutcome) callerReply {
 	reply.status, reply.code = outcome.status, ""
 	if outcome.status >= http.StatusBadRequest {
 		reply.cacheControl = ""
+	}
+	if outcome.cacheControl != "" {
+		reply.cacheControl = outcome.cacheControl
 	}
 	if !outcome.code.IsZero() {
 		reply.code = mount.CodeName(outcome.code)
