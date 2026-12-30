@@ -6125,17 +6125,15 @@ type fakeListener struct {
 	takeOverFrom   time.Time
 	takeOverPhases [4]time.Duration
 	takeOverReads  map[string]int
-	gatedSends     map[string]int
-	gateArmed      bool
-	gateKeys       []string
-	gateOpened     time.Time
+	gatedMessages  int
+	gateMet        map[string]time.Time
 }
 
 func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener {
 	t.Helper()
 	f := &fakeListener{
 		sessions: sessions, holds: map[listenerRoute]*listenerHold{},
-		takeOverReads: map[string]int{}, gatedSends: map[string]int{},
+		takeOverReads: map[string]int{}, gateMet: map[string]time.Time{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
@@ -6219,32 +6217,24 @@ func (f *fakeListener) endTakeOver() {
 	f.takeOverFrom = time.Time{}
 }
 
-func (f *fakeListener) holdStartingGate() {
+func (f *fakeListener) takeOverEachMessage(messages int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.gateArmed = true
+	f.gatedMessages = messages
 }
 
-func (f *fakeListener) openGateOnceAnswered(keys ...string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.gateKeys = keys
-	f.openGateLocked()
-}
-
-func (f *fakeListener) openGateLocked() {
-	if !f.gateArmed || !f.gateOpened.IsZero() || len(f.gateKeys) == 0 {
-		return
+func (f *fakeListener) startingGateMetLocked(key string) (time.Time, bool) {
+	if key != "" {
+		met, ok := f.gateMet[key]
+		return met, ok
 	}
-	for _, key := range f.gateKeys {
-		if f.gatedSends[key] == 0 {
-			return
-		}
+	if len(f.gateMet) < f.gatedMessages {
+		return time.Time{}, false
 	}
-	f.gateOpened = time.Now()
+	return slices.MinFunc(slices.Collect(maps.Values(f.gateMet)), time.Time.Compare), true
 }
 
-func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
+func (f *fakeListener) takeOverPhase(key string) listenerTakeOverPhase {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.takeOverFrom.IsZero() {
@@ -6255,11 +6245,12 @@ func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 		if elapsed -= f.takeOverPhases[index]; elapsed < 0 {
 			return phase
 		}
-		if phase == takeOverHandingOver && f.gateArmed {
-			if f.gateOpened.IsZero() {
+		if phase == takeOverHandingOver && f.gatedMessages > 0 {
+			met, ok := f.startingGateMetLocked(key)
+			if !ok {
 				return takeOverHandingOver
 			}
-			elapsed = min(elapsed, time.Since(f.gateOpened))
+			elapsed = min(elapsed, time.Since(met))
 		}
 	}
 	return takeOverOver
@@ -6271,10 +6262,10 @@ func (f *fakeListener) readsDuringTakeOver(sessionID string) int {
 	return f.takeOverReads[sessionID]
 }
 
-func (f *fakeListener) sendsGatedUnder(key string) int {
+func (f *fakeListener) metStartingGate(key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.gatedSends[key]
+	return !f.gateMet[key].IsZero()
 }
 
 func answerStarting(w http.ResponseWriter) {
@@ -6289,7 +6280,19 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	phase := f.takeOverPhase()
+	sending := r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send"
+	var send struct {
+		TargetSession  string `json:"target_session"`
+		IdempotencyKey string `json:"idempotency_key"`
+		Urgency        string `json:"urgency"`
+	}
+	if sending {
+		if err := json.Unmarshal(body, &send); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+	phase := f.takeOverPhase(send.IdempotencyKey)
 	if phase != takeOverOver && phase != takeOverHandingOver &&
 		r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 		f.mu.Lock()
@@ -6306,14 +6309,11 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		answerStarting(w)
 		return
 	case takeOverHandingOver:
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			var send struct {
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			_ = json.Unmarshal(body, &send)
+		if sending {
 			f.mu.Lock()
-			f.gatedSends[send.IdempotencyKey]++
-			f.openGateLocked()
+			if f.gateMet[send.IdempotencyKey].IsZero() {
+				f.gateMet[send.IdempotencyKey] = time.Now()
+			}
 			f.mu.Unlock()
 			answerStarting(w)
 			return
@@ -6344,16 +6344,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			sessions = []listenerSession{}
 		}
 		_ = json.NewEncoder(w).Encode(sessions)
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		var send struct {
-			TargetSession  string `json:"target_session"`
-			IdempotencyKey string `json:"idempotency_key"`
-			Urgency        string `json:"urgency"`
-		}
-		if err := json.Unmarshal(body, &send); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+	case sending:
 		if !f.await(listenerSend, send.IdempotencyKey, r) {
 			return
 		}
@@ -6459,30 +6450,41 @@ func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 	return count
 }
 
+func (d deliveryUnderTest) settled(t *testing.T, database *store.Store) bool {
+	t.Helper()
+	states := d.attempts(t, database)
+	return len(states) > 0 && !slices.ContainsFunc(states, func(state string) bool {
+		return strings.HasSuffix(state, ":pending")
+	})
+}
+
 func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	began := time.Now()
 	deadline := began.Add(within)
-	unsettled := false
 	for _, delivery := range deliveries {
-		states := delivery.attempts(t, pair.database)
-		for len(states) == 0 || slices.ContainsFunc(states, func(state string) bool {
-			return strings.HasSuffix(state, ":pending")
-		}) {
+		for !delivery.settled(t, pair.database) {
 			if time.Now().After(deadline) {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
-			states = delivery.attempts(t, pair.database)
 		}
 		waited := time.Since(began)
-		if !slices.Equal(states, []string{"1:sent"}) {
-			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
+		t.Logf("the row waited %v for %s, %v inside its %v bound",
+			waited.Round(time.Millisecond), delivery.what, (within - waited).Round(time.Millisecond), within)
+	}
+	requireSentOnce(t, pair, listener, fmt.Sprintf("%v after the row began waiting", within), deliveries...)
+}
+
+func requireSentOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, when string, deliveries ...deliveryUnderTest) {
+	t.Helper()
+	unsettled := false
+	for _, delivery := range deliveries {
+		if states := delivery.attempts(t, pair.database); !slices.Equal(states, []string{"1:sent"}) {
+			t.Errorf("%s reads %v %s; want attempt 1 alone, sent", delivery.what, states, when)
 			unsettled = true
 			continue
 		}
-		t.Logf("%s read sent %v after the row began waiting, %v inside its %v bound",
-			delivery.what, waited.Round(time.Millisecond), (within - waited).Round(time.Millisecond), within)
 		if sends := listener.sendsUnder(delivery.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Recipient != resumeSession.SessionID {
 			t.Errorf("%s: the listener answered %+v under %s; want one new send to %s",
 				delivery.what, sends, delivery.key, resumeSession.SessionID)
@@ -6494,6 +6496,37 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 	if unsettled {
 		t.Fatalf("the processes' output:\nA:\n%s\nB:\n%s", pair.a.Output.String(), pair.b.Output.String())
 	}
+}
+
+func recordChosenWaits(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		create table chosen_waits (post_id uuid, wait interval);
+		create function record_chosen_wait() returns trigger language plpgsql as $$
+		begin
+			insert into chosen_waits values (new.post_id, new.next_attempt_at - now());
+			return new;
+		end $$;
+		create trigger chosen_wait after update of next_attempt_at on delivery_intents for each row
+			when (new.next_attempt_at is distinct from old.next_attempt_at and new.next_attempt_at is not null)
+			execute function record_chosen_wait();
+	`); err != nil {
+		t.Fatalf("record the waits that the relay chooses: %v", err)
+	}
+}
+
+func (d deliveryUnderTest) chosenWaits(t *testing.T, database *store.Store) []time.Duration {
+	t.Helper()
+	_, _, _, id := d.owner()
+	rows, err := database.Pool.Query(context.Background(), `select wait from chosen_waits where post_id = $1`, id)
+	if err != nil {
+		t.Fatalf("read the waits chosen for %s: %v", d.what, err)
+	}
+	waits, err := pgx.CollectRows(rows, pgx.RowTo[time.Duration])
+	if err != nil {
+		t.Fatalf("read the waits chosen for %s: %v", d.what, err)
+	}
+	return waits
 }
 
 func (p *dispatchProcess) sendInBackground(method, path, body string) {
@@ -6732,15 +6765,30 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		pair.a.createProject(t, project, "Listener take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
-		listener.holdStartingGate()
+		recordChosenWaits(t, pair.database)
+		listener.takeOverEachMessage(2)
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
-		listener.openGateOnceAnswered(direct.key, mention.key)
-		requireDeliveredOnce(t, pair, listener, 10*time.Second, direct, mention)
+		testwait.HeldBeforeGiveUp(t, func() bool {
+			return direct.settled(t, pair.database) && mention.settled(t, pair.database)
+		})
+		requireSentOnce(t, pair, listener, "once the row stopped waiting", direct, mention)
 		for _, delivery := range []deliveryUnderTest{direct, mention} {
-			if gated := listener.sendsGatedUnder(delivery.key); gated == 0 {
+			if !listener.metStartingGate(delivery.key) {
 				t.Errorf("%s: no send under %s met the starting gate; the row must cover a send answered 503 "+
 					"\"service starting\"", delivery.what, delivery.key)
+			}
+			waits := delivery.chosenWaits(t, pair.database)
+			if len(waits) == 0 {
+				t.Errorf("%s: no wait before a next try was recorded, and its first try met the take-over", delivery.what)
+			}
+			var planned time.Duration
+			for _, wait := range waits {
+				planned += wait
+			}
+			if planned > 10*time.Second {
+				t.Errorf("%s: the relay chose the waits %v, %v in all; want it to reach the session within 10s of its first try",
+					delivery.what, waits, planned)
 			}
 		}
 	})
