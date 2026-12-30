@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -18,9 +19,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 const ciHistoryMaxBytes = 128 << 20
+const ciHistoryRunsPerQuery = 128
+
+var errCIHistoryTooLarge = errors.New("stored history exceeds the per-query output limit")
 
 const ciHistorySQL = `
 SELECT * FROM (
@@ -36,7 +41,7 @@ UNION ALL
 SELECT * FROM (
     SELECT run_id, run_attempt, job_id, name, status, conclusion,
            created_at, started_at, NULL AS updated_at, completed_at,
-           head_sha, '' AS path, '' AS event, received_at, steps_read, steps
+           head_sha, '' AS path, '' AS event, received_at, steps_read, %[2]s AS steps
     FROM events.ci_jobs_public
     WHERE repository = {repo:String} AND %[1]s
     ORDER BY action_rank DESC, received_at DESC
@@ -46,12 +51,11 @@ SELECT * FROM (
 const ciHistoryRunSelection = `((run_id, run_attempt) IN {runs:Array(Tuple(UInt64,UInt32))}
           OR (run_id, toUInt32(0)) IN {runs:Array(Tuple(UInt64,UInt32))})`
 
-const ciHistoryWindowSelection = `run_id IN (
-        SELECT DISTINCT run_id FROM events.ci_runs_public
-        WHERE repository = {repo:String} AND path = {workflow:String}
-          AND created_at >= parseDateTime64BestEffort({since:String}, 9, 'UTC')
-          AND created_at < parseDateTime64BestEffort({until:String}, 9, 'UTC')
-    )`
+const ciHistoryWindowSQL = `SELECT DISTINCT run_id FROM events.ci_runs_public
+WHERE repository = {repo:String} AND path = {workflow:String}
+  AND created_at >= parseDateTime64BestEffort({since:String}, 9, 'UTC')
+  AND created_at < parseDateTime64BestEffort({until:String}, 9, 'UTC')
+ORDER BY run_id`
 
 type ciHistoryAttempt struct {
 	RunID   uint64 `json:"run_id,omitempty"`
@@ -60,32 +64,34 @@ type ciHistoryAttempt struct {
 
 type ciHistoryRow struct {
 	ciHistoryAttempt
-	AttemptEnd  uint32          `json:"run_attempt_end,omitempty"`
-	Repository  string          `json:"repository"`
-	JobID       uint64          `json:"job_id,omitempty"`
-	Coverage    string          `json:"coverage"`
-	Reason      string          `json:"reason,omitempty"`
-	Name        string          `json:"name,omitempty"`
-	Status      string          `json:"status,omitempty"`
-	Conclusion  string          `json:"conclusion,omitempty"`
-	CreatedAt   string          `json:"created_at,omitempty"`
-	StartedAt   string          `json:"started_at,omitempty"`
-	UpdatedAt   string          `json:"updated_at,omitempty"`
-	CompletedAt string          `json:"completed_at,omitempty"`
-	HeadSHA     string          `json:"head_sha,omitempty"`
-	Path        string          `json:"path,omitempty"`
-	Event       string          `json:"event,omitempty"`
-	ReceivedAt  string          `json:"received_at,omitempty"`
-	StepsRead   *uint8          `json:"steps_read,omitempty"`
-	Steps       json.RawMessage `json:"steps,omitempty"`
+	AttemptEnd    uint32          `json:"run_attempt_end,omitempty"`
+	Repository    string          `json:"repository"`
+	JobID         uint64          `json:"job_id,omitempty"`
+	Coverage      string          `json:"coverage"`
+	Reason        string          `json:"reason,omitempty"`
+	Name          string          `json:"name,omitempty"`
+	Status        string          `json:"status,omitempty"`
+	Conclusion    string          `json:"conclusion,omitempty"`
+	CreatedAt     string          `json:"created_at,omitempty"`
+	StartedAt     string          `json:"started_at,omitempty"`
+	UpdatedAt     string          `json:"updated_at,omitempty"`
+	CompletedAt   string          `json:"completed_at,omitempty"`
+	HeadSHA       string          `json:"head_sha,omitempty"`
+	Path          string          `json:"path,omitempty"`
+	Event         string          `json:"event,omitempty"`
+	ReceivedAt    string          `json:"received_at,omitempty"`
+	StepsRead     *uint8          `json:"steps_read,omitempty"`
+	StepsCoverage string          `json:"steps_coverage,omitempty"`
+	Steps         json.RawMessage `json:"steps,omitempty"`
 }
 
 type ciHistorySelection struct {
-	repository string
-	requested  map[ciHistoryAttempt]struct{}
-	workflow   string
-	since      string
-	until      string
+	repository   string
+	requested    map[ciHistoryAttempt]struct{}
+	workflow     string
+	since        string
+	until        string
+	includeSteps bool
 }
 
 func newCIHistoryCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -94,7 +100,8 @@ func newCIHistoryCommand(stdout, stderr io.Writer) *cobra.Command {
 		Short: "read stored public Actions runs, jobs and steps in bulk",
 		Long: "Read public Actions events through tq with the caller's store access. Pass run IDs (with optional attempts) or select a workflow and creation-time window.\n" +
 			"The command prints one JSON object per line. STORED rows are observed facts. The store cannot establish the total number of jobs or the completeness of a window. " +
-			"Missing observations and failed reads produce UNKNOWN rows and exit 1. An attempt gap can have an inclusive run_attempt_end. " +
+			"Missing observations and failed reads produce UNKNOWN rows and exit 1. A failed batch can follow earlier stored rows. An attempt gap can have an inclusive run_attempt_end. " +
+			"Job rows report steps_coverage separately from job coverage. Use --steps to include the step records. If requested steps are unknown, the command exits 1. " +
 			"No read reaches GitHub. Timestamps in the rows are UTC.",
 		Example: "  legion ci-history example/project 123456 123457/2\n" +
 			"  legion ci-history example/project --workflow .github/workflows/ci.yaml --since 2026-01-01T00:00:00Z --until 2026-01-02T00:00:00Z",
@@ -104,41 +111,39 @@ func newCIHistoryCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&selection.workflow, "workflow", "", "workflow path within the repository")
 	flags.StringVar(&selection.since, "since", "", "include runs created on or after this RFC 3339 time")
 	flags.StringVar(&selection.until, "until", "", "exclude runs created on or after this RFC 3339 time")
+	flags.BoolVar(&selection.includeSteps, "steps", false, "include stored step records and exit 1 if any job's steps are unknown")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		tqArgs, err := selection.prepare(args)
-		if err != nil {
+		if err := selection.prepare(args); err != nil {
 			return clicmd.UsageError{Err: err}
 		}
-		return runCIHistory(cmd.Context(), selection, tqArgs, stdout, stderr)
+		return runCIHistory(cmd.Context(), selection, stdout, stderr)
 	}
 	return cmd
 }
 
-func (s *ciHistorySelection) prepare(args []string) ([]string, error) {
+func (s *ciHistorySelection) prepare(args []string) error {
 	if len(args) == 0 {
-		return nil, errors.New("name the repository as OWNER/REPO")
+		return errors.New("name the repository as OWNER/REPO")
 	}
 	repository, err := ghrepo.Parse("repository", args[0])
 	if err != nil {
-		return nil, err
+		return err
 	}
 	s.repository = strings.ToLower(repository.String())
-	tqArgs := []string{"sql", "--format", "JSONEachRow", "--param", "repo=" + s.repository}
 	if len(args) == 1 {
 		since, sinceErr := time.Parse(time.RFC3339, s.since)
 		until, untilErr := time.Parse(time.RFC3339, s.until)
 		if s.workflow == "" || sinceErr != nil || untilErr != nil || !since.Before(until) {
-			return nil, errors.New("give run IDs or give --workflow, --since and --until with increasing RFC 3339 times")
+			return errors.New("give run IDs or give --workflow, --since and --until with increasing RFC 3339 times")
 		}
-		return append(tqArgs, "--param", "workflow="+s.workflow,
-			"--param", "since="+since.UTC().Format(time.RFC3339Nano),
-			"--param", "until="+until.UTC().Format(time.RFC3339Nano), "-"), nil
+		s.since = since.UTC().Format(time.RFC3339Nano)
+		s.until = until.UTC().Format(time.RFC3339Nano)
+		return nil
 	}
 	if s.workflow != "" || s.since != "" || s.until != "" {
-		return nil, errors.New("choose either run IDs or a workflow window")
+		return errors.New("choose either run IDs or a workflow window")
 	}
 	s.requested = make(map[ciHistoryAttempt]struct{}, len(args)-1)
-	var pairs []string
 	for _, word := range args[1:] {
 		run, attempt, exact := strings.Cut(word, "/")
 		id, err := strconv.ParseUint(run, 10, 64)
@@ -147,44 +152,52 @@ func (s *ciHistorySelection) prepare(args []string) ([]string, error) {
 		}
 		number, attemptErr := strconv.ParseUint(attempt, 10, 32)
 		if err != nil || attemptErr != nil || id == 0 || (exact && number == 0) {
-			return nil, fmt.Errorf("invalid run or attempt %q, use RUN_ID or RUN_ID/ATTEMPT with positive integers", word)
+			return fmt.Errorf("invalid run or attempt %q, use RUN_ID or RUN_ID/ATTEMPT with positive integers", word)
 		}
-		key := ciHistoryAttempt{RunID: id, Attempt: uint32(number)}
-		if _, duplicate := s.requested[key]; !duplicate {
-			s.requested[key] = struct{}{}
-			pairs = append(pairs, fmt.Sprintf("(%d,%d)", id, number))
-		}
+		s.requested[ciHistoryAttempt{RunID: id, Attempt: uint32(number)}] = struct{}{}
 	}
-	return append(tqArgs, "--param", "runs=["+strings.Join(pairs, ",")+"]", "-"), nil
+	return nil
 }
 
-func runCIHistory(ctx context.Context, selection ciHistorySelection, tqArgs []string, stdout, stderr io.Writer) error {
-	filter := ciHistoryWindowSelection
-	if len(selection.requested) != 0 {
-		filter = ciHistoryRunSelection
-	}
-	data, err := ciHistoryQuery(ctx, fmt.Sprintf(ciHistorySQL, filter), tqArgs)
-	var rows []ciHistoryRow
-	switch {
-	case err != nil:
-		fmt.Fprintf(stderr, "legion ci-history: %v\n", err)
-		rows = []ciHistoryRow{unknownCIHistory(ciHistoryAttempt{}, "store query failed")}
-	default:
-		rows, err = selection.rows(data)
-		if err != nil {
-			fmt.Fprintf(stderr, "legion ci-history: %v\n", err)
-			rows = []ciHistoryRow{unknownCIHistory(ciHistoryAttempt{}, "invalid store response")}
-		}
-	}
+func runCIHistory(ctx context.Context, selection ciHistorySelection, stdout, stderr io.Writer) error {
 	out := json.NewEncoder(stdout)
 	var status clicmd.ExitCode
-	for _, row := range rows {
-		row.Repository = selection.repository
-		if err := out.Encode(row); err != nil {
-			return fmt.Errorf("write stored history: %w", err)
+	emit := func(rows ...ciHistoryRow) error {
+		for _, row := range rows {
+			row.Repository = selection.repository
+			if err := out.Encode(row); err != nil {
+				return fmt.Errorf("write stored history: %w", err)
+			}
+			if row.Coverage == clicmd.UnknownCount || selection.includeSteps && row.StepsCoverage == clicmd.UnknownCount {
+				status = 1
+			}
 		}
-		if row.Coverage == clicmd.UnknownCount {
-			status = 1
+		return nil
+	}
+	if len(selection.requested) == 0 {
+		requested, err := selection.windowRuns(ctx)
+		if err != nil {
+			return reportCIHistoryError(stderr, emit, "read workflow run IDs", err)
+		}
+		if len(requested) == 0 {
+			if err := emit(unknownCIHistory(ciHistoryAttempt{}, "no stored runs in the window")); err != nil {
+				return err
+			}
+			return status
+		}
+		selection.requested = requested
+	}
+	attemptsByRun := make(map[uint64][]uint32)
+	for request := range selection.requested {
+		attemptsByRun[request.RunID] = append(attemptsByRun[request.RunID], request.Attempt)
+	}
+	runIDs := slices.Sorted(maps.Keys(attemptsByRun))
+	for _, id := range runIDs {
+		slices.Sort(attemptsByRun[id])
+	}
+	for batch := range slices.Chunk(runIDs, ciHistoryRunsPerQuery) {
+		if err := selection.readBatch(ctx, batch, attemptsByRun, emit, stderr); err != nil {
+			return err
 		}
 	}
 	if status != 0 {
@@ -193,24 +206,107 @@ func runCIHistory(ctx context.Context, selection ciHistorySelection, tqArgs []st
 	return nil
 }
 
-func ciHistoryQuery(ctx context.Context, query string, args []string) ([]byte, error) {
+func (s ciHistorySelection) windowRuns(ctx context.Context) (map[ciHistoryAttempt]struct{}, error) {
+	data, err := s.query(ctx, ciHistoryWindowSQL, "workflow="+s.workflow, "since="+s.since, "until="+s.until)
+	if err != nil {
+		return nil, err
+	}
+	runs := make(map[ciHistoryAttempt]struct{})
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var run ciHistoryAttempt
+		if err := json.Unmarshal(line, &run); err != nil || run.RunID == 0 || run.Attempt != 0 {
+			return nil, errors.New("tq returned an invalid workflow run ID")
+		}
+		runs[run] = struct{}{}
+	}
+	return runs, nil
+}
+
+func (s ciHistorySelection) readBatch(ctx context.Context, runIDs []uint64, attemptsByRun map[uint64][]uint32, emit func(...ciHistoryRow) error, stderr io.Writer) error {
+	s.requested = make(map[ciHistoryAttempt]struct{}, len(runIDs))
+	var pairs []string
+	for _, id := range runIDs {
+		for _, attempt := range attemptsByRun[id] {
+			s.requested[ciHistoryAttempt{RunID: id, Attempt: attempt}] = struct{}{}
+			pairs = append(pairs, fmt.Sprintf("(%d,%d)", id, attempt))
+		}
+	}
+	steps := "[]"
+	if s.includeSteps {
+		steps = "steps"
+	}
+	data, err := s.query(ctx, fmt.Sprintf(ciHistorySQL, ciHistoryRunSelection, steps), "runs=["+strings.Join(pairs, ",")+"]")
+	if errors.Is(err, errCIHistoryTooLarge) {
+		if len(runIDs) > 1 {
+			mid := len(runIDs) / 2
+			if err := s.readBatch(ctx, runIDs[:mid], attemptsByRun, emit, stderr); err != nil {
+				return err
+			}
+			return s.readBatch(ctx, runIDs[mid:], attemptsByRun, emit, stderr)
+		}
+		fmt.Fprintf(stderr, "legion ci-history: run %d: %v\n", runIDs[0], err)
+		return emit(unknownCIHistory(ciHistoryAttempt{RunID: runIDs[0]}, "stored run exceeds the per-query output limit; use a narrower selection"))
+	}
+	if err != nil {
+		return reportCIHistoryError(stderr, emit, "store query failed", err)
+	}
+	rows, err := s.rows(data)
+	if err != nil {
+		return reportCIHistoryError(stderr, emit, "invalid store response", err)
+	}
+	return emit(rows...)
+}
+
+func reportCIHistoryError(stderr io.Writer, emit func(...ciHistoryRow) error, reason string, cause error) error {
+	fmt.Fprintf(stderr, "legion ci-history: %v\n", cause)
+	if errors.Is(cause, errCIHistoryTooLarge) {
+		reason += ": " + cause.Error()
+	}
+	if err := emit(unknownCIHistory(ciHistoryAttempt{}, reason)); err != nil {
+		return err
+	}
+	return clicmd.ExitCode(1)
+}
+
+func (s ciHistorySelection) query(ctx context.Context, query string, params ...string) ([]byte, error) {
+	args := []string{"sql", "--format", "JSONEachRow", "--param", "repo=" + s.repository}
+	for _, param := range params {
+		args = append(args, "--param", param)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "tq", args...)
+	cmd := exec.CommandContext(ctx, "tq", append(args, "-")...)
 	cmd.Stdin = strings.NewReader(query)
-	cmd.WaitDelay = 10 * time.Second
+	procgroup.Configure(cmd)
 	var out ciHistoryBuffer
+	var diagnostic ciHistoryDiagnostic
 	cmd.Stdout = &out
-	err := cmd.Run()
-	switch {
-	case out.tooLarge:
-		return nil, fmt.Errorf("tq returned more than %d MiB, use a smaller selection", ciHistoryMaxBytes>>20)
-	case ctx.Err() != nil:
-		return nil, fmt.Errorf("read tq: %w", ctx.Err())
-	case err != nil:
-		return nil, fmt.Errorf("tq failed: %w", err)
+	cmd.Stderr = &diagnostic
+	err := procgroup.Run(cmd, procgroup.NoReaper)
+	if out.tooLarge {
+		return nil, fmt.Errorf("%w (%d MiB); use a smaller selection", errCIHistoryTooLarge, ciHistoryMaxBytes>>20)
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if message := strings.TrimSpace(diagnostic.data.String()); message != "" {
+			return nil, fmt.Errorf("read tq: %w: %s", err, message)
+		}
+		return nil, fmt.Errorf("read tq: %w", err)
 	}
 	return out.data.Bytes(), nil
+}
+
+type ciHistoryDiagnostic struct{ data bytes.Buffer }
+
+func (b *ciHistoryDiagnostic) Write(p []byte) (int, error) {
+	const limit = 16 << 10
+	b.data.Write(p[:min(len(p), limit-b.data.Len())])
+	return len(p), nil
 }
 
 type ciHistoryBuffer struct {
@@ -221,7 +317,7 @@ type ciHistoryBuffer struct {
 func (b *ciHistoryBuffer) Write(p []byte) (int, error) {
 	if len(p) > ciHistoryMaxBytes-b.data.Len() {
 		b.tooLarge = true
-		return 0, errors.New("stored history exceeds the output limit")
+		return 0, errCIHistoryTooLarge
 	}
 	return b.data.Write(p)
 }
@@ -248,16 +344,25 @@ func (s ciHistorySelection) rows(data []byte) ([]ciHistoryRow, error) {
 		key := row.ciHistoryAttempt
 		_, exact := s.requested[key]
 		_, allAttempts := s.requested[ciHistoryAttempt{RunID: row.RunID}]
-		if len(s.requested) != 0 && !exact && !allAttempts {
+		if !exact && !allAttempts {
 			return nil, errors.New("tq returned a run or attempt outside the selection")
 		}
 		seen := found[key]
 		found[key] = presence{run: seen.run || row.JobID == 0, job: seen.job || row.JobID != 0}
 		row.Coverage = "STORED"
+		if row.JobID != 0 {
+			row.StepsCoverage = "STORED"
+			if row.StepsRead == nil || *row.StepsRead != 1 ||
+				s.includeSteps && (len(row.Steps) == 0 || bytes.Equal(row.Steps, []byte("null"))) {
+				row.StepsCoverage = clicmd.UnknownCount
+			}
+			if !s.includeSteps || row.StepsCoverage == clicmd.UnknownCount {
+				row.Steps = nil
+			}
+		} else {
+			row.Steps = nil
+		}
 		rows = append(rows, row)
-	}
-	if len(found) == 0 && len(s.requested) == 0 {
-		return []ciHistoryRow{unknownCIHistory(ciHistoryAttempt{}, "no stored runs in the window")}, nil
 	}
 	foundRuns := make(map[uint64][]uint32)
 	for attempt, seen := range found {
@@ -271,7 +376,7 @@ func (s ciHistorySelection) rows(data []byte) ([]ciHistoryRow, error) {
 	}
 	for runID, attempts := range foundRuns {
 		_, allAttempts := s.requested[ciHistoryAttempt{RunID: runID}]
-		if len(s.requested) == 0 || allAttempts {
+		if allAttempts {
 			slices.Sort(attempts)
 			rows = appendCIHistoryGaps(rows, runID, attempts)
 		}
@@ -282,7 +387,7 @@ func (s ciHistorySelection) rows(data []byte) ([]ciHistoryRow, error) {
 		}
 		observed := foundRuns[attempt.RunID]
 		_, allAttempts := s.requested[ciHistoryAttempt{RunID: attempt.RunID}]
-		if allAttempts && len(observed) != 0 && attempt.Attempt <= observed[len(observed)-1] {
+		if allAttempts && len(observed) != 0 && attempt.Attempt <= slices.Max(observed) {
 			continue
 		}
 		rows = append(rows, unknownCIHistory(attempt, "no stored run"))
