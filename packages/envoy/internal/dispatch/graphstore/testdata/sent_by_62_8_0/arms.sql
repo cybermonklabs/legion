@@ -8,10 +8,21 @@ with graph_relations_appended as (
 		where to_kind <> 'value' and source_event <> 0
 	do nothing
 ),
-graph_values_appended as (
+graph_conditional_relations_appended as (
 	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 	select from_kind, from_id, kind, to_kind, to_id, at, who, (case when source_event = -1 then (select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'))) else source_event end) as source_event, (case when legacy_source_seq = -1 then (select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'))) else legacy_source_seq end) as legacy_source_seq, asserted
 	from unnest($11::text[], $12::text[], $13::text[], $14::text[], $15::text[], $16::timestamptz[], $17::jsonb[], $18::bigint[], $19::bigint[], $20::boolean[])
+		with ordinality as tuple(from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted, position)
+	where true
+	order by position
+	on conflict (from_kind, from_id, kind, to_kind, to_id, source_event, asserted)
+		where to_kind <> 'value' and source_event <> 0
+	do nothing
+),
+graph_values_appended as (
+	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+	select from_kind, from_id, kind, to_kind, to_id, at, who, (case when source_event = -1 then (select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'))) else source_event end) as source_event, (case when legacy_source_seq = -1 then (select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'))) else legacy_source_seq end) as legacy_source_seq, asserted
+	from unnest($21::text[], $22::text[], $23::text[], $24::text[], $25::text[], $26::timestamptz[], $27::jsonb[], $28::bigint[], $29::bigint[], $30::boolean[])
 		with ordinality as tuple(from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted, position)
 	order by position
 	on conflict (from_kind, from_id, kind, md5(to_id), source_event, asserted)
@@ -21,7 +32,7 @@ graph_values_appended as (
 graph_claims as (
 	select claim.from_kind, claim.from_id, claim.kind, claim.to_kind, claim.to_id, claim.at, claim.who,
 	       (case when claim.source_event = -1 then (select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'))) else claim.source_event end) as source_event, claim.position
-	from unnest($21::text[], $22::text[], $23::text[], $24::text[], $25::text[], $26::timestamptz[], $27::jsonb[], $28::bigint[])
+	from unnest($31::text[], $32::text[], $33::text[], $34::text[], $35::text[], $36::timestamptz[], $37::jsonb[], $38::bigint[])
 		with ordinality as claim(from_kind, from_id, kind, to_kind, to_id, at, who, source_event, position)
 ),
 graph_claims_held as (

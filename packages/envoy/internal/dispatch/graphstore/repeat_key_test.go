@@ -2,6 +2,7 @@ package graphstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type repeatGuard struct {
@@ -304,40 +306,60 @@ type repeatWriter struct {
 
 type repeatRace struct {
 	name    string
-	before  func(event int64) []Claim
+	before  func(event int64) (string, []any, error)
 	stores  func(event int64) []Tuple
 	writers []repeatWriter
 }
 
-func execArms(ctx context.Context, tx pgx.Tx, arms string, params []any, err error) error {
-	if err != nil {
+type repeatStatement struct {
+	name  string
+	build func(event int64) (string, []any, error)
+}
+
+func (s repeatStatement) writer() repeatWriter {
+	return repeatWriter{name: s.name, write: func(ctx context.Context, tx pgx.Tx, event int64) error {
+		sql, params, err := s.build(event)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, sql, params...)
 		return err
+	}}
+}
+
+func (s repeatStatement) of62_8_0(t *testing.T, file string) repeatWriter {
+	t.Helper()
+	sent, err := os.ReadFile("testdata/sent_by_62_8_0/" + file)
+	if err != nil {
+		t.Fatalf("read the statement a server of 62.8.0 sends: %v", err)
 	}
-	_, err = tx.Exec(ctx, "with "+arms+"\nselect 1", params...)
-	return err
+	return repeatStatement{name: s.name + " of 62.8.0", build: func(event int64) (string, []any, error) {
+		_, params, err := s.build(event)
+		return string(sent), params, err
+	}}.writer()
+}
+
+func armsStatement(arms string, params []any, err error) (string, []any, error) {
+	return "with " + arms + "\nselect 1", params, err
 }
 
 func racedRole(event int64) string { return fmt.Sprintf("repeat-role-%d", event) }
 
-func claimBefore(event int64) []Claim {
-	return []Claim{heldBy(racedRole(event), "before", event-1)}
-}
-
 func racedClaim(event int64) Claim { return heldBy(racedRole(event), "after", event) }
 
-func racedTuples(event int64) (relations, values []Tuple) {
+func racedTuples(event int64) (relation, conditional, value Tuple) {
 	claim := racedClaim(event)
-	relation := Tuple{
+	relation = Tuple{
 		FromKind: "ab", FromID: claim.FromID, Kind: "ef", ToKind: "gh", ToID: "ij",
 		At: claim.At, Who: claim.Who, SourceEvent: event, Asserted: true,
 	}
-	value := relation
-	value.ToKind = KindValue
-	return []Tuple{relation}, []Tuple{value}
+	conditional, value = relation, relation
+	conditional.Kind, value.ToKind = "conditional", KindValue
+	return relation, conditional, value
 }
 
 func racedTuplesAndClaim(event int64) []Tuple {
-	relations, values := racedTuples(event)
+	relation, conditional, value := racedTuples(event)
 	claim := racedClaim(event)
 	asserted := Tuple{
 		FromKind: claim.FromKind, FromID: claim.FromID, Kind: claim.Kind, ToKind: claim.ToKind, ToID: claim.ToID,
@@ -345,14 +367,8 @@ func racedTuplesAndClaim(event int64) []Tuple {
 	}
 	retracted := asserted
 	retracted.ToID, retracted.Asserted = "before", false
-	return slices.Concat(relations, values, []Tuple{retracted, asserted})
+	return []Tuple{relation, conditional, value, retracted, asserted}
 }
-
-var armsWriter = repeatWriter{name: "WriteArms", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-	relations, values := racedTuples(event)
-	arms, params, err := WriteArms(1, nil, slices.Concat(relations, values), []Claim{racedClaim(event)})
-	return execArms(ctx, tx, arms, params, err)
-}}
 
 func racedNode(event int64) Node {
 	return Node{
@@ -373,52 +389,70 @@ func racedAttributes(event int64) []Tuple {
 	return tuples
 }
 
-func racedFrames(event int64) []Tuple {
+func racedFrame(event int64) Tuple {
 	frame := FrameTuple(racedRole(event), "a frame", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	frame.SourceEvent = event
-	return []Tuple{frame}
+	return frame
 }
 
-var repeatRaces = []repeatRace{
-	{
-		name: "the relation, value and claim arms", before: claimBefore, stores: racedTuplesAndClaim,
-		writers: []repeatWriter{armsWriter, {name: "WriteArmsWhere", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-			relations, values := racedTuples(event)
-			arms, params, err := WriteArmsWhere(1, nil, values, []Claim{racedClaim(event)}, ConditionalTuples{Where: "true", Tuples: relations})
-			return execArms(ctx, tx, arms, params, err)
-		}}},
-	},
-	{
-		name: "the arm of a node's attributes", stores: racedAttributes,
-		writers: []repeatWriter{
-			{name: "WriteArms of the node", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-				arms, params, err := WriteArms(1, []Node{racedNode(event)}, nil, nil)
-				return execArms(ctx, tx, arms, params, err)
-			}},
-			{name: "WriteArms of its attributes", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-				arms, params, err := WriteArms(1, nil, racedAttributes(event), nil)
-				return execArms(ctx, tx, arms, params, err)
-			}},
+var (
+	racedArms = repeatStatement{name: "the relation, conditional, value and claim arms", build: func(event int64) (string, []any, error) {
+		relation, conditional, value := racedTuples(event)
+		return armsStatement(WriteArmsWhere(1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
+			ConditionalTuples{Where: "true", Tuples: []Tuple{conditional}}))
+	}}
+	racedNodeArm = repeatStatement{name: "the arm of a node", build: func(event int64) (string, []any, error) {
+		return armsStatement(WriteArms(1, []Node{racedNode(event)}, nil, nil))
+	}}
+	racedAttributeArm = repeatStatement{name: "the arm of its attributes' values", build: func(event int64) (string, []any, error) {
+		return armsStatement(WriteArms(1, nil, racedAttributes(event), nil))
+	}}
+	racedFrameAppend = repeatStatement{name: "QueueFrameTuple", build: func(event int64) (string, []any, error) {
+		var batch pgx.Batch
+		if err := QueueFrameTuple(&batch, racedFrame(event)); err != nil {
+			return "", nil, err
+		}
+		return batch.QueuedQueries[0].SQL, batch.QueuedQueries[0].Arguments, nil
+	}}
+	racedWrite = repeatWriter{name: "Write", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
+		return Write(ctx, tx, nil, racedTuplesAndClaim(event))
+	}}
+)
+
+func claimBefore(event int64) (string, []any, error) {
+	return armsStatement(WriteArms(1, nil, nil, []Claim{heldBy(racedRole(event), "before", event-1)}))
+}
+
+func storesFrame(event int64) []Tuple { return []Tuple{racedFrame(event)} }
+
+func repeatRaces() []repeatRace {
+	return []repeatRace{
+		{name: racedArms.name, before: claimBefore, stores: racedTuplesAndClaim, writers: []repeatWriter{racedArms.writer(), racedArms.writer()}},
+		{name: racedNodeArm.name, stores: racedAttributes, writers: []repeatWriter{racedNodeArm.writer(), racedAttributeArm.writer()}},
+		{name: racedFrameAppend.name, stores: storesFrame, writers: []repeatWriter{racedFrameAppend.writer(), racedFrameAppend.writer()}},
+		{name: racedWrite.name, stores: racedTuplesAndClaim, writers: []repeatWriter{racedWrite, racedWrite}},
+	}
+}
+
+func racesWith62_8_0(t *testing.T) []repeatRace {
+	t.Helper()
+	return []repeatRace{
+		{
+			name: racedArms.name, before: claimBefore, stores: racedTuplesAndClaim,
+			writers: []repeatWriter{racedArms.writer(), racedArms.of62_8_0(t, "arms.sql")},
 		},
-	},
-	{
-		name: "QueueFrameTuple", stores: racedFrames,
-		writers: slices.Repeat([]repeatWriter{{name: "QueueFrameTuple", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-			var batch pgx.Batch
-			for _, frame := range racedFrames(event) {
-				if err := QueueFrameTuple(&batch, frame); err != nil {
-					return err
-				}
-			}
-			return tx.SendBatch(ctx, &batch).Close()
-		}}}, 2),
-	},
-	{
-		name: "Write", stores: racedTuplesAndClaim,
-		writers: slices.Repeat([]repeatWriter{{name: "Write", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-			return Write(ctx, tx, nil, racedTuplesAndClaim(event))
-		}}}, 2),
-	},
+		{
+			name: racedNodeArm.name, stores: racedAttributes,
+			writers: []repeatWriter{
+				racedNodeArm.writer(), racedAttributeArm.of62_8_0(t, "values.sql"),
+				racedAttributeArm.writer(), racedNodeArm.of62_8_0(t, "node.sql"),
+			},
+		},
+		{
+			name: racedFrameAppend.name, stores: storesFrame,
+			writers: []repeatWriter{racedFrameAppend.writer(), racedFrameAppend.of62_8_0(t, "frame.sql")},
+		},
+	}
 }
 
 func (r repeatRace) begin(t *testing.T, ctx context.Context, database *store.Store, event int64) {
@@ -426,8 +460,11 @@ func (r repeatRace) begin(t *testing.T, ctx context.Context, database *store.Sto
 	if r.before == nil {
 		return
 	}
-	arms, params, err := WriteArms(1, nil, nil, r.before(event))
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return execArms(ctx, tx, arms, params, err) }); err != nil {
+	sql, params, err := r.before(event)
+	if err == nil {
+		_, err = database.Pool.Exec(ctx, sql, params...)
+	}
+	if err != nil {
 		t.Fatalf("%s: write the claim before event %d: %v", r.name, event, err)
 	}
 }
@@ -447,22 +484,35 @@ func startRepeat(t *testing.T, ctx context.Context, database *store.Store, write
 	return conn, done
 }
 
-func requireRepeatsStoredOnce(t *testing.T, ctx context.Context, database *store.Store, event int64, rounds int, race repeatRace) {
+func (r repeatRace) runTogether(t *testing.T, ctx context.Context, database *store.Store, event int64) error {
 	t.Helper()
 	const sessions = 8
+	r.begin(t, ctx, database, event)
+	start := make(chan struct{})
+	done := make([]chan error, sessions)
+	for index := range done {
+		_, done[index] = startRepeat(t, ctx, database, r.writers[index%len(r.writers)], event, start)
+	}
+	close(start)
+	var failed error
+	for index, ended := range done {
+		name := r.writers[index%len(r.writers)].name
+		if err := testwait.Receive(t, name+" beside the other sessions", ended); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return failed
+}
+
+func (r repeatRace) requireStoredOnce(t *testing.T, ctx context.Context, database *store.Store, event int64) {
+	t.Helper()
+	const rounds = 20
 	for range rounds {
 		event += 2
-		race.begin(t, ctx, database, event)
-		start := make(chan struct{})
-		done := make([]chan error, sessions)
-		for index := range done {
-			_, done[index] = startRepeat(t, ctx, database, race.writers[index%2], event, start)
+		if err := r.runTogether(t, ctx, database, event); err != nil {
+			t.Fatalf("eight sessions at once: %v", err)
 		}
-		close(start)
-		for index, ended := range done {
-			requireCommitted(t, ended, race.writers[index%2].name+" beside the other sessions")
-		}
-		requireFacts(t, race.name, storedFacts(t, ctx, database, event), factsOf(race.stores(event), 1))
+		requireFacts(t, r.name, storedFacts(t, ctx, database, event), factsOf(r.stores(event), 1))
 	}
 	started := make(chan struct{})
 	close(started)
@@ -473,63 +523,48 @@ func requireRepeatsStoredOnce(t *testing.T, ctx context.Context, database *store
 		{"commits", func(tx pgx.Tx) error { return tx.Commit(ctx) }},
 		{"rolls back", func(tx pgx.Tx) error { return tx.Rollback(ctx) }},
 	} {
-		for index, first := range race.writers {
-			second := race.writers[1-index]
-			what := fmt.Sprintf("%s behind %s, which %s", second.name, first.name, end.name)
-			event += 2
-			race.begin(t, ctx, database, event)
-			holder, _ := beginHolder(t, ctx, database)
-			if err := first.write(ctx, holder, event); err != nil {
-				t.Fatalf("%s: write the facts first: %v", what, err)
+		for first := range r.writers {
+			for second := range r.writers {
+				if first == second {
+					continue
+				}
+				what := fmt.Sprintf("%s behind %s, which %s", r.writers[second].name, r.writers[first].name, end.name)
+				event += 2
+				r.begin(t, ctx, database, event)
+				holder, _ := beginHolder(t, ctx, database)
+				if err := r.writers[first].write(ctx, holder, event); err != nil {
+					t.Fatalf("%s: write the facts first: %v", what, err)
+				}
+				conn, done := startRepeat(t, ctx, database, r.writers[second], event, started)
+				requireQueued(t, holder, conn, done, what)
+				if err := end.end(holder); err != nil {
+					t.Fatalf("%s: end the first session: %v", what, err)
+				}
+				requireCommitted(t, done, what)
+				requireFacts(t, what, storedFacts(t, ctx, database, event), factsOf(r.stores(event), 1))
 			}
-			conn, done := startRepeat(t, ctx, database, second, event, started)
-			requireQueued(t, holder, conn, done, what)
-			if err := end.end(holder); err != nil {
-				t.Fatalf("%s: end the first session: %v", what, err)
-			}
-			requireCommitted(t, done, what)
-			requireFacts(t, what, storedFacts(t, ctx, database, event), factsOf(race.stores(event), 1))
 		}
 	}
 }
-
-const racedRounds = 20
 
 func TestSessionsThatStateOneFactAtOnceStoreItOnce(t *testing.T) {
 	ctx := context.Background()
 	for _, guard := range repeatGuards {
 		t.Run(guard.name, func(t *testing.T) {
 			database := guard.open(t, ctx)
-			for index, race := range repeatRaces {
-				requireRepeatsStoredOnce(t, ctx, database, int64(9600000+100000*index), racedRounds, race)
+			for index, race := range repeatRaces() {
+				race.requireStoredOnce(t, ctx, database, int64(9600000+100000*index))
 			}
 		})
 	}
 }
 
-func raceWithTheOlderServer(t *testing.T) repeatRace {
-	t.Helper()
-	statement, err := os.ReadFile("testdata/write_arms_62_8_0.sql")
-	if err != nil {
-		t.Fatalf("read the statement a server of 62.8.0 sends: %v", err)
-	}
-	return repeatRace{
-		name: "a server of 62.8.0 and one of this build", before: claimBefore, stores: racedTuplesAndClaim,
-		writers: []repeatWriter{armsWriter, {name: "WriteArms of 62.8.0", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-			relations, values := racedTuples(event)
-			_, params, err := WriteArms(1, nil, slices.Concat(relations, values), []Claim{racedClaim(event)})
-			if err != nil {
-				return err
-			}
-			_, err = tx.Exec(ctx, string(statement), params...)
-			return err
-		}}},
-	}
-}
-
 func TestAServerOf62_8_0AndOneOfThisBuildStoreOneFactOnce(t *testing.T) {
 	ctx := context.Background()
-	requireRepeatsStoredOnce(t, ctx, columnGuards.open(t, ctx), 9800000, racedRounds, raceWithTheOlderServer(t))
+	database := columnGuards.open(t, ctx)
+	for index, race := range racesWith62_8_0(t) {
+		race.requireStoredOnce(t, ctx, database, int64(9600000+100000*index))
+	}
 }
 
 func requireRepeatProbedThrough(t *testing.T, ctx context.Context, database *store.Store, indexes []string, before []explaintest.Statement, statement explaintest.Statement) {
