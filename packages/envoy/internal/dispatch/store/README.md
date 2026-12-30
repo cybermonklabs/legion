@@ -39,6 +39,9 @@ After a lock timeout it ends the attempt and releases its advisory key before it
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
+A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
+One is the file's own, or the next deploy skips that migration and the columns stay gone.
+The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 
 **A cold migration of the whole set stays under 20 s.**
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads, and fails above `coldMigrationBound`; it times nothing, and its result is cached on its inputs.
@@ -155,6 +158,39 @@ A step that fails otherwise logs an ERROR line, and the process goes on with the
 A `VACUUM` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
+
+**An index whose definition changes keeps its name.**
+A search of this release or the one before reads an index by its name and reads around a name it finds missing, so the builder makes the new index as `<name>_next` while the old one serves, and swaps the names in one transaction.
+The drop of the old index runs under `store.SearchIndexLockKey`, because a `DROP INDEX CONCURRENTLY` that queues behind another process's build of the table ends that build with "deadlock detected" ([Retired indexes](#retired-indexes)).
+Between the new `bm25` index's build and the swap's commit two valid `bm25` indexes stand on one column, and pg_textsearch refuses a read whose planner chose the other one (SQLSTATE 42809).
+
+**A search word count that is too high logs nothing.**
+A `relists` above 0 in `search_word_projects` says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
+`envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
+Before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
+
+```sql
+begin transaction isolation level repeatable read, read only;
+set local statement_timeout = '15min';
+with rows as (
+  select s.project_key, s.search from search_items s
+   where s.project_key is not null and length(s.search) > 0
+     and not exists (select from search_word_projects p where p.project_key = s.project_key and p.listed)
+), owed as (
+  select project_key, '' as word, count(*) as items from rows group by project_key
+  union all
+  select r.project_key, w.word, count(*) from rows r cross join lateral unnest(tsvector_to_array(r.search)) w (word)
+   group by r.project_key, w.word
+), kept as (
+  select project_key, '' as word, items from search_word_projects where not listed and items <> 0
+  union all
+  select c.project_key, c.word, c.items from search_word_counts c left join search_word_projects p using (project_key) where p.listed is not true
+)
+select project_key, word, o.items as rows_hold, k.items as kept
+  from owed o full join kept k using (project_key, word)
+ where o.items is distinct from k.items;
+commit;
+```
 
 ## Retired indexes
 
