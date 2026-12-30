@@ -120,14 +120,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 	case listed:
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
-=======
-			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-				asof.LeaveOut(r.Context(), "/items", "/total")
-				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
-				return
-			}
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 			s.writeHandlerError(w, r, err)
 			return
 		}

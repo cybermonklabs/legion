@@ -407,22 +407,12 @@ func renderStatement(commandOutcomes bool) string {
 // longer holds (Changes).
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
 	select 'answer' as kind, x.id
-	from answer_ids x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where x.answer_at::timestamptz >= $2 and ` + readablePost("$8", false) + `
-=======
-	select x.kind, x.id
-	from (
-		select 'answer' as kind, id from answer_ids
-		union all
-		select 'declined', id from decline_ids
-	) x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
-	where ` + readablePost("$9", false) + `
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 	union all
 	select 'declined', x.id
-	from decline_ids x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'comment', x.id
