@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,6 +58,17 @@ func (p partitionedProject) hide(t *testing.T) {
 	if left := p.rowsIn(t, "meaning_vectors_default"); left != vectors {
 		t.Fatalf("the default partition holds %d vectors of the private project, want %d", left, vectors)
 	}
+}
+
+func attachMeaningVectorPartitionAtOnce(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, err error) {
+	next, more, err := prepareMeaningVectorAttach(ctx, tx, key, batch)
+	if err != nil || next != attachMeaningVectors {
+		return next, err
+	}
+	if err := LockOwner(ctx, tx, ProjectOwner(key)); err != nil {
+		return attachMeaningVectors, err
+	}
+	return attachMeaningVectorPartitionInTx(ctx, tx, key, batch, more)
 }
 
 func (p partitionedProject) waitingFor(t *testing.T, holder int) (waiting int, waits bool) {
@@ -605,7 +615,7 @@ func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	}
 	write("MVLAST-5")
 	step(func(tx pgx.Tx) error {
-		_, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 2)
+		_, err := attachMeaningVectorPartitionAtOnce(ctx, tx, p.key, 2)
 		return err
 	})
 	if newer := p.rows(t, `select id from public.`+p.partition+` where embedding = array_fill(0.02::real, array[1536])::halfvec(1536) order by id`); !slices.Equal(newer, []string{"MVLAST-1", "MVLAST-2", "MVLAST-3", "MVLAST-5"}) {
@@ -661,7 +671,7 @@ func TestTwoWorkersOnTheSameWayBackMoveOnlyABatchUnderTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Rollback(context.WithoutCancel(ctx)) }()
-	if next, err := attachMeaningVectorPartitionInTx(ctx, first, p.key, 2); err != nil || next != fillMeaningVectors {
+	if next, err := attachMeaningVectorPartitionAtOnce(ctx, first, p.key, 2); err != nil || next != fillMeaningVectors {
 		t.Fatalf("the first worker's step: next %d, %v", next, err)
 	}
 	passed := make(chan error, 1)
@@ -823,7 +833,7 @@ func (p partitionedProject) readsOfTheAttach(ctx context.Context, tx pgx.Tx) (ro
 	if err != nil {
 		return 0, 0, err
 	}
-	if _, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 500); err != nil {
+	if _, err := attachMeaningVectorPartitionInTx(ctx, tx, p.key, 500, false); err != nil {
 		return 0, 0, err
 	}
 	rows, looks, err = reads()
@@ -844,6 +854,9 @@ func TestTheAttachDoesNotReadOtherProjectsVectorsToFindItsOwn(t *testing.T) {
 	unrelated := repairCount(t, db, `select count(*) from meaning_vectors_default where project_key <> 'MVINDEX'`)
 	var read int
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) (err error) {
+		if err := LockOwner(ctx, tx, ProjectOwner(p.key)); err != nil {
+			return err
+		}
 		read, _, err = p.readsOfTheAttach(ctx, tx)
 		return err
 	}); err != nil {
@@ -860,57 +873,21 @@ func TestTheAttachLooksForTheVectorsOnceUnderTheOwnerLock(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	p := seedPartitionedProject(t, db, "MVLOOK", 4)
-	holder, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
-	if err := LockOwner(ctx, holder, ProjectOwner(p.key)); err != nil {
-		t.Fatal(err)
-	}
-	type result struct {
-		looks int
-		err   error
-	}
-	ended := make(chan result, 1)
-	go func() {
-		for {
-			var r result
-			r.err = pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-					return err
-				}
-				_, looks, err := p.readsOfTheAttach(ctx, tx)
-				r.looks = looks
-				return err
-			})
-			if !ReadSQLState(r.err).Is(pgerrcode.LockNotAvailable) {
-				ended <- r
-				return
-			}
+	var looks int
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) (err error) {
+		if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+			return err
 		}
-	}()
-	looked := testwait.Until(t, "the attach to wait for the project's owner lock", func() (looked, waits bool) {
-		if err := db.Pool.QueryRow(ctx, `select coalesce(bool_or(exists (select from pg_locks looked where looked.pid = waiting.pid and looked.granted
-				and looked.mode = 'AccessShareLock' and looked.relation = 'public.meaning_vectors_default'::regclass)), false), count(*) > 0
-			from pg_locks waiting where not waiting.granted and waiting.locktype = 'advisory' and $1 = any(pg_blocking_pids(waiting.pid))`,
-			int(holder.Conn().PgConn().PID())).Scan(&looked, &waits); err != nil {
-			t.Fatal(err)
+		if err := LockOwner(ctx, tx, ProjectOwner(p.key)); err != nil {
+			return err
 		}
-		return looked, waits
-	})
-	if !looked {
-		t.Error("the attach waits for the project's owner lock before it has looked for the vectors")
-	}
-	if err := holder.Rollback(ctx); err != nil {
+		_, looks, err = p.readsOfTheAttach(ctx, tx)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	r := testwait.Receive(t, "the attach", ended)
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if r.looks != 2 {
-		t.Errorf("the attach looked for the project's vectors %d times, want 2: before the owner lock and under it", r.looks)
+	if looks != 1 {
+		t.Errorf("under the owner lock the attach looked for the project's vectors %d times, want once", looks)
 	}
 	p.requireVectors(t, "after the attach", p.partition, "", "")
 }
