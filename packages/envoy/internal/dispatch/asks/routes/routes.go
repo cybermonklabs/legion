@@ -47,8 +47,6 @@ type Kit interface {
 	// ChargeActing charges it to a session that the caller's person acts through, once MayNameSession
 	// has let them name it.
 	ChargeActing(r *http.Request, session string)
-	// SessionParameter is the session that the request's session parameter names, or "".
-	SessionParameter(r *http.Request) string
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
@@ -87,6 +85,8 @@ type Caller struct {
 	Actor      model.Actor
 	Human      bool
 	Credential *model.Credential
+	// Session is the session that the request's session parameter names, or "".
+	Session string
 }
 
 func (h *Routes) refuse(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
@@ -162,12 +162,12 @@ func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied
 	if !ok {
 		return model.Actor{}, "", false
 	}
-	switch named := h.Kit.SessionParameter(r); {
-	case !caller.Credential.IsPerson() || named == "":
+	switch {
+	case !caller.Credential.IsPerson() || caller.Session == "":
 		h.Kit.ChargeWriter(r, session, supplied)
-	case named == strings.TrimSpace(session):
+	case caller.Session == strings.TrimSpace(session):
 		h.Kit.ChargeWriter(r, session, supplied)
-		h.Kit.ChargeActing(r, named)
+		h.Kit.ChargeActing(r, caller.Session)
 	}
 	return writer, session, true
 }
@@ -183,6 +183,13 @@ func (h *Routes) refusePersonPod(w http.ResponseWriter, r *http.Request, decisio
 	}
 	return false
 }
+
+// The decisions that RefusePersonPod names.
+const (
+	ToAnswer  = "an answer"
+	ToDecline = "a decline"
+	ToHandOn  = "handing the ask to another person"
+)
 
 // RefusePersonPod refuses a person's own decision, which decision names, to the credential of a person's
 // pod. credential may be nil.
