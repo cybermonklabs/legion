@@ -1495,6 +1495,7 @@ test("a line that widens takes back the chips that now fit, and one that narrows
 test("a focused chip that folds into +N more hands the focus to +N more when the reader's key or window narrows the line, and to nothing when the line narrows by itself", async () => {
   for (const [by, focused, width, focus] of [
     ["a key", "Delta", 300, "2 more filters"],
+    ["a key, in a frame drawn once its press is over", "Delta", 300, "2 more filters"],
     ["the window", "Delta", 300, "2 more filters"],
     ["the window, once +N more is measured", "Gamma", 360, "2 more filters"],
     ["the line alone", "Delta", 300, "the page"],
@@ -1506,7 +1507,11 @@ test("a focused chip that folds into +N more hands the focus to +N more when the
     let restoreWindow = () => {};
     try {
       act(() => chip(focused).focus());
-      if (by === "a key") act(() => armBarFor(document.activeElement));
+      if (by.startsWith("a key")) act(() => armBarFor(document.activeElement));
+      if (by.endsWith("press is over")) {
+        await afterFrameAndTasks();
+        expect(pressArmed()).toBe(false);
+      }
       room.width = width;
       if (by.startsWith("the window")) restoreWindow = resizeWindow(window.innerWidth - 140);
       sizes.resize();

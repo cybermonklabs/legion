@@ -14,6 +14,7 @@ import (
 
 	"os"
 	"regexp"
+	"slices"
 
 	"strings"
 
@@ -506,9 +507,27 @@ type KeyedAnswer struct {
 	Request    *http.Request       `json:"-" dispatch:"private"`
 	header     http.Header
 	status     int
-	Body       bytes.Buffer           `json:"-" dispatch:"private"`
-	Passed     bool                   `json:"-" dispatch:"private"`
+	Body       bytes.Buffer `json:"-" dispatch:"private"`
+	Passed     bool         `json:"-" dispatch:"private"`
+	passedCode string
 	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
+}
+
+// RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too
+// long to keep it is "" too, unless the write that passed the limit completed the body.
+func (a *KeyedAnswer) RefusalCode() string {
+	if a.Passed {
+		return a.passedCode
+	}
+	return keptRefusalCode(a.Body.Bytes())
+}
+
+func keptRefusalCode(body []byte) string {
+	var refusal ErrorBody
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
 }
 
 func (a *KeyedAnswer) Header() http.Header {
@@ -535,6 +554,9 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 		return a.Body.Write(p)
 	}
 	a.Passed = true
+	if a.status >= http.StatusBadRequest {
+		a.passedCode = keptRefusalCode(slices.Concat(a.Body.Bytes(), p))
+	}
 	if a.Recipients != nil {
 		body := append(a.Body.Bytes(), p...)
 		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
