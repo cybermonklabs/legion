@@ -96,8 +96,6 @@ type grantValues struct {
 	// its place in that index.
 	due time.Time
 	at  int
-	// counted is whether the entry holds a value generation, not just bookkeeping.
-	counted bool
 }
 
 // held is the grant's values when they may still be used, and the drop count the read that took
@@ -161,9 +159,11 @@ func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecr
 	if g.gone || g.drops != drops {
 		return
 	}
+	if g.values == nil {
+		c.count++
+		c.entries.Set(c.count)
+	}
 	g.values, g.version, g.keptAt = values, version, drops
-	c.countLocked(g, true)
-	c.entries.Set(c.count)
 }
 
 // drop takes name out of this grant's values and leaves every other name of it in place.
@@ -264,7 +264,8 @@ func (g *grantValues) clear() {
 // pod holds the values, and an entry dropped early costs the grant's next request one more read.
 type valueCache struct {
 	clock clock.Clock
-	// entries is Options.ValueEntries, set to the count of entries at each change of it.
+	// entries is Options.ValueEntries, set to count at each change of it: how many of the entries
+	// hold a value generation (grantValues.values).
 	entries *metrics.Gauge
 	count   int64
 
@@ -348,7 +349,7 @@ func (c *valueCache) end(grantID string, before uint64) int {
 		return 0
 	}
 	removed := 0
-	if held.counted {
+	if held.hasValues() {
 		removed = 1
 	}
 	c.removeLocked(held)
@@ -467,23 +468,11 @@ func (c *valueCache) dropName(name string) {
 	}
 }
 
-// countLocked counts only entries that hold a value generation. The cache lock also covers the
-// transitions that change this count, so an end reports exactly its gauge removal.
-func (c *valueCache) countLocked(held *grantValues, present bool) {
-	if c.grants[held.grant] != held || held.counted == present {
-		return
-	}
-	held.counted = present
-	if present {
-		c.count++
-	} else {
-		c.count--
-	}
-}
-
 // removeLocked takes held out of the cache and clears it.
 func (c *valueCache) removeLocked(held *grantValues) {
-	c.countLocked(held, false)
+	if held.hasValues() {
+		c.count--
+	}
 	heap.Remove(&c.index, held.at)
 	delete(c.grants, held.grant)
 	held.clear()
@@ -554,19 +543,20 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	now := s.clock.Now()
 	held := s.values.take(grant, now)
 
-	// The live policy version, read once for both of the checks below: the broker holds one
-	// snapshot, so this is a read of a pointer and costs no query.
-	version := s.grants.PolicyVersion()
 	// The common path, checked before the single-flight lock: the grant's values are held and
 	// still usable, so every parallel request of one grant answers from them at once. Taking
-	// read first would put them all in a queue behind a read that is not going to happen.
-	if values, _, fresh := held.held(now, version, s.keepValues); fresh {
+	// read first would put them all in a queue behind a read that is not going to happen. The
+	// policy version is the broker's one snapshot's, so reading it is a pointer's read and costs no
+	// query.
+	if values, _, fresh := held.held(now, s.grants.PolicyVersion(), s.keepValues); fresh {
 		return values, nil
 	}
 
 	held.read.Lock()
 	defer held.read.Unlock()
-	now = s.clock.Now()
+	// Both read again: the read this request waited for can have run under a newer policy version
+	// than the one above, and its answer is this request's too.
+	now, version := s.clock.Now(), s.grants.PolicyVersion()
 	values, drops, fresh := held.held(now, version, s.keepValues)
 	if fresh {
 		return values, nil

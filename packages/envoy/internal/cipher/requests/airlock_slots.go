@@ -1,7 +1,7 @@
-// packages/envoy/internal/cipher/requests/airlock_mint.go
-// airlock_mint.go is where an airlock grant's mints do not happen. A session's release of a name
-// behind the airlock hands the session placeholders and no value, so it calls no minter to learn
-// which slots the value fills: it reads the name's type and non-secret metadata instead
+// packages/envoy/internal/cipher/requests/airlock_slots.go
+// The slots of a minted name behind the airlock, as a session's release learns them. The release
+// hands the session placeholders and no value, so it calls no minter to learn which slots the value
+// fills: it reads the name's type and non-secret metadata instead
 // (Machine.Minters, airlockSlots). The proxy mints the value itself, once for each value generation
 // of the grant on its pod, the first at the grant's first call there (AirlockValues, read by
 // proxy's valuesFor), so a grant that no call uses costs no mint.

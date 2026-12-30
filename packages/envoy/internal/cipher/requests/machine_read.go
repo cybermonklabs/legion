@@ -966,14 +966,14 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 // noted (noteLeftOut), or the minter's failure as a release answers it (typeRefused), version being
 // the value version request's stored value was read at (typeRequest).
 //
-// airlock says the airlock holds name back, its value going to the proxy or to nobody. Such a
-// release of a github-app or github-app-kms secret's value-token profile (scopeKeyOf) is served the
-// token of its scope that an earlier release minted, while at least MintAgainBefore of it is
-// left, and else mints the token later releases of the scope are served (scopeTokens.serve),
-// counted by ScopeTokenReleases: the release's own checks have all run by now, and only its mint
-// is shared.
+// airlock says the airlock holds name back, so its value goes to the airlock's proxy alone
+// (AirlockValues). Such a read of a github-app or github-app-kms secret's value-token profile
+// (scopeKeyOf) is served the token of its scope that an earlier read minted, while at least
+// MintAgainBefore of it is left, and else mints the token later reads of the scope are served
+// (scopeTokens.serve), counted by ScopeTokenReleases: the read's own checks have all run by now, and
+// only its mint is shared.
 // The token is held for name and for the stored secret request reads (request.Source), a reread
-// of either of which drops it. Its mintedFrom says whether other releases hold its token
+// of either of which drops it. Its mintedFrom says whether other reads hold its token
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
@@ -992,7 +992,7 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 		case shared:
 			from.scope, outcome = scopeMinted, "miss"
 		default:
-			// Minted for the scope, but neither held for it nor waited for: this release's
+			// Minted for the scope, but neither held for it nor waited for: this read's
 			// alone, which it gives back as any value it minted.
 			outcome = "miss"
 		}

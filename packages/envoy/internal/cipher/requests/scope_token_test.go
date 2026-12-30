@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -447,10 +449,10 @@ func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
 // TestAReleaseMintsNothingAndAnswersTheSameInAWarmScope: a session's release behind the airlock
 // mints nothing, whether or not the broker holds a token of its scope, and answers the same in
 // both: the one value slot, which it hands a placeholder for and never the token, and the entry the
-// cut of the profile's permissions left out. The proxy's read mints the scope's token. A release of
-// the same scope's value outside the airlock, which hands the session the token itself, mints a
-// token of its own. Nothing is given back to GitHub: the scope's token is one other releases hold,
-// and the session holds the other.
+// cut of the profile's permissions left out, which the first release alone logs. The proxy's read
+// mints the scope's token. A release of the same scope's value outside the airlock, which hands the
+// session the token itself, mints a token of its own. Nothing is given back to GitHub: the scope's
+// token is one other releases hold, and the session holds the other.
 //
 // The named revert: mint for a release behind the airlock, and the first release mints; serve a
 // release outside the airlock from the scope's token, and the session is handed the token the proxy
@@ -459,6 +461,8 @@ func TestAReleaseMintsNothingAndAnswersTheSameInAWarmScope(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
 	wantLeftOut := map[string]map[string][]string{"GITHUB_ISSUES": {standInOwner: {"issues"}}}
+	said := &logtest.Recorder{}
+	f.Log = slog.New(said)
 	var placeholders []string
 	var token string
 	for i, scope := range []string{"cold", "warm"} {
@@ -479,6 +483,15 @@ func TestAReleaseMintsNothingAndAnswersTheSameInAWarmScope(t *testing.T) {
 		}
 		if !reflect.DeepEqual(release.GitHubLeftOut, wantLeftOut) {
 			t.Errorf("the release in a %s scope says the cut left out %v; want %v", scope, release.GitHubLeftOut, wantLeftOut)
+		}
+		lines := 0
+		for _, line := range said.Records() {
+			if line.Message == requests.ProfilePermissionLeftOutMessage {
+				lines++
+			}
+		}
+		if lines != 1 {
+			t.Errorf("the log says %d times by the release in a %s scope that the cut left an entry out; want once, at the first release", lines, scope)
 		}
 		placeholders = append(placeholders, slots[requests.SlotValue])
 		token = f.token(t, grantID, "GITHUB_ISSUES")

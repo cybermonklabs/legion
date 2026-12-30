@@ -71,9 +71,9 @@ type grantWatch struct {
 	// fails with no answer about the grant.
 	grant, placeholder, operator string
 
-	// members is every open call that depends on the grant. carrying is how many of them are
-	// handled for this grant, whose names and values they carry: the read reads the grant's
-	// values only while one is.
+	// members is every open call that depends on the grant. carrying is how many of them carry a
+	// value of it, those handled for this grant and not unswapped (connInfo.unswapped): the read
+	// reads the grant's values only while one does.
 	members  map[*carriedCall]struct{}
 	carrying int
 
@@ -126,8 +126,8 @@ type grantReading struct {
 	// grant's person does.
 	decided bool
 	cut     *cutCall
-	// values is the grant's values, read for the calls handled for this grant; nil where the read
-	// was not made or failed, and valuesCut is a failed read's end of those calls, nil for a read
+	// values is the grant's values, read for the calls that carry one; nil where the read was not
+	// made or failed, and valuesCut is a failed read's end of those calls, nil for a read
 	// that did not happen.
 	values    map[string]requests.AirlockSecret
 	valuesCut *cutCall
@@ -159,7 +159,9 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	if info.handledBy != "" {
 		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
 	}
-	call.handled.carrying++
+	if info.unswapped == "" {
+		call.handled.carrying++
+	}
 	w.open++
 	w.settleLocked()
 	return call
@@ -217,7 +219,9 @@ func (s *Server) leaveCarried(call *carriedCall) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	call.left = true
-	call.handled.carrying--
+	if call.info.unswapped == "" {
+		call.handled.carrying--
+	}
 	w.leaveLocked(call.presented, call)
 	if call.handled != call.presented {
 		w.leaveLocked(call.handled, call)
@@ -270,8 +274,7 @@ func (s *Server) watchGrant(ctx context.Context, g *grantWatch) {
 }
 
 // beginCarriedRead numbers the read of g that starts now and answers whether it reads the grant's
-// values, which it does while a member is handled for the grant, and false for an entry that has
-// left.
+// values, which it does while a member carries one, and false for an entry that has left.
 func (s *Server) beginCarriedRead(g *grantWatch) (uint64, bool, bool) {
 	w := s.carried
 	w.mu.Lock()

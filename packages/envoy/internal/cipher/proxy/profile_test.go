@@ -200,6 +200,7 @@ func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:          (&enroll.Service{Store: pr.st}).Replay,
 		Minters:         map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
+		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nprofile-rig\n-----END CERTIFICATE-----\n" },
 	}
 	m.Chain = requests.NewChainVerifier(pr.st, profileAudience, time.Minute, m.Policy)
@@ -225,30 +226,40 @@ func (pr *profileRig) grant(t *testing.T, name, target string) (grantID string, 
 // lifetime seconds (nil for one that names none).
 func (pr *profileRig) grantAs(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey, name, target string, lifetime *int) (grantID string, released *requests.AirlockRelease) {
 	t.Helper()
+	return pr.grantNames(t, enrollmentID, key, []string{name}, target, lifetime)
+}
+
+// grantNames is grantAs for one grant of every one of names, each narrowed to target.
+func (pr *profileRig) grantNames(t *testing.T, enrollmentID string, key *ecdsa.PrivateKey, names []string, target string, lifetime *int) (grantID string, released *requests.AirlockRelease) {
+	t.Helper()
 	m := pr.grants.machine.Load()
 	var locations []string
 	if target != "" {
 		locations = []string{target}
 	}
-	signed, err := record.Sign(key, profileAudience, []record.AuthorizationDetail{{
-		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations,
-	}}, "call GitHub through the proxy", "", lifetime, time.Now())
+	var details []record.AuthorizationDetail
+	for _, name := range names {
+		details = append(details, record.AuthorizationDetail{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations})
+	}
+	signed, err := record.Sign(key, profileAudience, details, "call GitHub through the proxy", "", lifetime, time.Now())
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
 	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
+		t.Fatalf("Create(%v) = %+v, %v; want a grant at once", names, request, err)
 	}
 	release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, requests.ReleaseCall{})
 	if err != nil {
-		t.Fatalf("Values(%s): %v", name, err)
+		t.Fatalf("Values(%v): %v", names, err)
 	}
 	if release.Airlock == nil {
 		t.Fatalf("the release names nothing behind the proxy: %+v", release)
 	}
-	if _, inline := release.Values[name]; inline {
-		t.Fatalf("the release hands over %s's value itself; want it behind the proxy alone", name)
+	for _, name := range names {
+		if _, inline := release.Values[name]; inline {
+			t.Fatalf("the release hands over %s's value itself; want it behind the proxy alone", name)
+		}
 	}
 	return *request.GrantID, release.Airlock
 }

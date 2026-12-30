@@ -399,6 +399,10 @@ type connInfo struct {
 	// proves (handledFor), and "" otherwise: the watch of the call reads that grant again by it
 	// (watchCarried). It is set on the copy of this one request, never on the connection's own.
 	handledBy string
+	// unswapped is, on the copy one request reads, unswappedCredential's word for a request that
+	// takes nothing of the grant it is handled for to GitHub, and "" for every other: serveBound and
+	// the watch of the call read no value of the grant for it.
+	unswapped string
 	// cut is the connection under this one's TLS, which the cut of a joined connection
 	// stops before it writes close_notify (cutJoined). It travels here so that the watcher
 	// of a join reaches it as it reaches everything else it was opened with, rather than

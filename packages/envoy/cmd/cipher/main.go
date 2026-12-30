@@ -59,7 +59,7 @@ type command struct {
 var commands = []command{
 	{"result-grant", "agent-secrets result-grant -- COMMAND [ARGS...]", "Prove a GitHub workflow run and run COMMAND with a results-only proxy placeholder.\nThe broker alone holds the access token and signing key; the command receives neither."},
 	{"github-session", "agent-secrets github-session --runtime-dir DIR --profile NAME --target OWNER/REPO --ready-fd FD",
-		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD after the socket, configuration and grant are usable."},
+		"Serve the read-only GitHub CLI pilot over a private Unix socket until stdin closes.\nWrite ready to FD once the socket and configuration are usable and the grant is live. GitHub is first\nasked for the token at the first call, which is refused for a repository the App does not reach."},
 	{"keygen", "agent-secrets keygen --out <dir>",
 		"Write a new signing key to <dir>/key.pem and print its thumbprint. A box's launcher runs it\ninside the box before enrolling it."},
 	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",

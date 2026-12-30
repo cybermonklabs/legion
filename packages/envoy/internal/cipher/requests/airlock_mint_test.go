@@ -1,8 +1,8 @@
 // packages/envoy/internal/cipher/requests/airlock_mint_test.go
-// Where an airlock grant's mints happen (airlock_mint.go), driven through the broker's exported
-// surface, the production minters and metadata readers, and real airlock proxies (proxy.Server),
-// each one pod's. A session's release of a name behind the airlock reads the name's type and
-// metadata and mints nothing, and the proxy mints the value once for each value generation of the
+// Where an airlock grant's mints happen, driven through the broker's exported surface, the
+// production minters and metadata readers, and real airlock proxies (proxy.Server), each one pod's.
+// A session's release of a name behind the airlock reads the name's type and metadata and mints
+// nothing (airlock_slots.go), and the proxy mints the value once for each value generation of the
 // grant on its pod. The GitHub stand-in is one TLS service that is both GitHub's API host behind
 // the airlock and the minter's endpoint, so its records count every mint, every revoke and every
 // call a proxy carried.
@@ -76,7 +76,8 @@ const (
 // profiles of APP_KEY behind the github kind. AUTO_READ is a bare token of standInOwner, and
 // AUTO_PROOFS one of its standInRepository alone, each granted at once; APP_PROOFS is the same as
 // AUTO_PROOFS at human tier, so its request goes to the secret's owner and gets Create's check
-// mint first; AUTO_INSTALLATIONS is the installations of both accounts, AUTO_JWT the App's own JSON
+// mint first; BOTH_PROOFS is the installations of both accounts, each for a repository it names, and
+// AUTO_INSTALLATIONS the installations of both with no repository named, AUTO_JWT the App's own JSON
 // Web Token, AUTO_KMS_READ a bare token of standInOwner from KMS_APP_KEY, the same App signed for
 // by Cloud KMS, and INSTALLED_READ the stored tokens of INSTALLED_KEY. Every other secret of the
 // rig is behind its kind by its own proxy tag.
@@ -84,6 +85,7 @@ var mintRigProfiles = policytest.KindsFile(
 	`{"name": "AUTO_READ", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
 	`{"name": "AUTO_PROOFS", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
 	`{"name": "APP_PROOFS", "source": "APP_KEY", "tier": "human", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
+	`{"name": "BOTH_PROOFS", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["acme", "ada"], "repositories": ["acme/proofs", "ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 	`{"name": "AUTO_INSTALLATIONS", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 	`{"name": "AUTO_JWT", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
 	`{"name": "AUTO_KMS_READ", "source": "KMS_APP_KEY", "tier": "agent", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
@@ -858,8 +860,9 @@ func tokenScopesOf(installations map[string]secrets.Installation) map[string]sec
 // calls together for a reread that moved the value) begins that pod's next generation, which mints
 // once however many calls arrive at once, and leaves the other pod's alone. Nothing is revoked: a
 // token a generation stops spending lapses. A grant that ends before its first call costs no mint.
-// A grant a person approved costs one mint for its calls too, after the mint and the revoke of
-// Create's check before the person is asked (profile_check.go).
+// A grant of two installations costs one mint for each. A grant a person approved costs one mint for
+// its calls too, after the mint and the revoke of Create's check before the person is asked
+// (profile_check.go).
 //
 // The negative control is readRelease's mint and discard restored: the release then mints a token
 // itself and gives it back, so the first count fails at one token request and one revoke where it
@@ -894,11 +897,24 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 		if err := podA.RevokeGrant(t.Context(), grantID, r.enrollmentID, nil); err != nil {
 			t.Fatalf("RevokeGrant: %v", err)
 		}
-		status, err := podA.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names["AUTO_PROOFS"].Slots[requests.SlotValue])
-		if err == nil && status == http.StatusOK {
-			t.Fatal("a call of the ended grant reached the repository; want it refused")
+		_, err := podA.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names["AUTO_PROOFS"].Slots[requests.SlotValue])
+		if err == nil || !strings.Contains(err.Error(), http.StatusText(http.StatusProxyAuthRequired)) {
+			t.Fatalf("a call of the ended grant answered %v; want its CONNECT refused 407", err)
 		}
 		r.requireMints(t, before, 0, 0, "after the ended grant's release and first call")
+	})
+
+	t.Run("a grant of two installations that names repositories", func(t *testing.T) {
+		before := r.count()
+		released := r.release(t, podA.Machine, r.ask(t, podA.Machine, "BOTH_PROOFS"), "BOTH_PROOFS")
+		r.requireMints(t, before, 0, 0, "after the session's release")
+		for _, call := range []string{"first", "second"} {
+			status, err := podA.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names["BOTH_PROOFS"].Slots[requests.GitHubSlot(standInOwner)])
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("the %s call = %d, %v; want 200", call, status, err)
+			}
+			r.requireMints(t, before, 2, 0, "after the "+call+" call, one for each installation")
+		}
 	})
 
 	t.Run("a request a person approves", func(t *testing.T) {

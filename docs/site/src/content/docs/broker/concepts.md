@@ -1220,10 +1220,10 @@ of kinds: those blocks apply to their declared profiles, not to generated words.
 ### A GitHub App's own token
 
 A declared profile of a `github-app` source can set `"value": "app"` in its `github` block.
-It must be behind the airlock. The broker signs the App's JSON Web Token at release, without
-calling GitHub, and gives the command only a placeholder. The private key never enters the
-proxy's grant cache. This token represents the whole App and accepts neither `github.repositories`
-nor `--target`. An access word never gets this token.
+It must be behind the airlock. The release gives the command only a placeholder, and the broker
+signs the App's JSON Web Token at the grant's first call, without calling GitHub. The private key
+never enters the proxy's grant cache. This token represents the whole App and accepts neither
+`github.repositories` nor `--target`. An access word never gets this token.
 
 The proxy inserts the App token only on `GET` and `HEAD` to `api.github.com` at `/app` or a path
 under `/app/`. The kind's and profile's `allow` rules still apply.
@@ -1938,7 +1938,8 @@ The broker evaluates every name
   expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
   it, as it does for every minted value; the release's `expires_at` is the grant's end. The broker
   reads the stored value for each release, as it reads any secret, and mints from
-  it. It never returns the stored App key or refresh token. It also reads each type secret's value
+  it at that release or, behind the airlock, reads it again at the grant's first call and mints
+  then. It never returns the stored App key or refresh token. It also reads each type secret's value
   once for each new version or type, and checks it as the minter reads it, so a value the
   minter could not mint from leaves the secret out (`value-malformed`) before anyone asks for it.
   `agent-secrets secret` checks a value the same way before it writes one. A token lasts about an
@@ -1962,7 +1963,8 @@ The broker evaluates every name
   ([manage a secret](/legion/broker/guides/manage-a-secret/#change-its-owner-tier-type-requesters-or-max-grant)).
   A change reverted before any release finds
   it leaves the grant as it was: it was approved for that secret, type and source, and its next
-  release mints a token of that same type from that same source, never the stored value. A release
+  mint, at a release or behind the airlock at a call, is a token of that same type from that same
+  source, never the stored value. A release
   reads the source the policy serves the name from: the source the request froze, or, while a
   deployment moves its store to another prefix, the policy's source when the frozen one counts as
   it under `BROKER_SECRETS_SECOND_PREFIX`, and never that frozen one
@@ -3013,12 +3015,14 @@ and none if no call comes. A pod's values stay in its own memory: another pod mi
 first call. GitHub says whether an installation reaches a repository only in its answer to a token
 request, so the release of a GitHub profile that names a repository out of reach succeeds, and the
 grant's first call is answered `403 PROFILE_MINT_REFUSED`, which names the repositories the token
-request asked for. Where GitHub refuses the token of one name or one account, every call of the grant
-is refused, also a call for another name or account. The refusal is not kept: each later call asks
-GitHub again, and the broker revokes each token that GitHub minted for the grant before the refusal,
-but for the token of a `"value": "token"` profile, which its scope keeps for other grants. The check
-that `Create` makes of a GitHub profile before it asks a person to approve the request still mints
-the token and revokes it at once, since no grant exists yet to spend it.
+request asked for. Where GitHub refuses the token of one name or one account, every call that
+carries a placeholder of the grant is refused, also a call for another name or account. The refusal
+is not kept: each later such call asks GitHub again, and the broker revokes each token that GitHub
+minted for the grant before the refusal, but for the token of a `"value": "token"` profile, which
+its scope keeps for other grants. A call to GitHub that carries no placeholder of the grant takes
+nothing of it, so it asks for no token and is not refused for one. The check that `Create` makes of
+a GitHub profile before it asks a person to approve the request still mints the token and revokes it
+at once, since no grant exists yet to spend it.
 
 The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
 grants that hold the same installation token: an entry's key holds the grant, the token after the

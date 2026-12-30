@@ -937,6 +937,57 @@ func refusedEnded(t *testing.T, what string, answer *http.Response, body, remove
 	}
 }
 
+// versionReads counts policy-version reads after each answers, so a row can change the version
+// once every request waiting for a values read has seen the old one.
+type versionReads struct {
+	*gatedGrants
+	calls atomic.Int64
+}
+
+func (g *versionReads) PolicyVersion() string {
+	version := g.gatedGrants.PolicyVersion()
+	g.calls.Add(1)
+	return version
+}
+
+// TestRequestsWaitingAcrossAPolicyChangeShareTheRead: a policy change can finish while the first
+// request reads a grant's values. That read answers under the new version, and every request already
+// waiting for it uses its values rather than minting them again.
+func TestRequestsWaitingAcrossAPolicyChangeShareTheRead(t *testing.T) {
+	gated := &gatedGrants{fakeGrants: newFakeGrants(), gates: map[string]*readGate{}}
+	grants := &versionReads{gatedGrants: gated}
+	r := newRig(t, Options{Grants: grants})
+	r.grants = gated.fakeGrants
+	gate := gated.shut(t, "values "+testGrantID)
+	connection, err := gated.AirlockConnection(t.Context(), workerPlaceholder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 3)
+	take := func() {
+		_, err := r.proxy.valuesFor(t.Context(), connection)
+		done <- err
+	}
+	go take()
+	testwait.Receive(t, "the first values read", gate.arrived)
+	go take()
+	go take()
+	testwait.Until(t, "the waiting requests to read the old policy version", func() (int64, bool) {
+		calls := grants.calls.Load()
+		return calls, calls >= 3
+	})
+	gated.setPolicyVersion("policy-v2")
+	gate.open()
+	for range 3 {
+		if err := testwait.Receive(t, "a values request", done); err != nil {
+			t.Fatalf("valuesFor after the policy change: %v", err)
+		}
+	}
+	if reads := gated.valueReads(testGrantID); reads != 1 {
+		t.Fatalf("the policy change made %d reads of the grant's values; want one shared read", reads)
+	}
+}
+
 // gatedGrants is the rig's fake grant source with a gate a row can shut on one read: the read
 // waits at it once it has begun, before the fake answers it, until the row opens it. So a row
 // holds one read of a grant's connection or values in flight while it drives others past it, and

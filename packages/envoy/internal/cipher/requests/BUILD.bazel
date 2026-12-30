@@ -4,7 +4,7 @@ go_library(
     name = "requests",
     srcs = [
         "airlock.go",
-        "airlock_mint.go",
+        "airlock_slots.go",
         "end_pending.go",
         "event_subscriptions.go",
         "github_app.go",

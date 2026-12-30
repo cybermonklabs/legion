@@ -2,7 +2,7 @@
 // The one release loop of a grant, which both of its releases run: the session's own (Values,
 // machine_read.go) and the proxy's (AirlockValues, airlock.go). It reads or mints each granted
 // name - the session's release of a minted name behind the airlock reads its metadata instead
-// (airlock_mint.go) - splits the names the airlock holds back into their slots, and writes the one
+// (airlock_slots.go) - splits the names the airlock holds back into their slots, and writes the one
 // grant.used row and the one log line the release writes, with the detail of whichever caller
 // wrote it. One loop rather than two, because a fix to the split or to that row must not land in
 // one release and not in the other.
