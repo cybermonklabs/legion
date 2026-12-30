@@ -1,6 +1,6 @@
 import { useFittedTitle } from "@legion/design/compositions";
 import { KindGlyph } from "@legion/design/ui";
-import { type ReactNode, useContext } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
@@ -19,13 +19,14 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
+import type { OwnedAsk } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
+import { useControlName } from "./useControlName";
 
 export interface HeadIssue {
   readonly document?: {
@@ -34,13 +35,11 @@ export interface HeadIssue {
     readonly name: string | undefined;
     readonly project: string;
     readonly slug: string;
-    readonly to?: string | undefined;
   };
   readonly issue?: {
     readonly elementTiming: string | undefined;
     readonly issueKey: string;
     readonly title: string;
-    readonly to?: string | undefined;
   };
   readonly session?: {
     readonly elementTiming: string;
@@ -88,8 +87,9 @@ export interface HeadStatus {
 
 export interface HeadMore {
   readonly askId?: string;
-  readonly label: string;
-  readonly namesQuestion: boolean;
+  readonly name:
+    | { readonly kind: "ask"; readonly ask: OwnedAsk }
+    | { readonly kind: "label"; readonly label: string; readonly namesQuestion: boolean };
   readonly onNextChange?: () => void;
   readonly onSkipToAnswer?: () => void;
   readonly openPage: string | undefined;
@@ -120,7 +120,7 @@ export interface HeadPlaces {
   readonly issue?: HeadIssue;
   readonly kind?: {
     readonly compact: boolean;
-    readonly compactInTightHead: keyof typeof TIGHT_KIND | undefined;
+    readonly compactInTightHead: boolean;
     readonly kind: InboxThreadType;
   };
   readonly mark?: HeadMark;
@@ -145,11 +145,6 @@ const KIND_WORDS: Record<InboxThreadType, string> = {
   question: "Question",
 };
 
-const TIGHT_KIND = {
-  ask: "@max-[22rem]/askhead:sr-only",
-  thread: "@max-[30rem]/askhead:sr-only",
-} as const;
-
 function KindLabel({
   compact,
   compactInTightHead,
@@ -173,11 +168,7 @@ function KindLabel({
       </span>
       <span
         className={
-          compact
-            ? "sr-only"
-            : compactInTightHead === undefined
-              ? undefined
-              : TIGHT_KIND[compactInTightHead]
+          compact ? "sr-only" : compactInTightHead ? "@max-[22rem]/askhead:sr-only" : undefined
         }
         data-ask-kind-word=""
       >
@@ -200,14 +191,8 @@ function IssueTitle({ title }: { title: string }): ReactNode {
   );
 }
 
-function IssueUnit({
-  elementTiming,
-  issueKey,
-  title,
-  to,
-}: NonNullable<HeadIssue["issue"]>): ReactNode {
+function IssueUnit({ elementTiming, issueKey, title }: NonNullable<HeadIssue["issue"]>): ReactNode {
   const tooltips = useTooltips();
-  const where = { key: issueKey, kind: "issue" } as const;
   const fullName = `${issueKey} ${title}`.trim();
   return (
     <Link
@@ -216,8 +201,7 @@ function IssueUnit({
       className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`}
       data-issue-unit={issueKey}
       title={tooltips ? fullName : undefined}
-      to={to ?? buildIssuePath(where)}
-      {...referenceTriggerProps(where)}
+      to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       <span className="flex w-full min-w-0 items-center overflow-hidden">
         <span
@@ -243,7 +227,7 @@ function DocumentLink({ document }: { document: NonNullable<HeadIssue["document"
     <Link
       className={control ? DOCUMENT_CONTROL : `min-w-0 py-1 text-sm hover:underline ${pageInkText}`}
       {...{ elementtiming: control ? document.elementTiming : undefined }}
-      to={document.to ?? buildProjectPath(where)}
+      to={buildProjectPath(where)}
       {...referenceTriggerProps(where)}
     >
       <span {...{ elementtiming: document.elementTiming }}>
@@ -289,7 +273,7 @@ const SNOOZE_ROOM_LINES = ["Until you", "59 minutes"] as const;
 function SnoozeRoom({ until }: { until: string | null }): ReactNode {
   return (
     <span
-      className={`relative mr-1 grid shrink-0 text-xs @max-[30rem]/askhead:pointer-coarse:-mr-1 md:hidden ${textMutedOnCanvas}`}
+      className={`relative mr-1 grid shrink-0 text-xs md:hidden ${textMutedOnCanvas}`}
       data-head-snooze-room=""
     >
       <span
@@ -350,6 +334,38 @@ function Snooze({
   );
 }
 
+type MoreMenu = Omit<HeadMore, "name"> & {
+  readonly assign: AssignFacts | undefined;
+  readonly refusalIn: HTMLSpanElement | null;
+};
+
+function AskNamedMore({ ask, ...menu }: MoreMenu & { readonly ask: OwnedAsk }): ReactNode {
+  const { name, reads } = useControlName(ask, undefined);
+  return (
+    <>
+      <AskMoreMenu {...menu} label={name} namesQuestion />
+      {reads}
+    </>
+  );
+}
+
+function More({
+  assign,
+  more: { name, ...more },
+  refusalHost,
+}: {
+  assign: AssignFacts | undefined;
+  more: HeadMore;
+  refusalHost: HTMLSpanElement | null;
+}): ReactNode {
+  const menu: MoreMenu = { ...more, assign, refusalIn: refusalHost };
+  return name.kind === "ask" ? (
+    <AskNamedMore {...menu} ask={name.ask} />
+  ) : (
+    <AskMoreMenu {...menu} label={name.label} namesQuestion={name.namesQuestion} />
+  );
+}
+
 export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head, refusalHost } = drawn;
   const { issue, mark } = head;
@@ -379,16 +395,11 @@ export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
 
 export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const tooltips = useTooltips();
-  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
   const { actions, mark, replied, status, urgency } = head;
   const { assign, dismiss, more, snooze } = actions;
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
-  const ofThread =
-    wrap && dismiss !== undefined
-      ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
-      : "";
   const below = inIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : "";
   return (
     <span
@@ -445,16 +456,16 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`
             : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
-        {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
-        <AskMoreMenu
-          {...more}
+        {dismiss === undefined ? null : <DismissControl shown thread={dismiss} />}
+        <More
           assign={assign?.inMenu === true ? assign.facts : undefined}
-          refusalIn={refusalHost}
+          more={more}
+          refusalHost={refusalHost}
         />
       </span>
     </span>
@@ -465,7 +476,13 @@ export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head } = drawn;
   if (head.kind === undefined) return null;
   return (
-    <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
+    <span
+      className={
+        head.issue === undefined
+          ? "flex self-center justify-self-end"
+          : "flex self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
+      }
+    >
       <KindLabel {...head.kind} />
     </span>
   );

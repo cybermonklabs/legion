@@ -31,7 +31,6 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
-  bgTransparent,
   growingField,
   inlineWarningText,
   pageKindBullet,
@@ -116,17 +115,7 @@ const ON_PAGE = {
   warning: pageStateText.waiting,
 } as const;
 
-type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack";
-
-export interface ApprovalFootPress {
-  readonly held: boolean;
-  readonly note: () => string;
-  readonly onRefusedPress: () => void;
-  readonly refusal: string | null;
-  readonly refusalShownBy: string | undefined;
-}
-
-const OUTLINE_FIELD = `block w-full resize-none p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid ${bgTransparent}`;
+type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -336,7 +325,6 @@ export function AskBody({
     onFormAttached,
     otherSelected,
     questionBackOut,
-    questionBackRefusal,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -407,7 +395,7 @@ export function AskBody({
         .querySelector<HTMLElement>("[data-ask-request-changes]")
         ?.focus({ preventScroll: true });
     }
-  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
+  }, [reasonRequired, reasonFieldShownBefore]);
   const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
@@ -568,7 +556,7 @@ export function AskBody({
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
           {...heldPress(refusing, sendClarification)}
-          className={`${outline ? "min-h-6 rounded-md px-2 text-xs" : "min-h-11 rounded-lg px-3 py-2 text-sm"} font-semibold ${filledLook}`}
+          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
           disabled={uploading}
           ref={focusAskBackInstead}
           type="button"
@@ -585,7 +573,7 @@ export function AskBody({
                 : undefined
           }
           held={refusing}
-          look={outline ? "secondary-small" : "secondary"}
+          look="secondary"
           onPress={() => sendAnswer(words.read(), answerPress.take())}
           onRefusedPress={refusedPress.anyway}
           refusal={answerRefusal}
@@ -719,13 +707,7 @@ export function AskBody({
                 )}
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
-              {approvalFoot({
-                held: questionBackOut || uploading,
-                note: words.read,
-                onRefusedPress: refusedPress.approve,
-                refusal: questionBackRefusal,
-                refusalShownBy: reasonId.approve,
-              })}
+              {approvalFoot({ held: questionBackOut || uploading, note: words.read })}
               {changesOption === undefined ? null : (
                 <RefusableButton
                   held={refusing}
@@ -755,7 +737,6 @@ export function AskBody({
         {menu.splitButton({
           onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
           reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
-          size: outline ? "small" : "regular",
         })}
       </div>
     );
@@ -836,14 +817,12 @@ export function AskBody({
           reasonsInField={inFoot}
           refusals={
             choiceShown
-              ? { answer: null, anyway: answerRefusal, approve: null, askBack: null }
+              ? { answer: null, anyway: answerRefusal, askBack: null }
               : changing
-                ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
+                ? { answer: answerRefusal, anyway: null, askBack: null }
                 : {
                     answer: menu.asksBack ? null : answerRefusal,
                     anyway: null,
-                    approve:
-                      approvalFoot === undefined || reasonRequired ? null : questionBackRefusal,
                     askBack: clarificationRefusal,
                   }
           }
@@ -1001,7 +980,7 @@ export function AskBody({
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
         aria-disabled={refusing || undefined}
-        className={outline ? "min-w-0" : "min-w-0 space-y-2"}
+        className="min-w-0 space-y-2"
         ref={optionsRef}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
@@ -1025,7 +1004,6 @@ export function AskBody({
             }}
             option={original === undefined ? option : originalOption(option, original)}
             palette={palette}
-            quiet={outline}
             renderText={renderText}
             source={source}
           />
@@ -1047,7 +1025,6 @@ export function AskBody({
             option={{ label: ASK_FORM_WORDS.other }}
             other
             palette={palette}
-            quiet={outline}
             renderText={renderText}
             source={source}
           />
@@ -1057,7 +1034,7 @@ export function AskBody({
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className={outline ? "mt-1 space-y-1" : inFoot ? "space-y-3" : "mt-3 space-y-3"}
+      className={inFoot ? "space-y-3" : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       id={formId}
@@ -1140,7 +1117,7 @@ export function AskBody({
   const threadBlock =
     thread === undefined || footThread !== undefined ? null : (
       <div
-        className={`${outline ? "mt-1" : "mt-3"} [&:not(:has(:not(:empty)))]:hidden`}
+        className="mt-3 [&:not(:has(:not(:empty)))]:hidden"
         data-ask-answer-thread=""
         key="thread"
       >
@@ -1211,7 +1188,6 @@ export function AskBody({
         ask={displayedAsk}
         handOn={menu.handOn}
         marks={marks}
-        quiet={outline}
         turnHolder={turnHolder}
         viewer={viewer}
       />
@@ -1285,12 +1261,6 @@ export function AskBody({
           {byline}
           {boxSlot === null ? instructionsBox : null}
           {framedQuestion}
-        </>
-      ) : outline ? (
-        <>
-          {ruleLine}
-          {boxSlot === null ? instructionsBox : null}
-          {question}
         </>
       ) : (
         <AskHeader

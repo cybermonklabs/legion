@@ -19,7 +19,7 @@ import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { type ApprovalFootPress, AskBody, answerTakesQuote } from "../ask-body/AskBody";
+import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
@@ -138,8 +138,7 @@ export const AskCard = memo(function AskCard({
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
-  const outline = frame === "outline";
-  const inBlock = frame === "block" || outline;
+  const inBlock = frame === "block";
   const inset = frame === "inset";
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
@@ -314,21 +313,13 @@ export const AskCard = memo(function AskCard({
       renderText={markdownText}
       rewrite={rewriteAsk}
       showHighUrgency={showHighUrgency}
-      /** In the outline the rows under the question are the thread, so the card draws none of it:
-          open or answered, the words of a reply stand once, in their own row. */
-      thread={threadInBody && !outline ? threadNode : undefined}
+      thread={threadInBody ? threadNode : undefined}
     />
   );
 
   if (head === undefined) {
     if (completed !== null) {
-      return outline ? (
-        <>
-          {body}
-          {readNotice}
-          {children}
-        </>
-      ) : (
+      return (
         <>
           {questionReads}
           {body}
@@ -345,12 +336,10 @@ export const AskCard = memo(function AskCard({
         <article
           aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
           className={
-            outline
-              ? "relative"
-              : inBlock
-                ? "relative mt-3"
-                : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-                  `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
+            inBlock
+              ? "relative mt-3"
+              : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+                `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
           }
           data-ask-card={displayedAsk.id}
           data-testid={`ask-${displayedAsk.id}`}

@@ -33,7 +33,6 @@ export interface AskCardMenu {
     menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
-    size?: "regular" | "small";
   }) => ReactNode;
   readonly openDecline: (() => void) | undefined;
 }
@@ -262,13 +261,11 @@ export function useAskCardMenu({
     menuOnly = false,
     onRefusedPress,
     reasonId,
-    size,
   }: {
     look?: "card";
     menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
-    size?: "regular" | "small";
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
@@ -283,7 +280,6 @@ export function useAskCardMenu({
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
-        size={size}
         wordsMark={marks?.pageChrome}
       />
     </div>

@@ -1,4 +1,4 @@
-import { kindTakesCompact, wordsWidth } from "@legion/design/compositions";
+import { kindTakesCompact } from "@legion/design/compositions";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 
@@ -19,7 +19,7 @@ import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";
-import type { HeadActions, HeadIssue, HeadMark, HeadMore } from "./head-parts";
+import type { HeadIssue, HeadMark } from "./head-parts";
 import { askWaitingOnPerson } from "./list-row";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isSnoozed } from "./snooze";
@@ -33,7 +33,6 @@ export interface AskCardHead {
     title?: string;
     status?: string;
     elementTiming?: string;
-    to?: string | undefined;
   };
   priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">;
   actions?: {
@@ -92,69 +91,6 @@ export function sessionHandles(
   };
 }
 
-export function askHeadActs({
-  actions,
-  ask,
-  issueKey,
-  label,
-  snoozeState,
-}: {
-  actions: AskCardHead["actions"];
-  ask: OwnedAsk;
-  issueKey: string | null;
-  label: string;
-  snoozeState: AskSnoozeState;
-}): {
-  assign: AssignFacts | undefined;
-  more: Pick<HeadMore, "askId" | "label" | "namesQuestion" | "reviews" | "sessionAuthor">;
-  snooze: HeadActions["snooze"];
-} {
-  const until = snoozeState.state === "ready" ? snoozeState.until : null;
-  return {
-    assign:
-      issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
-        ? {
-            askId: ask.id,
-            issueKey,
-            unassigned: actions.unassigned === true || askWaitingOnPerson(ask) === null,
-            viewer: actions.viewer,
-          }
-        : undefined,
-    more: {
-      askId: ask.id,
-      label,
-      namesQuestion: actions?.oneQuestion !== true,
-      reviews:
-        ask.kind === "approval" && ask.approval != null
-          ? { artifactId: ask.approval.artifact_id, issueKey }
-          : undefined,
-      sessionAuthor: sessionHandles(ask.author),
-    },
-    snooze:
-      actions?.snoozes !== true || ask.state !== "open"
-        ? undefined
-        : snoozeState.state === "ready"
-          ? {
-              askId: ask.id,
-              kind: "ready",
-              label,
-              until: isSnoozed({ snoozed_until: until }) ? until : null,
-            }
-          : { kind: "held" },
-  };
-}
-
-function issueTitleRoom(issue: Element, title: string): number | undefined {
-  const drawn = issue.querySelector("[data-card-issue-title]");
-  const words = drawn === null ? undefined : wordsWidth(drawn, title);
-  if (words === undefined) return undefined;
-  const gap = Number.parseFloat(getComputedStyle(issue).columnGap) || 0;
-  return [...issue.children].reduce((room, child) => {
-    const { width } = child.getBoundingClientRect();
-    return child.contains(drawn) || width === 0 ? room : room + width + gap;
-  }, words);
-}
-
 export function AskFrameHead({
   ask,
   head,
@@ -202,12 +138,20 @@ export function AskFrameHead({
   const state = ask.state;
   const { version, word } = askSettledState(ask);
   const actions = head.actions;
-  const { assign, more, snooze } = askHeadActs({ actions, ask, issueKey, label, snoozeState });
-  const snoozedUntil = snooze?.kind === "ready" ? snooze.until : null;
+  const assign: AssignFacts | undefined =
+    issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
+      ? {
+          askId: ask.id,
+          issueKey,
+          unassigned: actions.unassigned === true || askWaitingOnPerson(ask) === null,
+          viewer: actions.viewer,
+        }
+      : undefined;
+  const snoozeUntil = snoozeState.state === "ready" ? snoozeState.until : null;
+  const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
   const within = useWithinIssue(issueKey ?? undefined);
   const showIssue = !inReadingView && !within && (issueKey !== null || documentOwner !== undefined);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each value here that the effect does not read is a trigger: a commit that changes it draws, removes or rewords a part of the head, and the effect reads the parts' widths from the head as that commit left it
   useLayoutEffect(() => {
     const headElement = frame.current;
     const line = controls;
@@ -256,10 +200,6 @@ export function AskFrameHead({
               outer: headElement.clientWidth,
               sameLine,
               showIssue,
-              title:
-                issueElement === null || issueTitle === undefined
-                  ? undefined
-                  : issueTitleRoom(issueElement, issueTitle),
               width,
             })
           );
@@ -272,8 +212,6 @@ export function AskFrameHead({
     observer?.observe(headElement);
     observer?.observe(line);
     for (const part of line.children) observer?.observe(part);
-    for (const part of headElement.querySelectorAll("[data-ask-head-issue] > *"))
-      observer?.observe(part);
     document.fonts?.addEventListener("loadingdone", measure);
     return () => {
       observer?.disconnect();
@@ -287,7 +225,6 @@ export function AskFrameHead({
     inReadingView,
     issueStatus,
     issueKey,
-    issueTitle,
     kind,
     priority?.from,
     priority?.level,
@@ -300,14 +237,7 @@ export function AskFrameHead({
   const issuePlace: HeadIssue | undefined = !showIssue
     ? undefined
     : issueKey !== null
-      ? {
-          issue: {
-            elementTiming: head.issue?.elementTiming,
-            issueKey,
-            title: issueTitle ?? "",
-            to: head.issue?.to,
-          },
-        }
+      ? { issue: { elementTiming: head.issue?.elementTiming, issueKey, title: issueTitle ?? "" } }
       : documentOwner === undefined
         ? undefined
         : {
@@ -317,7 +247,6 @@ export function AskFrameHead({
               name: documentName,
               project: documentOwner.project,
               slug: documentOwner.slug,
-              to: head.issue?.to,
             },
           };
   return (
@@ -331,25 +260,28 @@ export function AskFrameHead({
             assign: assign === undefined ? undefined : { facts: assign, inMenu: assignInMenu },
             dismiss: actions?.dismissThread,
             more: {
-              ...more,
+              askId: ask.id,
+              name: { kind: "label", label, namesQuestion: actions?.oneQuestion !== true },
               onNextChange: actions?.onNextChange,
               onSkipToAnswer: actions?.onSkipToAnswer,
               openPage: actions?.openPage,
               reference,
+              reviews:
+                ask.kind === "approval" && ask.approval != null
+                  ? { artifactId: ask.approval.artifact_id, issueKey }
+                  : undefined,
+              sessionAuthor: sessionHandles(ask.author),
             },
-            snooze,
+            snooze:
+              actions?.snoozes !== true || state !== "open"
+                ? undefined
+                : snoozeState.state === "ready"
+                  ? { askId: ask.id, kind: "ready", label, until: snoozedUntil }
+                  : { kind: "held" },
           },
           flow: "wrap",
           issue: issuePlace,
-          kind: {
-            compact: compactKind,
-            compactInTightHead: showIssue
-              ? undefined
-              : actions?.dismissThread === undefined
-                ? "ask"
-                : "thread",
-            kind,
-          },
+          kind: { compact: compactKind, compactInTightHead: !showIssue, kind },
           mark:
             head.mark === undefined || "kind" in head.mark
               ? head.mark

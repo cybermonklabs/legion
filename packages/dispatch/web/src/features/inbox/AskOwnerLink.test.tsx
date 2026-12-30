@@ -55,7 +55,7 @@ test("a phone strip's issue owner has hidden floor and minimum measures and keep
   }
 });
 
-test("a phone strip's card title keeps the strip's reserved room and names the whole issue", () => {
+test("a phone strip's card title keeps the strip's reserved room and cuts by character", () => {
   const key = "HOLD-1";
   const fullName = `${key} ${LONG_TITLE}`;
   const view = render(

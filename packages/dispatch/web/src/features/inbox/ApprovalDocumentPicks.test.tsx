@@ -57,27 +57,6 @@ test("a request over two documents draws a tab for each, with the shown one sele
   }
 });
 
-test("a tab cuts a long document name, keeps the version whole after it, and keeps the whole name in its accessible name and tooltip", () => {
-  const name = `${"x".repeat(197)}.md`;
-  const view = render(
-    <DocumentTabs
-      documents={[requestDocument(), requestDocument({ artifact_id: "artifact-v", name })]}
-      onPick={() => {}}
-      shown="artifact-1"
-    />
-  );
-  try {
-    const tab = screen.getByRole("tab", { name: `${name} v4` });
-    const words = within(tab).getByTitle(name);
-    expect(words).toHaveTextContent(name);
-    expect(words).toHaveClass("truncate", "min-w-0");
-    expect(within(tab).getByText("v4")).toHaveClass("shrink-0");
-    expect(tab).toHaveClass("max-w-full");
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a tab press names the document the reader picked", async () => {
   const picked: string[] = [];
   const view = render(

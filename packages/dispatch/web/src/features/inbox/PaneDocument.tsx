@@ -1,7 +1,6 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
-  Component,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -14,9 +13,8 @@ import {
 
 import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
-import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
@@ -359,7 +357,6 @@ function useDocumentAtBlock({
     return () => window.clearTimeout(wait);
   }, [artifactId, waitsForBlock]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
@@ -547,7 +544,7 @@ export function DocumentPane({
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
-      <KeptPaneFocus item={item}>{body()}</KeptPaneFocus>
+      {body()}
     </PaneFrame>
   );
 }

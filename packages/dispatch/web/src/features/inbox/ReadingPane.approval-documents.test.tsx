@@ -306,7 +306,8 @@ function HandOnWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
 }
 
-function renderApproval(ask: InboxRow, fake = fakeDocumentRuntime({ text: "The live document" })) {
+function renderApproval(ask: InboxRow) {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
   const runtime = { ...fake.runtime, createEditor: paintChanges(fake.runtime.createEditor) };
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -358,34 +359,6 @@ function documentLine(): HTMLElement {
 function nextChangeOnLine(): HTMLElement | null {
   return within(markingLine()).queryByRole("button", { name: "Next change" });
 }
-
-test("the marking line keeps Next change's room from its first drawing, until the marks are drawn", async () => {
-  const fake = fakeDocumentRuntime({ text: "The live document" });
-  const releaseBuild = fake.holdBuilds();
-  const { view } = renderApproval(specApproval(), fake);
-
-  try {
-    await waitFor(() => expect(fake.editors).toHaveLength(1));
-    await waitFor(() =>
-      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
-    );
-    const room = markingLine().querySelector('[data-strip-size="Next change"]')?.parentElement;
-    expect(nextChangeOnLine()).toBeNull();
-    expect(room).toBeInstanceOf(HTMLElement);
-    expect(markingLine()).toHaveClass("min-h-9", "touch-floor:min-h-11");
-    expect(markingLine()).not.toHaveAttribute("data-pane-stuck-line");
-
-    await act(async () => releaseBuild());
-
-    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
-    expect(room).toContainElement(nextChangeOnLine());
-    expect(markingLine()).toHaveClass("min-h-9", "touch-floor:min-h-11");
-    expect(markingLine()).toHaveAttribute("data-pane-stuck-line");
-  } finally {
-    releaseBuild();
-    view.unmount();
-  }
-});
 
 test("stepping from an approval with changes to one with none moves the count and takes Next change away", async () => {
   const { rerender, view } = renderApproval(specApproval());
@@ -488,7 +461,7 @@ test("an approved version that held no text marks every block of the version and
         screen.getByTestId("inbox-pane").querySelectorAll(`.${CHANGED_BLOCK_CLASS}`)
       ).toHaveLength(3)
     );
-    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
+    expect(nextChangeOnLine()).not.toBeNull();
   } finally {
     view.unmount();
   }
@@ -514,7 +487,7 @@ test("while the version is still being read, the line says it reads the changes 
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
-    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
+    expect(nextChangeOnLine()).not.toBeNull();
   } finally {
     view.unmount();
   }
@@ -748,14 +721,14 @@ test("the change count and Next change follow the document and version the reade
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
-    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
+    expect(nextChangeOnLine()).not.toBeNull();
 
     await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
     expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
     await waitFor(() =>
       expect(markingLine().textContent).toContain("verification.md v2: 1 change since v1")
     );
-    await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
+    expect(nextChangeOnLine()).not.toBeNull();
 
     await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
@@ -823,7 +796,7 @@ for (const state of ["awaiting", "stale"] as const) {
     try {
       await openVerification(user);
       await waitFor(() => expect(markingLine().textContent).toContain(VERIFICATION_SINCE_V1));
-      await waitFor(() => expect(nextChangeOnLine()).not.toBeNull());
+      expect(nextChangeOnLine()).not.toBeNull();
     } finally {
       view.unmount();
     }

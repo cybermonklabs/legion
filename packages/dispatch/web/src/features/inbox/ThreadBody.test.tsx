@@ -10,7 +10,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
   Ask,
@@ -42,14 +42,12 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { ASK_CARD_FRAME, AskCard } from "./AskCard";
-import { AskAssignWritesProvider } from "./AssignToMe";
 import { answeredAsk, thread as askRead, openAsk } from "./ask-card-fixture";
 import { AnsweredCard } from "./DonePane";
 import { answerEntry, dismissedAskThread, answeredAsk as doneAnswered } from "./done-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
-import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -169,11 +167,7 @@ function renderCard(thread: MyReplyRow): QueryClient {
   const tree: ReactNode = (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <AskSnoozeWritesProvider>
-          <AskAssignWritesProvider>
-            <ThreadRowCard thread={thread} />
-          </AskAssignWritesProvider>
-        </AskSnoozeWritesProvider>
+        <ThreadRowCard thread={thread} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1246,82 +1240,6 @@ test("an ask's thread card names its head's More for the ask's question, as the 
   expect(
     await within(head).findByRole("button", { name: "More for CORE-1: Which release path?" })
   ).toBeDefined();
-});
-
-function threadCardHead(askId?: string): HTMLElement {
-  const card = document.querySelector<HTMLElement>("[data-inbox-thread-card]");
-  if (askId !== undefined && card?.querySelector(`[data-ask-card="${askId}"]`) == null) {
-    throw new Error("the card drew no ask");
-  }
-  const heads = card?.querySelectorAll<HTMLElement>("[data-ask-card-head]") ?? [];
-  if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
-  return heads[0] as HTMLElement;
-}
-
-for (const { assigns, person, snoozes, state } of [
-  { assigns: true, person: "", snoozes: true, state: "open" },
-  { assigns: false, person: "bob", snoozes: true, state: "open" },
-  { assigns: false, person: "", snoozes: false, state: "answered" },
-] as const) {
-  test(`the thread card of an ${state} ask ${person === "" ? "nobody has" : `${person} has`} offers ${snoozes ? "Snooze" : "no Snooze"} and ${assigns ? "Assign to me" : "no Assign to me"} in its head`, async () => {
-    const facts = { issue_key: "CORE-1", waiting_on: "human", waiting_on_person: person } as const;
-    const ask = state === "open" ? openAsk(facts) : answeredAsk(facts);
-    spy("getAsk", { ...askRead(ask), replies: [] });
-    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
-    const client = renderCard(
-      commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
-    );
-    act(() => client.setQueryData(inboxQuery().queryKey, []));
-
-    const head = within(await waitFor(() => threadCardHead(ask.id)));
-    await head.findByRole("button", { name: /^More for CORE-1/u });
-    expect(head.queryAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(snoozes ? 1 : 0);
-    expect(head.queryAllByRole("button", { name: "Assign CORE-1 to me" })).toHaveLength(
-      assigns ? 1 : 0
-    );
-  });
-}
-
-test("the thread card of an open approval request offers its Reviews, as the reading column's head does", async () => {
-  const ask = openAsk({
-    approval: {
-      artifact_id: "spec-1",
-      documents: [],
-      name: "spec.md",
-      requested_version: 1,
-      version: 1,
-    },
-    issue_key: "CORE-1",
-    kind: "approval",
-  });
-  spy("getAsk", { ...askRead(ask), replies: [] });
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
-  renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
-
-  const head = await waitFor(() => threadCardHead(ask.id));
-  expect(head.querySelectorAll("[data-ask-reviews]")).toHaveLength(1);
-});
-
-test("a comment thread's card and an agent message's card offer no Snooze and no Assign to me", async () => {
-  serveCommentThread([comment("comment-1", "The retry budget"), comment("comment-2", "Agreed.")]);
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  renderCard(commentRow());
-  await waitFor(() => threadCardHead());
-  await screen.findByText("Agreed.");
-  expect(
-    threadCardHead().querySelectorAll("[data-inbox-snooze], [data-inbox-assign]")
-  ).toHaveLength(0);
-  cleanup();
-
-  listed([session]);
-  spy("listAgentMessages", []);
-  renderCard(plannerAgentRow());
-  await waitFor(() => threadCardHead());
-  expect(
-    threadCardHead().querySelectorAll("[data-inbox-snooze], [data-inbox-assign]")
-  ).toHaveLength(0);
 });
 
 test("an answered ask's Done card, which draws its thread as the ask card, draws one head band", async () => {

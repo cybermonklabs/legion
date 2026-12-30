@@ -1,6 +1,5 @@
 import { memo, type ReactNode } from "react";
 import type { DisplayTree } from "../../api/types";
-import { usePaintMark } from "../../components/list/paint-mark";
 import type { PageWords } from "../../components/tooltips";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -27,31 +26,16 @@ export interface AskText {
 export type AskTextRenderer = (text: AskText) => ReactNode;
 
 function DrawAskText(text: AskText): ReactNode {
-  const mark = usePaintMark();
   switch (text.surface) {
     case "answered-ask":
-      return (
-        <MarkdownBody
-          {...text}
-          elementTiming={mark}
-          surface="answered-ask"
-          taskComments={WHOLE_TEXT}
-          wholeText
-        />
-      );
+      return <MarkdownBody {...text} surface="answered-ask" taskComments={WHOLE_TEXT} wholeText />;
     case "ask-answer-history":
       return (
         <MarkdownBody {...text} surface="ask-answer-history" taskComments={WHOLE_TEXT} wholeText />
       );
     case "ask-card-question":
       return (
-        <MarkdownBody
-          {...text}
-          elementTiming={mark}
-          surface="ask-card-question"
-          taskComments={WHOLE_TEXT}
-          wholeText
-        />
+        <MarkdownBody {...text} surface="ask-card-question" taskComments={WHOLE_TEXT} wholeText />
       );
     case "ask-edit-history":
       return (
@@ -71,15 +55,7 @@ function DrawAskText(text: AskText): ReactNode {
         />
       );
     case "resolved-ask":
-      return (
-        <MarkdownBody
-          {...text}
-          elementTiming={mark}
-          surface="resolved-ask"
-          taskComments={WHOLE_TEXT}
-          wholeText
-        />
-      );
+      return <MarkdownBody {...text} surface="resolved-ask" taskComments={WHOLE_TEXT} wholeText />;
   }
 }
 

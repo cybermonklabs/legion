@@ -8,19 +8,18 @@ import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "
 import { dsControlBox } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { StripMeasure } from "../../components/strip-text";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
+import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { approvalLabel } from "../doc/ApprovalChip";
 import {
   approvalDocuments,
   type FormRefusalPress,
@@ -37,7 +36,6 @@ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
-import { DocumentName } from "./ApprovalDocumentPicks";
 import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
 import { answerFormOf } from "./answer-form-element";
@@ -105,6 +103,10 @@ export function requestAwaitsDecision(documents: readonly RequestDocument[]): bo
   return documents.some(({ state }) => state !== "approved");
 }
 
+function awaitsReview(documents: readonly RequestDocument[]): boolean {
+  return documents.some(({ state }) => state === "awaiting" || state === "failed");
+}
+
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
   readonly names: string;
@@ -137,17 +139,12 @@ function dropSentNote(askId: string, sent: string | undefined): void {
   }
 }
 
-function invalidateRequestReviewReads(
-  queryClient: QueryClient,
-  ask: Ask,
-  lead: Artifact | undefined
-): void {
+function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
   const keys = ownerReadKeys(ask);
-  const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
       queryClient.getQueryData<Artifact>(["artifact", id]) ??
-      (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
+      (id === lead.id ? lead : { id, issue_key: lead.issue_key, project: lead.project });
     keys.push(...reviewReadKeys(document));
   }
 
@@ -168,43 +165,24 @@ export function RequestDocumentList({
   return (
     <ul
       aria-label={APPROVAL_REQUEST_WORDS.documents}
-      className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
     >
       {documents.map(({ artifact, state, document }) => (
-        <li
-          className="flex min-w-0 max-w-full items-baseline"
-          data-request-document={document.artifact_id}
-          key={document.artifact_id}
-        >
+        <li data-request-document={document.artifact_id} key={document.artifact_id}>
           {artifact === undefined ? (
-            <span className={`${DOCUMENT_NAME} ${textSecondaryOnCanvas}`}>
-              <DocumentName name={document.name} />
-            </span>
+            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>
           ) : (
             <Link
-              className={`${DOCUMENT_NAME} underline ${linkText} ${linkHoverText}`}
+              className={`font-medium underline ${linkText} ${linkHoverText}`}
               to={buildReferencePath(documentRoute(artifact, document.version))}
             >
-              <DocumentName name={document.name} />
+              {document.name}
             </Link>
-          )}
-          <span className={`shrink-0 whitespace-pre ${textMutedOnCanvas}`}>
-            {` v${document.version}`}
-          </span>
-          {documents.length < 2 ? null : (
-            <span className="inline-grid shrink-0 whitespace-pre *:col-start-1 *:row-start-1">
-              {WIDEST_STATE_WORDS.map((words) => (
-                <StripMeasure className="" key={words} text={` · ${words}`} />
-              ))}
-              {state === "pending" || state === "failed" ? null : (
-                <span className={state === "approved" ? successText : textMutedOnCanvas}>
-                  {` · ${
-                    artifact?.approval?.state === "changes_requested"
-                      ? approvalLabel(artifact.approval)
-                      : APPROVAL_REQUEST_WORDS[state]
-                  }`}
-                </span>
-              )}
+          )}{" "}
+          <span className={textMutedOnCanvas}>v{document.version}</span>
+          {documents.length < 2 || state === "pending" || state === "failed" ? null : (
+            <span className={state === "approved" ? successText : textMutedOnCanvas}>
+              {` · ${APPROVAL_REQUEST_WORDS[state]}`}
             </span>
           )}
         </li>
@@ -241,10 +219,7 @@ export function ApprovalRequestReview({
   documents,
   held = false,
   note,
-  noteRefusal = null,
   onAnswered,
-  onRefusedPress,
-  refusalShownBy,
 }: {
   approvesVersion?: number | undefined;
   artifact: Artifact;
@@ -252,10 +227,7 @@ export function ApprovalRequestReview({
   documents: readonly RequestDocument[];
   held?: boolean;
   note?: () => string;
-  noteRefusal?: string | null;
   onAnswered: (askId: string) => void;
-  onRefusedPress?: () => void;
-  refusalShownBy?: string | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -335,12 +307,14 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      {requestAwaitsDecision(documents) ? (
-        <RefusableButton
-          busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held || documents.some(({ state }) => state === "pending")}
-          look="card"
-          onPress={() =>
+      {documents.some(({ state }) => state === "pending") ? (
+        <HeldApprove />
+      ) : awaitsReview(documents) ? (
+        <button
+          className={APPROVE_LOOK}
+          data-approval-request-approve=""
+          ref={approveButton}
+          {...heldPress(pending || held, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
