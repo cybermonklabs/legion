@@ -129,6 +129,7 @@ DOMAINS = {
     'artifactSlug': ARTIFACT_SLUG,
     'roleToken': ROLE_TOKEN,
     'envoyProject': ENVOY_PROJECT,
+    'nativeSessionID': Domain(re.compile(r'[-/_=A-Za-z0-9]{1,1905}'), 1),
     'canonicalMinute': Domain(re.compile(r'[1-9][0-9]{0,2}'), 1, (1, 180)),
 }
 
@@ -181,6 +182,7 @@ class Publisher:
     traffic: tuple
     kind: str
     number: int | None
+    exception_wrapper: bool
     wrapped_by: str | None = None
 
     def wrap(self, prefix, key):
@@ -269,14 +271,16 @@ def compile_publisher(row):
     pr = row.get('pr')
     number = next((slot['index'] for slot in slots if slot.get('name') == 'number'), None) if pr == 'numbered' else None
     kind = 'pull_request' if pr else 'dispatch' if row['dispatch_issue'] else 'other'
-    return Publisher(row['key'], row['origin'], anchors, tuple(grammar), tuple(traffic), kind, number)
+    return Publisher(row['key'], row['origin'], anchors, tuple(grammar), tuple(traffic), kind, number,
+                     exception_wrapper=row.get('exception_wrapper', True))
 
 
 def compile_publishers(facts):
     rows = facts['rows']
     direct = tuple(compile_publisher(row) for row in rows if row['matcher'] and not row['wrapper'])
     wrapped = tuple(body.wrap(tuple(slot['v'] for slot in marker['slots']), marker['key'])
-                    for marker in rows if marker['wrapper'] for body in direct if body.grammar)
+                    for marker in rows if marker['wrapper']
+                    for body in direct if body.grammar and body.exception_wrapper)
     return direct + wrapped
 
 
@@ -284,7 +288,7 @@ def envoy_publisher_coverage():
     """Return the signed family projections represented by compiled matching patterns."""
     return {
         'schema': 1,
-        'family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'local-67'}
+        'family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'local'}
                               | {row.wrapped_by for row in PUBLISHERS if row.wrapped_by is not None}),
         'retained_family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'retained-external'}),
         'grammar_family_keys': sorted({row.key for row in PUBLISHERS if row.grammar and row.origin == 'grammar-domain'}),

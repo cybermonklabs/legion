@@ -37,11 +37,12 @@ type SlotFact = {
 };
 type PublisherFact = {
   key: string;
-  origin: "local-67" | "retained-external" | "grammar-domain";
+  origin: "local" | "retained-external" | "grammar-domain";
   slots: readonly SlotFact[];
   tail?: SlotFact;
   matcher: boolean;
   wrapper: boolean;
+  exception_wrapper?: boolean;
   credit: boolean;
   pr?: "numbered" | "numberless";
   dispatch_issue: boolean;
@@ -64,6 +65,7 @@ type Publisher = {
   credit: readonly Credit[];
   pr?: PublisherFact["pr"];
   dispatchIssue: boolean;
+  exceptionWrapper: boolean;
 };
 
 function domain(pattern: RegExp, minBytes: number): SlotDomain {
@@ -97,6 +99,7 @@ const domains: Record<string, SlotDomain | undefined> = {
   issueKey: domain(/^[A-Z][A-Z0-9]*-[0-9]+$/, 3),
   artifactSlug: domain(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 1),
   roleToken: domain(/^[a-z0-9][a-z0-9_-]*$/, 1),
+  nativeSessionID: domain(/^[-/_=A-Za-z0-9]{1,1905}$/, 1),
   whatsappGroup: domain(/^[^. \t\r\n*>]+@g$/, 3),
 };
 
@@ -221,6 +224,7 @@ function compile(row: PublisherFact): Publisher {
     credit: row.credit ? (credit ?? grammar.map((shape) => ({ shape, since }))) : [],
     pr: row.pr,
     dispatchIssue: row.dispatch_issue,
+    exceptionWrapper: row.exception_wrapper !== false,
   };
 }
 
@@ -249,7 +253,10 @@ const rows = facts.rows as readonly PublisherFact[];
 const unwrapped = rows.filter((row) => row.matcher && !row.wrapper).map(compile);
 const wrapper = rows.find((row) => row.wrapper && !row.matcher);
 const wrapperPrefix = wrapper?.slots.map(literal);
-const wrapped = wrapperPrefix === undefined ? [] : unwrapped.map((row) => wrap(row, wrapperPrefix));
+const wrapped =
+  wrapperPrefix === undefined
+    ? []
+    : unwrapped.filter((row) => row.exceptionWrapper).map((row) => wrap(row, wrapperPrefix));
 const publishers = [...unwrapped, ...wrapped];
 
 export function envoyPublisherCoverage() {
@@ -257,7 +264,7 @@ export function envoyPublisherCoverage() {
     unwrapped
       .filter((row) => row.origin === origin && row.grammar.length > 0)
       .map((row) => row.key);
-  const local = byOrigin("local-67");
+  const local = byOrigin("local");
   if (wrapper !== undefined && wrapped.some((row) => row.grammar.length > 0))
     local.push(wrapper.key);
   return {

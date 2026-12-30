@@ -3585,6 +3585,13 @@ const topicCases: readonly TopicCase[] = [
     `dispatch.issue.T-${"7".repeat(3999)}.>`,
     "unknown",
   ],
+  ["broker wake alone", "notifications.envoy.brokerwake.example-session_7", "unknown"],
+  [
+    "broker wake exception uses the agent topic",
+    "envoy.exceptions.notifications.agent.example-session_7",
+    "agent",
+  ],
+  ["broker wake invalid native token", "envoy.brokerwake.bad~session", "corruptWithoutIdle"],
 ];
 
 const topicIdle: LegionRecords = {
@@ -3730,6 +3737,71 @@ test.each([
   expect(read(clean).slices.map(topicSlice)).toEqual([
     ["agent_wait", 0n, 2_000_000_000n, "6", [source("intervals", creditedKey, null)]],
   ]);
+});
+
+const brokerWakeIssue = "notifications.dispatch.issue.EXAMPLE-1.>";
+const brokerWakeIssueSource = '["example-call","notifications.dispatch.issue.EXAMPLE-1.>"]';
+
+test.each([
+  ["literal", "notifications.envoy.brokerwake.example-session_7"],
+  ["short alias", "envoy.brokerwake.example-session_7"],
+  ["single-token wildcard", "envoy.brokerwake.*"],
+  ["trailing wildcard", "envoy.brokerwake.>"],
+  ["minimum native ID", "envoy.brokerwake.a"],
+  ["maximum native ID", `envoy.brokerwake.${"a".repeat(1905)}`],
+])("broker wake %s leaves the Dispatch sibling eligible in a direct wait", (_, wake) => {
+  for (const field of [`${wake} ${brokerWakeIssue}`, `${brokerWakeIssue} ${wake}`]) {
+    const set = recordedEnvoyWait(field);
+    const split = splitSession(recoveryInput([...set.intervals], { set }), exact(0, 2000));
+    expect(split.slices.map(topicSlice)).toEqual([
+      ["agent_wait", 0n, 2_000_000_000n, "6", [source("intervals", brokerWakeIssueSource, null)]],
+    ]);
+  }
+});
+
+test.each([
+  ["oversize native ID", `envoy.brokerwake.${"a".repeat(1906)}`],
+  ["dotted native ID", "envoy.brokerwake.bad.session"],
+  [
+    "physical wake inside an exception subject",
+    "envoy.exceptions.notifications.envoy.brokerwake.example-session_7",
+  ],
+])("broker wake direct field is corrupt with %s", (_, wake) => {
+  const field = `${brokerWakeIssue} ${wake}`;
+  const set = recordedEnvoyWait(field);
+  const split = splitSession(recoveryInput([...set.intervals], { set }), exact(0, 2000));
+  expect(split.slices.map(topicSlice)).toEqual([
+    ["cause_unknown", 0n, 2_000_000_000n, "gap", [source("intervals", field, "corrupt")]],
+  ]);
+});
+
+test("broker wake and Dispatch keep their own filters in a confirmed subscription", () => {
+  const wake = "envoy.brokerwake.example-session_7";
+  for (const topics of [
+    [wake, brokerWakeIssue],
+    [brokerWakeIssue, wake],
+  ]) {
+    const read = (filters: string[]) =>
+      splitSession(
+        recoveryInput([iv("message_wait", 0, 2000)], {
+          envoyCalls: [envoy(0, "subscribe", filters)],
+        }),
+        exact(0, 2000)
+      );
+    expect(read(topics).slices.map(topicSlice)).toEqual([
+      [
+        "agent_wait",
+        0n,
+        2_000_000_000n,
+        "7",
+        [source("envoyCalls", '["subscribe-0","notifications.dispatch.issue.EXAMPLE-1.>"]', null)],
+      ],
+    ]);
+    const packed = topics.join(" ");
+    expect(read([packed]).slices.map(topicSlice)).toEqual([
+      ["cause_unknown", 0n, 2_000_000_000n, "gap", [source("envoyCalls", packed, "corrupt")]],
+    ]);
+  }
 });
 
 const qualifiedDependency =

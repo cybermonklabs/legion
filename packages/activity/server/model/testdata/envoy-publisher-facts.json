@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "producer_pin": "daea5d7fdc956f09ea5c0226c50457164da372a7",
-  "contract_sha256": "900d8aa1219d0850b5452aff9f7e0a4428bebfe839cd3495e35482d7458d4225",
+  "producer_pin": "e8384fc486d020773d3e527183a2d7105fe62811",
+  "contract_sha256": "bb39b269c9c9cb9fc2fa6da8d0b1234b8a89934fa89a4f7f6f1dee1a72f6cd9c",
   "dispatch_grammar_vocabulary": [
     "access_group.changed",
     "architecture.sync_failed",
@@ -102,7 +102,7 @@
   "rows": [
     {
       "key": "notifications.agent.{project}.{session}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -137,7 +137,7 @@
     },
     {
       "key": "notifications.agent.{session}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -165,7 +165,7 @@
     },
     {
       "key": "notifications.ci.{owner}.{repo}.{event}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -208,7 +208,7 @@
     },
     {
       "key": "notifications.dispatch.agent.{project}.{session}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "grammar",
       "slots": [
         {
@@ -248,7 +248,7 @@
     },
     {
       "key": "notifications.dispatch.document.{project}.{slug}.{event...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -331,7 +331,7 @@
     },
     {
       "key": "notifications.dispatch.issue.{issue}.{event...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -443,7 +443,7 @@
     },
     {
       "key": "notifications.dispatch.issue.{project}.{issue}.workflow.task.dependency_changed",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -499,7 +499,7 @@
     },
     {
       "key": "notifications.dispatch.issue.{project}.{issue}.{event...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -618,7 +618,7 @@
     },
     {
       "key": "notifications.dispatch.project.{project}.{event...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -674,7 +674,7 @@
     },
     {
       "key": "notifications.dispatch.record.{project}.{issue}.plan.recorded",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -725,7 +725,7 @@
     },
     {
       "key": "notifications.dispatch.record.{project}.{issue}.step.recorded",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -776,7 +776,7 @@
     },
     {
       "key": "notifications.dispatch.server.started",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -807,7 +807,7 @@
     },
     {
       "key": "notifications.envoy.exceptions.{subject...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -840,7 +840,7 @@
     },
     {
       "key": "notifications.envoy.github_rate._app.{id}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -879,7 +879,7 @@
     },
     {
       "key": "notifications.envoy.github_rate._none.{id}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -919,7 +919,7 @@
     },
     {
       "key": "notifications.envoy.github_rate.{account}._",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -958,7 +958,7 @@
     },
     {
       "key": "notifications.envoy.kept.cursor.{role...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -997,7 +997,7 @@
     },
     {
       "key": "notifications.envoy.kept.daemon.{project}.{role...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "grammar",
       "slots": [
         {
@@ -1043,7 +1043,7 @@
     },
     {
       "key": "notifications.envoy.kept.expired.{role...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1082,7 +1082,7 @@
     },
     {
       "key": "notifications.envoy.kept.for.{minutes}.cursor.{role...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1133,7 +1133,7 @@
     },
     {
       "key": "notifications.envoy.kept.for.{minutes}.role.{role...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1184,7 +1184,7 @@
     },
     {
       "key": "notifications.envoy.kept.role.{role...}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1223,7 +1223,7 @@
     },
     {
       "key": "notifications.envoy.resume.{session}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1256,7 +1256,7 @@
     },
     {
       "key": "notifications.envoy.takeover.{role...}.{previous}.{attempt}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1307,7 +1307,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.body",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1348,7 +1348,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.check_run.{action}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1400,7 +1400,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.check_suite.{action}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1452,7 +1452,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.merge_group.{action}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1504,7 +1504,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.pull_request.dequeued",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1555,7 +1555,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.pull_request.enqueued",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1606,7 +1606,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.receipt",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1651,7 +1651,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.repair",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1696,7 +1696,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.status.{state}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1748,7 +1748,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.workflow_job.{action}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1800,7 +1800,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.ci.workflow_run.{action}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1852,7 +1852,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.comment",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1892,7 +1892,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.default_branch.workflow.{workflow}.{action}.{event}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1958,7 +1958,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.github_app_authorization",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -1998,7 +1998,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.installation",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2038,7 +2038,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.installation_repositories",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2078,7 +2078,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.issue",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2118,7 +2118,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.issue.{number}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2165,7 +2165,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.issue.{number}.comment",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2217,7 +2217,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.issue.{number}.mention",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2269,7 +2269,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.issue.{number}.sub_issue",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2321,7 +2321,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.job.{run}.completed",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2373,7 +2373,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.mention",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2413,7 +2413,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.merge_group",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2453,7 +2453,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.pr",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2494,7 +2494,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.pr.{number}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2542,7 +2542,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.pr.{number}.checks",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2595,7 +2595,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.pr.{number}.comment",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2648,7 +2648,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.pr.{number}.mention",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2701,7 +2701,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.pr.{number}.review",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2754,7 +2754,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.push.{ref_type}.{ref}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2809,7 +2809,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.readiness",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2849,7 +2849,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.repository",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2889,7 +2889,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.review",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2929,7 +2929,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.sub_issue",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -2969,7 +2969,7 @@
     },
     {
       "key": "notifications.github.{owner}.{repo}.workflow.{workflow}.{action}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3023,7 +3023,7 @@
     },
     {
       "key": "notifications.legion.wake",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3049,7 +3049,7 @@
     },
     {
       "key": "notifications.legion.{project}.agents.{session}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3089,7 +3089,7 @@
     },
     {
       "key": "notifications.legion.{project}.reports",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3123,7 +3123,7 @@
     },
     {
       "key": "notifications.legion.{project}.wake",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3156,7 +3156,7 @@
     },
     {
       "key": "notifications.role.{role}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3184,7 +3184,7 @@
     },
     {
       "key": "notifications.slack.{team}.{channel}.thread.{thread}.{kind}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -3239,7 +3239,7 @@
     },
     {
       "key": "notifications.slack.{team}.{channel}.{kind}",
-      "origin": "local-67",
+      "origin": "local",
       "role": "credit",
       "slots": [
         {
@@ -4435,6 +4435,40 @@
       "wrapper": false,
       "credit": false,
       "matcher": true
+    },
+    {
+      "key": "notifications.envoy.brokerwake.{session}",
+      "origin": "local",
+      "role": "grammar",
+      "slots": [
+        {
+          "index": 0,
+          "t": "lit",
+          "v": "notifications"
+        },
+        {
+          "index": 1,
+          "t": "lit",
+          "v": "envoy"
+        },
+        {
+          "index": 2,
+          "t": "lit",
+          "v": "brokerwake"
+        },
+        {
+          "index": 3,
+          "t": "cap",
+          "name": "session",
+          "domain": "nativeSessionID",
+          "waived_by_anchor": true
+        }
+      ],
+      "matcher": true,
+      "wrapper": false,
+      "exception_wrapper": false,
+      "credit": false,
+      "dispatch_issue": false
     }
   ]
 }

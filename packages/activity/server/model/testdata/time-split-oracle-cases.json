@@ -3282,6 +3282,72 @@
           ]
         ]
       ]
+    },
+    {
+      "id": "C-BROKER-WAKE-direct-keeps-dispatch-source",
+      "rows": {
+        "kind": "other",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [
+                [
+                  "envoy",
+                  "envoy.brokerwake.example-session_7 notifications.dispatch.issue.EXAMPLE-1.>",
+                  "wake-call"
+                ]
+              ]
+            ]
+          ]
+        }
+      },
+      "points": [
+        [
+          "0",
+          "agent_wait",
+          "6",
+          [["intervals", "[\"wake-call\",\"notifications.dispatch.issue.EXAMPLE-1.>\"]", null]]
+        ]
+      ]
+    },
+    {
+      "id": "C-BROKER-WAKE-separate-subscription-elements",
+      "rows": {
+        "kind": "other",
+        "calls": [
+          {
+            "call_id": "wake-subscription",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"notifications.dispatch.issue.EXAMPLE-1.>\",\"envoy.brokerwake.example-session_7\"]}",
+              false
+            ]
+          }
+        ]
+      },
+      "points": [
+        [
+          "0",
+          "agent_wait",
+          "7",
+          [
+            [
+              "envoyCalls",
+              "[\"wake-subscription\",\"notifications.dispatch.issue.EXAMPLE-1.>\"]",
+              null
+            ]
+          ]
+        ]
+      ]
     }
   ],
   "topic_cases": [
@@ -3987,6 +4053,19 @@
     ["slack-refuses-unpublished-thread-kind", "slack.team.channel.thread.7.other", "corrupt"],
     ["undated-whatsapp-channel", "whatsapp.15551234567.sample.message", "agent"],
     ["undated-ghostwispr-transcript", "ghostwispr.sample.transcript", "agent"],
-    ["undated-ghostwispr-summary", "ghostwispr.sample.summary.ready", "agent"]
+    ["undated-ghostwispr-summary", "ghostwispr.sample.summary.ready", "agent"],
+    ["broker-wake-alone", "notifications.envoy.brokerwake.example-session_7", "unknown"],
+    [
+      "broker-wake-native-token-too-long",
+      "envoy.brokerwake.",
+      "corruptWithoutIdle",
+      { "repeat": ["a", 1906] }
+    ],
+    ["broker-wake-invalid-native-token", "envoy.brokerwake.bad~session", "corruptWithoutIdle"],
+    [
+      "broker-wake-agent-exception",
+      "envoy.exceptions.notifications.agent.example-session_7",
+      "agent"
+    ]
   ]
 }
