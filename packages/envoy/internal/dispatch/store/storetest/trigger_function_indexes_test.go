@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -70,6 +71,17 @@ const triggerSearchedRows = `
 
 func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 	t.Parallel()
+	const parts = 4
+	for part := range parts {
+		t.Run(fmt.Sprintf("part %d of %d", part+1, parts), func(t *testing.T) {
+			t.Parallel()
+			checkTriggerFunctions(t, part, parts)
+		})
+	}
+}
+
+func checkTriggerFunctions(t *testing.T, part, parts int) {
+	t.Helper()
 	ctx := t.Context()
 	tx, err := Open(t).Pool.Begin(ctx)
 	if err != nil {
@@ -86,9 +98,16 @@ func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := functionplantest.TriggerFunctions(ctx, tx)
+	functions, err := functionplantest.TriggerFunctions(ctx, tx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var roots []string
+	for place := part; place < len(functions); place += parts {
+		roots = append(roots, functions[place])
+	}
+	if len(roots) == 0 {
+		t.Fatalf("the database has %d trigger functions, too few for part %d", len(functions), part+1)
 	}
 	report, err := functionplantest.Check(ctx, tx, roots)
 	if err != nil {

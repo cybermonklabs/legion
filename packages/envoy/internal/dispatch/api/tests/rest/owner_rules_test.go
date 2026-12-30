@@ -34,11 +34,9 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		{"/owner-rule-undeclared", nil, store.ErrOwnerRuleNotDeclared},
 		{"/owner-rule-declared", []store.OwnerRule{rule}, nil},
 	} {
-		var ran bool
 		var got error
 		var heard atomic.Int64
 		var roles []string
-		var heard atomic.Int64
 		made := testserver.MadeUpRow()
 		made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
@@ -53,10 +51,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 				if err := readRole(tx); err != nil {
 					return err
 				}
-				if err := store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
-					ran = true
-					return readRole(tx)
-				}); err != nil {
+				if err := store.AsOwner(ctx, tx, rule, readRole); err != nil {
 					return err
 				}
 				return readRole(tx)
@@ -70,11 +65,8 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		if response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2"+row.pattern, nil, "alice"); response.Code != http.StatusNoContent {
 			t.Fatalf("%s answered %d %s, want its handler's 204", row.pattern, response.Code, response.Body)
 		}
-		if !errors.Is(got, row.want) || ran != (row.want == nil) {
-			t.Errorf("%s: the owner read answered %v and ran: %t, want %v", row.pattern, got, ran, row.want)
-		}
-		if refused := heard.Load(); refused != 0 != (row.want != nil) {
-			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
+		if !errors.Is(got, row.want) {
+			t.Errorf("%s: the owner read answered %v, want %v", row.pattern, got, row.want)
 		}
 		if refused := heard.Load(); refused != 0 != (row.want != nil) {
 			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)

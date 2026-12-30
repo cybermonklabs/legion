@@ -21,6 +21,10 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `insert into workflow_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 1000 + g, 'step', 'unrelated-' || g, 'state', 'value', 'state', now(), '{}', 0 from generate_series(1, 50000) g`); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `with heads as (
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
 			select 'Acme/Widgets', g, 'sha-' || g, 'branch-' || g, 'main', 'closed', now() from generate_series(51, 15000) g
@@ -30,7 +34,7 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 		select repo, number, head_sha, false from heads`)
 		return err
 	}); err != nil {
-		t.Fatalf("seed historical heads: %v", err)
+		t.Fatalf("seed historical heads and unrelated steps: %v", err)
 	}
 	for _, sql := range []string{
 		`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`,
@@ -45,8 +49,7 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 		select 'step', 'step-' || g, 'step', 'everyone', 'active', now(), '{}', 0 from generate_series(1, 50) g`,
 		`insert into workflow_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select g, 'step', 'step-' || g, 'part_of', 'issue', 'ACME-' || g, now(), '{}'::jsonb, 0 from generate_series(1, 50) g
-		union all select 100 + g, 'step', 'step-' || g, 'pull_request', 'value', 'pr', now(), '{}', 0 from generate_series(1, 50) g
-		union all select 1000 + g, 'step', 'unrelated-' || g, 'state', 'value', 'state', now(), '{}', 0 from generate_series(1, 50000) g`,
+		union all select 100 + g, 'step', 'step-' || g, 'pull_request', 'value', 'pr', now(), '{}', 0 from generate_series(1, 50) g`,
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, checked_at)
 		select 'Acme/Widgets', g, 'sha-' || g, 'branch-' || g, 'main', 'open', 'ACME-' || g, now()
 		from generate_series(1, 50) g`,

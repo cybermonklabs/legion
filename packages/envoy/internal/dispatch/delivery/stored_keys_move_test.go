@@ -222,6 +222,9 @@ func newKeyedPullRequest(t *testing.T, merged bool, named string) (*everyMove, *
 	if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {
 		t.Fatalf("settle the claims of the stored delivery row: %v", err)
 	}
+	if left, err := database.SettleLandedCommits(m.ctx); err != nil || left != 0 {
+		t.Fatalf("stamp the rows of the commits that the default branch has: %d left, %v", left, err)
+	}
 	for _, name := range sourceRuledTables() {
 		var holds bool
 		if err := m.pool.QueryRow(m.ctx, `select exists (select from public.`+name+`)`).Scan(&holds); err != nil || !holds {
