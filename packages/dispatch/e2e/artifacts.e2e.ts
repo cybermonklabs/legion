@@ -923,6 +923,62 @@ test("Space held on New document in More writes no space in the title that the p
   await expect(title).toHaveValue("Test plan");
 });
 
+// SLOW(>=2s): it seeds an issue with 30 documents and loads its Artifacts tab.
+test("More opens on its last item with ArrowUp, Tab leaves it for the control after More, and the open menu stays in the window while the page scrolls More away @webkit @firefox", async ({
+  page,
+}) => {
+  await createProject({ key: "FAR", name: "A long list" });
+  const issue = await createIssue({ project: "FAR", title: "Many documents" });
+  for (let number = 1; number <= 30; number += 1) {
+    await createIssueArtifact(issue.key, { content: "", name: `notes-${number}.md` });
+  }
+  await page.setViewportSize({ height: 600, width: 1280 });
+  await page.goto(`/issues/${issue.key}/artifacts`);
+  await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+  const more = page.getByRole("button", { exact: true, name: "More" });
+  const menu = page.getByRole("menu", { exact: true, name: "More" });
+  const items = menu.getByRole("menuitem");
+  await more.focus();
+  await page.keyboard.press("Tab");
+  const after = await page.evaluateHandle(() => document.activeElement);
+  await page.keyboard.press("Shift+Tab");
+  await expect(more, "SETUP: Shift+Tab comes back to More").toBeFocused();
+
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect
+    .poll(
+      () => after.evaluate((control) => control === document.activeElement),
+      "Tab in the menu goes to the control after More"
+    )
+    .toBe(true);
+
+  await more.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  await more.click();
+  await expect(items.first()).toBeFocused();
+  const { x, y } = await menu.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    return { x: box.left - 40, y: box.bottom };
+  });
+  await page.mouse.move(x, y);
+  await expect(async () => {
+    await page.mouse.wheel(0, 600);
+    await expect(more).not.toBeInViewport({ timeout: 1000 });
+  }).toPass();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await expect(items.first()).toBeFocused();
+});
+
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
 test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
   page,

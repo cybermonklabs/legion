@@ -828,6 +828,30 @@ test("Add's menu opens where it is in view, and End, a name and Tab move in it a
   });
 });
 
+test("Add's menu keeps its mark on the entry in focus once another person fills in a property above it", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    const entry = (name: string) => openMenu(page).getByRole("menuitem", { exact: true, name });
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await expect(entry(PROPERTY_LABELS.labels)).toBeVisible();
+    await page.keyboard.type(PROPERTY_LABELS.repository);
+    await expect(entry(PROPERTY_LABELS.repository)).toBeFocused();
+    await patchIssue(seeded.keys.two, { labels: ["filled-in"] });
+    await expect(entry(PROPERTY_LABELS.labels), "Labels stayed in the menu").toHaveCount(0);
+    await nextFrames(page);
+    await expect(entry(PROPERTY_LABELS.repository), "the focus moved").toBeFocused();
+    await expect(
+      openMenu(page).locator("[data-highlighted]"),
+      "the mark is not on the entry in focus"
+    ).toHaveText(PROPERTY_LABELS.repository);
+  });
+});
+
 test("Add's menu has the page's paper, border and ink, and the page's mark under the entry in focus", async ({
   browser,
 }) => {

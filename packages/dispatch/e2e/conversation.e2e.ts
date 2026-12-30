@@ -37,6 +37,7 @@ import { setDefaultFont } from "./default-font";
 import { conversationFilter, holdFirstRequest } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { expectNoneOf } from "./none-of";
 import {
@@ -644,6 +645,7 @@ test("on a 360 px screen with a 32 px font, the links that open a reply stay ins
           ? route.fulfill({ json: { code: "UNAVAILABLE", error: "Not now" }, status: 503 })
           : route.fallback()
     );
+    await untilRoutesSeeRequests(page);
     const followed = await page.request.put(`/api/v1/asks/${ask.id}/followers/e2e-large-letters`, {
       data: {},
       headers: { Origin: dashboardOrigin },
