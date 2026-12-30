@@ -822,13 +822,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Legacy credit remains unknown, not cut: recovery requires matching current payload metadata and the captured head version, and reuses immutable verified history rather than walking it again.
   A credit from the whole history replaces certified cut-list credit whatever their event times, while a genuinely short complete history retains same-kind event ordering.
   A failed history read clears certified cut credit and its affected delivery inputs together, a cut negative included, whether or not the pull request's repository IDs are known, but never clears unknown legacy credit by guess; it leaves the cut certificate on the cleared row only while a repository ID is unknown.
-  No event or read of GitHub keeps certified cut credit while a repository ID is unknown: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read, and keeps the cut certificate as the sign that it waits.
-  Such a write files the whole keys it read, and a delivery read also stores its proof and fresh inputs; a stored walk reads nothing, so it leaves the cut credit for the next event or read.
-  A waiting row stays incomplete through later events, refreshes, backfills and stored walks until the missing ID is recorded, because a complete answer would say that the pull request has no issue.
-  No write clears a waiting row again, because a clear makes the delivery inputs stale and the next pass would repeat the whole read.
-  Naming the credit or the read inputs ends the certificate, so each write to a waiting row, the stamp of a refresh that GitHub refuses included, stores it again in the last statement of its transaction.
-  The reconcile offers a waiting row a refresh once a project records the pull request's repository ID, and not before.
-  Any other stored issue stays while a repository ID is unknown, under a rule that offers it a read once the ID is recorded; a write that only keeps an issue also keeps its earlier credit origin.
   A stored walk cannot restore unproved delivery credit over a head certified by the whole history; a walk using matching verified delivery proof can decide a changed link and recertifies its accepted write.
   A results read, and the read-through of a recorded result, reads no whole-history comparison; where stored whole-history keys credit another issue than the list, the read follows that issue's merge, and a side merge's landing costs it one comparison call.
   A plan's read of the pull request a task names reads no whole-history comparison either: it takes the keys a whole read stored at the merged head and base, and otherwise credits from the list and files no keys from it.
@@ -841,6 +834,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A permanently refused envelope rejudges attribution in the write transaction, so a direct issue link added during its GitHub read is applied or keeps the head due for a refresh.
   The delivery backfill asks again only after a back-off of 15 minutes to a day, with the row still listed, whether or not the head matched; a page that fails, or a walk that ends short of the comparison's count, leaves the rows unread for the next pass.
   A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
+
+- No event or read of GitHub keeps certified cut-list credit while a repository ID is unknown: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read, and keeps the cut certificate as the sign that it waits.
+  Such a write files the whole keys it read, and a delivery read also stores its proof and fresh inputs; a stored walk reads nothing, so it leaves the cut credit for the next event or read.
+  A waiting row stays incomplete through later events, refreshes, backfills and stored walks until the missing ID is recorded, because a complete answer would say that the pull request has no issue.
+  No write clears a waiting row again, because a clear makes the delivery inputs stale and the next pass would repeat the whole read.
+  Naming the credit or the read inputs ends the certificate, so each write to a waiting row, the stamp of a refresh that GitHub refuses included, stores it again in the last statement of its transaction.
+  The reconcile offers a waiting row a refresh once a project records the pull request's repository ID, and not before.
+  Any other stored issue stays while a repository ID is unknown, under a rule that offers it a read once the ID is recorded; a write that only keeps an issue also keeps its earlier credit origin.
 
 - The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
   Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
