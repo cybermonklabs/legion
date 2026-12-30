@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -14,7 +15,9 @@ import (
 // ClassifyMember is a person's kind by Dispatch's answer for their address (Client.MemberKind), or by
 // the kept one that stands for it at the hub's sign-in (Client.MemberKindOrKept). Dispatch
 // answers MemberNone for everybody it has no row for, so then only an address on one of the configured
-// Workspace domains is a colleague's. A malformed address is nobody's: before the @ it holds a dot-atom of
+// Workspace domains is a colleague's. Dispatch is asked with only the address's ASCII letters lowered, so an
+// address in any other spelling can miss its row there. Therefore the domain counts only as the configured one is
+// written, in A-labels or in its own letters. A malformed address is nobody's: before the @ it holds a dot-atom of
 // RFC 5322, with the characters outside ASCII that RFC 6532 adds as far as one can see them.
 func ClassifyMember(kind, address string, workspace []string) (rights.Member, error) {
 	switch kind {
@@ -39,8 +42,10 @@ func onWorkspace(address string, workspace []string) bool {
 	if !utf8.ValidString(address) || !isDotAtom(local) {
 		return false
 	}
-	ascii, valid := oidc.DomainALabels(domain)
-	return valid && slices.Contains(workspace, ascii)
+	domain = fold.ASCII(domain)
+	return slices.ContainsFunc(workspace, func(configured string) bool {
+		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))
+	})
 }
 
 func isDotAtom(local string) bool {

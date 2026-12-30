@@ -1,6 +1,4 @@
 # nats-people-workspace-a-label-holds-other-letters: a label that begins with xn-- counts although it holds a letter outside ASCII.
-# package: ./internal/cipher/projectaccess/
-# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/a-label-with-a-letter-outside-ascii
 # package: ./internal/oidc/
 # must fail: TestADomainIsConvertedAsItWasGivenAndItsALabelsHoldASCIIAlone
 --- a/packages/envoy/internal/oidc/workspace_domains.go

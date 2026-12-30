@@ -102,7 +102,7 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 		"a limited member after the contact is lost":                              {person, rights.MemberLimited, nil, applied(keepsTheProject, 0, acme(accesswire.Public, "person@example.com")), labelAccessContactLost},
 		"a full member after the contact is lost":                                 {person, rights.MemberFull, nil, applied(keepsTheProject, 0, acme(accesswire.Public)), ""},
 		"a person before any list is applied":                                     {person, rights.MemberFull, nil, &people.State{}, labelAccessListUnread},
-		"a machine under a person's name before any list is applied":              {underTheirName, "", unanswered, &people.State{}, labelAccessListUnread},
+		"a machine under the name of a person before any list is applied":         {underTheirName, "", unanswered, &people.State{}, labelAccessListUnread},
 		"a platform's service before any list is applied":                         {platform, "", unanswered, &people.State{}, ""},
 		"a person while the stored list cannot be read":                           {person, rights.MemberFull, nil, &people.State{Unread: people.ErrSource}, labelAccessListUnread},
 		"a full member with a project that is not there":                          {person, rights.MemberFull, nil, inTime(accesswire.List{}), labelAccessLost},

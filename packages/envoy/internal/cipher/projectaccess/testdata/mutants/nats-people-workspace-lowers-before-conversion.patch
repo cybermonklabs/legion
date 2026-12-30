@@ -1,6 +1,4 @@
 # nats-people-workspace-lowers-before-conversion: a domain is made lower case before its conversion, so a letter of another domain becomes a plain one.
-# package: ./internal/cipher/projectaccess/
-# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/another-domain-with-a-dotted-capital-i
 # package: ./internal/cipher/config/
 # must fail: TestTheOperatorsDomainIsConvertedAsItWasGiven
 --- a/packages/envoy/internal/oidc/workspace_domains.go

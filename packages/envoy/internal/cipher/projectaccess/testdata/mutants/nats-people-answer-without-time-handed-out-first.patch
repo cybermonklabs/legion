@@ -1,0 +1,14 @@
+# nats-people-answer-without-time-handed-out-first: an answer that gives no time at all is used before it is stored.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_deadline_no_later_than_the_answer/shared
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -226,7 +226,7 @@
+ 	if answer.kind != MemberFull || answer.held == nil || *answer.held {
+ 		return false
+ 	}
+-	return answer.until.IsZero() || answer.until.After(answer.asOf) && answer.until.After(c.now())
++	return answer.until.IsZero() || answer.until.After(c.now())
+ }
+ 
+ type personWrite func(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error

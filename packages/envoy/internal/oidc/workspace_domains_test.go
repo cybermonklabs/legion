@@ -95,6 +95,18 @@ func TestWorkspaceDomainALabelWritesAnEntryAsItsALabels(t *testing.T) {
 	}
 }
 
+func TestADomainInItsOwnLettersIsItsALabelsDecoded(t *testing.T) {
+	for ascii, want := range map[string]string{
+		"example.com":                         "example.com",
+		"xn--bcher-kva.example":               "b\u00fccher.example",
+		"xn--bcher-kva.xn--bcher-kva.example": "b\u00fccher.b\u00fccher.example",
+	} {
+		if got := DomainInLetters(ascii); got != want {
+			t.Errorf("DomainInLetters(%q) = %+q, want %+q", ascii, got, want)
+		}
+	}
+}
+
 func TestADomainIsConvertedAsItWasGivenAndItsALabelsHoldASCIIAlone(t *testing.T) {
 	for domain, want := range map[string]string{
 		"EXAMPLE.com":                                        "example.com",
@@ -112,7 +124,7 @@ func TestADomainIsConvertedAsItWasGivenAndItsALabelsHoldASCIIAlone(t *testing.T)
 		}
 	}
 	for _, domain := range []string{
-		"", "example", "example..com", "example.com.", "exa_mple.com", "exam ple.com", "example.\xff",
+		"", "example", "example..com", "example.com.", "exa_mple.com", "exam ple.com", "example.\xff", "xn--example-.com",
 		"xn--b\u00fccher-.example", "XN--B\u00dcCHER-.example", "\uff58n--b\u00fccher-.example", "x\u00adn--b\u00fccher-.example", "eu\u3002xn--b\u00fccher-.example",
 	} {
 		if got, ok := DomainALabels(domain); ok {
