@@ -35,6 +35,7 @@ This lets a cold `bazel test` unpack the Go modules and the Bun install together
 The sandbox's `TEST_TMPDIR` and private `/tmp` remain on a different filesystem from `/dev/shm`, so tests can exercise cross-filesystem operations.
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
 On Linux with unprivileged user namespaces, generate the Bazel options with `sandbox-rc.sh` and give them to Bazel, rather than reading `sandbox.bazelrc` directly: the mount of the committed `/etc/hosts` file exists only in the generated output, and its bytes go into the test cache key.
+Those options also name every sandbox `localhost`, which that file holds, so a program that looks up its own host name asks no nameserver.
 
 ```sh
 sandbox_rc=$(mktemp)
