@@ -24,6 +24,9 @@ type fakeCampaignRecords struct {
 	blobs     map[string][]byte
 	fault     func(write int) string
 	reader    *campaignRecords
+	// renewed is the digest of the reading of the public projects that the test wrote into the state
+	// directory by itself, where no write of the campaign could store it.
+	renewed string
 }
 
 func (f *fakeCampaignRecords) Make(_ context.Context, owner campaignRecordsOwner) error {
@@ -160,13 +163,19 @@ func (f *fakeCampaignRecords) state(t *testing.T) *campaignState {
 	return &st
 }
 
+func (f *fakeCampaignRecords) renew(reading []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renewed = campaignRecordsSHA(reading)
+}
+
 func (f *fakeCampaignRecords) lacks(t *testing.T, dir string) []string {
 	t.Helper()
 	if f.reader == nil {
 		f.reader = newCampaignRecords(context.Background(), f, dir, "")
 	}
 	f.mu.Lock()
-	manifest := slices.Clone(f.manifest)
+	manifest, renewed := slices.Clone(f.manifest), f.renewed
 	f.mu.Unlock()
 	f.reader.held = campaignRecordsManifest{}
 	if manifest != nil {
@@ -180,6 +189,9 @@ func (f *fakeCampaignRecords) lacks(t *testing.T, dir string) []string {
 	}
 	var out []string
 	for name, file := range local {
+		if name == "inputs/"+campaignPublicProjectsFile && file.SHA256 == renewed {
+			continue
+		}
 		if stored, ok := f.reader.held.Files[name]; !strings.Contains(name, "/carriers/") && (!ok || stored.SHA256 != file.SHA256) {
 			out = append(out, name)
 		}
