@@ -128,6 +128,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"delivery":                  fieldHolder,
 	"delivery.consumer":         fieldFullPathCause,
 	"delivery.epoch":            fieldFullPathCause,
+	"delivery.confirms_gap":     fieldFullPathCause,
 	"delivery.resume":           fieldNoChange,
 	"delivery.resume.stream_id": fieldNoChange,
 	"delivery.resume.seq":       fieldNoChange,

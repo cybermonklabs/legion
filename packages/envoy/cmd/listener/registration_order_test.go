@@ -5,10 +5,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,13 +151,7 @@ func TestTheFenceHoldsAfterTheSessionMovesToAnotherListener(t *testing.T) {
 	})
 	stale := b.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body.with("interest_order", 1).with("topics", []string{kept, removed})), nil)
 	requireOrderSuperseded(t, stale, "the registration at order 1 through the second listener", 2)
-	stored, err := c.a.harness.registry.Get(testwait.Context(t), s.id)
-	if err != nil {
-		t.Fatalf("read the stored interest of %s: %v", s.id, err)
-	}
-	if want := []string{contracts.LegacyAgentSubject(s.id), kept}; !slices.Equal(slices.Sorted(slices.Values(stored.Topics)), want) {
-		t.Fatalf("after the refused registration through the second listener the row holds %v; want %v", stored.Topics, want)
-	}
+	c.requireRowTopics(t, s, "after the refused registration through the second listener", contracts.LegacyAgentSubject(s.id), kept)
 }
 
 func TestARegistrationWithNoOrderIsAppliedAndKeepsTheStoredOrder(t *testing.T) {
@@ -178,6 +174,19 @@ func TestAStaleUnsubscribeRemovesNothingAndACurrentOneRemoves(t *testing.T) {
 	rig.requireTopics(t, "after the stale unsubscribe", a, b)
 	requireApplied(t, rig.unsubscribe(t, 6, b), "the unsubscribe of "+b+" at order 6")
 	rig.requireTopics(t, "after the current unsubscribe", a)
+}
+
+func TestAnUnsubscribeWithNoOrderIsAppliedAndKeepsTheStoredOrder(t *testing.T) {
+	t.Parallel()
+	const a, b, c = "notifications.team.unordered-unsubscribe-a", "notifications.team.unordered-unsubscribe-b", "notifications.team.unordered-unsubscribe-c"
+	rig := newInterestRig(t)
+	requireApplied(t, rig.register(t, 5, a, b), "the registration at order 5")
+	requireApplied(t, rig.unsubscribe(t, 0, b), "the unsubscribe of "+b+" with no order")
+	rig.requireTopics(t, "after the unsubscribe with no order", a)
+	requireOrderSuperseded(t, rig.register(t, 4, a, c), "the registration at order 4 after the unsubscribe with no order", 5)
+	rig.requireTopics(t, "after the registration at order 4", a)
+	requireApplied(t, rig.register(t, 0, a, c), "a second registration with no order")
+	rig.requireTopics(t, "after the second registration with no order", a, c)
 }
 
 func TestAnInterestOrderAboveTheLargestIntegerEveryJSONReaderHoldsExactlyIsRefusedAndChangesNothing(t *testing.T) {
@@ -264,13 +273,13 @@ func TestARequestWhoseOrderAloneRoseTakesTheFullPathAndStoresTheLargerOrder(t *t
 		causeWant{path: causeFull, status: http.StatusConflict, reason: orderSupersededReason})
 }
 
-func (c *causeCase) unsubscribeOrdered(t *testing.T, s *causeSession, order uint64, topics ...string) *httptest.ResponseRecorder {
+func (r *causeRig) unsubscribeOrdered(t *testing.T, s *causeSession, order uint64, topics ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"session_id": s.id, "topics": topics, "interest_order": order})
 	if err != nil {
 		t.Fatalf("encode the unsubscribe of %s: %v", s.id, err)
 	}
-	return c.a.send(http.MethodPost, "/v1/interests/unsubscribe", string(body), nil)
+	return r.send(http.MethodPost, "/v1/interests/unsubscribe", string(body), nil)
 }
 
 func (c *causeCase) requireRowTopics(t *testing.T, s *causeSession, what string, topics ...string) {
@@ -293,7 +302,7 @@ func TestAResubscribeAboveTheStoredOrderStoresItSoAnUnsubscribeSentBeforeItIsRef
 	c.keep(t, s)
 	s.body = s.body.with("interest_order", 6)
 	c.register(t, s, "the subscribe of "+again+" again at order 6, while the row still holds it", wantFullPath)
-	requireOrderSuperseded(t, c.unsubscribeOrdered(t, s, 5, again), "the unsubscribe of "+again+" at order 5, sent before the subscribe at order 6", 6)
+	requireOrderSuperseded(t, c.a.unsubscribeOrdered(t, s, 5, again), "the unsubscribe of "+again+" at order 5, sent before the subscribe at order 6", 6)
 	c.requireRowTopics(t, s, "after the unsubscribe at order 5", contracts.LegacyAgentSubject(s.id), kept, again)
 }
 
@@ -304,7 +313,7 @@ func TestTheFirstHeartbeatAfterAnUnsubscribeAtANewOrderWritesOnce(t *testing.T) 
 	s := newCauseSession(t, "order_after_unsubscribe", a, removed)
 	s.body = s.body.with("interest_order", 10)
 	c.keep(t, s)
-	requireApplied(t, c.unsubscribeOrdered(t, s, 11, removed), "the unsubscribe of "+removed+" at order 11")
+	requireApplied(t, c.a.unsubscribeOrdered(t, s, 11, removed), "the unsubscribe of "+removed+" at order 11")
 	s.body = s.body.with("interest_order", 12).with("topics", []string{a})
 	c.register(t, s, "the first heartbeat after the unsubscribe, at order 12", wantFullPath)
 	c.register(t, s, "the heartbeat after it, which sends order 12 again", wantUnchangedPath)
@@ -317,12 +326,152 @@ func TestAReusedHeartbeatThatLandsAfterANewerUnsubscribeIsRefusedAndTheNextIsApp
 	s := newCauseSession(t, "order_reused", a, removed)
 	s.body = s.body.with("interest_order", 10)
 	c.keep(t, s)
-	requireApplied(t, c.unsubscribeOrdered(t, s, 11, removed), "the unsubscribe of "+removed+" at order 11")
+	requireApplied(t, c.a.unsubscribeOrdered(t, s, 11, removed), "the unsubscribe of "+removed+" at order 11")
 	c.register(t, s, "the heartbeat that reuses order 10 and still names "+removed,
 		causeWant{path: causeFull, status: http.StatusConflict, reason: orderSupersededReason})
 	c.requireRowTopics(t, s, "after the reused heartbeat", contracts.LegacyAgentSubject(s.id), a)
 	s.body = s.body.with("interest_order", 12).with("topics", []string{a})
 	c.register(t, s, "the next heartbeat, at order 12", wantFullPath)
+}
+
+// A numbered heartbeat that reaches a listener after a newer unsubscribe of its session landed
+// through another listener is refused while this listener's copy of the session's row still holds
+// the row from before that unsubscribe. With the copy's watch stopped, the heartbeat finds its kept
+// registration and the copy's row unchanged, the unchanged path's case. With the copy's direct get
+// one write behind as well and no kept registration, the full path's write reads the row from
+// before the unsubscribe and would skip on it, so no compare-and-swap refuses the heartbeat. Either
+// way the 409 leaves the row and the session's consumer filter without the topic the unsubscribe
+// removed.
+func TestANumberedHeartbeatBelowANewerUnsubscribeIsRefusedWhileThisListenersCopyLags(t *testing.T) {
+	t.Parallel()
+	const kept, removed = "notifications.team.lagging-kept", "notifications.team.lagging-removed"
+	for _, tc := range []struct {
+		name   string
+		behind bool
+	}{
+		{name: "a copy whose watch stopped, on the unchanged path"},
+		{name: "a copy whose watch stopped and whose direct get is one write behind, on the full path", behind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCauseCase(t, causeRigConfig{})
+			s := newCauseSession(t, "order_lagging", kept, removed)
+			s.body = s.body.with("interest_order", 10)
+			c.keep(t, s)
+			before, err := openInterestBucket(t, c.url).Get(s.id)
+			if err != nil {
+				t.Fatalf("read the interest row of %s at order 10: %v", s.id, err)
+			}
+			c.a.harness.registry.StopWatch()
+			b := c.second(t, causeRigConfig{})
+			requireApplied(t, b.unsubscribeOrdered(t, s, 11, removed), "the unsubscribe of "+removed+" at order 11 through a second listener")
+			if cached, _ := c.a.harness.registry.Cached(s.id); !slices.Contains(cached.Topics, removed) {
+				t.Fatalf("UNKNOWN: the first listener's copy of %s's row is %v once its watch stopped, without %s, so the row tests no copy that lags", s.id, cached.Topics, removed)
+			}
+			if tc.behind {
+				holdInterestCopyAt(t, c.a.harness.registry, before)
+				if _, revision, err := c.a.harness.registry.RefreshAt(testwait.Context(t), s.id); err != nil || revision != before.Revision() {
+					t.Fatalf("UNKNOWN: a direct get of %s through the first listener answers revision %d (%v), want %d, the row before the unsubscribe", s.id, revision, err, before.Revision())
+				}
+				c.a.deps.consumers.registrations.clear()
+			}
+			c.register(t, s, "the delayed heartbeat at order 10, below the unsubscribe's 11",
+				causeWant{path: causeFull, status: http.StatusConflict, reason: orderSupersededReason})
+			row, _, err := b.harness.registry.FromLeader(testwait.Context(t), s.id)
+			want := slices.Sorted(slices.Values([]string{contracts.LegacyAgentSubject(s.id), kept}))
+			if err != nil || !slices.Equal(slices.Sorted(slices.Values(row.Topics)), want) {
+				t.Fatalf("after the refused heartbeat the leader holds %s's row as %v (%v); want %v", s.id, row.Topics, err, want)
+			}
+			if filters := c.a.filters(t, s.id); slices.Contains(filters, removed) {
+				t.Fatalf("after the refused heartbeat %s's consumer filters on %v, with %s, which the unsubscribe at order 11 removed", s.id, filters, removed)
+			}
+		})
+	}
+}
+
+type heldFirstDecode struct {
+	noCensusRecordHooks
+	held            atomic.Bool
+	reached, resume chan struct{}
+}
+
+func (h *heldFirstDecode) registrationDecoded() {
+	if h.held.CompareAndSwap(false, true) {
+		close(h.reached)
+		<-h.resume
+	}
+}
+
+// On an edge listener, an older registration at order 5, whose token holds PRIV alone, waits before
+// the registration lock while a newer one at order 6, whose token holds PRIV and SECOND, follows
+// SECOND's issues. The older one then resumes and is refused 409, and it leaves the newer one's
+// admission as it stands: SECOND's event reaches the session before a marker stored after it.
+func TestAnOlderRegistrationTheEdgeRefusesLeavesTheNewerOnesAdmissionStanding(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_edge_order_admission"
+	const privIssues, secondIssues = "notifications.dispatch.issue.PRIV.>", "notifications.dispatch.issue.SECOND.>"
+	rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
+	token := func(name string, projects ...string) string {
+		token := "access-token-of-" + sessionID + "-" + name
+		answer := sessionAnswer(sessionID, "outside@example.com", rig.caller.JKT())
+		answer.Projects = projects
+		rig.broker.Says(token, answer)
+		return token
+	}
+	ordered := func(order uint64, topics ...string) string {
+		body, err := json.Marshal(map[string]any{"session_id": sessionID, "self_subscribed": true, "topics": topics,
+			"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
+		if err != nil {
+			t.Fatalf("encode the registration at order %d: %v", order, err)
+		}
+		return string(body)
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	hold := &heldFirstDecode{reached: make(chan struct{}), resume: make(chan struct{})}
+	records := newTestCensusRecords(t, io.Discard)
+	records.hooks = hold
+	rig.deps.records = records
+
+	older := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token("older", "PRIV"), ordered(5, privIssues))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.handler.ServeHTTP(recorder, older)
+		answered <- recorder
+	}()
+	testwait.Receive(t, "the older registration at order 5 to wait before the registration lock", hold.reached)
+	requireStatus(t, rig.call(t, http.MethodPost, token("newer", "PRIV", "SECOND"), "/v1/interests/subscribe", ordered(6, privIssues, secondIssues)),
+		http.StatusOK, "the newer registration at order 6, whose token holds PRIV and SECOND")
+	close(hold.resume)
+	requireOrderSuperseded(t, testwait.Receive(t, "the older registration's answer", answered), "the older registration at order 5, whose token holds PRIV alone", 6)
+
+	event, _ := rig.storeEvent(t, "notifications.dispatch.issue.SECOND.SECOND-1.comment.created")
+	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	if first := standIn.receive(t, 1)[0]; first.item.EventID != event.EventID {
+		t.Fatalf("the session's first frame after the refused older registration is %s on %s, want SECOND's event %s: the refused registration narrowed the newer one's admission",
+			first.item.EventID, first.item.Topic, event.EventID)
+	}
+	standIn.noneBefore(t, marker)
+}
+
+func TestARoleClaimsAnswerCarriesNoInterestOrder(t *testing.T) {
+	t.Parallel()
+	const a, role = "notifications.team.claim-answer-a", "order-claim-answer-role"
+	rig := newInterestRig(t)
+	requireApplied(t, rig.register(t, 5, a), "the registration at order 5")
+	claim := postInterestRequest(t, rig.mux, "/v1/roles/set", map[string]any{"session_id": interestSession, "role": role})
+	requireApplied(t, claim, "the claim of "+role)
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(claim.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the claim's answer %s: %v", claim.Body.String(), err)
+	}
+	if order, leaked := answer["interest_order"]; leaked {
+		t.Fatalf("the claim's answer %s carries interest_order %s, a key no interest answer declares", claim.Body.String(), order)
+	}
+	var topics []string
+	if err := json.Unmarshal(answer["topics"], &topics); err != nil || !slices.Contains(topics, contracts.RoleTopicPrefix+role) {
+		t.Fatalf("the claim's answer %s carries topics %v (%v), want the row's topics with %s", claim.Body.String(), topics, err, contracts.RoleTopicPrefix+role)
+	}
 }
 
 func TestTheFencesOneAssumptionIsThatANewPodsClockLagsTheOldPodsByLessThanTheGapBetweenTheirSends(t *testing.T) {

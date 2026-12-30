@@ -80,14 +80,15 @@ func plantFieldChanged(t *testing.T) {
 	c.keep(t, s)
 
 	changes := map[string]any{
-		"capabilities":       []string{"causes-capability"},
-		"client_instance_id": "causes-instance-2",
-		"delivery.consumer":  false,
-		"delivery.epoch":     "epoch-2",
-		"dir":                "/work/causes-elsewhere",
-		"interest_order":     1000,
-		"title":              "a session whose title changed",
-		"topics":             []string{"notifications.team.causes", "notifications.team.causes-more"},
+		"capabilities":          []string{"causes-capability"},
+		"client_instance_id":    "causes-instance-2",
+		"delivery.confirms_gap": true,
+		"delivery.consumer":     false,
+		"delivery.epoch":        "epoch-2",
+		"dir":                   "/work/causes-elsewhere",
+		"interest_order":        1000,
+		"title":                 "a session whose title changed",
+		"topics":                []string{"notifications.team.causes", "notifications.team.causes-more"},
 	}
 	var fields, whileConsumer []string
 	for field, class := range subscribeFieldClasses {

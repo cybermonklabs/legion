@@ -700,8 +700,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
 - A numbered subscribe or unsubscribe does not undo a newer one of its session that the session's interest row applied: the row stores the newest `interest_order` applied, in the compare-and-swap that writes its topics, and the listener refuses one below it (`409 interest_order_superseded`), while one with no number is applied as before.
-  A registration whose number is above the stored one takes the full path, which stores it, so the stored number is always the newest applied; only an equal number or none takes the unchanged path, which writes no interest row.
-  No client of this release sends a number, so the fence refuses none of their calls.
+  The listener refuses a numbered call only on the row as the bucket stream's leader holds it, and judges a registration's number there before either path can skip the row's compare-and-swap: its own copy can lag a newer write that another listener made, or still hold a row the bucket lost.
+  A registration whose number is above the stored one takes the full path, which stores it, and an unsubscribe stores its number even where it takes no topic off the row, so the stored number is always the newest applied; only an equal number or none takes the unchanged path, which writes no interest row.
+  A registration records its edge admission only once its number passes, so one the listener refuses leaves a newer registration's admission standing.
   A client that numbers its calls draws the number when it sends, so two processes of one session are ordered by when they sent, which holds while a new pod's clock lags the old pod's by less than the gap between the old process's last send and the new one's first.
   Two cases fall outside that order.
   An unsubscribe of a session that has no row, or a row this build cannot decode, stores no number, so an older registration that lands after it is applied.
@@ -1019,6 +1020,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Compact issue-tree cursors (`SourceArtifact` and `BranchDigest` in `internal/dispatch/api/issue_tree_branch.go`) follow a reader-first rollout: a release that reads compact checkpoints deploys to every serving process before a later release mints them, so a token handed across two builds during a roll neither replays from an empty order key nor fails branch verification.
   A cursor binds no membership snapshot across builds: a continuation served by a preceding build uses its listing and can omit ordinary documents newly included by a later build.
   Each build preserves its own complete membership, ordering and same-build continuation.
+
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.

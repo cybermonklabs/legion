@@ -10,8 +10,8 @@ import (
 const subscribeFullPathFieldsFixture = "../../../contracts/fixtures/subscribe-full-path-fields.json"
 
 // The subscribe fields of the full-path class, less interest_order, are the ones the contracts
-// fixture subscribe-full-path-fields.json lists, which envoy-client's list of the fields that make a
-// subscribe draw a new interest order is tested against too.
+// fixture subscribe-full-path-fields.json lists, so a client that numbers its calls can read there
+// which changed fields make a subscribe take the full path and so draw a new interest order.
 func TestTheFullPathSubscribeFieldsAreTheOnesTheContractsFixtureLists(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(subscribeFullPathFieldsFixture)

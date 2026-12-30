@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testing.T) {
@@ -340,6 +342,251 @@ func TestAStaleUnsubscribeFreesNoClaimThroughACopyOneWriteBehindTheLeader(t *tes
 					lane, tc.order, err, stored, claimed)
 			}
 			assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic, lane)
+		})
+	}
+}
+
+func rowWithASupersededLane(t *testing.T, reg *Registry, holder, role string, order uint64, topics ...string) RoleReleaseAuthority {
+	t.Helper()
+	if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: order}, topics); err != nil {
+		t.Fatalf("register %s at order %d: %v", holder, order, err)
+	}
+	claimRoleAs(t, reg, holder, "m1", role, roleClaimInstance)
+	lost := storedRoleClaim(t, reg, role)
+	claimRoleAs(t, reg, "ses_held_the_role_between", "m1", role, roleClaimSecondInstance)
+	claimRoleAs(t, reg, holder, "m1", role, roleClaimInstance)
+	return RoleReleaseAuthority{ClientInstanceID: roleClaimInstance, Stated: NewHolderStatement(HolderEpochs{role: lost.HolderEpoch()}, nil)}
+}
+
+// A numbered removal that takes no topic off its session's row still stores its interest order, in
+// one compare-and-swap that raises the row's order and keeps its topics: a hand-back of a held
+// role's lane, which keeps the lane, and a deregistration of a row whose one topic is the lane of a
+// role whose claim the deregistration states an earlier holder epoch of, so the lane stays.
+// Control: the same hand-back with no order writes nothing.
+func TestANumberedRemovalThatTakesNoTopicStoresItsOrder(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "no-op-removal-role"
+		holder = "ses_no_op_numbered_removal"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	handBack := func(t *testing.T, reg *Registry) ([]string, RoleReleaseAuthority) {
+		t.Helper()
+		if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 5}, []string{releaseKeptTopic}); err != nil {
+			t.Fatalf("register %s at order 5: %v", holder, err)
+		}
+		claimRoleAs(t, reg, holder, "m1", role, roleClaimInstance)
+		return []string{lane}, RoleReleaseAuthority{}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, reg *Registry) ([]string, RoleReleaseAuthority)
+		order uint64
+		want  uint64
+	}{
+		{name: "a hand-back of a held role's lane, at order 6 above the row's 5", setup: handBack, order: 6, want: 6},
+		{name: "a deregistration that keeps the row's one topic, a superseded role's lane, at order 6 above the row's 5",
+			setup: func(t *testing.T, reg *Registry) ([]string, RoleReleaseAuthority) {
+				t.Helper()
+				return nil, rowWithASupersededLane(t, reg, holder, role, 5)
+			}, order: 6, want: 6},
+		{name: "control: a hand-back of a held role's lane with no order", setup: handBack, want: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRepairRig(t, nil)
+			removes, release := tc.setup(t, rig.reg)
+			before, beforeRevision, err := rig.reg.FromLeader(t.Context(), holder)
+			if err != nil {
+				t.Fatalf("read %s's row from the leader: %v", holder, err)
+			}
+			if _, err := rig.reg.RemoveOrdered(t.Context(), holder, removes, tc.order, release, nil); err != nil {
+				t.Fatalf("%s answered %v, want no error", tc.name, err)
+			}
+			after, afterRevision, err := rig.reg.FromLeader(t.Context(), holder)
+			if err != nil || after.InterestOrder != tc.want || !slices.Equal(after.Topics, before.Topics) {
+				t.Fatalf("after %s the leader holds %s's row at order %d with topics %v (%v); want order %d and the topics %v",
+					tc.name, holder, after.InterestOrder, after.Topics, err, tc.want, before.Topics)
+			}
+			if tc.order == 0 && afterRevision != beforeRevision {
+				t.Fatalf("%s rewrote %s's row from revision %d to %d; want no write", tc.name, holder, beforeRevision, afterRevision)
+			}
+		})
+	}
+}
+
+// A deregistration with no order that keeps a superseded role's lane and takes the row's other
+// topic writes the row with the order it stored, so a registration below that order is still
+// refused.
+func TestAnUnnumberedDeregistrationThatKeepsALaneKeepsTheStoredOrder(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "unnumbered-kept-lane-role"
+		holder = "ses_unnumbered_deregistration_keeps_its_order"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	rig := newRepairRig(t, nil)
+	release := rowWithASupersededLane(t, rig.reg, holder, role, 5, releaseKeptTopic)
+	if _, err := rig.reg.Remove(t.Context(), holder, nil, release, nil); err != nil {
+		t.Fatalf("deregister %s with no order: %v", holder, err)
+	}
+	row, _, err := rig.reg.FromLeader(t.Context(), holder)
+	if err != nil || row.InterestOrder != 5 || !slices.Equal(row.Topics, []string{lane}) {
+		t.Fatalf("after the deregistration the leader holds %s's row at order %d with topics %v (%v); want order 5 and the topics [%s]", holder, row.InterestOrder, row.Topics, err, lane)
+	}
+	plan, err := rig.reg.PlanInterestAfterConflict(t.Context(), holder, []string{releaseKeptTopic})
+	if err != nil {
+		t.Fatalf("plan a registration of %s at order 4: %v", holder, err)
+	}
+	var superseded *InterestOrderSuperseded
+	if !errors.As(SupersededOrder(holder, plan.Order, 4), &superseded) || superseded.Stored != 5 {
+		t.Fatalf("a registration of %s at order 4 is judged against order %d, want a refusal at the stored 5", holder, plan.Order)
+	}
+}
+
+// A numbered registration whose order is below the order the bucket stream's leader stores is not
+// applied through a registry whose copy and direct get both stand one write behind that leader: a
+// second registry writes the unsubscribe, and the first registry's copy is then put back to the row
+// before it. The test makes the calls the listener's full path makes for a registration (a plan,
+// SupersededOrder, UpsertPlanned, and on a plan conflict PlanInterestAfterConflict), planning first
+// from the copy, and wants the refusal at the leader's order 11. Controls: with a copy that holds
+// the newer row, and with a copy that lags over a current direct get, the same registration is
+// refused.
+func TestANumberedRegistrationBelowTheLeadersOrderIsNotAppliedThroughALaggingCopy(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_registration_through_a_lagging_copy"
+		removed   = "notifications.team.lagging-copy-removed"
+		kept      = "notifications.team.lagging-copy-kept"
+	)
+	for _, tc := range []struct {
+		name       string
+		cacheLags  bool
+		copyBehind bool
+	}{
+		{name: "the copy and a direct get stand one write behind the leader's unsubscribe at 11", cacheLags: true, copyBehind: true},
+		{name: "control: the copy holds the unsubscribe at 11", cacheLags: false},
+		{name: "control: the copy lags but a direct get answers the leader's row", cacheLags: true, copyBehind: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRepairRig(t, nil)
+			ctx := t.Context()
+			if _, err := rig.reg.Upsert(Interest{SessionID: sessionID, MachineID: "m1", InterestOrder: 10}, []string{removed, kept}); err != nil {
+				t.Fatalf("register %s at order 10: %v", sessionID, err)
+			}
+			behind, err := rig.interests.Get(sessionID)
+			if err != nil {
+				t.Fatalf("read %s's row at order 10: %v", sessionID, err)
+			}
+			stale, staleAt, err := rig.reg.readRow(ctx, sessionID, readCache)
+			if err != nil || staleAt != behind.Revision() {
+				t.Fatalf("the copy's row of %s at order 10 = revision %d (%v), want %d", sessionID, staleAt, err, behind.Revision())
+			}
+			writer := openRegistry(t, rig.conn, WithClock(rig.clock.Now))
+			if _, err := writer.RemoveOrdered(ctx, sessionID, []string{removed}, 11, RoleReleaseAuthority{}, nil); err != nil {
+				t.Fatalf("unsubscribe %s from %s at order 11 through a second registry: %v", sessionID, removed, err)
+			}
+			testwait.Until(t, "the first registry's copy to apply the unsubscribe at 11", func() (uint64, bool) {
+				_, at, err := rig.reg.readRow(ctx, sessionID, readCache)
+				return at, err == nil && at > behind.Revision()
+			})
+			if leader, revision, err := rig.reg.getWithRevision(ctx, sessionID, readLeader); err != nil || leader.InterestOrder != 11 || slices.Contains(leader.Topics, removed) || revision <= behind.Revision() {
+				t.Fatalf("the leader's row of %s = %+v at %d (%v), want order 11 without %s past revision %d", sessionID, leader, revision, err, removed, behind.Revision())
+			}
+			if tc.cacheLags {
+				rig.reg.mu.Lock()
+				_, epoch := rig.reg.watcher.Handle()
+				rig.reg.cache.Forget(sessionID)
+				put := rig.reg.cache.Put(rig.reg.watcher, epoch, sessionID, stale, staleAt)
+				rig.reg.mu.Unlock()
+				if put != kvwatch.Applied {
+					t.Fatalf("putting %s's row at order 10 back into the first registry's copy answered %v, want applied", sessionID, put)
+				}
+			}
+			cached, cachedAt, _ := rig.reg.getWithRevision(ctx, sessionID, readCache)
+			if tc.cacheLags != (cached.InterestOrder == 10 && cachedAt == behind.Revision()) {
+				t.Fatalf("the copy answers %s at order %d, revision %d; the case wants it lagging %t at revision %d", sessionID, cached.InterestOrder, cachedAt, tc.cacheLags, behind.Revision())
+			}
+			if tc.copyBehind {
+				base := rig.reg.watcher.KV()
+				copyKV := bus.NewKeyValue(interestCopyBehindKV{KeyValue: base.Legacy(), key: sessionID, older: behind}, base.WatchHandle(), base.Streams())
+				rig.reg.interestReadKV.Store(&copyKV)
+				if _, read, err := rig.reg.getWithRevision(ctx, sessionID, readBucket); err != nil || read != behind.Revision() {
+					t.Fatalf("a direct get of %s through the copy answers revision %d (%v), want %d: the copy is not as the row needs it", sessionID, read, err, behind.Revision())
+				}
+			}
+
+			var answered Interest
+			for attempt := 1; attempt <= 3; attempt++ {
+				var plan InterestPlan
+				if attempt == 1 {
+					plan, err = rig.reg.PlanInterest(ctx, sessionID, []string{removed, kept})
+				} else {
+					plan, err = rig.reg.PlanInterestAfterConflict(ctx, sessionID, []string{removed, kept})
+				}
+				if err == nil {
+					err = SupersededOrder(sessionID, plan.Order, 10)
+				}
+				if err == nil {
+					answered, _, err = rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1", InterestOrder: 10}, plan, nil)
+				}
+				if !errors.Is(err, ErrInterestPlanConflict) {
+					break
+				}
+			}
+			var superseded *InterestOrderSuperseded
+			if !errors.As(err, &superseded) || superseded.Stored != 11 {
+				t.Fatalf("the registration at order 10 naming %s, below the leader's 11, answered %v with the row %+v; want the refusal at stored order 11", removed, err, answered)
+			}
+		})
+	}
+}
+
+// A numbered unsubscribe of a session whose row the bucket lost, or holds in a form this build
+// cannot decode, is applied though the registry's copy, whose watch has stopped, still holds the row
+// from before at a higher order: a key that holds no row, and a row this build cannot decode, store
+// no order and refuse nothing, and the role claim the unsubscribe releases is released.
+func TestANumberedUnsubscribeIsAppliedWhereOnlyAStaleCopyHoldsAHigherOrder(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "lost-row-unsubscribe-role"
+		holder = "ses_unsubscribe_over_a_lost_row"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	for _, tc := range []struct {
+		name string
+		lose func(t *testing.T, kv natsgo.KeyValue)
+	}{
+		{"the bucket lost the row", func(t *testing.T, kv natsgo.KeyValue) {
+			if err := kv.Delete(holder); err != nil {
+				t.Fatalf("delete %s's row: %v", holder, err)
+			}
+		}},
+		{"the bucket holds a row this build cannot decode", func(t *testing.T, kv natsgo.KeyValue) {
+			if _, err := kv.Put(holder, []byte("{")); err != nil {
+				t.Fatalf("store an undecodable row of %s: %v", holder, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRepairRig(t, nil)
+			if _, err := rig.reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 5}, []string{releaseKeptTopic}); err != nil {
+				t.Fatalf("register %s at order 5: %v", holder, err)
+			}
+			claimRoleAs(t, rig.reg, holder, "m1", role, roleClaimInstance)
+			stopInterestCache(rig.reg)
+			tc.lose(t, rig.interests)
+			if cached, ok := rig.reg.Cached(holder); !ok || cached.InterestOrder != 5 {
+				t.Fatalf("UNKNOWN: the stopped copy holds %s's row as %+v (held %t), want it at order 5", holder, cached, ok)
+			}
+			if _, err := rig.reg.RemoveOrdered(t.Context(), holder, []string{lane}, 4, releasedByItsProcess, nil); err != nil {
+				t.Fatalf("the unsubscribe of %s at order 4, where %s, answered %v; want it applied", lane, tc.name, err)
+			}
+			if claim := storedRoleClaim(t, rig.reg, role); claim.Revision != 0 {
+				t.Fatalf("after the unsubscribe of %s the claim of %s is %+v; want it released", lane, role, claim)
+			}
 		})
 	}
 }

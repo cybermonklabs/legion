@@ -75,7 +75,7 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 }
 
 type roleSetResponse struct {
-	store.Interest
+	listenerwire.Interest
 	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
 	Warnings    []string `json:"warnings,omitempty"`
 }
@@ -189,11 +189,11 @@ func interestOrderRefusal(superseded *store.InterestOrderSuperseded) listenerwir
 	}
 }
 
-func interestOrderBoundRefusal(order uint64) *listenerwire.APIError {
+func interestOrderBoundRefusal(order uint64) string {
 	if order <= listenerwire.MaxInterestOrder {
-		return nil
+		return ""
 	}
-	return &listenerwire.APIError{Error: fmt.Sprintf("interest_order may be at most %d", listenerwire.MaxInterestOrder), Expected: []string{"interest_order"}}
+	return fmt.Sprintf("interest_order may be at most %d", listenerwire.MaxInterestOrder)
 }
 
 func writeRoleClaimNotWritten(w http.ResponseWriter, message string) {
@@ -2431,7 +2431,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverRefusalText(handoverErr, body.Role), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
-			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
+			answer := roleSetResponse{Interest: item.Wire(), HolderEpoch: granted.HolderEpoch()}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}
@@ -2939,6 +2939,7 @@ func (d *listenerDeps) registerSession(
 	hold *edgeTopicHold,
 	notice *registrationGap,
 	move *registrationMove,
+	admit func(),
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
 	gap, wasStopped := false, false
@@ -2982,7 +2983,7 @@ func (d *listenerDeps) registerSession(
 		var dropped []string
 		var err error
 		if attempt == 1 && !replanned {
-			plan, err = d.registry.PlanInterest(ctx, body.SessionID, planned)
+			plan, err = d.registry.PlanOrderedInterest(ctx, body.SessionID, planned, body.InterestOrder)
 		} else {
 			plan, err = d.registry.PlanInterestAfterConflict(ctx, body.SessionID, planned)
 		}
@@ -2990,6 +2991,7 @@ func (d *listenerDeps) registerSession(
 			err = store.SupersededOrder(body.SessionID, plan.Order, body.InterestOrder)
 		}
 		if err == nil {
+			admit()
 			plan, dropped, err = hold.holdPlan(ctx, plan)
 		}
 		if err != nil {
@@ -3323,8 +3325,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedPort, http.StatusBadRequest, "port is not supported: this listener delivers nothing to a session's port. Register with no port (port 0) and receive the session's messages from its own consumer (delivery.consumer).", "port")
 			return
 		}
-		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != nil {
-			refusals.writeJSON(w, r, refusedInterestOrder, http.StatusBadRequest, refusal)
+		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != "" {
+			refusals.writeError(w, r, refusedInterestOrder, http.StatusBadRequest, refusal, "interest_order")
 			return
 		}
 		clk := d.clk()
@@ -3441,7 +3443,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 			return
 		}
-		d.consumers.admitHeld(r, body.SessionID)
+		admit := func() { d.consumers.admitHeld(r, body.SessionID) }
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		projects := registeringProjects(r)
 		notice := d.consumers.registrationGap(body.SessionID)
@@ -3449,13 +3451,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		move := d.consumers.registrationMove(body.SessionID)
 		defer move.refused()
 		answerFailure := func(err error) {
-			var superseded *store.InterestOrderSuperseded
-			if errors.As(err, &superseded) {
-				logger.Warn("listener refused a registration below the interest order the session's row stores",
-					slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
-				refusals.writeJSON(w, r, refusedInterestOrderSuperseded, http.StatusConflict, interestOrderRefusal(superseded))
-				return
-			}
 			if holdOutage(err) {
 				answerOutage(err)
 				return
@@ -3484,7 +3479,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
 			refusals.writeJSON(w, r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice, admit)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3529,10 +3524,17 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, admit, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
+			return
+		}
+		var superseded *store.InterestOrderSuperseded
+		if errors.As(err, &superseded) {
+			logger.Warn("listener refused a registration below the interest order the session's row stores",
+				slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
+			refusals.writeJSON(w, r, refusedInterestOrderSuperseded, http.StatusConflict, interestOrderRefusal(superseded))
 			return
 		}
 		if err != nil {
@@ -3868,8 +3870,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
-		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != nil {
-			writeJSON(w, http.StatusBadRequest, refusal)
+		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != "" {
+			writeJSONError(w, http.StatusBadRequest, refusal, "interest_order")
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))

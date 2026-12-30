@@ -428,6 +428,55 @@ func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
 	}
 }
 
+// A registration record names the refusals of an interest_order: the field of the 400 for one past
+// the largest the listener takes, and the reason of the 409 for one below the order the session's
+// row stores, each as the subscribe route writes it.
+func TestARegistrationRecordNamesEachInterestOrderRefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		stored, order uint64
+		status        int
+		code, fields  any
+	}{
+		{"an interest_order above 2^53-1", 0, 1 << 53, http.StatusBadRequest, nil, "interest_order"},
+		{"an interest_order below the one the row stores", 2, 1, http.StatusConflict, listenerwire.InterestOrderSuperseded, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newInterestRig(t)
+			logs := &cmdtest.LockedBuffer{}
+			rig.deps.records = newTestCensusRecords(t, logs)
+			route := rig.deps.records.registrationRoute(subscribeHandler(rig.deps, "test-machine", logging.NewWithWriter("census-order", io.Discard)))
+			register := func(order uint64) *httptest.ResponseRecorder {
+				request := httptest.NewRequest(http.MethodPost, subscribeRoute, strings.NewReader(marshalled(t, map[string]any{
+					"session_id": interestSession, "self_subscribed": true, "topics": []string{},
+					"delivery": map[string]any{"consumer": true, "epoch": "e"}, "interest_order": order,
+				})))
+				request.Header.Set("Content-Type", "application/json")
+				recorder := httptest.NewRecorder()
+				route.ServeHTTP(recorder, request)
+				return recorder
+			}
+			if row.stored > 0 {
+				if recorder := register(row.stored); recorder.Code != http.StatusOK {
+					t.Fatalf("the registration at order %d answered %d %s, want 200", row.stored, recorder.Code, recorder.Body.String())
+				}
+			}
+			if recorder := register(row.order); recorder.Code != row.status {
+				t.Fatalf("the registration at order %d answered %d %s, want %d", row.order, recorder.Code, recorder.Body.String(), row.status)
+			}
+			records := censusRecordsOf(t, logs.String())
+			if len(records) == 0 {
+				t.Fatal("the registrations wrote no census record")
+			}
+			if last := records[len(records)-1]; last["status"] != float64(row.status) || last["refusal_code"] != row.code || last["refusal_fields"] != row.fields {
+				t.Fatalf("the refused registration's census record is %v, want one naming status %d, the refusal code %v and the fields %v", last, row.status, row.code, row.fields)
+			}
+		})
+	}
+}
+
 // A relay socket's closed record names who ended it: the listener, with the code it closed with,
 // its 1009 for a frame past the read limit among them, which gorilla/websocket writes for it before
 // the read fails; and the client or the connection for the client's own close frame.

@@ -2,6 +2,7 @@
   "full_path_fields": [
     "capabilities",
     "client_instance_id",
+    "delivery.confirms_gap",
     "delivery.consumer",
     "delivery.epoch",
     "dir",

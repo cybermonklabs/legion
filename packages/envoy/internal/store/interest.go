@@ -14,9 +14,8 @@ import (
 // Interest is one session's persisted interest record, the value the interest bucket stores. The
 // listener's interest routes answer it as the listener's wire package declares it
 // (listenerwire.Interest, which Wire builds), and the two name the same JSON keys
-// (TestAnInterestAnswersEveryKeyTheWireDeclares) save InterestOrder, which Wire leaves out. The
-// POST /v1/roles/set answer embeds Interest itself, so it carries InterestOrder where the row
-// stores one. It is a type of its own rather than that one because of unknown and InterestOrder.
+// (TestAnInterestAnswersEveryKeyTheWireDeclares) save InterestOrder, which Wire leaves out. It is
+// a type of its own rather than that one because of unknown and InterestOrder.
 //
 // A row is the session's subscriptions for the session's life, not for one of its processes. A
 // session whose process ends keeps them: the interest reaper stops the row of a session gone past

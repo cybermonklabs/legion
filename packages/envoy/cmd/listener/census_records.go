@@ -264,5 +264,7 @@ func noteRegistrationAnswer(w http.ResponseWriter, value any) {
 		note.refusalCode, note.refusalFields = answer.Reason, answer.Expected
 	case listenerwire.DeliveryRefusal:
 		note.refusalCode = answer.Reason
+	case listenerwire.InterestOrderRefusal:
+		note.refusalCode = answer.Reason
 	}
 }
