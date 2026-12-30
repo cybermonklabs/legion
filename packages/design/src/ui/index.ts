@@ -70,8 +70,9 @@ export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
-export { ICON_NAMES, type IconName } from "./icons";
+export { ICON_NAMES, ICONS, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
+export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
   Listbox,
   ListboxAction,
@@ -83,6 +84,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
+export { usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -121,6 +123,14 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export {
+  scrollPanelToShow,
+  scrollToShow,
+  shownSpan,
+  stuckSide,
+  uncoveredSpan,
+} from "./panel-scroll";
+export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
 export {
   Select,
@@ -138,6 +148,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
 export {
   Tab,
@@ -150,5 +161,13 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export {
+  ToolbarButton,
+  type ToolbarButtonProps,
+  type ToolbarButtonSize,
+  type ToolbarButtonTone,
+  ToolbarGlyph,
+  type ToolbarGlyphValue,
+} from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
 export { TooltipsOff } from "./TooltipsOff";
