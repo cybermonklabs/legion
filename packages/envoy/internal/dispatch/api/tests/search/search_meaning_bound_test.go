@@ -484,7 +484,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
 			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
 		begin
-			if current_query() like 'select case when not q.operators%' then
+			if current_query() like 'select read.*, numnode%from (select case when not q.operators%' then
 				perform ended_words.end_statement();
 			end if;
 			return query select * from pg_catalog.ts_debug(config, document);
@@ -798,6 +798,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		count := core.SearchStatementsBm25CountForTest(own)
 		authors := core.SearchBM25AuthorCountForTest(count)
 		for path := range core.SearchBM25PathsForTest {
+			if path == core.SearchBM25WideForTest && core.SearchKindsCandidateKindsForTest(set) == 0 {
+				continue
+			}
 			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = count
 		}
 		authorRead := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
@@ -949,6 +952,8 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				switch {
 				case second:
 					why = boundLeftBetween(seen, firstAt, at, first)
+				case seen[at].Sql == shape.statement && countOf[shape.read] == "":
+					why = boundLeftBetween(seen, readAt, at, searchReadName)
 				case seen[at].Sql == shape.statement:
 					why = boundLeftBetween(seen, thenAt, at, then)
 				}
@@ -956,7 +961,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				}
 			}
-			if want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1, counts[countOf[shape.read]]: 1}; !maps.Equal(ran, want) {
+			want := map[string]int{texts[shape.statement]: 1, reads[shape.read]: 1}
+			if count := countOf[shape.read]; count != "" {
+				want[counts[count]] = 1
+			}
+			if !maps.Equal(ran, want) {
 				t.Fatalf("the search ran %v of search's %d statements, %d reads and %d counts, want %v", ran, len(texts), len(reads), len(counts), want)
 			}
 		})

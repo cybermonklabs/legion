@@ -421,7 +421,8 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDPLAIN", 3)
 	ctx := context.Background()
-	parameters := conditionSearch("lantern keeper")
+	parameters, phrase := conditionSearch("lantern keeper"), conditionSearch(conditionPhrase)
+	*core.SearchParametersKindListsForTest(&parameters), *core.SearchParametersKindListsForTest(&phrase) = true, true
 	engine, err := core.ReadSearchEngineForTest(ctx, w.database.Pool, (*core.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
@@ -440,7 +441,6 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	plan := explain(read, parameters)
 	requireTheReadsBefore(t, "the read of "+(*core.SearchParametersTextForTest(&parameters)), plan, explain(before, parameters))
 
-	phrase := conditionSearch(conditionPhrase)
 	control, phraseBefore := explain(testserver.Bm25ReadOn(phrase, core.SearchBM25NarrowForTest), phrase), explain(before, phrase)
 	explaintest.RequireControlFails(t, "the read of "+conditionPhrase, "the control",
 		"a read that ran none of its condition-first rows from one that ran them", control,

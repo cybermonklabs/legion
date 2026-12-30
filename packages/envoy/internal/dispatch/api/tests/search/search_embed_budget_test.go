@@ -388,7 +388,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	}
 	began = f.start(t, delay, func() {
 		response, err := api.ServerRunSearchForTest(f.served, ctx, searchorigin.ForAnswerRun(asking), core.SearchParameters{
-			Text: "sextant", Limit: core.SearchDefaultLimitForTest, Who: alice, Viewer: viewer, WaitForMeaning: true,
+			Text: "sextant", Project: "BUDGET", Limit: core.SearchDefaultLimitForTest, Who: alice, Viewer: viewer, WaitForMeaning: true,
 		})
 		searched <- answerRunSearch{response, err}
 	})

@@ -475,8 +475,8 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 }
 
 // TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
-// giving a keyword candidate of a walked project the meaning of its own windows exactly where its
-// kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
+// giving a keyword candidate of a walked project the meaning of its own windows where its kind's
+// vector arm gives it no row (searchOwnWindowLegs), and to one meaning row for it either way.
 // The comment and the notes hold the query's words, and their windows mean the query. Before any
 // change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
 // "text changed" their windows' text changes after they were embedded, which hides no owner, so the
@@ -488,8 +488,8 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 // scoped search tests that label (searchBM25Label);
 // the notes' own row is queued by the artifact's move. In
 // each the search still walks the graph (+vectors), and each of the two has one meaning row, its
-// own windows' (own_window_comment, own_window_document): the legs before this rule, which left
-// every candidate of a walked project to the arm, gave them none.
+// own windows' (own_window_comment, own_window_document). The control is legs that leave every
+// candidate of a walked project to the arm, which give them none.
 func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *testing.T) {
 	t.Parallel()
 	const query = "varnish almanac"

@@ -61,7 +61,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
 	process.waitHealthy(t)
 	process.requireBM25BeforeListening(t)
-	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "wide", "narrow")
+	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "one-wide", "one-narrow")
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
 
@@ -70,7 +70,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	building := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: backgroundBuild})
 	building.waitHealthy(t)
 	building.requireBM25BeforeListening(t)
-	requireReadPath(t, session, building.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "wide", "narrow")
+	requireReadPath(t, session, building.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "one-wide", "one-narrow")
 
 	execForTest(t, session, "drop index search_items_bm25")
 	answer := building.rankedSearch(t, "/api/v1/search", rankedKeywords)

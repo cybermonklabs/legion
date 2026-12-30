@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_KEYWORD_LIST` (`one` by default, or `kinds`) chooses how a search of the present
+  reads its keywords. `one` makes one list of the best 300 rows over all kinds, each by the exact
+  score of its text, equal scores by the later write and then the lower id. The pages reach all of
+  them, where each kind had at most 100. A search that names kinds keeps the best 100 of each. The
+  way through the indexes follows the number of rows in the projects that the reader may read, not
+  their share of the table, so rows that the reader may not read do not change it. `kinds` sends the
+  statements of the release before and is the way back. The `bm25_read` step of
+  `GET /api/v2/search-records` names the read: `one-wide`, `one-narrow` or `one-author`, and `wide`, `narrow`
+  or `author` with `kinds`. Its outcome is `row_bound` where more rows of one score stand at the list's edge than the
+  deepest scan of 6,400 rows reads; the index then chooses which of those come in, and every better
+  row stays. `dispatch search` says how many of the matches its pages reach, no longer that each kind
+  lists 100.
+
+  A search of every kind on the way `one-wide` takes `total` and `total_capped` from the scan of its
+  list, which reads on to 1,001 rows, so its record holds no `statement_count` step. The numbers are
+  those of the separate count. A search that names kinds, and one on the way `one-narrow`, still sends
+  a count, except a search with quoted words of which no kind holds more than 100 matches: its read
+  has found them all. The count now finds the rows of a small project by the project and the word together.
+
+  Migration `20261230080000_search_items_unwritten` adds the table `search_items_unwritten` and two
+  triggers on `search_items`. They note each saved row until the job `search index compaction` has
+  written the keyword indexes out, at 200 rows or after ten minutes, because the index can pass over
+  a row that it still holds in its memory. The one list scores the noted rows by their text. The log
+  line `dispatch: writing the search indexes out failed; a later poll tries again` says that this
+  step failed. An image rollback can leave the table and the triggers: the release before does not
+  read them, and the table grows to at most one note for each row of `search_items` until this
+  release runs again. The down file removes both by hand.
+time: 2026-12-30T06:00:00Z
+custom:
+  Issue: INFRA-7302

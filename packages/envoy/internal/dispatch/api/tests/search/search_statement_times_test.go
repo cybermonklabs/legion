@@ -90,7 +90,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		"statement_round_2", "statement_page", "statement_helpers", "statement"}
 	search := func(t *testing.T) map[string]time.Duration {
 		t.Helper()
-		target := armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}})
+		target := armsTarget("/api/v1/search", url.Values{"q": {searchAtCutQuery}, "kind": {"issue", "document", "comment"}})
 		response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", "dispatch/1.4.0 (statement-parts)"))
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
@@ -341,19 +341,26 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 
 func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 	t.Parallel()
-	for _, builtin := range []bool{false, true} {
-		t.Run(map[bool]string{false: "BM25", true: "built in"}[builtin], func(t *testing.T) {
+	for _, row := range []struct {
+		name, project    string
+		builtin, counted bool
+	}{
+		{name: "BM25, whose scan counts"},
+		{name: "BM25 of one small project", project: "&project=KWTIME", counted: true},
+		{name: "built in", builtin: true, counted: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			parts := &statementPartClock{}
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: parts,
 				Clock: clocktest.WithNow(clock.Real(), parts.now)})
 			apitest.CreateInteractionIssue(t, handler, "KWTIME", "Lighthouse keeper", "The keeper logs the tide.")
-			if builtin {
+			if row.builtin {
 				apitest.SeedExec(t, database, "a database without pg_textsearch", `drop extension pg_textsearch cascade`)
 				served.SearchReadSettled.Store(nil)
 			}
 			testserver.EndSearchStatementsAt(t, served, 12*time.Hour)
 			parts.armed.Store(true)
-			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse&keywords_only=true", "alice", ""))
+			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse&keywords_only=true"+row.project, "alice", ""))
 			id := apitest.SearchIDOf(t, "the keyword search", response)
 			api.ServerDetachedForTest(served).Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
@@ -362,14 +369,18 @@ func TestAKeywordSearchRecordsItsReadCountAndPage(t *testing.T) {
 				if step.Name == "bm25_read" || strings.HasPrefix(step.Name, "statement") {
 					names = append(names, step.Name)
 				}
-				if step.Name == "bm25_read" && builtin && step.Path != "builtin" {
+				if step.Name == "bm25_read" && row.builtin && step.Path != "builtin" {
 					t.Errorf("the keyword read's path is %q, want builtin", step.Path)
 				}
 			}
-			if !slices.Equal(names, []string{"bm25_read", "statement_count", "statement_page", "statement"}) {
-				t.Fatalf("the keyword search records %v, want read, count, page and statement without rounds", names)
+			wantNames, wantTimes := []string{"bm25_read", "statement_page", "statement"}, map[string]time.Duration{"statement_page": pageMoves}
+			if row.counted {
+				wantNames, wantTimes["statement_count"] = slices.Insert(wantNames, 1, "statement_count"), countMoves
 			}
-			for name, want := range map[string]time.Duration{"statement_count": countMoves, "statement_page": pageMoves} {
+			if !slices.Equal(names, wantNames) {
+				t.Fatalf("the keyword search records %v, want %v, without rounds", names, wantNames)
+			}
+			for name, want := range wantTimes {
 				got := time.Duration(stepUS(t, "the keyword search", record, name)) * time.Microsecond
 				if got < want || got >= want+time.Minute {
 					t.Errorf("%s took %s, want %s and less than a minute more", name, got, want)

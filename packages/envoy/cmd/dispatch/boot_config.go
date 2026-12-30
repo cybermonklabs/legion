@@ -181,6 +181,7 @@ type bootConfig struct {
 	MeaningSlots              int
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
+	SearchKindLists           bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	MeaningVectorPrewarm      core.MeaningVectorPrewarm
 	MeaningGraphBuild         store.GraphBuildBudget

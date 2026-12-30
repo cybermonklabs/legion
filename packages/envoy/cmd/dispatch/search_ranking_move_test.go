@@ -196,7 +196,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				t.Errorf("the build over rows named no repack:\n%s", second.Output)
 			}
 			ranked := second.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)
-			requireReadPath(t, session, ranked, "wide", "narrow")
+			requireReadPath(t, session, ranked, "one-wide", "one-narrow")
 			if got, want := ranked.kindsAndTexts(), twinAnswer.kindsAndTexts(); !slices.Equal(got, want) {
 				t.Errorf("after the move a search orders %q, want the order of a database that held the extension from its first boot: %q", got, want)
 			}

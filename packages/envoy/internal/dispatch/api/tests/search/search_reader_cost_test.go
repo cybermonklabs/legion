@@ -89,11 +89,10 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 //
 // auto_explain reports the plans Postgres ran. Each reader's search runs nine times on one
 // connection, whose prepared statements are dropped first, and each run gives the plan of all three
-// statements. The first run also fills the connection's caches and is left out. The count and the
-// page are prepared statements: Postgres plans them for their values five times, and from the sixth
-// run it may keep a generic plan, so the later runs are judged apart. The candidate read goes as the
-// unnamed statement, and its transaction sets plan_cache_mode = force_custom_plan, so Postgres plans
-// it for its values every time. The least of each group counts, since another test's DDL on the
+// statements. The first run also fills the connection's caches and is left out. The page is
+// a prepared statement: Postgres plans it for its values five times, and from the sixth run it may
+// keep a generic plan, so the later runs are judged apart. The candidate read and the count run
+// under plan_cache_mode = force_custom_plan, so Postgres plans them for their values every time. The least of each group counts, since another test's DDL on the
 // server makes a run read more.
 //
 // Negative control: the count of the reader of OPEN alone with VAULT left among the projects he

@@ -76,9 +76,9 @@ const (
 )
 
 const (
-	hiddenRowsWide   = "wide"
-	hiddenRowsNarrow = "narrow"
-	hiddenRowsAuthor = "author"
+	hiddenRowsWide   = pathOneWide
+	hiddenRowsNarrow = pathOneNarrow
+	hiddenRowsAuthor = pathOneAuthor
 	hiddenRowsNoRead = ""
 )
 

@@ -74,7 +74,8 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		mark = ""
 	}
 	names := built["search_items_name_bm25"] && built["search_items_name_bm25_issue"] && built["search_items_name_bm25_document"]
-	wantIssue, wantComment := built["search_items_bm25_issue"] || names, built["search_items_bm25_comment"]
+	shared := built[core.SearchBM25IndexForTest]
+	wantIssue, wantComment := built["search_items_bm25_issue"] || names || shared, built["search_items_bm25_comment"] || shared
 	for _, path := range searchIndexPaths {
 		for _, kind := range []string{"", "comment", "issue"} {
 			for _, keywordsOnly := range []string{"true", "false"} {
@@ -168,8 +169,8 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 
 // With any one of the search indexes missing and every other built, as when one build failed and
 // left its index INVALID for the next try to build again, a search of the present answers from the
-// others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
-// there, and the comment once its own index is.
+// others (requireAnswersFrom): the issue through its title, its own bm25 index or the one over every
+// kind, whichever is there, and the comment through one of the two bm25 indexes.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")

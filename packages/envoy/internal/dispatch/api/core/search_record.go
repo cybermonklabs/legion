@@ -294,12 +294,16 @@ func (t *SearchTrace) startBM25() searchStepClock {
 	return t.start(searchStepBM25Read)
 }
 
-func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
+func (c searchStepClock) finishBM25(ctx context.Context, err error, path searchReadPath) {
 	if c.trace == nil {
 		return
 	}
-	us := c.end(searchOutcome(ctx, err))
-	c.trace.steps[len(c.trace.steps)-1].Path = path
+	outcome := searchOutcome(ctx, err)
+	if err == nil && path.open {
+		outcome = searchOutcomeRowBound
+	}
+	us := c.end(outcome)
+	c.trace.steps[len(c.trace.steps)-1].Path = path.name
 	if err != nil {
 		c.trace.statement = searchStepClock{}
 		return

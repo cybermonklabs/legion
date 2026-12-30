@@ -37,8 +37,6 @@ func fallbackParagraph(phrase string) string {
 		`" in the margin of the ferry ledger, so check what the keeper wrote before the pilot boat leaves.`
 }
 
-const searchBM25ReadMark = "select list, kind, id, written_at\n  from ("
-
 type fallbackWorld struct {
 	handler                   http.Handler
 	database                  *store.Store
@@ -80,7 +78,7 @@ func (d *firstReadAhead) clock() clock.Clock {
 }
 
 func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
+	if isBM25ReadSQL(data.SQL) && d.moved.CompareAndSwap(false, true) {
 		d.ahead.Add(int64(d.by))
 	}
 	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
@@ -100,7 +98,7 @@ func (w *fallbackWorld) Search(t *testing.T, query url.Values) fallbackSearch {
 	id := apitest.SearchIDOf(t, "the search of "+query.Get("q"), response)
 	var search fallbackSearch
 	for _, statement := range searchStatementsSince(w.recorder, mark) {
-		if strings.Contains(statement, searchBM25ReadMark) {
+		if isBM25ReadSQL(statement) {
 			search.reads++
 		} else if search.reads == 1 {
 			search.between = append(search.between, statement)
@@ -345,7 +343,7 @@ func (d *slowBroadenedSearch) TraceQueryStart(ctx context.Context, conn *pgx.Con
 			d.timeout.Store(milliseconds)
 		}
 	}
-	if d.moved.Load() && strings.Contains(data.SQL, searchBM25ReadMark) {
+	if d.moved.Load() && isBM25ReadSQL(data.SQL) {
 		_, _ = conn.PgConn().Exec(ctx, "set local "+broadenedReadSleeps+" = '"+d.readSleeps+"'").ReadAll()
 	}
 	return d.firstReadAhead.TraceQueryStart(ctx, conn, data)

@@ -48,6 +48,9 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	kindLists      bool
+	wideRows       int
+	scanCounts     bool
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
@@ -67,6 +70,20 @@ func (p SearchParameters) projectScope() searchProjectScope {
 		return searchSeveralProjects
 	}
 	return searchOneProject
+}
+
+func (p SearchParameters) keywordScope() searchProjectScope {
+	if p.oneKeywordList() && p.Viewer.Restricted && !p.Viewer.All && !p.namesProjects() {
+		return searchReadersProjects
+	}
+	return p.projectScope()
+}
+
+func (p SearchParameters) keywordProjectArgument() any {
+	if p.keywordScope() == searchReadersProjects {
+		return append([]string{}, p.Viewer.Sees...)
+	}
+	return p.projectArgument()
 }
 
 func (p SearchParameters) namesProjects() bool {

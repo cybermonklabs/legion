@@ -471,6 +471,8 @@ func (r *simpleProtocolReads) watch(parameters core.SearchParameters) {
 		for _, read := range []string{core.SearchStatementsBm25ReadForTest(statements)[path], core.SearchStatementsBm25ReadSeveralForTest(statements)[path], core.SearchStatementsBm25ReadUntilForTest(statements)[path], core.SearchStatementsBm25ReadSeveralUntilForTest(statements)[path]} {
 			r.reads.Store(read, true)
 		}
+		sent, _ := core.SearchParametersBm25ReadForTest(parameters, path)
+		r.reads.Store(sent, true)
 	}
 	for _, windows := range core.SearchStatementsBuiltinReadForTest(statements) {
 		for _, read := range windows {

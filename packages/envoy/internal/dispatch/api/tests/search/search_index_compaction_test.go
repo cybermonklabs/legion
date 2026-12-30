@@ -136,6 +136,10 @@ type scriptedCompactor struct {
 	reads    int
 	asked    []string
 	stepped  []string
+
+	unwritten   int
+	writeOuts   int
+	writeOutErr error
 }
 
 func (c *scriptedCompactor) SearchIndexLevels(context.Context) ([]store.SearchIndexLevels, error) {
@@ -171,6 +175,18 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 		c.owing = slices.DeleteFunc(slices.Clone(c.owing), func(owed string) bool { return owed == index })
 	}
 	return store.SearchIndexStep{Ran: step.err == nil, Took: step.took, LevelsBefore: []int32{8}, Levels: []int32{0, 1}}, step.err
+}
+
+func (c *scriptedCompactor) SearchItemsUnwritten(context.Context) (store.SearchItemsUnwritten, error) {
+	return store.SearchItemsUnwritten{Rows: c.unwritten}, nil
+}
+
+func (c *scriptedCompactor) WriteOutSearchIndexes(context.Context, store.SearchItemsUnwritten) error {
+	c.writeOuts++
+	if c.writeOutErr == nil {
+		c.unwritten = 0
+	}
+	return c.writeOutErr
 }
 
 func (c *scriptedCompactor) expect(owing []string, steps ...scriptedStep) {
@@ -358,6 +374,46 @@ func TestASearchIndexIsAskedAgainOnlyOnceItsAnswerCanHaveChanged(t *testing.T) {
 	asks("ten minutes after the second index's no", "second")
 	fake.Advance(time.Minute)
 	asks("ten minutes after the first index's last no", "first")
+}
+
+// A pass writes the indexes out once enough notes can be cleared, or ten minutes after it first saw
+// one. A write-out that finds the lease held is tried again at the next pass and is no failure; one
+// that fails makes the pass a failed one.
+//
+// Negative control: a pass that counts the ten minutes from its last write-out writes out at once.
+func TestAPassWritesTheIndexesOutAtEnoughNotesOrTenMinutesAfterTheFirst(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	compactor := &scriptedCompactor{t: t}
+	pass := api.NewSearchIndexCompactionForTest(fake, compactor)
+	run := func(when string, writeOuts int, ok bool) {
+		t.Helper()
+		before := compactor.writeOuts
+		if ran := api.SearchIndexCompactionRunForTest(pass, t.Context()); ran != ok {
+			t.Errorf("%s the pass answers %t, want %t", when, ran, ok)
+		}
+		if wrote := compactor.writeOuts - before; wrote != writeOuts {
+			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
+		}
+	}
+	run("with no note", 0, true)
+	fake.Advance(time.Hour)
+	compactor.unwritten = 1
+	run("with a first note", 0, true)
+	fake.Advance(10*time.Minute - time.Second)
+	run("a second before the ten minutes end", 0, true)
+	fake.Advance(time.Second)
+	run("ten minutes after the first note", 1, true)
+	compactor.unwritten = store.SearchItemsUnwrittenDue - 1
+	run("with one note too few", 0, true)
+	compactor.unwritten = store.SearchItemsUnwrittenDue
+	compactor.writeOutErr = store.ErrSearchIndexStepHeld
+	run("with enough notes and the lease held", 1, true)
+	compactor.writeOutErr = errors.New("the server went away")
+	run("with a write-out that fails", 1, false)
+	compactor.writeOutErr = nil
+	run("with enough notes", 1, true)
+	run("after the write-out", 0, true)
 }
 
 // Where another process's step runs, a pass asks no further than the first index that has segments to

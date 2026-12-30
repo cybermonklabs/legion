@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search of a restricted reader who names no project reads
+  the keyword indexes by the projects that they may read, as a search that names those projects does.
+  Before, it looked up the owner of every row that held a word, also in the projects that they may not
+  read. The hits, their order and the total stay as they were.
+time: 2026-12-30T13:30:00Z
+custom:
+  Issue: INFRA-7302

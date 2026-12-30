@@ -19,6 +19,7 @@ const (
 	searchIndexCompactionPause    = time.Hour
 	searchIndexCompactionCuts     = 2
 	searchIndexStepSlow           = 5 * time.Second
+	searchIndexWriteOutAfter      = 10 * time.Minute
 )
 
 const (
@@ -28,6 +29,7 @@ const (
 	searchIndexStepFailedLine        = "dispatch: a step that joins segments of a search index failed; a later poll tries again"
 	searchIndexCompactionPausedLine  = "dispatch: the steps that join segments of a search index were cut off twice in a row; this process joins none of that index until the pause ends"
 	searchIndexCompactionReadLine    = "dispatch: reading which search indexes have segments to join failed; a later poll tries again"
+	searchIndexWriteOutFailedLine    = "dispatch: writing the search indexes out failed; a later poll tries again"
 	searchIndexCompactionRankingLine = "dispatch: reading whether the database ranks with bm25 indexes failed; this process joins no segments of the search indexes"
 )
 
@@ -35,6 +37,8 @@ type searchIndexCompactor interface {
 	SearchIndexLevels(ctx context.Context) ([]store.SearchIndexLevels, error)
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
+	SearchItemsUnwritten(ctx context.Context) (store.SearchItemsUnwritten, error)
+	WriteOutSearchIndexes(ctx context.Context, unwritten store.SearchItemsUnwritten) error
 }
 
 // RunSearchIndexCompaction joins the segments of the bm25 indexes of search_items for as long as
@@ -64,6 +68,11 @@ type searchIndexCompactor interface {
 // that index for searchIndexCompactionPause and goes on with the others, since each try costs its
 // whole limit and may never end. Each process counts for itself, so each makes that many tries in
 // a pause's length.
+//
+// Before the joins, each pass writes the indexes out and clears the notes of the rows that this wrote
+// (store.WriteOutSearchIndexes), once store.SearchItemsUnwrittenDue notes can be cleared, or
+// searchIndexWriteOutAfter after this process first saw one. The one keyword list scores each noted
+// row by its text, so the number of notes bounds that work.
 func RunSearchIndexCompaction(ctx context.Context, database *store.Store) {
 	ranking, err := database.SearchRanking(ctx, database.Pool)
 	if err != nil {
@@ -97,6 +106,7 @@ type searchIndexCompaction struct {
 	settled   map[string]searchIndexSettled
 	cuts      map[string]int
 	paused    map[string]time.Time
+	unwritten time.Time
 }
 
 type searchIndexSettled struct {
@@ -110,6 +120,35 @@ func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *se
 }
 
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
+	wrote := p.writeOut(ctx)
+	return p.join(ctx) && wrote
+}
+
+func (p *searchIndexCompaction) writeOut(ctx context.Context) (ok bool) {
+	unwritten, err := p.compactor.SearchItemsUnwritten(ctx)
+	if err == nil && unwritten.Rows > 0 {
+		now := p.clock.Now()
+		if p.unwritten.IsZero() {
+			p.unwritten = now
+		}
+		if unwritten.Rows < store.SearchItemsUnwrittenDue && now.Before(p.unwritten.Add(searchIndexWriteOutAfter)) {
+			return true
+		}
+		err = p.compactor.WriteOutSearchIndexes(ctx, unwritten)
+	}
+	switch {
+	case err == nil:
+		p.unwritten = time.Time{}
+		return true
+	case errors.Is(err, store.ErrSearchIndexStepHeld), errors.Is(err, store.ErrSearchIndexStepBusy):
+		return true
+	case ctx.Err() == nil:
+		slog.Error(searchIndexWriteOutFailedLine, "error", err)
+	}
+	return false
+}
+
+func (p *searchIndexCompaction) join(ctx context.Context) (ok bool) {
 	failed := map[string]bool{}
 	for joined := true; joined; {
 		joined = false

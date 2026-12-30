@@ -3,8 +3,10 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -450,15 +453,15 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 	return sent
 }
 
-// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' read
-// of the vector arm's copies (meaningVectorArmFinds) to the projects the arm reaches, in the plan
-// PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
-// it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
-// "varnish" and a document that holds "almanac", their windows embedded and copied into their
-// project's partition of meaning_vectors, each slice small enough that the arms read it exactly
-// (store.MeaningReachExact). bob's search of comments for "varnish" and of documents for "almanac"
-// each answer OWNR's item alone, and the plan of each one's page statement names OWNR's partition,
-// which the read keeps to, and no node of OWNH's.
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs to
+// what they may read for a candidate that the list by meaning holds, in the plan PostgreSQL makes
+// for the page statement under the meaning scan's settings, as the search runs it: no partition of
+// meaning_vectors, of any project, and the candidate's windows only to count them against the
+// limit, never by their vectors. OWNR, which bob may read, and OWNH, private to alice, each hold a
+// comment that holds "varnish" and a document that holds "almanac", their windows embedded and
+// copied into their project's partition of meaning_vectors, each slice small enough that the arms
+// read it exactly (store.MeaningReachExact). bob's search of comments for "varnish" and of
+// documents for "almanac" each answer OWNR's item alone, which the arm ranks.
 func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const readable, hidden = "OWNR", "OWNH"
@@ -482,7 +485,6 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 		hidden, []string{hiddenComment, hiddenDocument}).Scan(&copied); err != nil || copied != 2 {
 		t.Fatalf("%s's partition holds copies of %d of its comment and document (error %v), want both", hidden, copied, err)
 	}
-	hiddenPartition, readablePartition := "meaning_vectors_p_"+strings.ToLower(hidden), "meaning_vectors_p_"+strings.ToLower(readable)
 	for _, row := range []struct{ kind, word, item string }{
 		{"comment", "varnish", w.comment},
 		{"document", "almanac", w.document},
@@ -512,16 +514,251 @@ func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing
 			t.Fatalf("bob's GET %s sent %d statements holding %q, want one page statement", target, len(page), marker)
 		}
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, page[0].SQL, core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI), page[0].Args...)
-		readsReadable := false
+		counts, comparisons := 0, 0
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == hiddenPartition || strings.HasPrefix(node.Index, hiddenPartition+"_") {
-				t.Errorf("the plan of bob's %s page statement names %s's partition: %s, cond %s", row.kind, hidden, node, node.IndexCond)
+			if strings.HasPrefix(node.Relation, "meaning_vectors") || strings.HasPrefix(node.Index, "meaning_vectors") {
+				t.Errorf("the plan of bob's %s page statement reads a partition of meaning_vectors: %s, cond %s", row.kind, node, node.IndexCond)
 			}
-			readsReadable = readsReadable || node.Relation == readablePartition
+			if node.Relation != "embeddings" {
+				continue
+			}
+			if strings.HasPrefix(node.Alias, "c") {
+				counts++
+				continue
+			}
+			comparisons++
+			if node.Loops != 0 {
+				t.Errorf("bob's %s page statement ran %s, want no window of %s compared, which the arm ranks", row.kind, node, row.item)
+			}
 		}
-		if !readsReadable {
-			t.Errorf("the plan of bob's %s page statement names no node of %s's partition, so it holds no read of the arm's copies to keep to %s:\n%s",
-				row.kind, readable, readable, explaintest.Outline(t, plan))
+		if counts == 0 || comparisons == 0 {
+			t.Errorf("the plan of bob's %s page statement holds %d scans that count windows and %d that compare them, so it shows nothing about the own-window legs:\n%s",
+				row.kind, counts, comparisons, explaintest.Outline(t, plan))
+		}
+	}
+}
+
+const oneListProject = "OWNL"
+
+type oneListItem struct {
+	key        string
+	similarity int
+}
+
+type oneListKind struct {
+	name, windowKind, ownerPrefix string
+	windows, nearest              int
+}
+
+var oneListKinds = []oneListKind{
+	{"comment", "comment_block", "comment/", core.SearchOwnWindowCommentWindowsForTest, 950},
+	{"document", "document_block", "", core.SearchOwnWindowDocumentWindowsForTest, 949},
+}
+
+type oneListWorld struct {
+	*vectorArmWorld
+	host   string
+	rows   int
+	listed []oneListItem
+}
+
+func (w *oneListWorld) marker(similarity int) string {
+	w.rows++
+	return filteredMarker(w.rows, similarity)
+}
+
+func (w *oneListWorld) write(t *testing.T, kind oneListKind, text string, similarity int) oneListItem {
+	t.Helper()
+	marker := w.marker(similarity)
+	id := ""
+	if kind.name == "comment" {
+		id = apitest.SearchComment(t, w.handler, w.host, "alice", text+" "+marker+".")
+	} else {
+		id = testserver.CreateProjectDocument(t, w.handler, w.project, "note-"+marker+".md", text+" "+marker+".\n").ID
+	}
+	return oneListItem{kind.name + "/" + id, similarity}
+}
+
+func (w *oneListWorld) fillWindows(t *testing.T, kind oneListKind, item oneListItem) {
+	t.Helper()
+	owner := kind.ownerPrefix + strings.TrimPrefix(item.key, kind.name+"/")
+	apitest.SeedExec(t, w.database, "fill the window limit with "+item.key, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
+		select $1, $2 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $3, array['s' || n]
+		  from generate_series(1, $4::int) n`, kind.windowKind, owner, w.embedder.Identity(), kind.windows-1)
+	var windows int
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from embeddings where kind = $1 and split_part(id, '#', 1) = $2`,
+		kind.windowKind, owner).Scan(&windows); err != nil || windows != kind.windows {
+		t.Fatalf("%s holds %d windows (%v), want the limit's %d", item.key, windows, err, kind.windows)
+	}
+}
+
+func (w *oneListWorld) hits(t *testing.T, query string) map[string]displaymodel.SearchResult {
+	t.Helper()
+	const limit = 50
+	hits := map[string]displaymodel.SearchResult{}
+	for offset := 0; ; offset += limit {
+		page := apitest.SearchResponseOn(t, w.handler, "/api/v1/search/results", url.Values{"q": {query}, "project": {w.project},
+			"limit": {fmt.Sprint(limit)}, "offset": {fmt.Sprint(offset)}}.Encode())
+		if page.Degraded != "" {
+			t.Fatalf("the search for %q answered degraded %q", query, page.Degraded)
+		}
+		for _, result := range page.Results {
+			key := result.Kind + "/" + result.ID
+			if _, twice := hits[key]; twice {
+				t.Errorf("the search for %q answers %s twice", query, key)
+			}
+			hits[key] = result
+		}
+		if len(page.Results) < limit {
+			return hits
+		}
+	}
+}
+
+func (w *oneListWorld) ranks(keyword, found []oneListItem) map[string]float64 {
+	meaning := slices.SortedFunc(slices.Values(slices.Concat(w.listed, found)), func(a, b oneListItem) int {
+		return cmp.Compare(b.similarity, a.similarity)
+	})
+	ranks := map[string]float64{}
+	for _, list := range [][]oneListItem{keyword, meaning} {
+		for at, item := range list {
+			ranks[item.key] += 1 / float64(core.SearchFusionKForTest+at+1)
+		}
+	}
+	return ranks
+}
+
+// TestAnItemThatWordsFindTakesItsPlaceInTheOneListByMeaning holds the answer of a search to the sum
+// over two lists: the places by keyword, and the places in one list by meaning over all kinds. That
+// list holds the best contracts.SearchKindDepth of each kind. A comment or document that words find
+// and that is not in it goes in by the similarity of its nearest window, and each item below moves
+// down one place. The items of a kind that words find spend the kind's limit of windows in keyword
+// order, each with all its windows. Each kind has two more near items than its depth, and a word of
+// its own for each case:
+//   - "beyond the list": the item is farther than each near one.
+//   - "in the list": the first item is a near one. It has one row by meaning, and the second item
+//     goes in.
+//   - "in the list with a full limit": the first item is a near one, and its windows fill the limit,
+//     so the second item gets no place by meaning and names no block.
+//   - "past the limit": the same with a first item that is not in the list and goes in.
+//   - "below the floor": the same with a first item too far from the query for any place by meaning.
+func TestAnItemThatWordsFindTakesItsPlaceInTheOneListByMeaning(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: true})
+	w := &oneListWorld{vectorArmWorld: &vectorArmWorld{project: oneListProject,
+		searchAtCutWorld: &searchAtCutWorld{handler: handler, database: database, served: served, embedder: &apitest.FakeEmbedder{}}}}
+	w.host = apitest.CreateInteractionIssue(t, handler, oneListProject, "Keep the ledger", "").Key
+	issue := apitest.CreateSearchIssue(t, handler, oneListProject, "Rig the cutter "+w.marker(700), "")
+	message := searchIssueMessage(t, handler, w.host, "alice", "A log entry "+w.marker(500)+".")
+	w.listed = []oneListItem{{"issue/" + issue, 700}, {"message/" + message, 500}}
+
+	items := map[string][]oneListItem{}
+	for _, kind := range oneListKinds {
+		first := func(word string) string { return strings.Repeat(kind.name+word+" ", 3) }
+		near := map[int]string{contracts.SearchKindDepth / 2: "listed", contracts.SearchKindDepth/2 + 1: "full"}
+		for n := range contracts.SearchKindDepth + 2 {
+			text, word := "A near note", near[n]
+			if word != "" {
+				text = first(word)
+			}
+			item := w.write(t, kind, text, kind.nearest-2*n)
+			if word != "" {
+				items[kind.name+word] = []oneListItem{item}
+			}
+			if n < contracts.SearchKindDepth {
+				w.listed = append(w.listed, item)
+			}
+		}
+		for _, far := range []struct {
+			word       string
+			similarity int
+		}{{"beyond", 600}, {"past", 560}, {"floor", 200}} {
+			items[kind.name+far.word] = []oneListItem{w.write(t, kind, first(far.word), far.similarity)}
+		}
+		for n, word := range []string{"listed", "full", "past", "floor"} {
+			items[kind.name+word] = append(items[kind.name+word], w.write(t, kind, "A far note of "+kind.name+word, 620+n))
+		}
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.WindowOwedOwners(t, deps)
+	apitest.ProcessAllPending(t, database, filteredEmbedder{})
+	for _, kind := range oneListKinds {
+		for _, word := range []string{"full", "past", "floor"} {
+			w.fillWindows(t, kind, items[kind.name+word][0])
+		}
+	}
+	apitest.DrainSearchItems(t, t.Context(), database)
+	buildWalkTwinGraphs(t, database, oneListProject)
+
+	for _, kind := range oneListKinds {
+		for _, row := range []struct {
+			name, word                        string
+			listed, firstGoesIn, secondGoesIn bool
+		}{
+			{name: "beyond the list", word: "beyond", firstGoesIn: true},
+			{name: "in the list", word: "listed", listed: true, secondGoesIn: true},
+			{name: "in the list with a full limit", word: "full", listed: true},
+			{name: "past the limit", word: "past", firstGoesIn: true},
+			{name: "below the floor", word: "floor"},
+		} {
+			t.Run(kind.name+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				query := kind.name + row.word
+				var keyword, listed, found, unplaced []oneListItem
+				for at, item := range items[query] {
+					keyword = append(keyword, item)
+					switch {
+					case at == 0 && row.listed:
+						listed = append(listed, item)
+					case at == 0 && row.firstGoesIn, at == 1 && row.secondGoesIn:
+						found = append(found, item)
+					default:
+						unplaced = append(unplaced, item)
+					}
+				}
+				hits, want := w.hits(t, query), w.ranks(keyword, found)
+				for _, key := range slices.Sorted(maps.Keys(hits)) {
+					if _, wanted := want[key]; !wanted {
+						t.Errorf("the search answers %s, want it in neither list", key)
+					}
+				}
+				wrong := 0
+				for _, item := range slices.Concat(keyword, w.listed) {
+					hit, answered := hits[item.key]
+					if answered && math.Abs(hit.Rank-want[item.key]) <= 1e-12 {
+						continue
+					}
+					if wrong++; wrong <= 5 {
+						t.Errorf("%s, of similarity %d, is answered %t with the rank %v, want %v", item.key, item.similarity, answered, hit.Rank, want[item.key])
+					}
+				}
+				if wrong > 5 {
+					t.Errorf("%d items in all hold another rank than their places give", wrong)
+				}
+				for _, item := range slices.Concat(listed, found) {
+					if hits[item.key].BlockID == nil {
+						t.Errorf("%s names no block, want the block of its nearest window", item.key)
+					}
+				}
+				for _, item := range unplaced {
+					if block := hits[item.key].BlockID; block != nil {
+						t.Errorf("%s names the block %s, want none: it has no place by meaning", item.key, *block)
+					}
+				}
+				keys := func(items []oneListItem) []string {
+					var keys []string
+					for _, item := range items {
+						keys = append(keys, item.key)
+					}
+					return slices.Sorted(slices.Values(keys))
+				}
+				wantMeaning, wantOwn := keys(slices.Concat(listed, found)), keys(found)
+				if meaning, own := w.ownWindowMeaningRows(t, query, w.project, keys(keyword)); !slices.Equal(meaning, wantMeaning) || !slices.Equal(own, wantOwn) {
+					t.Errorf("the rows by meaning of what %q finds are %v, %v of them from their own windows, want one each of %v, %v from their own windows",
+						query, meaning, own, wantMeaning, wantOwn)
+				}
+			})
 		}
 	}
 }

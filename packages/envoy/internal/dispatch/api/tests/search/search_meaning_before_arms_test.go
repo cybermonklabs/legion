@@ -414,16 +414,18 @@ func (f beforeArmsForm) words(t *testing.T) string {
 func beforeArmsForms() []beforeArmsForm {
 	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, api.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
-	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, api.SearchMaxLimitForTest)
+	naming := func(project string) string {
+		return fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, project, api.SearchMaxLimitForTest)
+	}
 	large, small := "&project="+beforeArmsLarge, "&project="+beforeArmsSmall
 	from := "&from=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	window := from + "&to=" + url.QueryEscape(beforeArmsBase.Add(110*time.Minute+30*time.Second).Format(time.RFC3339))
 	since := "&updated_since=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	forms := []beforeArmsForm{
 		{"every project", v1, "every all", core.SearchShapeMeaningEveryForTest, false, true},
-		{"every project, naming an issue", named, "every all", core.SearchShapeMeaningEveryForTest, false, true},
+		{"every project, naming an issue", naming(beforeArmsSmall), "every all", core.SearchShapeMeaningEveryForTest, false, true},
 		{"one project", v1 + large, "scoped all", core.SearchShapeMeaningScopedForTest, false, true},
-		{"one project, naming an issue", named + large, "scoped all", core.SearchShapeMeaningScopedForTest, false, true},
+		{"one project, naming an issue", naming(beforeArmsLarge) + large, "scoped all", core.SearchShapeMeaningScopedForTest, false, true},
 		{"one project whose walks come back short", v1 + small, "scoped all", core.SearchShapeMeaningScopedForTest, false, false},
 		{"several projects", v2 + large + small, "several all", core.SearchShapeMeaningScopedForTest, false, true},
 		{"every project, by one author", v1 + "&author=alice", "joined all", core.SearchShapeMeaningJoinedForTest, false, true},

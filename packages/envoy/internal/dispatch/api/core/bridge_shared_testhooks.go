@@ -8,6 +8,8 @@ import (
 
 	"net/http"
 	"net/url"
+	"regexp"
+	"strings"
 	"sync"
 
 	"time"
@@ -790,7 +792,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, kindLists: f.KindLists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows, scanCounts: f.ScanCounts}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -1255,7 +1257,14 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
-var SearchParametersBm25ReadForTest = SearchParameters.bm25Read
+var searchExcludedTextForTest = regexp.MustCompile(` -("[^"]*"|\S+)| (a|an|and|of|or|the)\b`)
+
+func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
+	text := " " + strings.ToLower(p.Text)
+	conditions := strings.Contains(text, `"`) || strings.Contains(text, " -") || strings.Contains(text, " or ")
+	words := strings.TrimSpace(searchExcludedTextForTest.ReplaceAllString(text, "")) != ""
+	return p.bm25Read(path, searchQueryParts{words: words, conditions: conditions})
+}
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
@@ -1264,6 +1273,7 @@ var SearchParametersCountScanForTest = SearchParameters.countScan
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
+	KindLists      bool
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -1280,10 +1290,16 @@ type SearchParametersFieldsForTest struct {
 	Until          *time.Time
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
+	WideRows       int
+	ScanCounts     bool
 	Who            model.Actor
 }
 
 type SearchParametersForTest = SearchParameters
+
+func SearchParametersKindListsForTest(v *SearchParameters) *bool { return &v.kindLists }
+
+func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }
 

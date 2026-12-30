@@ -660,17 +660,17 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")
 	weakest := apitest.SearchComment(t, handler, issue.Key, "bob", "A quiet astrolabe.")
-	for range contracts.SearchKindDepth {
+	for range core.SearchKeywordListRows {
 		apitest.SearchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
-	for offset := 0; offset <= contracts.SearchKindDepth; offset += api.SearchMaxLimitForTest {
+	for offset := 0; offset <= core.SearchKeywordListRows; offset += api.SearchMaxLimitForTest {
 		page := apitest.SearchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
 		}.Encode())
-		if page.Reachable != contracts.SearchKindDepth+1 {
-			t.Fatalf("reachable = %d, want %d: one comment must be past the depth its kind is read to",
-				page.Reachable, contracts.SearchKindDepth+1)
+		if page.Reachable != core.SearchKeywordListRows+1 {
+			t.Fatalf("reachable = %d, want %d: one comment must be past the depth of the keyword list",
+				page.Reachable, core.SearchKeywordListRows+1)
 		}
 		if apitest.SearchResultOf(page, "comment", weakest) != nil {
 			t.Fatalf("unfiltered page at offset %d holds bob's comment %s, so the filter below proves nothing",

@@ -175,11 +175,6 @@ func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, ask
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
 
-func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
-	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
-		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
-}
-
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 
 type meaningItemKind int
