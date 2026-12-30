@@ -99,6 +99,9 @@ class Record(TypedDict):
     """What each look of the stage found, for those of `files`, `links` and `left` where that is
     known: None for nothing, `directory`, `file`, or `nowhere` for a link that leads to nothing. For
     the others, what is there now is it, as `began` and `as_of` say."""
+    dated: dict[str, int]
+    """For those of `files` outside the project, where it is known: when what the stage found there
+    had changed last, by the clock of the file system in nanoseconds."""
     may: dict[str, dict[str, bool]]
     """For each path of which it asked whether it may `read`, `write` or `run` it: the answer. And for
     each directory in which it changed names, whether it might, as `write`."""
@@ -120,7 +123,8 @@ class Record(TypedDict):
     own_seen: list[str]
     """Where the stage looked after it had changed that itself, or below a directory that it made."""
     own_listed: list[str]
-    """The directories that it made and then listed."""
+    """The directories that it made and then listed, where the list gave a name that is not its own,
+    or nobody knows what it gave."""
     own_lists: list[str] | None
     """Where the stage changed names in a directory that it declared, or below one: each directory
     of which it had the names at any time, declared or not, by its real name. But not one of which it
@@ -242,6 +246,7 @@ class Seen:
         # What the lists of a directory gave, where they differ, and how many lists gave nothing.
         self.given: dict[str, list[Names | None]] = {}
         self.untold: collections.Counter[str] = collections.Counter()
+        self.dated: dict[str, int] = {}  # what it read outside the project had changed last then
         self.places: set[str] = set()  # directories that the host made for its outputs
         self.rights: dict[tuple[str, str], bool] = {}  # as it found them first, for `may`
         self.opens: dict[str, bool] = {}  # as it found them first, for `may_write`
@@ -297,9 +302,12 @@ class Seen:
             self.again.add(path)
         elif path not in self.reads:
             self.reads[path] = None
-            if _hooks.listener is not None and there(path) is None:
-                self.found(path, _hooks.NOTHING)
-                return
+            if _hooks.listener is not None:
+                if (at := there(path)) is None:
+                    self.found(path, _hooks.NOTHING)
+                    return
+                if not path.startswith(_places.root):
+                    self.dated[path] = at.st_ctime_ns
         if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
             self.found(path, _hooks.SOMETHING)
 
@@ -412,8 +420,7 @@ class Seen:
                 _find_askers(folder)
         else:
             lists = self.modules.setdefault((folder, module), [])
-            if not lists:
-                _find_askers(folder)
+            _find_askers(f"{folder}/{module}")
             if not any(one is names for one in lists):
                 lists.append(names)
 
@@ -1074,6 +1081,7 @@ def _find_searches(seen: Seen) -> None:
 def _find_modules(seen: Seen) -> None:
     for look, name in names_of_modules(seen.modules):
         path = f"{look[0]}/{name}"
+        _kept.is_asked_as(*look, path)
         seen.links.setdefault(path)
         lists = seen.modules[look]
         is_nowhere = "/" not in name and all(one is not None and name not in one for one in lists)
@@ -1477,6 +1485,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
     is_all_heard = not (seen.is_deaf or seen.missed or seen.unheard)
     is_all_heard &= not (before.missed or before.unheard)
+    gave_others = _gave_others(seen)  # before `_found_in`, which leaves only one of the lists
     found_in = dict[str, str | None]()
     for path, names in _found_in(seen, dirs, own_dirs).items():
         own_names = set(made_in.get(path, ()))
@@ -1523,10 +1532,15 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
             **{short(path): what for path, what in _got(seen, files, links)},
             **{short(path): None for path in left if path in seen.absent},
         },
+        "dated": {
+            short(path): seen.dated[path]
+            for path in files
+            if path in seen.dated and path not in before.reads
+        },
         **_rights(seen, counts, temporary),
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
         "found_in": {short(path): answer for path, answer in found_in.items()},
-        **_own(seen, counts, is_all_heard=is_all_heard),
+        **_own(seen, counts, gave_others, is_all_heard=is_all_heard),
     }
 
 
@@ -1537,7 +1551,24 @@ class _Own(TypedDict):
     own_lists: list[str] | None
 
 
-def _own(seen: Seen, counts: _Counts, *, is_all_heard: bool) -> _Own:
+def _gave_others(seen: Seen) -> list[str]:
+    """Its own directories of which a list gave a name that is not the stage's own, or of which
+    nobody knows what it gave."""
+    own = seen.changed() if seen.own_listed else set[str]()
+
+    def is_own(folder: str) -> bool:
+        lists = seen.given.get(folder)
+        if not lists or seen.untold[folder] > 0:
+            return False
+        return all(
+            names is not None and all(f"{folder}/{name}" in own for name in _by_name(names))
+            for names in lists
+        )
+
+    return [path for path in seen.own_listed if seen.is_in_own(path) and not is_own(path)]
+
+
+def _own(seen: Seen, counts: _Counts, gave_others: list[str], *, is_all_heard: bool) -> _Own:
     if not (seen.own_seen or seen.own_listed or seen.changed()):
         return {"own_changed": [], "own_seen": [], "own_listed": [], "own_lists": None}
     real = functools.cache(os.path.realpath)
@@ -1566,7 +1597,7 @@ def _own(seen: Seen, counts: _Counts, *, is_all_heard: bool) -> _Own:
             [*names(changed - only_made), *(path + "/" for path in names(only_made))]
         ),
         "own_seen": names(looks),
-        "own_listed": names(filter(seen.is_in_own, seen.own_listed)),
+        "own_listed": names(gave_others),
         "own_lists": _own_lists(seen, changed, root, real) if is_all_heard else None,
     }
 

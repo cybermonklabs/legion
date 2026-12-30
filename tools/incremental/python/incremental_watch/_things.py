@@ -272,7 +272,7 @@ def state(space: Space) -> State:
 class Change(NamedTuple):
     is_any: bool
     is_only_answers: bool  # of functions that keep them, and nobody can put more into those
-    answers: list[Lines]  # where all such functions lie
+    answers: list[Lines]  # where those of them lie that keep something else now
 
 
 def change(before: State, now: State) -> Change:
@@ -282,5 +282,5 @@ def change(before: State, now: State) -> Change:
     return Change(
         bool(other) or not is_same,
         is_same and not new and other <= now.lines.keys(),
-        list(now.lines.values()),
+        [lines for at, lines in now.lines.items() if at in other],
     )
