@@ -1,4 +1,4 @@
-package sandbox
+package launcherconn
 
 import (
 	"errors"
@@ -20,7 +20,7 @@ type orderEnd struct {
 	err    error
 }
 
-func cancelTurn(t *testing.T, r *Runtime, pod string, generation uint64) <-chan orderEnd {
+func cancelTurn(t *testing.T, r Agents, pod string, generation uint64) <-chan orderEnd {
 	t.Helper()
 	ended := make(chan orderEnd, 1)
 	go func() {
@@ -30,7 +30,7 @@ func cancelTurn(t *testing.T, r *Runtime, pod string, generation uint64) <-chan 
 	return ended
 }
 
-func compact(t *testing.T, r *Runtime, pod string, generation uint64) <-chan orderEnd {
+func compact(t *testing.T, r Agents, pod string, generation uint64) <-chan orderEnd {
 	t.Helper()
 	ended := make(chan orderEnd, 1)
 	go func() {
@@ -151,7 +151,7 @@ func TestAnOrderIsSentOnlyToTheLauncherThatHasTheAgentOpenAndTakesIt(t *testing.
 
 func TestAnOrderWhoseConnectionBreaksBeforeTheAnswerHasNoKnownEnd(t *testing.T) {
 	t.Parallel()
-	for name, give := range map[string]func(*testing.T, *Runtime, string, uint64) <-chan orderEnd{"cancel": cancelTurn, "compact": compact} {
+	for name, give := range map[string]func(*testing.T, Agents, string, uint64) <-chan orderEnd{"cancel": cancelTurn, "compact": compact} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, peer := serveAgentLogin(t, bothOrders, agentLoginState(7, openAgent))
@@ -160,7 +160,7 @@ func TestAnOrderWhoseConnectionBreaksBeforeTheAnswerHasNoKnownEnd(t *testing.T) 
 			if _, err := peer.read.ReadLine(); err != nil {
 				t.Fatal(err)
 			}
-			session.close()
+			session.Close()
 			wantOrderEnd(t, <-ended, orderEnd{err: runtime.ErrOrderUnanswered})
 		})
 	}
