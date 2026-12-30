@@ -352,6 +352,46 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 	}
 }
 
+func TestAFramesWritesAndItsFlushShareOneBudget(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	const bound = 10 * time.Second
+	fake := clocktest.New(start)
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	frame := func(w http.ResponseWriter) {
+		BeginFrame(w)
+		for range 2 {
+			fake.Advance(time.Second)
+			_, _ = io.WriteString(w, "data: a frame in two writes\n\n")
+		}
+		fake.Advance(time.Second)
+		_ = http.NewResponseController(w).Flush()
+	}
+	Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		Declare(w, EventStream)
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		frame(w)
+		frame(w)
+		fake.Advance(time.Minute)
+	}), Options{Clock: fake, Bounds: Bounds{EventFrame: bound}}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/events", nil))
+	want := []time.Time{start.Add(bound), start.Add(bound), start.Add(3*time.Second + bound), start.Add(66*time.Second + bound)}
+	if !slices.EqualFunc(recorder.deadlines, want, time.Time.Equal) {
+		t.Fatalf("write deadlines = %v, want %v: one at the header, one where each frame begins and one at the boundary's last flush", recorder.deadlines, want)
+	}
+}
+
+func TestTheLoggedPanicHoldsItsWholeValue(t *testing.T) {
+	t.Parallel()
+	logged := &logtest.Buffer{}
+	joined := "joined read: " + strings.Repeat("x", 8<<10) + " stack of the read that panicked"
+	handler := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(joined) }), Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/joined", nil))
+	if !strings.Contains(logged.String(), joined) {
+		t.Fatalf("the panic's line does not hold its whole value: %.600s", logged.String())
+	}
+}
+
 type timingOutBody struct{ timedOut bool }
 
 func (b *timingOutBody) Read(p []byte) (int, error) {

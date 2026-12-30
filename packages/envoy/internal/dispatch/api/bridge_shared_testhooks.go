@@ -947,6 +947,8 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
+func ServerSocketHandlersForTest(v *server) *duty.Work { return &v.SocketHandlers }
+
 var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {

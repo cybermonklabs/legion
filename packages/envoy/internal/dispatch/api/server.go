@@ -436,7 +436,8 @@ func (s *server) background() Background {
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
-// that serves it to drive.
+// that serves it to drive. Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which
+// refuses new work, then Wait, which joins the work in flight, and closes the pools last.
 type Background struct {
 	Wait    func()
 	Stop    func()
@@ -1346,17 +1347,15 @@ var errCheckPastBound = errors.New("the socket's check did not answer within its
 // errCheckPastBound once socketCheckBound (zero: defaultSocketCheckBound) has passed on the real
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
-// socket's loop at the bound.
+// socket's loop at the bound. The caller holds a place on SocketHandlers, and the check runs beside
+// it, so a shutdown keeps checking the sockets it still serves, and joins their checks.
 func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
 	answered := make(chan error, 1)
-	if !s.ReadWork.Go(func() {
+	s.SocketHandlers.GoHeld(func() {
 		ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.SocketCheckBound, defaultSocketCheckBound), errCheckPastBound)
 		defer cancel()
 		answer := make(chan error, 1)
-		if !s.ReadWork.Go(func() { answer <- check(r.WithContext(ctx)) }) {
-			answered <- core.ErrShuttingDown
-			return
-		}
+		s.SocketHandlers.GoHeld(func() { answer <- check(r.WithContext(ctx)) })
 		select {
 		case err := <-answer:
 			if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
@@ -1366,9 +1365,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 		case <-ctx.Done():
 			answered <- context.Cause(ctx)
 		}
-	}) {
-		answered <- core.ErrShuttingDown
-	}
+	})
 	return answered
 }
 

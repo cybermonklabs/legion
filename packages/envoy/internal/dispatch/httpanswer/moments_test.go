@@ -476,10 +476,7 @@ func (k momentKind) cell(ending momentEnding, client momentClient) momentCell {
 			whole, cell.size, cell.body = momentBound, 5, "abcde"
 		}
 	case endFailedWrite:
-		cell.want = wantPlainAbort
-		if k.discards {
-			cell.want = wantClientClose
-		}
+		cell.want = wantClientClose
 	}
 	cell.hijacked = k.hijacks && ending != endAbortBeforeCommit && ending != endPanicBeforeHeader && ending != endPanicAfterReadDeadline
 	cell.bounds = k.bounds(kind, whole)
@@ -605,6 +602,18 @@ func momentCells() []momentCell {
 	cells = append(cells, lateReturn(Download, false), lateReturn(EventStream, false), lateReturn(Download, true), lateReturn(EventStream, true), slowSenderCell(false), slowSenderCell(true))
 	resetBounds := Bounds{Whole: momentLong, Download: momentLong, EventFrame: momentLong}
 	cutBounds := Bounds{Whole: momentBound, Download: momentLong, EventFrame: momentLong}
+	for _, size := range []int{20, accesslog.BufferBeforeChunkingSize, accesslog.BufferBeforeChunkingSize + 1, 10 * accesslog.BufferBeforeChunkingSize} {
+		cells = append(cells, momentCell{
+			name:   fmt.Sprintf("row/a client that left before an answer of %d bytes/%s", size, resettingClient),
+			method: http.MethodGet, client: resettingClient, status: http.StatusOK, bounds: resetBounds, want: wantClientClose,
+			handler: func(momentReport) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					<-r.Context().Done()
+					_, _ = io.WriteString(w, strings.Repeat("x", size))
+				}
+			},
+		})
+	}
 	cells = append(cells,
 		momentCell{
 			name:   "event stream/net/http's discard of a small body at the header, then a pause/" + silentReader.String(),

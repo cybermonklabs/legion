@@ -336,8 +336,9 @@ The three share one module, which pins their dependency versions, and one image;
   A whole answer's budget starts at header commitment, not request receipt, so the time a handler spends before its header does not count.
   A download's budget is for each write and each flush, with no total duration bound.
   A download is copied through a buffer, so each write's budget, and the read deadline its commitment sets, start after its source read, and only a write or flush to the client counts as a cut.
-  Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each write and flush of a frame has a fresh budget, with no total stream duration bound.
-  A download and an event stream arm a fresh write deadline before each write and each flush, the boundary's last flush included, so a pause between frames cuts nothing and what net/http sends after the handler returns goes out under a deadline that has not passed.
+  Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame has one budget, which its writes and its flush share, with no total stream duration bound.
+  A download arms a fresh write deadline before each write and each flush, and an event stream arms one where its header is committed and where each frame begins, so a pause between frames cuts nothing.
+  The boundary's last flush arms both kinds again, so what net/http sends after the handler returns goes out under a deadline that has not passed.
   The unpaged issue listing ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
   An upgrade is a whole answer until its hijack; each socket then bounds its own writes, its 101 among them (below).
@@ -355,22 +356,25 @@ The three share one module, which pins their dependency versions, and one image;
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
-- The API package starts no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
+- The packages `api`, `api/core` and `api/github` start no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
   The server keeps one list of the kinds it counts, which shutdown's one stop, its one join and its silence WARN all read.
   Shutdown stops admission on every kind at once when HTTP has drained or its drain bound has passed, whichever comes first, since a request may start work until then, and one still in flight at that bound is the one being cut.
   A request whose answer promises work it starts after its first commit (a run, a record, an outcome log) reserves that work's place on its count before the commit (`duty.Work.Reserve`): once admission has stopped the reservation is refused and the request fails before it commits anything, and a start on a held reservation is never refused.
   A search that no search route started reserves its record only when it stores it, and drops that record with a WARN once the stop has refused it.
   A display-tree store takes no reservation, and the stop can drop it, since the next read builds the trees again.
   The one join then waits for every kind, and the pools close after it returns.
-  Agent subscriptions, counted apart from the event-feed subscriptions, and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so the join waits for them until the exit deadline and then passes them with one WARN that names each with its count; it waits for every other kind with no bound.
+  Agent subscriptions, counted apart from the event-feed subscriptions, and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so the join waits for them until the exit deadline and then passes them with one WARN that names each with its count; it waits for every other kind until shutdown itself passes the join (below).
   A socket's handler enters its count before the upgrade and leaves it once its credential checks have ended, because net/http stops tracking a connection at its upgrade, so HTTP's drain does not wait for it.
+  Each check of an open socket starts beside its handler's place (`duty.Work.GoHeld`), which the stop does not refuse, so an editor stays open while its document settles and a credential that ends still closes its socket.
   Both sockets bound the write of their 101, which an upgrade makes after net/http's deadlines are gone, by `docs.UpgradeWriteWait`, so a page that stops reading cannot hold its handler, and the join, in that write.
   The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and the join waits for it as for the others; a cancelled fetch releases its cross-process claim on a short bound of its own, and no later read takes its error as an answer.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join that started and has not returned, a held boot repair, fill or intake by its own name, and each kind of the API's work still running with its count.
   The process then exits without closing the pool, and without waiting again for the intakes that shutdown took over.
+  At the exit deadline shutdown passes every join that has not returned: one WARN names each of them, each kind of the API's work still running with its count, and the connections in use.
+  The process then deregisters, unless the database's last probe got no answer, and exits without closing the pool, since that work can still hold a connection.
   Shutdown joins the merge bot before closing the pools.
   Its CI record reads, including a cold reader's bind, end on the caller's context; an abandoned read-only NATS invocation may finish later, but cannot install its reader or run database work.
-  No test refuses a bare `go` statement in the package, so a reviewer checks each new goroutine for its owner.
+  No test refuses a bare `go` statement in these packages, so a reviewer checks each new goroutine for its owner.
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.

@@ -494,7 +494,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			}}},
 			stopAdmission: background.Stop, running: background.Running, deregister: func() {},
 			httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
-		}, time.Time{})
+		}, time.Now().Add(stopGrace-shutdownExitReserve))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {

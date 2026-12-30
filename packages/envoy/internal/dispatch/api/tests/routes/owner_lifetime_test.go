@@ -23,6 +23,8 @@ func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 		*api.ServerSocketCheckBoundForTest(served) = time.Second
 		started, release := make(chan struct{}), make(chan struct{})
 		defer close(release)
+		handlers := api.ServerSocketHandlersForTest(served)
+		handlers.Begin(1)
 		answered := api.ServerStartBoundedCheckForTest(served, httptest.NewRequest(http.MethodGet, "/ws/live", nil), func(r *http.Request) error {
 			close(started)
 			<-release
@@ -32,6 +34,7 @@ func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 		if err := testwait.Receive(t, "the credential check's bounded answer", answered); !errors.Is(err, api.ErrCheckPastBoundForTest) {
 			t.Fatalf("startBoundedCheck answered %v, want %v", err, api.ErrCheckPastBoundForTest)
 		}
+		handlers.Done()
 		waited := make(chan struct{})
 		go func() {
 			defer close(waited)

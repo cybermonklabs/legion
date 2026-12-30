@@ -11,8 +11,12 @@ body: |-
   signal, and then names them in one `WARN` (`dispatch: stopped waiting for agent-stream work at
   the exit deadline`, with `agent_subscriptions` and `interrupts` counts), which replaces the two
   lines `dispatch: stopped waiting for agent-stream subscriptions at exit` and `dispatch: stopped
-  waiting for agent-stream interrupts at exit`. It waits for every other kind of the API's work,
-  the event-feed subscriptions included, with no bound. A socket's `101` now has a 10-second write
+  waiting for agent-stream interrupts at exit`. At the exit deadline shutdown passes all its work
+  that has not ended: one `WARN` (`dispatch: stopped waiting for background work at the exit
+  deadline`) names each step it still waits for, each kind of the API's work still running with its
+  count, and the connections in use, and the process deregisters and exits without closing the
+  database pools. A document or live socket that is open when the stop begins stays open while the
+  documents settle, and its credential is still checked. A socket's `101` now has a 10-second write
   bound, so a page that stops reading during an upgrade no longer holds shutdown.
 time: 2026-12-28T19:00:00Z
 custom:

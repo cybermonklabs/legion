@@ -12,7 +12,6 @@ import (
 type ServerLiveState struct {
 	LiveSockets         LiveSocketSet       `json:"-" dispatch:"private"`
 	SocketHandlers      duty.Work           `json:"-" dispatch:"private"`
-	AgentListeners      duty.Work           `json:"-" dispatch:"private"`
 	Subscriptions       duty.Work           `json:"-" dispatch:"private"`
 	AgentSubscriptions  duty.Work           `json:"-" dispatch:"private"`
 	AgentInterrupts     duty.Work           `json:"-" dispatch:"private"`

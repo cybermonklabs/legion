@@ -120,7 +120,8 @@ func TestHTTPAnswerBothGoingStreamsOutliveWholeAndCutBlockedFrames(t *testing.T)
 				served.GoingRunEvents.Notify(id)
 			}
 			appendFrame("healthy frame")
-			reader, response, closed := openAnswerStream(t, handler, httpanswer.Bounds{Whole: whole, EventFrame: frameBound}, logger, path)
+			observed, frameWrites := observeLargeFrameWrite(handler)
+			reader, response, closed := openAnswerStream(t, observed, httpanswer.Bounds{Whole: whole, EventFrame: frameBound}, logger, path)
 			until := time.Now().Add(3 * whole)
 			for time.Now().Before(until) {
 				for {
@@ -134,14 +135,8 @@ func TestHTTPAnswerBothGoingStreamsOutliveWholeAndCutBlockedFrames(t *testing.T)
 				}
 				appendFrame("healthy frame")
 			}
-			appendFrame(strings.Repeat("x", 8<<20))
-			expired := time.NewTimer(frameBound + time.Second)
-			defer expired.Stop()
-			select {
-			case <-closed:
-			case <-expired.C:
-				t.Fatal("going stream did not cut its blocked frame")
-			}
+			appendFrame(strings.Repeat("x", largeFrame))
+			requireBlockedFrameCut(t, "the going "+name+" stream", frameBound, frameWrites, closed)
 			if _, err := io.Copy(io.Discard, response.Body); err == nil {
 				t.Fatal("blocked stream unexpectedly completed")
 			}
@@ -152,25 +147,55 @@ func TestHTTPAnswerBothGoingStreamsOutliveWholeAndCutBlockedFrames(t *testing.T)
 	}
 }
 
-type draftFrameWriteObserver struct {
+const largeFrame = 8 << 20
+
+type largeFrameWriteObserver struct {
 	http.ResponseWriter
 	started chan<- time.Time
 }
 
-func (w *draftFrameWriteObserver) Write(body []byte) (int, error) {
-	if len(body) >= 8<<20 {
+func (w *largeFrameWriteObserver) Write(body []byte) (int, error) {
+	if len(body) >= largeFrame {
 		w.started <- time.Now()
 	}
 	return w.ResponseWriter.Write(body)
 }
 
-func (w *draftFrameWriteObserver) FlushError() error {
+func (w *largeFrameWriteObserver) FlushError() error {
 	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-func (w *draftFrameWriteObserver) Flush() { _ = w.FlushError() }
+func (w *largeFrameWriteObserver) Flush() { _ = w.FlushError() }
 
-func (w *draftFrameWriteObserver) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *largeFrameWriteObserver) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func observeLargeFrameWrite(handler http.Handler) (http.Handler, <-chan time.Time) {
+	started := make(chan time.Time, 1)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(&largeFrameWriteObserver{ResponseWriter: w, started: started}, r)
+	}), started
+}
+
+func requireBlockedFrameCut(t *testing.T, stream string, frameBound time.Duration, writes, closed <-chan time.Time) {
+	t.Helper()
+	started := testwait.Receive(t, stream+"'s large frame to reach its response write", writes)
+	cutWithin := frameBound + time.Second
+	expired := time.NewTimer(time.Until(started.Add(cutWithin)))
+	defer expired.Stop()
+	var ended time.Time
+	select {
+	case ended = <-closed:
+	case <-expired.C:
+		select {
+		case ended = <-closed:
+		default:
+			t.Fatalf("%s did not cut its blocked frame within %s of its write", stream, cutWithin)
+		}
+	}
+	if elapsed := ended.Sub(started); elapsed > cutWithin {
+		t.Fatalf("%s cut its blocked frame after %s, want within %s of its write", stream, elapsed, cutWithin)
+	}
+}
 
 // A model-draft stream is an event stream: a reader that keeps reading is not cut at the
 // whole-answer bound, nor by a pause between frames longer than the frame bound, and gets the end
@@ -185,7 +210,6 @@ func TestHTTPAnswerModelDraftStreamOutlivesWholeAndCutsABlockedFrame(t *testing.
 	rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Logger: logger})
 	steady, blocked := rig.Ask(apitest.RewriteQuestion), rig.Ask(apitest.RewriteQuestion)
 	rig.PressStopped(steady)
-	rig.PressStopped(blocked)
 	setDraft := func(id, text string) {
 		t.Helper()
 		if _, err := rig.Database.Pool.Exec(t.Context(), `update ask_rewrites set draft = $2 where ask_id = $1::uuid`, id, text); err != nil {
@@ -232,33 +256,15 @@ func TestHTTPAnswerModelDraftStreamOutlivesWholeAndCutsABlockedFrame(t *testing.
 		t.Fatalf("the steady stream's frame after its run stopped = %q, want the end frame", frame)
 	}
 
+	rig.PressStopped(blocked)
 	setDraft(blocked, "draft 0")
-	frameWriteStarted := make(chan time.Time, 1)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rig.Handler.ServeHTTP(&draftFrameWriteObserver{ResponseWriter: w, started: frameWriteStarted}, r)
-	})
-	reader, response, closed := openAnswerStream(t, handler, bounds, logger, path(blocked))
+	observed, frameWrites := observeLargeFrameWrite(rig.Handler)
+	reader, response, closed := openAnswerStream(t, observed, bounds, logger, path(blocked))
 	if frame := readFrame(reader); !strings.HasPrefix(frame, "draft ") {
 		t.Fatalf("the blocked stream's first frame = %q, want a draft", frame)
 	}
-	setDraft(blocked, strings.Repeat("x", 8<<20))
-	started := testwait.Receive(t, "the large draft frame to reach its response write", frameWriteStarted)
-	const cutWithin = frameBound + time.Second
-	expired := time.NewTimer(time.Until(started.Add(cutWithin)))
-	defer expired.Stop()
-	var ended time.Time
-	select {
-	case ended = <-closed:
-	case <-expired.C:
-		select {
-		case ended = <-closed:
-		default:
-			t.Fatal("the draft stream did not cut its blocked frame")
-		}
-	}
-	if elapsed := ended.Sub(started); elapsed > cutWithin {
-		t.Fatalf("the draft stream cut its blocked frame after %s, want within %s of its write", elapsed, cutWithin)
-	}
+	setDraft(blocked, strings.Repeat("x", largeFrame))
+	requireBlockedFrameCut(t, "the draft stream", frameBound, frameWrites, closed)
 	if _, err := io.Copy(io.Discard, response.Body); err == nil {
 		t.Fatal("the blocked draft stream unexpectedly completed")
 	}
