@@ -141,6 +141,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 	return pass, nil
 }
 
+// kept for one release: decisions-step
 type decisionRestoreWork struct {
 	service *DecisionStep
 	schema  pmdoc.Schema
@@ -148,6 +149,7 @@ type decisionRestoreWork struct {
 	byIssue map[string][]graphcensus.RestoreWork
 }
 
+// kept for one release: decisions-step
 func (read *decisionRestoreWork) refresh(ctx context.Context) error {
 	if read.schema == pmdoc.ServedSchema() {
 		return nil
@@ -166,6 +168,7 @@ func (read *decisionRestoreWork) refresh(ctx context.Context) error {
 	return nil
 }
 
+// kept for one release: decisions-step
 func (s *DecisionStep) restoreIssueSnapshot(ctx context.Context, issue string, snapshot *decisionRestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	return UnderTransactionSchema(ctx, func(ctx context.Context) (DecisionIssue, error) {
 		if err := snapshot.refresh(ctx); err != nil {
@@ -176,6 +179,7 @@ func (s *DecisionStep) restoreIssueSnapshot(ctx context.Context, issue string, s
 	})
 }
 
+// kept for one release: decisions-step
 func (s *DecisionStep) restoreIssueAttempt(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)
