@@ -182,24 +182,46 @@ func classOf(ctx context.Context, row *Row, key string) string {
 }
 
 func callSite() string {
-	pcs := make([]uintptr, 32)
+	pcs := make([]uintptr, 48)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	short := func(f runtime.Frame) string {
+		file := filepath.ToSlash(f.File)
+		if i := strings.LastIndex(file, "/internal/"); i >= 0 {
+			file = file[i+1:]
+		} else if i := strings.LastIndex(file, "/cmd/"); i >= 0 {
+			file = file[i+1:]
+		}
+		fn := f.Function
+		if i := strings.LastIndex(fn, "/"); i >= 0 {
+			fn = fn[i+1:]
+		}
+		return fmt.Sprintf("%s:%d %s", file, f.Line, fn)
+	}
+	var site []string
+	test := ""
 	for {
 		frame, more := frames.Next()
 		file := filepath.ToSlash(frame.File)
-		wrapper := strings.Contains(file, "/store/advisorystore/") && !strings.HasSuffix(file, "_test.go")
-		if !wrapper {
-			if i := strings.LastIndex(file, "/internal/"); i >= 0 {
-				file = file[i+1:]
-			} else if i := strings.LastIndex(file, "/cmd/"); i >= 0 {
-				file = file[i+1:]
+		wrapper := (strings.Contains(file, "/store/advisorystore/") && !strings.HasSuffix(file, "_test.go")) ||
+			strings.HasSuffix(file, "/store/ownerlock.go") || strings.HasSuffix(file, "/store/writebatch.go")
+		if (!wrapper || len(site) > 0) && len(site) < 4 {
+			site = append(site, short(frame))
+		}
+		if i := strings.Index(frame.Function, ".Test"); i >= 0 && test == "" {
+			name := frame.Function[i+1:]
+			if j := strings.Index(name, "."); j >= 0 {
+				name = name[:j]
 			}
-			return fmt.Sprintf("%s:%d %s", file, frame.Line, frame.Function)
+			test = name
 		}
 		if !more {
-			return ""
+			break
 		}
 	}
+	if test != "" {
+		return strings.Join(site, " < ") + " @" + test
+	}
+	return strings.Join(site, " < ")
 }
 
 func (s *connection) heldClasses() []Taken {
