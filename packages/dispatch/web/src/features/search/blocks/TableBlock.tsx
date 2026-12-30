@@ -8,12 +8,13 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
+import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { borderDefault, linkHoverText, linkText } from "../../../theme/shell-classes";
 import { PriorityValue } from "../../going/PriorityValue";
 import { issuePriorityOf } from "../../issue/issue-priority";
 import { ItemChip } from "../../refs/ItemChip";
 import { buildReferencePath } from "../../refs/routes";
-import { type BlockOf, columnText, columnWords } from "./block-cells";
+import { type BlockOf, cellText, columnText, columnWords } from "./block-cells";
 
 export const TABLE_ROWS = 8;
 
@@ -41,6 +42,12 @@ export function TableBlock({
     first !== undefined &&
     block.rows.length > 0 &&
     block.rows.every((row) => issueKeyOf(row[first]) !== undefined);
+  const keys = occurrenceKeys(
+    rows,
+    (row) =>
+      (first === undefined ? undefined : issueKeyOf(row[first])) ??
+      JSON.stringify(columns.map((column) => cellText(row[column])))
+  );
   const holdsLinks = rows.some((row) => {
     if (first !== undefined && issueKeyOf(row[first]) !== undefined) return true;
     if (!columns.includes("priority")) return false;
@@ -67,7 +74,7 @@ export function TableBlock({
             </TableHead>
             <TableBody>
               {rows.map((row, index) => (
-                <TableRow key={index}>
+                <TableRow key={keys[index]}>
                   {columns.map((column, at) => {
                     const value = row[column];
                     const issue = at === 0 ? issueKeyOf(value) : undefined;

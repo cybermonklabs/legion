@@ -65,7 +65,6 @@ go_test(
     ],  # keep
     deps = [
         ":carry",
-        "//packages/envoy/testwait",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",

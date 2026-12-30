@@ -23,7 +23,6 @@ import (
 const (
 	updateMessageState = "_message_state"
 	messageSaved       = "saved"
-	messageDropped     = "dropped"
 )
 
 const (
@@ -49,21 +48,21 @@ type Message struct {
 
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
 //
-// Only the launcher knows whether a person's stop holds a message back. So after each join and each end
-// of a turn the message is offered again, and the launcher answers with the line "dropped" while a stop
-// holds it.
+// Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It
+// says so in its answer. After each join, and when a turn begins or ends, the message is offered again.
 type Conversation struct {
 	dial func(context.Context) (io.ReadWriteCloser, error)
 	log  *slog.Logger
 
-	mu       sync.Mutex
-	changed  chan struct{}
-	open     []*entry
-	current  *handler
-	turnEnds int
-	session  string
-	sources  json.RawMessage
-	ended    bool
+	mu      sync.Mutex
+	changed chan struct{}
+	open    []*entry
+	current *handler
+	// turns counts each beginning and each end of a turn.
+	turns   int
+	session string
+	sources json.RawMessage
+	ended   bool
 }
 
 type entry struct {
@@ -297,14 +296,14 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
 	c.mu.Lock()
-	ends := c.turnEnds
+	turns := c.turns
 	e.state = sending
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e) {
-		err = c.prompt(ctx, session, e, blocks, meta, ends)
+		err = c.prompt(ctx, session, e, blocks, meta, turns)
 	}
-	c.answered(ctx, e, err, ends)
+	c.answered(ctx, e, err, turns)
 }
 
 // starts reports whether a message that no running turn takes may start one.
@@ -314,26 +313,26 @@ func (c *Conversation) starts(e *entry) bool {
 	return e.state == sending && !e.Quiet
 }
 
-// answered notes what the launcher said to a message that was sent after the first ends ends of turns.
-// A line can have said more already.
-func (c *Conversation) answered(ctx context.Context, e *entry, err error, ends int) {
+// answered notes what the launcher said to a message that was sent when c.turns was turns. When a turn
+// began or ended since, the answer is of before, and the message is offered again.
+func (c *Conversation) answered(ctx context.Context, e *entry, err error, turns int) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	ended := c.turnEnds != ends
+	now := c.turns == turns
 	switch {
-	case err == nil && e.state == sending && !ended:
+	case err == nil && e.state == sending && now:
 		e.state = sent
 	case err == nil && e.state != sending:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 		// The next join sends it again.
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
-	case errors.Is(err, acpclient.ErrIdle) && e.Quiet:
+	case now && (errors.Is(err, acpclient.ErrHeld) || errors.Is(err, acpclient.ErrIdle) && e.Quiet):
 		e.state = held
-	case err == nil, errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrBusy):
+	case err == nil, errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrHeld), errors.Is(err, acpclient.ErrBusy):
 		e.state = toSend
 		c.change()
 	default:
@@ -349,7 +348,7 @@ func (e *entry) wait() time.Duration {
 }
 
 // prompt starts a turn with the message, and returns when the launcher took it. The turn goes on.
-func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any, ends int) error {
+func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any, turns int) error {
 	encoded, err := acp.NewMeta(meta)
 	if err != nil {
 		return err
@@ -366,7 +365,7 @@ func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e
 		if taken {
 			go func() {
 				if err := <-ended; err != nil {
-					c.answered(ctx, e, err, ends)
+					c.answered(ctx, e, err, turns)
 				}
 			}()
 			return nil
@@ -426,23 +425,18 @@ func (h *handler) Update(u acpclient.Update) {
 	}
 	defer h.c.mu.Unlock()
 	switch u.Kind {
-	case updateMessageState:
-		// The next turn can have begun before this line. So it holds only a message that is offered now,
-		// and one that is not is offered again: the launcher says the same once more if no turn runs.
-		if e := h.c.entry(line.Update.Message); e != nil && line.Update.State == messageDropped && e.state == sending {
-			e.state = held
-		}
 	case legionacp.UpdateTurnStarted:
+		h.c.turns++
 		for _, e := range h.c.open {
 			switch {
 			case e.ID == line.Update.Message:
 				e.state = sent
-			case e.state == held, e.state == sending && e.Quiet:
+			case e.state == held:
 				e.state = toSend
 			}
 		}
 	case legionacp.UpdateTurnComplete:
-		h.c.turnEnds++
+		h.c.turns++
 		for _, e := range h.c.open {
 			if e.state == sent || e.state == held {
 				e.state = toSend
