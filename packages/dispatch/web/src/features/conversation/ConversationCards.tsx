@@ -77,6 +77,7 @@ import {
   commentDeliveries,
   type MessageConversation,
 } from "./conversation-model";
+import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
   deliveryMode,
   duplicateText,
@@ -587,7 +588,7 @@ function CommentDeliveryList({
             key={`${delivery.target}:${delivery.attempt}`}
           >
             <span>
-              <AgentParts parts={[recipient]} /> ·{" "}
+              <DeliveryRecipient reached={delivery.session_id} recipient={recipient} /> ·{" "}
               {delivery.state === "queued" ? (
                 <AgentParts
                   parts={queuedAttemptParts(

@@ -238,6 +238,7 @@ describe("createTmuxPlaceCache", () => {
         driving: false,
         delivery: { consumer: true, epoch: "epoch-1" },
         plugin: { name: "@sjawhar/pi-envoy", version: "11.0.0" },
+        transcriptSources: { kind: "none" },
         ...(place === undefined ? {} : { place }),
       });
     };

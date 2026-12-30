@@ -19,8 +19,12 @@ import (
 
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) (*store.Pool, *pgxpool.Pool) {
 	t.Helper()
+	if pool.IsRequest() {
+		t.Fatal("storetest: open a second system pool and a request pool beside it")
+	}
 	config := pool.Config()
 	configure(config)
+	config.ConnConfig.Tracer = tracesCallersStatement(config.ConnConfig.Tracer)
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
@@ -154,9 +158,10 @@ func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, da
 	if data.Batch == nil {
 		return ctx
 	}
+	queued, _ := store.CallersStatements(data.Batch)
 	r.mu.Lock()
-	for _, queued := range data.Batch.QueuedQueries {
-		r.sql = append(r.sql, queued.SQL)
+	for _, statement := range queued {
+		r.sql = append(r.sql, statement.SQL)
 	}
 	r.mu.Unlock()
 	return ctx
@@ -226,7 +231,31 @@ func NewCommitBetweenReads(tables ...string) *CommitBetweenReads {
 type commitsAtEnd struct{}
 
 func (c *CommitBetweenReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !slices.ContainsFunc(c.tables, func(table string) bool { return strings.Contains(data.SQL, table) }) {
+	return c.start(ctx, data.SQL)
+}
+
+func (c *CommitBetweenReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	c.end(ctx)
+}
+
+func (c *CommitBetweenReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, len(data.Batch.QueuedQueries))
+	for index, query := range data.Batch.QueuedQueries {
+		statements[index] = query.SQL
+	}
+	return c.start(ctx, statements...)
+}
+
+func (c *CommitBetweenReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *CommitBetweenReads) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	c.end(ctx)
+}
+
+func (c *CommitBetweenReads) start(ctx context.Context, statements ...string) context.Context {
+	if !slices.ContainsFunc(statements, func(sql string) bool {
+		return slices.ContainsFunc(c.tables, func(table string) bool { return strings.Contains(sql, table) })
+	}) {
 		return ctx
 	}
 	c.mu.Lock()
@@ -245,7 +274,7 @@ func (c *CommitBetweenReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 	return context.WithValue(ctx, commitsAtEnd{}, true)
 }
 
-func (c *CommitBetweenReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (c *CommitBetweenReads) end(ctx context.Context) {
 	if ctx.Value(commitsAtEnd{}) == nil {
 		return
 	}

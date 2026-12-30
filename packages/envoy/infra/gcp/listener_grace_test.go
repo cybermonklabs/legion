@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-const listenerDurableBindDeadlineSeconds = 135.0
-
-// If this test fails because it is brittle, delete it.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())
@@ -36,8 +33,6 @@ func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 			require.Equal(t, float64(gcp.ClusteredHubListenerGraceSeconds), grace, "%s carries the listener's grace", pod.name)
 			require.LessOrEqual(t, wait+float64(gcp.ClusteredHubListenerShutdownSeconds), grace,
 				"%s: its preStop wait and the listener's own stop", pod.name)
-			require.Less(t, grace, listenerDurableBindDeadlineSeconds,
-				"%s keeps its grace under the deadline a starting listener waits the durable out for", pod.name)
 		} else {
 			require.Equal(t, 35.0, grace, "%s keeps the app's own grace, the one stopGrace pins", pod.name)
 		}

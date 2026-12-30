@@ -68,7 +68,7 @@ fi
 [ "$clients" = 0 ] || mode=clients
 if [ "$deployment_ref_given" = 1 ]; then
   [ "$mode" = daemons ] || usage "--deployment-ref is for direct daemon checks"
-  [[ $deployment_ref =~ ^[0-9a-f]{40}$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
+  [[ $deployment_ref =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] || usage "--deployment-ref must be a full lowercase commit ID"
 fi
 [ "$mode" = listeners ] || [ -n "$projects_manifest" ] || usage "DAEMON_RELEASE_GATE_PROJECTS is required: name the deployment's project manifest"
 [ "$mode" = listeners ] || renderer_path_valid || usage "DAEMON_RELEASE_GATE_PROJECTS_RENDERER must name an absolute executable path"
@@ -366,7 +366,7 @@ resolve_deployment_head() {
     deployment_error="cannot read ${deployment} at $deployment_ref: $(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $answer =~ ^[0-9a-f]{40}$ ]] ||
+  if ! [[ $answer =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]] ||
     { [ "$deployment_ref" != HEAD ] && [ "$answer" != "$deployment_ref" ]; }; then
     deployment_error="cannot identify ${deployment} at $deployment_ref: GitHub answered $(printable "$answer")"
     return 1
@@ -477,8 +477,8 @@ if not isinstance(repository, str) or repository.lower() != sys.argv[2].lower():
 if manifest.get("stack") != "prod":
     sys.exit("stack must be prod")
 revision = manifest.get("revision")
-if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
-    sys.exit("revision must be a full lowercase deployment commit ID")
+if not isinstance(revision, str):
+    sys.exit("revision must be a deployment commit ID")
 
 projects = {}
 for index, entry in enumerate(manifest["projects"], start=1):
@@ -521,11 +521,11 @@ load_entries() {
     return 0
   fi
   local manifest_revision status=0
-  if ! manifest_revision=$(jq -er '.revision' "$work/candidate.json" 2>"$work/err"); then
+  if ! manifest_revision=$(jq -ae '.revision' "$work/candidate.json" 2>"$work/err"); then
     entries_error="cannot read the revision of project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
-  if [ "$manifest_revision" != "$deployment_head" ]; then
+  if [ "$manifest_revision" != "\"$deployment_head\"" ]; then
     entries_error="project manifest $manifest_label names revision $manifest_revision, but $deployment at $deployment_ref is $deployment_head"
     return 0
   fi

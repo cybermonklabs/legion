@@ -128,13 +128,8 @@ func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeSt
 	return s, p.run(context.Background(), 123456789)
 }
 
-// TestTheProbeFailsAStepThatCannotWriteEachKind runs `loadgen probe`'s writes and reads against a
-// stand-in Dispatch. With every kind of the default mix answered and committed, and every
-// identity read, the probe passes, writing each kind once with its marker and leaving the spec at
-// the seed's revision token. A stand-in that refuses one kind, one that answers a kind 2xx and
-// leaves no commit row of its event, and one that does not take the personal token each fail the
-// probe, naming the kind, the commit table or the identity.
 func TestTheProbeFailsAStepThatCannotWriteEachKind(t *testing.T) {
+	t.Parallel()
 	s, failed := probeWith(t, "", "", nil)
 	if len(failed) != 0 {
 		t.Fatalf("a Dispatch that takes every write and read failed the probe: %q", failed)

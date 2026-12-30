@@ -206,6 +206,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, err
 	}
+	save := upsertClaimAndWork
 	if c.Issue != "" {
 		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
@@ -213,19 +214,22 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 			return false, err
 		}
 		if taskClaim {
-			return s.putTaskClaim(ctx, tx, c)
+			save = saveTaskClaimProcess
 		}
 	}
-	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
+	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
-	if !holders && state == nil && !left && worker == nil {
-		return upsertClaimAndWork(ctx, tx, c)
+	if !holders && !left && worker == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		return save(ctx, tx, c)
 	}
-	stored, err := lockedClaim(ctx, tx, c, state)
+	stored, err := lockedClaim(ctx, tx, c)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	over, err := upsertClaimAndWork(ctx, tx, c)
+	if staleProcessEnd(c, stored) {
+		return stored.over, nil
+	}
+	over, err := save(ctx, tx, c)
 	if err != nil {
 		return false, err
 	}
@@ -236,15 +240,6 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 		}
 		if queued {
 			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
-		}
-	}
-	if state != nil {
-		queued, err := queueClaimState(ctx, tx, state, c, stored)
-		if err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-		}
-		if queued {
-			pg.OnCommit(ctx, state.woken)
 		}
 	}
 	if worker != nil {
@@ -261,50 +256,24 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	return over, nil
 }
 
-// putTaskClaim saves a claim a task launch holds. A write that leaves the claim's session behind queues
-// the release of that session's Dispatch claim, as putClaim does for every other claim of an issue.
-func (s *Store) putTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	left := s.queuesLeftSessionRelease(c)
-	var stored storedClaim
-	if left {
-		var err error
-		if stored, err = lockedClaim(ctx, tx, c, nil); err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-		}
-	}
-	over, err := saveTaskClaimProcess(ctx, tx, c)
-	if err != nil || !left || stored.session == "" || c.Session == stored.session {
-		return over, err
-	}
-	if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
-		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
-	}
-	pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
-	return over, nil
-}
-
 type storedClaim struct {
-	state      supervise.ClaimState
-	session    string
-	over       bool
-	hasProcess bool
-	unlisted   bool
+	state       supervise.ClaimState
+	session     string
+	over        bool
+	hasProcess  bool
+	role        claim.Role
+	generation  uint64
+	incarnation string
 }
 
-func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
+func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
-	err := tx.QueryRow(ctx, `select state, session, over, locator is not null from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess)
+	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
+		coalesce(locator->>'incarnation', '') from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
+		&stored.incarnation)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if state == nil {
-			return stored, nil
-		}
-		if err := tx.QueryRow(ctx, `select case when exists (select 1 from issues where key = $1 and project = $2) then false
-			else not exists (select 1 from claims where issue = $1 and project = $3) end`,
-			c.Issue, state.project, c.Project).Scan(&stored.unlisted); err != nil {
-			return storedClaim{}, fmt.Errorf("read whether %s lists %s first: %w", c.Token, c.Issue, err)
-		}
 		return stored, nil
 	}
 	if err != nil {
@@ -805,9 +774,7 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatch
 		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
 			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.over)
 			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.over
-				and (exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
-					or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
-						and l.authority = 'operator' and l.cleanup_confirmed_at is null)))) shown
+				and `+overClaimShown+`)) shown
 			order by token collate "C"`, project, dispatchProject, now, issues)
 	})
 }
@@ -944,7 +911,10 @@ func (s *Store) ConfirmLaunch(ctx context.Context, token claim.Token, generation
 	return confirmed, nil
 }
 
-const claimMayRun = `(state not in ('queued', 'failed') or locator is not null)`
+const claimMayRun = `(state not in ('queued', 'failed') or (locator is not null and (
+	process_ended_at is null or process_ended_generation <> generation
+	or nullif(locator->>'incarnation', '') is distinct from process_ended_incarnation
+)))`
 
 func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row int64) (bool, error) {
 	var may bool
@@ -1116,7 +1086,32 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+}
+
+// TransactTask runs write, which writes a task of the claim token, in one transaction. Where the task names what a
+// person decided (kept), or the claim holds some of it, the transaction is TransactKept's. The task that the store has for
+// the claim counts too: a write whose commit was not answered can still give the claim back what that task names. Every
+// other task write takes no shared lock.
+func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte, write func(context.Context, pgx.Tx) error) error {
+	if len(kept) == 0 {
+		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var holds bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)
+				or exists (select 1 from readmitted_approvals where held_by_claim = $1)
+				or exists (select 1 from pending_task_deliveries where claim_token = $1 and kept_decisions <> '{}'::jsonb)`, string(token)).Scan(&holds); err != nil {
+				return fmt.Errorf("read whether %s holds what a person decided: %w", token, err)
+			}
+			if holds {
+				return treelock.ErrNeedsExclusive
+			}
+			return write(ctx, tx)
+		})
+		if !errors.Is(err, treelock.ErrNeedsExclusive) {
+			return err
+		}
+	}
+	return TransactKept(ctx, s.pool, "write a task that holds what a person decided", write)
 }
 
 type storedTaskLaunch struct {
@@ -1245,7 +1240,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 
 func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var over bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := s.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
 		over, err = s.PutClaimAndDeliveryTx(ctx, tx, c, d)
 		return err
 	})
@@ -1268,7 +1263,7 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
 	var over bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.TransactTask(ctx, c.Token, nil, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
 			return err
 		}
