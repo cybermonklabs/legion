@@ -7,6 +7,7 @@ import (
 
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -193,11 +194,19 @@ func searchAsOfKept(kind, columns, posts, alias string) string {
 const searchWordsDepthParam = "$3"
 
 func searchAsOfWordsQuery(versions store.TextVersions, kinds SearchKinds) string {
+	return searchAsOfWordsOf(searchAsOfMatchedTexts(versions, true, kinds), versions, kinds)
+}
+
+func searchAsOfWordsQueryForWorkers(versions store.TextVersions, kinds SearchKinds) string {
+	return searchAsOfWordsOf(searchAsOfMatchedTextsForWorkers(versions, kinds), versions, kinds)
+}
+
+func searchAsOfWordsOf(matched string, versions store.TextVersions, kinds SearchKinds) string {
 	documents := "'[]'::json"
 	if kinds&(1<<searchDocumentKind) == 0 {
 		documents = `(select coalesce(json_agg(d), '[]') from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r)`
 	}
-	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds) +
+	return searchQOpener(5, true) + matched +
 		searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()) + `
 select json_build_object(
          'standing', (select coalesce(json_agg(w), '[]') from text_standing w),
@@ -206,20 +215,69 @@ select json_build_object(
 `
 }
 
+func searchAsOfMatchedTextsForWorkers(texts store.TextVersions, kinds SearchKinds) string {
+	const words = `websearch_to_tsquery('english', ` + searchWebsearchText + `)`
+	cut := searchAsOfLiteral(texts)
+	projection, ordinary, projected := "", "", ""
+	if kinds&(1<<searchCommentKind) == 0 {
+		projection = searchAsOfProjectedStatusComments(cut)
+		ordinary = "\n   where (v.kind <> 'comment' or v.id not in (select id from status_comment_versions))"
+		projected = `
+  union all
+  select v.kind, v.id, v.issue_key, v.project_key, ` + searchKeywordRank("v.search") + ` as r
+    from status_comment_versions v, q where v.search @@ q.tsq`
+	}
+	matched := func(condition string) string {
+		return `  select * from (select v.kind, v.id, v.issue_key, v.project_key, ts_rank_cd(t.search, ` + words + `, 32) as r
+    from public.search_text_versions v
+    left join public.search_text_versions_spec s on v.kind = 'issue' and s.id = v.id and s.event_seq = v.event_seq
+      and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1) and s.spec_vector = 'version'
+    left join public.artifact_versions a on s.id is not null and a.artifact_id = v.spec_artifact_id and a.number = v.spec_version
+   cross join lateral (select case when s.id is not null then coalesce(` + store.TextVersionPartsOf("v.search", versions.SearchOf("a")).Whole() + `, v.search) else v.search end as search) t
+   where ` + searchAsOfQueryTree + condition + ` and ` + kinds.versionsOn("v.kind") + ` and v.started_at <= ` + cut + `
+     and not exists (select from public.search_text_versions l where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq and l.started_at <= ` + cut + `)
+     and t.search @@ ` + words + `
+   offset 0) v` + ordinary
+	}
+	return projection + "text_matched as materialized (\n" +
+		matched(` <> 'T' and v.search @@ regexp_replace(querytree(`+words+`), '<[0-9]*-?>', '&', 'g')::tsquery`) + "\n  union all\n" +
+		matched(` = 'T'`) + projected + "\n),\n"
+}
+
 const (
 	searchWordsPlan      = `set local enable_seqscan = off`
 	searchWordsPlanReset = `set local enable_seqscan to default`
 )
 
+var searchWordsWorkersPlan, searchWordsWorkersPlanReset = func() (string, string) {
+	set, reset := []string{}, []string{}
+	for _, setting := range []struct{ name, value string }{
+		{"enable_seqscan", "off"},
+		{"max_parallel_workers_per_gather", "2"},
+		{"parallel_setup_cost", "10"},
+		{"parallel_tuple_cost", "0"},
+		{"min_parallel_table_scan_size", "0"},
+		{"min_parallel_index_scan_size", "0"},
+	} {
+		set = append(set, "set_config('"+setting.name+"', '"+setting.value+"', true)")
+		reset = append(reset, "set_config('"+setting.name+"', null, true)")
+	}
+	return "select " + strings.Join(set, ", "), "select " + strings.Join(reset, ", ")
+}()
+
 func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (json.RawMessage, error) {
-	if _, err := tx.Exec(ctx, searchWordsPlan); err != nil {
+	query, plan, reset := searchAsOfWordsQuery, searchWordsPlan, searchWordsPlanReset
+	if !parameters.namesProjects() {
+		query, plan, reset = searchAsOfWordsQueryForWorkers, searchWordsWorkersPlan, searchWordsWorkersPlanReset
+	}
+	if _, err := tx.Exec(ctx, plan); err != nil {
 		return nil, err
 	}
 	var words json.RawMessage
-	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+	if err := tx.QueryRow(ctx, query(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
 		return nil, err
 	}
-	_, err := tx.Exec(ctx, searchWordsPlanReset)
+	_, err := tx.Exec(ctx, reset)
 	return words, err
 }
 
