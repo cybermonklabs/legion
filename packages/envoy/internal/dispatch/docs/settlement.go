@@ -402,6 +402,9 @@ func (st *settlement) commitStampAlone(ctx context.Context) settleOutcome {
 	if len(st.slots) == 0 {
 		return st.overtaken()
 	}
+	if st.ledger.writes.Sealed() {
+		return st.abandon(errors.New("a settlement an install overtook had sent its writes before its version was judged"))
+	}
 	st.ledger.Discard()
 	st.ledger = &Ledger{service: st.service, ownTx: true, schema: st.ledger.schema, pinned: true}
 	defer st.ledger.Discard()

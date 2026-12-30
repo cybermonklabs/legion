@@ -46,11 +46,6 @@ func markDocumentDeleted(t *testing.T, database *store.Store, issueKey, artifact
 	}
 }
 
-const documentDeletion = `
-	insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
-	on conflict (artifact_id) do update
-		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = artifact_deletions.delete_count + 1`
-
 func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifactID string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -63,7 +58,11 @@ func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifa
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return fmt.Errorf("take the room's lock of %s for the delete: %w", artifactID, err)
 	}
-	if _, err := tx.Exec(ctx, documentDeletion, artifactID); err != nil {
+	if _, err := tx.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+		on conflict (artifact_id) do update
+			set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = artifact_deletions.delete_count + 1`,
+		artifactID); err != nil {
 		return fmt.Errorf("mark %s deleted: %w", artifactID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
