@@ -2,6 +2,7 @@ import { Menu as BaseMenu } from "@base-ui/react/menu";
 import {
   createContext,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useContext,
   useState,
 } from "react";
@@ -191,11 +192,15 @@ export function MenuPopup({
   );
 }
 
+const nameOf = (label: string | undefined, children: ReactNode) =>
+  label ?? (typeof children === "string" ? children : undefined);
+
 export type MenuItemProps = Omit<BaseMenu.Item.Props, "className"> & { className?: string };
 export function MenuItem({ className, ...props }: MenuItemProps) {
   return (
     <BaseMenu.Item
       {...props}
+      label={nameOf(props.label, props.children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${MENU_ROW} ${className ?? ""}`}
@@ -210,6 +215,7 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
   return (
     <BaseMenu.CheckboxItem
       {...props}
+      label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
@@ -236,6 +242,7 @@ export function MenuRadioItem({ children, className, ...props }: MenuRadioItemPr
   return (
     <BaseMenu.RadioItem
       {...props}
+      label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
@@ -297,6 +304,7 @@ export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
   return (
     <BaseMenu.SubmenuTrigger
       {...props}
+      label={nameOf(props.label, props.children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
