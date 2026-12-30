@@ -136,6 +136,47 @@ for (const [how, moveOn] of Object.entries({
   });
 }
 
+for (const [how, begin] of Object.entries({
+  "drags over the page": async (user: UserEvent) => {
+    await user.pointer([{ keys: "[MouseLeft>]", target: document.body }]);
+    await user.pointer({ target: document.body, coords: { x: 40, y: 40 } });
+  },
+  "presses a control that takes no focus": (user: UserEvent, elsewhere: HTMLElement) => {
+    elsewhere.addEventListener("mousedown", (event) => event.preventDefault());
+    return user.pointer({ keys: "[MouseLeft>]", target: elsewhere });
+  },
+  "presses the page itself": (user: UserEvent) =>
+    user.pointer({ keys: "[MouseLeft>]", target: document.body }),
+})) {
+  test(`a reader who ${how} and has not let go as the code comes gets no panel in the middle of it`, async () => {
+    const { elsewhere, trigger, user } = openPage();
+    await user.click(trigger);
+    await begin(user, elsewhere);
+
+    await arrives();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+}
+
+test("a reader who presses another control with a screen reader before the code has come gets no panel", async () => {
+  const { elsewhere, trigger, user } = openPage();
+  await user.click(trigger);
+  act(() => elsewhere.click());
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+  await arrives();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("a press held on the button while the code comes leaves its panel open", async () => {
+  const { trigger, user } = openPage();
+  await user.click(trigger);
+  await user.pointer({ keys: "[MouseLeft>]", target: trigger });
+  await arrives();
+  expect(screen.getByRole("dialog", { name: "Columns" })).toBeVisible();
+});
+
 test("a second press of the button before the code has come closes the panel", async () => {
   const { trigger, user } = openPage();
   await user.click(trigger);
