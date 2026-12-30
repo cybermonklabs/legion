@@ -238,15 +238,20 @@ func needsDecodeCapCheck(fork *crdt.Doc) bool {
 
 const itemCountAttempts = 3
 
-var errEditsOutranItemCount = errors.New("an edit landed after each count of the document's items, before the server's own write")
+var (
+	errEditsOutranItemCount    = errors.New("an edit landed after the last count of the document's items, before the server's own write")
+	errInstallsOutranItemCount = errors.New("the block schema changed after the last count of the document's items, before the server's own write")
+)
 
-func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, write func(*crdt.Transaction) error, origin any) error {
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any) error {
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
+	var outrun error
 	for range itemCountAttempts {
 		log.Drain()
+		schema := pmdoc.ServedSchema()
 		items := 0
-		if _, err := doc.Speculate(doc.ClientID(), nil, write, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
+		if _, err := doc.Speculate(doc.ClientID(), nil, rewrite.uncounted, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
 			return err
 		}
 		if items > s.roomItemLimit {
@@ -256,20 +261,27 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, wr
 		if s.afterSettleItemsCounted != nil {
 			s.afterSettleItemsCounted()
 		}
-		edited := false
-		if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+		outrun = nil
+		err := doc.TransactE(func(transaction *crdt.Transaction) error {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
 			}
-			if edited = log.Pending() > 0; edited {
+			if log.Pending() > 0 {
+				outrun = errEditsOutranItemCount
 				return nil
 			}
-			return write(transaction)
-		}, origin); err != nil || !edited {
+			return rewrite(transaction, func() error {
+				if pmdoc.ServedSchema() != schema {
+					outrun = errInstallsOutranItemCount
+				}
+				return outrun
+			})
+		}, origin)
+		if outrun == nil {
 			return err
 		}
 	}
-	return errEditsOutranItemCount
+	return outrun
 }
 
 func refuseUndecodable(fork *crdt.Doc) error {

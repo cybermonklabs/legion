@@ -204,7 +204,6 @@ type Service struct {
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
-	betweenStampWalks           func(room string)
 	afterSettleCommitFailed     func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
@@ -1303,35 +1302,23 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at, between func()) (*pmdoc.Node, int, []stampedAsk, bool, error) {
-	return stampBlockIDsWith(doc, at, between, nil, func(rewrite func(*crdt.Transaction) error) error {
+func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+	return stampBlockIDsWith(doc, at, nil, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 }
 
-func stampBlockIDsWith(doc *crdt.Doc, at, between func(), mint func() string, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, int, []stampedAsk, bool, error) {
+func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite liveRewrite) error) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	moved := false
-	schema := pmdoc.ServedSchema()
 	tree, err := rewriteLiveWith(doc, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(live)
-		minted, stamped, moved = pmdoc.EnsureBlockIDsWith(live, mint), nil, false
-		if minted > 0 && len(before) > 0 {
-			if between != nil {
-				between()
-			}
-			after := askBlockOrder(live)
-			if moved = pmdoc.ServedSchema() != schema; !moved {
-				stamped = stampedAskBlocks(before, after)
-			}
-		}
+		minted, stamped = stampAskBlockIDs(live, mint)
 		return minted > 0
 	}, writeJudged, transact)
-	return tree, minted, stamped, moved, err
+	return tree, minted, stamped, err
 }
 
 type settlementVersionCredit struct {
@@ -1789,7 +1776,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, _, err := s.stampBlockIDs(backfillCtx, doc, origin, nil, nil)
+		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil)
 		if err != nil {
 			return err
 		}

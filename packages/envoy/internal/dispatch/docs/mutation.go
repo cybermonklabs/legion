@@ -2018,7 +2018,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 					return
 				}
 			}
-			stamped := stampAskBlockIDs(tree)
+			_, stamped := stampAskBlockIDs(tree, nil)
 			if write.batch, err = applyBatch(start, ops, nil, before, working); err != nil {
 				mutationErr = err
 				return
@@ -2155,7 +2155,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
-		stamped := stampAskBlockIDs(tree)
+		_, stamped := stampAskBlockIDs(tree, nil)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
 		}
@@ -2324,20 +2324,6 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 		}
 	}
 	return wrapped, release
-}
-
-func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
-	schema := pmdoc.ServedSchema()
-	before := askBlockOrder(tree)
-	pmdoc.EnsureBlockIDs(tree)
-	if len(before) == 0 {
-		return nil
-	}
-	after := askBlockOrder(tree)
-	if pmdoc.ServedSchema() != schema {
-		return nil
-	}
-	return stampedAskBlocks(before, after)
 }
 
 func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) {

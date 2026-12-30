@@ -6,7 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -292,98 +292,94 @@ func TestAnInstallBeforeASettlementsStampStoresNothingAndItsNextPassSettles(t *t
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, installedSchema(t))
-	schema := installedSchema(t)
-	if !t.Run("synchronous stamp boundary", func(t *testing.T) {
-		const markdown = ":::ask{urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::\n"
-		tree, err := pmdoc.Parse(markdown)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tree.Children[0].SetID("")
-		doc := crdt.New()
-		fragment := doc.GetXmlFragment(fragmentName)
-		if err := doc.TransactE(func(tx *crdt.Transaction) error {
-			return pmdoc.Update(tx, fragment, tree)
-		}); err != nil {
-			t.Fatalf("seed the synchronous stamp document: %v", err)
-		}
-		var stamped *pmdoc.Node
-		var minted int
-		var mapping []stampedAsk
-		var moved bool
-		var indexPanic runtime.Error
-		func() {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					if bounds, ok := recovered.(runtime.Error); ok && strings.Contains(bounds.Error(), "index out of range") {
-						indexPanic = bounds
-						return
-					}
-					panic(recovered)
-				}
-			}()
-			stamped, minted, mapping, moved, err = stampBlockIDsWith(doc, nil, func() {
-				if installErr := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); installErr != nil {
-					t.Errorf("install between the synchronous stamp's walks: %v", installErr)
-				}
-			}, nil, func(rewrite func(*crdt.Transaction) error) error { return doc.TransactE(rewrite, nil) })
-		}()
-		if indexPanic != nil {
-			t.Fatalf("the synchronous stamp indexed mismatched waiting-type walks: %v; want minted ids and no mapping", indexPanic)
-		}
-		if err != nil || !moved || minted == 0 || len(mapping) != 0 || stamped == nil {
-			t.Fatalf("the synchronous stamp returned tree %v, minted %d, mapping %+v, moved %t (%v); want minted ids and no mapping", stamped != nil, minted, mapping, moved, err)
-		}
-		if repairs := pmdoc.BlockIDRepairCount(stamped); repairs != 0 {
-			t.Errorf("the synchronous stamp left %d block ids owed, want none", repairs)
-		}
-	}) {
-		return
+func TestAnInstallDuringASettlementsStampKeepsWhoTypedTheQuestion(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	const question = "Which cache TTL?"
+	service, id := newResidentReadService(t, calloutsDocument)
+	settleNow(service, id)
+	editAsBrowserPeer(t, service, id, 1, reuseBob, appendUnidentifiedBlocks(t, askingFor(question)))
+	waitForLandedAppends(t, service, id)
+	var installed sync.Once
+	service.afterSettleItemsCounted = func() { installed.Do(func() { installRespellingSchema(t) }) }
+	passes := watchLaterSettlePasses(t, service, id)
+	service.settle = 20 * time.Millisecond
+
+	settleCurrentGeneration(t, service, id)
+
+	awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
+		return strings.Contains(markdown, question) && strings.Contains(markdown, calloutKindDefault)
+	})
+	if start := passes.secondStart(t); !start.owed || start.failures != 0 || start.repairs != 0 {
+		t.Errorf("as the next pass started the document owed a settlement %t with %d failures counted and %d block ids missing, want it owed with none", start.owed, start.failures, start.repairs)
 	}
+	if author := askAuthorByQuestion(t, service, id, question); author != reuseBob {
+		t.Errorf("the question is by %+v, want bob, who typed it", author)
+	}
+	requireRoomOpen(t, service, id, "after the next pass")
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallAfterTheItemCountKeepsADocumentWithinItsItemLimit(t *testing.T) {
+	settle := func(full limitedDocument) { settleNow(full.service, full.id) }
 	for _, test := range []struct {
-		name string
-		walk int32
+		name       string
+		stored     string
+		room       int
+		count      int
+		write      func(full limitedDocument)
+		roomAfter  int
+		withoutIDs int
 	}{
-		{"an install while the stamp's items are counted", 1},
-		{"an install while the stamp is written", 2},
+		{"a settlement's block ids", calloutsDocument, 1, 1, settle, 1, 1},
+		{"a settlement's repairs", calloutsDocument + "\n" + limitedAsk, 2, 2, settle, 1, 0},
+		{"the backfill's block ids", calloutsDocument, 1, 1, func(full limitedDocument) { full.service.backfillBlockIDs(t.Context(), full.id) }, 1, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := pmdoc.Install(schema); err != nil {
-				t.Fatal(err)
-			}
-			service, id := newResidentReadService(t, "Outside paragraph.\n")
-			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-			typeUnstampedBlock(t, peer, ":::ask{urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::")
-			waitForLandedAppends(t, service, id)
-			var walks atomic.Int32
-			service.betweenStampWalks = func(string) {
-				if walks.Add(1) == test.walk {
-					if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
-						t.Errorf("install the schema in which poll and not ask waits: %v", err)
-					}
+			useCalloutKindUncreatable(t)
+			full := newLimitedDocument(t, testItemLimit, test.stored, "Typed one.\n", test.room)
+			counts := 0
+			full.service.afterSettleItemsCounted = func() {
+				if counts++; counts == test.count {
+					installRespellingSchema(t)
 				}
 			}
-			passes := watchLaterSettlePasses(t, service, id)
-			service.settle = 20 * time.Millisecond
-			settleCurrentGeneration(t, service, id)
-			if made := walks.Load(); made < 2 {
-				t.Fatalf("the stamp walked the ask blocks twice in %d of its count and its write, want both", made)
+
+			test.write(full)
+
+			if counts < test.count {
+				t.Fatalf("the write counted the document's items %d times, want the install after count %d", counts, test.count)
 			}
-			requireRoomOpen(t, service, id, "after an install between the stamp's walks")
-			if repairs := storedBlockIDRepairs(t, service, id); repairs != 0 {
-				t.Errorf("after the stamp the stored document owes %d block ids, want the minted ids stored", repairs)
-			}
-			awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
-				return strings.Contains(markdown, "Which cache TTL?")
-			})
-			if start := passes.secondStart(t); !start.owed || start.failures != 0 {
-				t.Errorf("as the next pass started the document owed a settlement %t with %d failures counted, want it owed with none", start.owed, start.failures)
-			}
-			requireRoomOpen(t, service, id, "after the next pass")
+			full.requireLoads(test.roomAfter, test.withoutIDs)
 		})
 	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallAfterEachItemCountLeavesTheDocumentToTheNextPass(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newTestService(t)
+	service.settle = time.Hour
+	generation := owedStamp(t, service, id)
+	counts := 0
+	service.afterSettleItemsCounted = func() {
+		counts++
+		since := 1
+		if counts%2 == 0 {
+			since = pmdoc.BuiltSchemaVersion() + 1
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+			t.Errorf("install the schema that makes a callout's kind creatable from %d: %v", since, err)
+		}
+	}
+
+	outcome := service.settleRoomWithin(t.Context(), id, generation, false)
+
+	if outcome.next != settleOvertaken || counts != itemCountAttempts {
+		t.Errorf("the settlement ended with %d (%v) after %d counts, want %d after %d", outcome.next, outcome.err, counts, settleOvertaken, itemCountAttempts)
+	}
+	requireRoomOpen(t, service, id, "after an install after each count")
+	service.afterSettleItemsCounted = nil
+	requireNextSettlementStamps(t, service, id, "before\n\nadded\n")
 }
 
 func newUnreadableAskService(t *testing.T) (*Service, string) {
@@ -495,9 +491,9 @@ func TestTwoMovesInEachTryAtASettlementsVersionAfterItsRepairsFailTheRoom(t *tes
 	}
 }
 
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallDuringASettlementWhoseRepairsPassTheItemLimitSettlesOnTheNextPass(t *testing.T) {
 	const question = "Which region goes first?"
-	bob := model.Actor{Kind: "user", ID: "bob"}
 	for _, test := range []struct {
 		name    string
 		install bool
@@ -509,11 +505,7 @@ func TestAnInstallDuringASettlementWhoseRepairsPassTheItemLimitSettlesOnTheNextP
 			useCalloutKindUncreatable(t)
 			service, id := newResidentReadService(t, "Kept.\n")
 			settleNow(service, id)
-			editAsBrowserPeer(t, service, id, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree = appendUnidentifiedBlocks(t, ":::ask{urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")(appendBlocks(t, limitedAsk)(tree))
-				emptyMalformedOption(tree)
-				return tree
-			})
+			editAsBrowserPeer(t, service, id, 1, reuseBob, askBesideMalformedOne(t, question))
 			waitForLandedAppends(t, service, id)
 			service.afterSettleItemsCounted = func() { service.roomItemLimit = 1 }
 			reconciled := false
@@ -524,8 +516,11 @@ func TestAnInstallDuringASettlementWhoseRepairsPassTheItemLimitSettlesOnTheNextP
 				}
 			}
 
-			settleNow(service, id)
+			outcome := service.settleRoomWithin(t.Context(), id, roomGeneration(t, service, id), false)
 
+			if overtaken := outcome.next == settleOvertaken; overtaken != test.install {
+				t.Errorf("the settlement ended with %d (%v), so an install arms the next pass: %t, want %t", outcome.next, outcome.err, overtaken, test.install)
+			}
 			if !reconciled {
 				t.Fatal("the settlement ended before it planned its repairs, so the item limit refused none")
 			}
@@ -543,17 +538,16 @@ func TestAnInstallDuringASettlementWhoseRepairsPassTheItemLimitSettlesOnTheNextP
 			if postponed == test.install {
 				t.Errorf("the document's next settlement is put off: %t, want %t", postponed, !test.install)
 			}
-			recorded := recordedAskAuthors(t, service.store, id)
-			delete(recorded, "malformed")
-			if len(recorded) != 1 {
+			recorded := authorsBesideMalformedAsk(t, service.store, id)
+			if authors := slices.Collect(maps.Values(recorded)); len(authors) != 1 || authors[0] != reuseBob {
 				t.Errorf("the settlement recorded the authors %+v for the question it gave an id, want bob", recorded)
 			}
-			editAsBrowserPeer(t, service, id, 2, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Alice's line.\n"))
+			editAsBrowserPeer(t, service, id, 2, reuseAlice, appendBlocks(t, "Alice's line.\n"))
 			waitForLandedAppends(t, service, id)
 
 			settleNow(service, id)
 
-			if author := askAuthorByQuestion(t, service, id, question); author != bob {
+			if author := askAuthorByQuestion(t, service, id, question); author != reuseBob {
 				t.Errorf("the question is by %+v, want bob, who typed it", author)
 			}
 			requireRoomOpen(t, service, id, "after the next pass")

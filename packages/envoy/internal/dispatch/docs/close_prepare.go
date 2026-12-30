@@ -191,8 +191,8 @@ func (s *Service) stampClose(op *liveOperation, mint func() string) (closeStamp,
 	made := closeStamp{read: valid.Node()}
 	_, err = op.change(func() error {
 		var stampErr error
-		made.stamped, _, made.renamed, _, stampErr = stampBlockIDsWith(op.fork, nil, nil, mint, func(rewrite func(*crdt.Transaction) error) error {
-			return op.fork.TransactE(rewrite, nil)
+		made.stamped, _, made.renamed, stampErr = stampBlockIDsWith(op.fork, nil, mint, func(rewrite liveRewrite) error {
+			return op.fork.TransactE(rewrite.uncounted, nil)
 		})
 		return stampErr
 	})
