@@ -1,32 +1,43 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
-import { hashKey } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
+import { graphNode, referencedByPageAt } from "./__tests__/graph-fixture";
 import { pressHeld } from "./__tests__/held-press";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import type { GraphReferences } from "./api/types";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
+import { useListPages } from "./features/issue-page/details-leaves";
+import { SHOW_MORE } from "./features/issue-page/show-more-fixture";
+import { IssueReferencedBy } from "./features/refs/IssueReferencedBy";
+import { ReferencedBy } from "./features/refs/ReferencedBy";
+import { comments, ISSUE, REFERENCE } from "./features/refs/referenced-by-list-fixture";
+import type { ReferencedByCount, ReferencedByPage } from "./features/refs/referenced-by-pages";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
@@ -290,6 +301,143 @@ test("another person signed in from another tab finds none of the drafts the per
     reply.unmount();
     tab.close();
     app.teardown();
+  }
+});
+
+const DOCUMENT_REFERENCE = "dispatch://CORE-3/artifact/notes-md";
+
+function ReferenceLists(): ReactNode {
+  const pages = useListPages();
+  const retried = useRef(false);
+  return (
+    <>
+      <div data-testid="header-references">
+        <IssueReferencedBy reference={REFERENCE} />
+      </div>
+      <div data-testid="details-references">
+        <IssueReferencedBy page pages={pages} reference={REFERENCE} retried={retried} />
+      </div>
+      <div data-testid="document-references">
+        <ReferencedBy reference={DOCUMENT_REFERENCE} />
+      </div>
+    </>
+  );
+}
+
+test("another person signed in from another tab with no 401 draws none of the references the person before read", async () => {
+  const user = userEvent.setup();
+  let login = "alice";
+  const aliceRows = comments(1, 45);
+  const bobRows = comments(101, 103);
+  const document = graphNode({
+    id: "CORE-3/notes-md",
+    issue_key: "CORE-3",
+    kind: "artifact",
+    project: "CORE",
+    ref: DOCUMENT_REFERENCE,
+  });
+  const bobPage = Promise.withResolvers<ReferencedByPage>();
+  const bobCount = Promise.withResolvers<ReferencedByCount>();
+  const bobWhole = Promise.withResolvers<GraphReferences>();
+  const pageReads: string[] = [];
+  const reads = [
+    spyOn(api, "getReferencedByPage").mockImplementation((query) => {
+      pageReads.push(`${login} ${query.surface} ${query.offset ?? 0}`);
+      return login === "alice"
+        ? Promise.resolve(referencedByPageAt(ISSUE, aliceRows, query.offset))
+        : bobPage.promise;
+    }),
+    spyOn(api, "getReferencedByCount").mockImplementation(() =>
+      login === "alice" ? Promise.resolve({ count: 45 }) : bobCount.promise
+    ),
+    spyOn(api, "getReferences").mockImplementation(() =>
+      login === "alice"
+        ? Promise.resolve({ edges: aliceRows.slice(0, 1), node: document })
+        : bobWhole.promise
+    ),
+    spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {})),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const app = renderApp({
+    queryClient,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  const lists = (open: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        {open ? <ReferenceLists /> : null}
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(lists(false));
+  const panel = (surface: string) => screen.getByTestId(`${surface}-references`);
+  const rows = (surface: string) => panel(surface).querySelectorAll("[data-reference-rows]");
+  const referenceReads = ["referenced-by", "referenced-by-count", "references"];
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    view.rerender(lists(true));
+    for (const surface of ["header", "details"]) {
+      await waitFor(() => expect(rows(surface)).toHaveLength(20));
+      await user.click(
+        within(panel(surface)).getByRole("button", {
+          name: surface === "details" ? SHOW_MORE : "Show more",
+        })
+      );
+      await waitFor(() => expect(rows(surface)).toHaveLength(40));
+      expect(panel(surface)).toHaveTextContent("Comment 21 cites the issue.");
+    }
+    await waitFor(() => expect(panel("document")).toHaveTextContent("Comment 1 cites the issue."));
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({
+          predicate: (query) => referenceReads.includes(String(query.queryKey[0])),
+        })
+      ).toBe(0)
+    );
+    view.rerender(lists(false));
+
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(queryClient.getQueryData(["whoami"])).toMatchObject({ login: "bob" });
+    view.rerender(lists(true));
+    for (const surface of ["header", "details", "document"]) {
+      expect(within(panel(surface)).getByText("Loading references…")).toBeInTheDocument();
+      expect(panel(surface)).not.toHaveTextContent("cites the issue.");
+    }
+    expect(panel("details")).not.toHaveTextContent("Referenced by (45)");
+
+    await act(async () => {
+      bobPage.resolve(referencedByPageAt(ISSUE, bobRows));
+      bobCount.resolve({ count: 3 });
+      bobWhole.resolve({ edges: bobRows.slice(0, 1), node: document });
+    });
+    for (const surface of ["header", "details"]) {
+      await waitFor(() => expect(rows(surface)).toHaveLength(3));
+      expect(panel(surface)).toHaveTextContent("Comment 101 cites the issue.");
+      expect(panel(surface)).not.toHaveTextContent("Comment 21 cites the issue.");
+    }
+    await waitFor(() =>
+      expect(panel("document")).toHaveTextContent("Comment 101 cites the issue.")
+    );
+    expect(panel("document")).not.toHaveTextContent("Comment 1 cites the issue.");
+    expect([...pageReads].sort()).toEqual([
+      "alice details 0",
+      "alice details 20",
+      "alice header 0",
+      "alice header 20",
+      "bob details 0",
+      "bob header 0",
+    ]);
+  } finally {
+    view.unmount();
+    tab.close();
+    app.teardown();
+    queryClient.clear();
+    for (const read of reads) read.mockRestore();
   }
 });
 

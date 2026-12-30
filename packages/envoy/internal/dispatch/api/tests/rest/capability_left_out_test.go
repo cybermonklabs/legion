@@ -92,7 +92,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 		body := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern).Body
 		arms := body.Arms
 		if arms == nil {
-			arms = map[string]any{"": body.Type}
+			arms = map[string]reflect.Type{"": reflect.TypeOf(body.Type)}
 		}
 		for state, decoded := range arms {
 			for _, member := range requiredMembers(decoded) {
@@ -308,12 +308,12 @@ func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture store
 	}
 }
 
-func requiredMembers(body any) []string {
+func requiredMembers(body reflect.Type) []string {
 	if body == nil {
 		return nil
 	}
 	var required []string
-	for _, field := range reflect.VisibleFields(reflect.TypeOf(body)) {
+	for _, field := range reflect.VisibleFields(body) {
 		if field.Tag.Get("required") == "true" {
 			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			required = append(required, name)
