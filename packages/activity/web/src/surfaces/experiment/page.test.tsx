@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { createHandler } from "../../../../server/http";
+import { proveMembership } from "../../../../server/membership-coverage.fixture";
 import type { Model } from "../../../../server/model";
 import type { SurfaceDependencies } from "../../../../server/surface-modules";
 import { routes } from "../../../../server/surfaces/experiment/index";
@@ -1317,5 +1318,153 @@ test("the server's own 404 for an experiment with no membership row reaches the 
     )
   );
   view.unmount();
+  expect(served.asked).toHaveLength(1);
+});
+
+/** The text a reader sees in `root`: none of a hidden element, nor of one for screen readers alone. */
+function seen(root: Element) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const lines: string[] = [];
+  while (walker.nextNode())
+    if (!walker.currentNode.parentElement?.closest(".sr-only, [hidden]"))
+      lines.push(walker.currentNode.textContent ?? "");
+  return lines.join("\n");
+}
+
+const notProved =
+  "the store does not yet show whether its records of which sessions belong to the experiment are complete, so a sum over its sessions could leave some out";
+const theDay = { from: iso(day.from), to: iso(day.to) };
+
+/** The server's fixture model with the project ACME, which has one issue. */
+function acmeModel() {
+  const model = experimentModel();
+  model.db.run(
+    "INSERT INTO issues (issue_key, project, title, status) VALUES ('ACME-1', 'ACME', 'An issue', 'todo')"
+  );
+  return model;
+}
+
+/**
+ * ACME labels no experiment, and the one session of exp-c, launched on box-1, ended an hour
+ * before the day: the day holds no session of exp-c, nor of any experiment of ACME.
+ */
+function emptyDay() {
+  const model = acmeModel();
+  const ended = [day.from - 2 * hour, day.from - hour];
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES ('exp-c', 'box-1', 'earlier', NULL, 'prover', ?, ?, '["experiment_path"]')`,
+    ended
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('box-1', 'earlier', ?, ?)", ended);
+  return model;
+}
+
+/**
+ * ACME labels each experiment the model launches, on the same sessions, through a tie of ACME-1:
+ * forest-exp-a has four sessions in the day and exp-b one.
+ */
+function labelledDay() {
+  const model = acmeModel();
+  model.db.run(
+    `INSERT INTO experiment_memberships
+       (experiment_id, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'ACME/experiment:' || experiment_id, host, session_id, title, role, started_at,
+       ended_at, '["issue_label"]'
+     FROM experiment_memberships WHERE instr(experiment_id, '/') = 0`
+  );
+  model.db.run(
+    `INSERT INTO experiment_label_ties
+     SELECT experiment_id, 'ACME-1', host, session_id, role, started_at, ended_at
+     FROM experiment_memberships WHERE evidence = '["issue_label"]'`
+  );
+  model.db.run("UPDATE generation SET experiment_label_ties_generation_id = id");
+  return model;
+}
+
+/** The day's item page of `scope`: its sessions figure, the figure's notes and the whole page. */
+async function itemShown(scope: Selection["scope"]) {
+  const view = showSurface({ scope, window: theDay });
+  await waitFor(() => expect(summaryOf(view.container)).not.toBeNull());
+  const work = [...(summaryOf(view.container)?.querySelectorAll("dt") ?? [])].find(
+    (dt) => dt.textContent === "Agent work"
+  );
+  const sessions = work?.nextElementSibling?.nextElementSibling;
+  const shown = {
+    sessions: sessions ? seen(sessions) : "",
+    figure: work?.parentElement ? seen(work.parentElement) : "",
+    page: seen(view.container),
+  };
+  view.unmount();
+  return shown;
+}
+
+/** The day's chooser of ACME: its rows and the whole page. */
+async function chooserShown() {
+  const view = showSurface({ scope: { kind: "project", project: "ACME" }, window: theDay });
+  await waitFor(() =>
+    expect(view.container.querySelector("[aria-labelledby='experiment-choose']")).not.toBeNull()
+  );
+  const shown = {
+    rows: [...view.container.querySelectorAll("li")].map(seen),
+    page: seen(view.container),
+  };
+  view.unmount();
+  return shown;
+}
+
+const counted = /\d sessions?\b/;
+// A reason of the server may count the sessions it is about, so only a zero count is refused.
+const none = /(?<![\w.,:-])0 sessions\b/;
+
+test("while membership is not proved, an experiment with no session in the day shows its sessions unknown with the server's reason, and the chooser no count and no empty list", async () => {
+  using model = emptyDay();
+  using served = serveModel(model);
+  const item = await itemShown({ kind: "experiments", ids: ["exp-c"] });
+  const chooser = await chooserShown();
+  expect(item.sessions).toBe("Sessions unknown; waiting unknown");
+  expect(item.figure).toContain(`Sessions unknown, and how many are not measured: ${notProved}.`);
+  expect(item.page).not.toMatch(none);
+  expect(chooser.page).toContain(`How many experiments the list holds is unknown: ${notProved}.`);
+  expect(chooser.page).toContain("This page lists no experiment.");
+  expect(chooser.page).not.toContain("No experiment has sessions in this window");
+  expect(chooser.page).not.toMatch(standalone(0));
+  expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+    "/api/v2/activity/experiments/exp-c",
+    "/api/v2/projects/ACME/activity/experiments",
+  ]);
+});
+
+test("while membership is not proved, an experiment with sessions in the day shows its sessions unknown with the server's reason, and the chooser each label with no count", async () => {
+  using model = labelledDay();
+  using served = serveModel(model);
+  const item = await itemShown({
+    kind: "label",
+    project: "ACME",
+    label: "experiment:forest-exp-a",
+  });
+  const chooser = await chooserShown();
+  expect(item.sessions).toBe("Sessions unknown; waiting unknown");
+  expect(item.figure).toContain(`Sessions unknown, and how many are not measured: ${notProved}.`);
+  expect(item.page).not.toMatch(none);
+  expect(chooser.rows).toEqual([
+    `experiment:exp-b\nSessions unknown: ${notProved}.`,
+    `experiment:forest-exp-a\nSessions unknown: ${notProved}.`,
+  ]);
+  expect(chooser.page).toContain(`How many experiments the list holds is unknown: ${notProved}.`);
+  expect(chooser.page).not.toMatch(counted);
+  expect(chooser.page).not.toMatch(/\bof \d/);
+  expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+    "/api/v2/projects/ACME/activity/experiments/experiment%3Aforest-exp-a",
+    "/api/v2/projects/ACME/activity/experiments",
+  ]);
+});
+
+test("membership proved, a project with no experiment in the day shows that no experiment has sessions in this window", async () => {
+  using model = emptyDay();
+  proveMembership(model);
+  using served = serveModel(model);
+  const chooser = await chooserShown();
+  expect(chooser.page).toContain("No experiment has sessions in this window.");
+  expect(chooser.page).not.toContain(notProved);
   expect(served.asked).toHaveLength(1);
 });
