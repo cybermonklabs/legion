@@ -28,6 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func otherTransactionHolds(t *testing.T, database *store.Store, namespace int32, key string) bool {
+	t.Helper()
+	var free bool
+	if err := database.Pool.QueryRow(t.Context(), `select pg_try_advisory_xact_lock($1, hashtext($2::text))`, namespace, key).Scan(&free); err != nil {
+		t.Errorf("try the lock %d of %s: %v", namespace, key, err)
+	}
+	return !free
+}
+
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAnIssueCreatesDuplicateGateAndSeedRepeatTogetherAfterOneInstall(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
@@ -49,18 +58,8 @@ func TestAnIssueCreatesDuplicateGateAndSeedRepeatTogetherAfterOneInstall(t *test
 			gateRuns := 0
 			served.NearCopyGateRun = func() {
 				gateRuns++
-				if gateRuns == 2 {
-					tx, err := database.Pool.Begin(t.Context())
-					if err != nil {
-						t.Errorf("begin the competing project lock: %v", err)
-						return
-					}
-					defer tx.Rollback(t.Context())
-					var acquired bool
-					if err := tx.QueryRow(t.Context(), `select pg_try_advisory_xact_lock($1, hashtext($2::text))`,
-						store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()).Scan(&acquired); err != nil || !acquired {
-						t.Errorf("the duplicate gate's second run began while the create held its project lock: competing lock acquired %t (%v)", acquired, err)
-					}
+				if gateRuns == 2 && otherTransactionHolds(t, database, store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()) {
+					t.Error("the duplicate gate's second run began while the create held its project lock")
 				}
 			}
 			service := deps.Docs.(*docs.Service)
