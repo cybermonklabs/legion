@@ -430,7 +430,7 @@ const kept: Readonly<Record<string, string>> = {
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
   qualified_need_legacy_instances:
-    "each process below block schema 25 recorded by the trigger on server_processes registration (migration 20261228190652_qualified_need_activation), intentionally retained even after stale server_processes rows are pruned until the deployment owner certifies their departure: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
   qualified_need_activation:
     "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
 };

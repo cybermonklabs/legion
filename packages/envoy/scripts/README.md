@@ -2451,7 +2451,7 @@ A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `d
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
 the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
-The search-upkeep tests read `DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD` and `DISPATCH_UPKEEP_EXPANDED_BUILD` instead: [Search upkeep](../cmd/dispatch/compatibility-testing.md#search-upkeep) gives their commands.
+The search-upkeep tests read `DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD` and `DISPATCH_UPKEEP_EXPANDED_BUILD` instead; the `dispatch_upkeep_*_test` targets of `cmd/dispatch` set both.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server rollback-floor check.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
