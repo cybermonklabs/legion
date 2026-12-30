@@ -344,6 +344,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"reseedOneDocumentRoomTx": copyScratchException,
 		"scrubTableTextCols":      copyScratchException,
 	},
+	"loadtest/copy_typed_json.go": {
+		"rewritePrivate": copyScratchException,
+	},
 	"loadtest/neighbour_fill.go": {
 		"rowsSQL": neighbourException,
 	},

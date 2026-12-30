@@ -163,6 +163,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"loadtest/copy_scrub.go", "main.keepPrivateRoleNames"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.scrubTableTextCols"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.reseedOneDocumentRoomTx"}, Verb: "delete from", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_typed_json.go", "main.copyJSONColumn.rewritePrivate"}, Verb: "update", Table: "quoteIdent(c.table)"},
 	{Function: Function{"loadtest/neighbour_fill.go", "main.*neighbourFill.rowsSQL"}, Verb: "insert into", Table: "t.ident"},
 	{Function: Function{"loadtest/neighbour_fill.go", "main.*neighbourFill.rewrite"}, Verb: "update", Table: "t.ident"},
 	{Function: Function{"loadtest/neighbour_seed.go", "main.applyNeighbourSchema"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
