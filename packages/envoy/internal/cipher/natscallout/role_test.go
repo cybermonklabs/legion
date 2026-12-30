@@ -116,7 +116,11 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
 			if err == nil {
+				granted := decision.Grant.Publish
 				decision.Grant = change(decision.Grant)
+				if slices.ContainsFunc(decision.Grant.Publish, func(entry string) bool { return !slices.Contains(granted, entry) }) {
+					decision.Families = natsgrant.FamilyGrantNone
+				}
 			}
 			return decision, err
 		})
