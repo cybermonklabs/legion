@@ -92,6 +92,7 @@ go_test(
         "mint_backoff_replicas_test.go",
         "named_test.go",
         "pass_retry_test.go",
+        "pass_wait_answers_test.go",
         "publication_adoption_test.go",
         "publication_lost_failure_test.go",
         "publication_observation_test.go",
