@@ -1049,7 +1049,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 				case tx := <-held:
 					pid := tx.Conn().PgConn().PID()
 					var early *answer
-					testwait.Until(t, "the release to wait behind the open writer, or answer", func() (bool, bool) {
+					waited := testwait.Until(t, "the release to wait behind the open writer, or answer", func() (bool, bool) {
 						select {
 						case a := <-done:
 							early = &a
@@ -1058,6 +1058,9 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 						}
 						return true, len(storetest.LockWaitersBehind(t, m.Store.Pool, pid)) > 0
 					})
+					if !waited {
+						t.Errorf("release after the %s answered %v before it waited behind the open writer; want it to wait until the writer commits", tc.name, early.err)
+					}
 					if err := tx.Commit(t.Context()); err != nil {
 						t.Fatalf("commit the open writer: %v", err)
 					}
