@@ -180,13 +180,12 @@ type testStatus struct {
 	by                  *sender
 }
 
-func (s testStatus) rest() map[string]any {
-	status := map[string]any{"id": s.id, "state": s.state, "context": s.context, "created_at": githubTime(s.created),
-		"target_url": "https://example.invalid/" + s.context, "description": s.state + " " + s.context, "creator": nil}
-	if s.by != nil {
-		status["creator"] = map[string]any{"login": s.by.login, "id": s.by.id}
+func (s testStatus) rest() contracts.StatusListEntry {
+	createdAt, _ := githubTime(s.created).(string)
+	return contracts.StatusListEntry{
+		ID: &s.id, State: &s.state, Context: &s.context, CreatedAt: &createdAt,
+		TargetURL: new(new("https://example.invalid/" + s.context)), Description: new(new(s.state + " " + s.context)),
 	}
-	return status
 }
 
 func (s testStatus) delivery(t *testing.T, seq uint64) Message {
@@ -207,7 +206,7 @@ func (s testStatus) served() cievidence.Status {
 
 func statusAnswer(t *testing.T, sha, context string, statuses []testStatus, boundary uint64, readAt time.Time, seq uint64) Message {
 	t.Helper()
-	listed := make([]map[string]any, len(statuses))
+	listed := make([]contracts.StatusListEntry, len(statuses))
 	for i, s := range statuses {
 		listed[i] = s.rest()
 	}
@@ -718,7 +717,7 @@ func TestAColdStartStatusReadPastAReceiptSettlesIt(t *testing.T) {
 		raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 			Reason: contracts.RepairColdStart, Boundary: boundary, BoundaryEpoch: epoch, ReadAt: readAt, BackfillStartedAt: readAt, Status: 200,
-			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{newer.rest()}),
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{newer.rest()}),
 		}), testEpoch+100, seq.take())
 		raw.Stream = bus.Stream
 		if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
@@ -794,11 +793,11 @@ func TestAStatusReceiptSettlesOnlyOnAnAnswerHoldingItsStatus(t *testing.T) {
 	read := func(answer testStatus, context string, readAt time.Time) {
 		t.Helper()
 		observation := answer.rest()
-		observation["context"] = context
+		observation.Context = &context
 		raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 			Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: copyEpoch, ReadAt: readAt, BackfillStartedAt: readAt, Status: 200,
-			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{observation}),
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{observation}),
 		}), testEpoch+100, seq.take())
 		raw.Stream = bus.Stream
 		if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
@@ -876,8 +875,8 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing
 		if err != nil || len(statuses) != 1 {
 			t.Fatalf("the reader's answer holds %v, %v; want one status", statuses, err)
 		}
-		if id, ok := statuses[0]["id"]; ok {
-			t.Fatalf("the reader's answer names the id %v; GitHub's GraphQL status context carries none", id)
+		if id := statuses[0].ID; id != nil {
+			t.Fatalf("the reader's answer names the id %d; GitHub's GraphQL status context carries none", *id)
 		}
 		raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, HeadSHA: sha,
@@ -908,7 +907,7 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing
 	byID := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: copyEpoch, ReadAt: stamp(62), BackfillStartedAt: stamp(62), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{lost.rest()}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{lost.rest()}),
 	}), testEpoch+100, seq.take())
 	byID.Stream = bus.Stream
 	if r := applyCommitted(t, pool, registry, byID)[0]; r.Refused != "" || r.Parked != "" {
@@ -939,11 +938,11 @@ func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testin
 	idless := func(s testStatus, boundary uint64, readAt time.Time) Message {
 		t.Helper()
 		listed := s.rest()
-		delete(listed, "id")
+		listed.ID = nil
 		return repairOf(t, contracts.RepairInput{
 			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: receiptNeed, HeadSHA: sha,
 			Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: testEpoch, ReadAt: readAt, Status: 200,
-			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{listed}),
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{listed}),
 		}, seq.take())
 	}
 	knownAt := func() time.Time {
@@ -1021,7 +1020,7 @@ func TestAReceiptNamingTheStatusVersionFillsADeliverysRow(t *testing.T) {
 	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 		Reason: contracts.RepairColdStart, Boundary: 7, BoundaryEpoch: copyEpoch, ReadAt: stamp(60), BackfillStartedAt: stamp(60), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{older.rest()}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{older.rest()}),
 	}), testEpoch+100, seq.take())
 	raw.Stream = bus.Stream
 	if r := applyCommitted(t, pool, NewRegistry(StatusHandler()), raw)[0]; r.Refused != "" || r.Parked != "" {
@@ -1051,7 +1050,7 @@ func TestAReplacedStatusTakesItsOwnKnownAt(t *testing.T) {
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: testEpoch + 5, ReadAt: stamp(100),
 		BackfillStartedAt: stamp(100), Status: 200, Phase: contracts.RepairPhaseObject,
-		Body: contracts.StatusListAnswerBody([]map[string]any{first.rest()}),
+		Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{first.rest()}),
 	}), testEpoch+100, seq.take())
 	raw.Stream = bus.Stream
 	if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
@@ -1124,7 +1123,7 @@ func TestALearnedStatusVersionReopensADebtAnEarlierAnswerCovered(t *testing.T) {
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: copyEpoch, ReadAt: stamp(60),
 		BackfillStartedAt: stamp(60), Status: 200, Phase: contracts.RepairPhaseObject,
-		Body: contracts.StatusListAnswerBody([]map[string]any{older.rest()}),
+		Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{older.rest()}),
 	}), testEpoch+100, seq.take())
 	answer.Stream = bus.Stream
 	apply(answer, NewRegistry(StatusHandler()))
@@ -1167,7 +1166,7 @@ func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: testEpoch + 5, ReadAt: stamp(100),
 		BackfillStartedAt: stamp(100), Status: 200, Phase: contracts.RepairPhaseObject,
-		Body: contracts.StatusListAnswerBody([]map[string]any{first.rest()}),
+		Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{first.rest()}),
 	}), testEpoch+100, seq.take())
 	raw.Stream = bus.Stream
 	if r := applyCommitted(t, pool, NewRegistry(StatusHandler()), raw)[0]; r.Refused != "" || r.Parked != "" {
@@ -1276,7 +1275,7 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
 			Reason: contracts.RepairColdStart, Boundary: 3, BoundaryEpoch: current, ReadAt: readAt, BackfillStartedAt: readAt, Status: 200,
-			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{observed.rest()}),
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{observed.rest()}),
 		}), testEpoch+100, seq.take())
 		answer.Stream = bus.Stream
 		apply(answer)
@@ -1337,11 +1336,11 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer := testStatus{sha, "ci/clock", "success", 0, stamp(170), botA}.rest()
-	delete(answer, "id")
+	answer.ID = nil
 	timestampOnly := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/clock", HeadSHA: sha,
 		Reason: contracts.RepairColdStart, Boundary: 12, BoundaryEpoch: current, ReadAt: stamp(180), BackfillStartedAt: stamp(180), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{answer}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{answer}),
 	}), testEpoch+100, seq.take())
 	timestampOnly.Stream = bus.Stream
 	apply(timestampOnly)
@@ -1481,11 +1480,11 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
 	failure := testStatus{sha, "ci/legacy", "failure", 0, stamp(60), accountB}
 	noID := failure.rest()
-	delete(noID, "id")
+	noID.ID = nil
 	applyEach(t, pool, repairOf(t, contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
 		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{noID}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{noID}),
 	}, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
@@ -1496,11 +1495,11 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	// within one second: an id-less answer repeating the held status at its second cannot show that
 	// the marker's status is not a newer one of that second, so it keeps the marker.
 	repeated := held.rest()
-	delete(repeated, "id")
+	repeated.ID = nil
 	applyEach(t, pool, repairOf(t, contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
 		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(80), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{repeated}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{repeated}),
 	}, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
@@ -1513,7 +1512,7 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	applyEach(t, pool, repairOf(t, contracts.RepairInput{
 		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
 		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(90), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{held.rest()}),
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{held.rest()}),
 	}, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{held.served()}) {

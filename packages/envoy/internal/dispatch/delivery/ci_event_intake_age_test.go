@@ -646,6 +646,35 @@ func TestReceiptIntakeUpgradesOnlyAValidLegacyCommitMarker(t *testing.T) {
 	requireFloor(2, true)
 }
 
+func TestAReceiptFloorPastAParkedReceiptIsUnproved(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
+	consumer, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := laneReceipt("undecodable-receipt", 91, 1)
+	seq := r.publishRaw(receipt.Topic, receipt.SourceEventID, []byte("{"))
+	intake, _ := r.startLane(cievidence.ReceiptsDurable)
+	r.awaitLane(intake, seq, consumer.Created)
+
+	var unproved bool
+	var reason string
+	if err := r.pool.QueryRow(t.Context(), `select p.ack_unproved_at is not null, parked.reason
+		from ci_event_positions p join ci_event_parked parked on parked.stream_epoch = p.stream_epoch and parked.stream_seq = $2
+		where p.durable = $1 and p.worker = 0`, cievidence.ReceiptsDurable, int64(seq)).Scan(&unproved, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason != cievents.ParkedUndecodable {
+		t.Fatalf("receipt %d was parked as %q, want %q", seq, reason, cievents.ParkedUndecodable)
+	}
+	if !unproved {
+		t.Errorf("a floor that acknowledged parked receipt %d is proved", seq)
+	}
+}
+
 func TestOpenMessagesBecomeQuietAfterLostHandbackIsRecorded(t *testing.T) {
 	t.Parallel()
 	var open ciOpenMessages

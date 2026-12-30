@@ -690,7 +690,7 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	if c.stream == cievidence.ReceiptsStream {
 		seqs := make([]int64, 0, len(raws))
 		for i, raw := range raws {
-			if results[i].Refused == "" {
+			if results[i].Err == nil {
 				seqs = append(seqs, int64(raw.StreamSeq))
 			}
 		}
