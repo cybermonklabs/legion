@@ -2,7 +2,7 @@ import type { SessionList } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
 import type { NewsEntry, TopicChange } from "../../src/native/session-news";
 import { type Fault, nothingDue, type Outside, type Place, type Taking } from "./list-order-facts";
-import { type ListHost, takenOffByService } from "./list-order-host";
+import { type ListHost, movedOn, takenOffByService } from "./list-order-host";
 import { RemovalJudge } from "./list-order-removals";
 import { SavedListJudge } from "./list-order-saved";
 import { CLOSED, TOPICS } from "./list-order-service";
@@ -146,7 +146,7 @@ export class TopicJudge {
       this.wishes.hears(entry, off);
       for (const topic of off) if (this.removals.tells(topic, entry.id)) this.#saved.loses(topic);
     }
-    this.removals.tellsBack(on);
+    this.removals.tellsBack(on, all.flatMap(movedOn));
     const isRestored = this.#saved.restores(on);
     return { ...(own === undefined ? {} : { own }), isRestored };
   }
@@ -156,12 +156,7 @@ export class TopicJudge {
     const off = takenOffByService(news);
     const back = news.takenOn.map(({ topic }) => topic);
     const answered = this.wishes.saved(entry, off, back);
-    this.removals.saved(
-      id,
-      off,
-      now,
-      news.takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic)
-    );
+    this.removals.saved(id, off, now, movedOn(news));
     this.#saved.saved(back);
     for (const topic of answered) this.#saved.proves(topic);
     for (const { topic } of [...news.takenOff, ...news.refused, ...news.takenOn])
