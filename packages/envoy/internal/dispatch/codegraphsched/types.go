@@ -108,6 +108,7 @@ type Chain struct {
 	Source                         Source
 	Engine                         Engine
 	InitializerReadback            *JobRequest  `json:"-"`
+	InitializerReceiptReadback     bool         `json:"-"`
 	AdditionalInitializerReadbacks []JobRequest `json:"-"`
 }
 
@@ -212,7 +213,11 @@ type MismatchRecheck struct {
 	Deleted  bool
 }
 
-// JobSpecMismatch describes a Job owned by the attempt whose observed spec differs from the expected spec.
+// ErrBuildJobReplaced accompanies a JobSpecMismatch when the manager returns a different UID for a build attempt's Job.
+var ErrBuildJobReplaced = errors.New("manager returned a replacement Job for a recorded build Job")
+
+// JobSpecMismatch records the observed Job UID and both normalized spec digests for an attempt.
+// A replacement build Job can have the same digest as the recorded Job.
 type JobSpecMismatch struct {
 	UID, ExpectedHash, ObservedHash, ObservedAnnotation string
 	LeaseGeneration                                     int64 `json:",omitempty"`

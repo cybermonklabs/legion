@@ -71,11 +71,14 @@ func (s Store) ReadIndexForEngine(ctx context.Context, bucket, repo string, repo
 	return index, nil
 }
 
-// ReadParentCandidates reads the index for builder parent selection without a
-// version for writes. Invalid entries are skipped. Call Download to verify a
-// candidate's object names, versions, and content before installing it.
+// ReadParentCandidates reads the index for builder parent selection.
+// If it skips invalid entries, it returns the remaining entries with ErrObjectIntegrity.
+// Call Download to verify a candidate's objects before installing it.
 func (s Store) ReadParentCandidates(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, error) {
-	index, _, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexParent)
+	index, _, complete, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexParent)
+	if err == nil && !complete {
+		err = fmt.Errorf("%w: parent index in %s contains invalid entries", ErrObjectIntegrity, bucket)
+	}
 	return index, err
 }
 

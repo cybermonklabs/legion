@@ -47,9 +47,6 @@ func (s *Scheduler) checkIndexState(ctx context.Context, chain Chain, state *[2]
 }
 
 func saveIndexWatermark(ctx context.Context, tx pgx.Tx, chain Chain, region string, index *IndexObservation, sequence int64) error {
-	if sequence == 0 {
-		return nil
-	}
 	if index == nil {
 		return errors.New("UNKNOWN: regional sequence has no physical index observation")
 	}
@@ -85,6 +82,21 @@ type indexVerification struct {
 	sequence   int64
 	mismatch   bool
 	needsSeeds bool
+	unverified error
+}
+
+// Only a successful publication links the generation to the publishing run.
+func recordedRegionalPublication(ctx context.Context, tx pgx.Tx, runID, region, generation string) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from codegraph_attempts a
+		cross join lateral (select a.result->'buckets'->$2::text as bucket) observed
+		where a.run_id = $1 and a.finished_at is not null
+		  and observed.bucket->>'result' = 'ok' and observed.bucket->>'entry' = $3
+		  and jsonb_typeof(a.result->'receipts'->(observed.bucket->>'receipt')) = 'number'
+		  and a.result->'receipts'->(observed.bucket->>'receipt') > '0'::jsonb
+	)`, runID, region, generation).Scan(&found)
+	return found, err
 }
 
 func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, region string, index *IndexObservation, legacy *legacySeedEvidence) (indexVerification, error) {
@@ -95,7 +107,8 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 	err := tx.QueryRow(ctx, `select verified_sequence from codegraph_index_watermarks
 		where test = $1 and chain_id = $2 and repo = $3 and region = $4 and bucket = $5`,
 		chain.Source.Test, chain.ID, chain.Source.Repo, region, index.Bucket).Scan(&watermark)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	missingWatermark := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !missingWatermark {
 		return indexVerification{}, err
 	}
 	var sequences []int64
@@ -135,7 +148,7 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 		return indexVerification{}, err
 	}
 	var firstIssued int64
-	if watermark == 0 && len(issued) < len(sequences) && index.ReadSeedReceipts != nil {
+	if missingWatermark && len(issued) < len(sequences) && index.ReadSeedReceipts != nil {
 		if err := tx.QueryRow(ctx, `select coalesce(min(run_sequence), 0) from codegraph_runs
 			where test = $1 and chain_id = $2`, chain.Source.Test, chain.ID).Scan(&firstIssued); err != nil {
 			return indexVerification{}, err
@@ -166,16 +179,35 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 		}
 		return indexVerification{sequence: entry.RunSequence, mismatch: true}, nil
 	}
+	var unverified error
 	for _, entry := range index.Retired {
 		if entry.RunSequence <= watermark {
 			continue
 		}
-		if _, ok := issued[entry.RunSequence]; !ok && !allowsLegacySeed(entry.Generation, entry.RunSequence) {
-			return indexVerification{sequence: entry.RunSequence, mismatch: true}, nil
+		run, ok := issued[entry.RunSequence]
+		if ok && run.id == entry.Run && run.target != "" && run.target == entry.Commit {
+			continue
 		}
+		legacyRetirement := entry.Run == "" && entry.Commit == ""
+		if ok && run.target != "" && legacyRetirement {
+			proved, err := recordedRegionalPublication(ctx, tx, run.id, region, entry.Generation)
+			if err != nil {
+				return indexVerification{}, err
+			}
+			if !proved {
+				unverified = errors.Join(unverified, fmt.Errorf("%s: UNKNOWN: retired generation %s at sequence %d lacks a verified publication receipt",
+					region, entry.Generation, entry.RunSequence))
+			}
+			continue
+		}
+		seedIdentity := legacyRetirement || entry.Run == "fixture-"+entry.Generation
+		if !ok && seedIdentity && allowsLegacySeed(entry.Generation, entry.RunSequence) {
+			continue
+		}
+		return indexVerification{sequence: entry.RunSequence, mismatch: true}, nil
 	}
-	if needsSeeds || index.ConflictingSequences {
-		return indexVerification{needsSeeds: needsSeeds}, nil
+	if needsSeeds || unverified != nil || index.ConflictingSequences {
+		return indexVerification{needsSeeds: needsSeeds, unverified: unverified}, nil
 	}
 	return indexVerification{sequence: highest}, nil
 }
@@ -200,7 +232,7 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
-			if err != nil || chain.lastSequence == 0 || chain.lastError == sequenceHistoryLost ||
+			if err != nil || chain.needsIndexBootstrap || chain.lastError == sequenceHistoryLost ||
 				!sameIndexStorage(chain, JobRequest{Source: address.Source, Engine: address.Engine}) {
 				return err
 			}
@@ -226,6 +258,7 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 							chain.ID, errIndexHistoryMismatch, region, result.sequence, chain.lastSequence)
 						return nil
 					}
+					unavailable[i] = errors.Join(unavailable[i], result.unverified)
 					if result.needsSeeds {
 						if legacy == nil {
 							needSeeds = append(needSeeds, index)

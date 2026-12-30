@@ -22,9 +22,11 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 	engine := publicationEngine()
 	oldEngine := engine
 	oldEngine.Settings = map[string]string{"CODEGRAPH_VALUE_REFS": "0"}
+	const oldestRun = "d63667f7-34fb-4249-a705-23ca11d93397"
+	const oldestTarget = "0123456789abcdef0123456789abcdef01234567"
 	var entries []codegraphbases.Entry
 	var wantKept []string
-	var wantRetired []codegraphbases.RetiredEntry
+	var wantRetired []retirementWireEntry
 	for i, tc := range []struct {
 		created time.Time
 		keep    bool
@@ -40,12 +42,18 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 		{now.Add(-time.Hour), true},
 	} {
 		fake.advance(tc.created.UTC())
-		entry := publishFixture(t, store, publicationWest, publicationEntry(i+1, i+1, tc.created), "fixture database")
+		input := publicationEntry(i+1, i+1, tc.created)
+		if i == 0 {
+			input.Run, input.Commit = oldestRun, oldestTarget
+		}
+		entry := publishFixture(t, store, publicationWest, input, "fixture database")
 		entries = append(entries, entry)
 		if tc.keep {
 			wantKept = append(wantKept, entry.Generation)
 		} else {
-			wantRetired = append(wantRetired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now})
+			wantRetired = append(wantRetired, retirementWireEntry{
+				Generation: input.Generation, RunSequence: input.RunSequence, LeftAt: now, Run: input.Run, Commit: input.Commit,
+			})
 		}
 	}
 	index := codegraphbases.Index{Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}, Retired: []codegraphbases.RetiredEntry{}}
@@ -58,7 +66,10 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 	if ids := publicationIDs(got.Entries); !reflect.DeepEqual(ids, wantKept) {
 		t.Fatalf("listed generations = %v, want %v", ids, wantKept)
 	}
-	if !reflect.DeepEqual(got.Retired, wantRetired) || !reflect.DeepEqual(got.Withdrawn, index.Withdrawn) || !reflect.DeepEqual(got.Engine, oldEngine) {
+	if retired := readRetirementsFromWire(t, fake, engine); !reflect.DeepEqual(retired, wantRetired) {
+		t.Fatalf("pruned tombstones = %+v, want %+v", retired, wantRetired)
+	}
+	if !reflect.DeepEqual(got.Withdrawn, index.Withdrawn) || !reflect.DeepEqual(got.Engine, oldEngine) {
 		t.Fatalf("pruned index = %+v", got)
 	}
 }
@@ -67,7 +78,11 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 	fake, store := newPublicationStore(t)
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	engine := publicationEngine()
-	entry := publishFixture(t, store, publicationWest, publicationEntry(1, 1, now), "old database")
+	const run = "9203156a-3237-49f1-8992-76b6d969e253"
+	const target = "fedcba9876543210fedcba9876543210fedcba98"
+	input := publicationEntry(1, 1, now)
+	input.Run, input.Commit = run, target
+	entry := publishFixture(t, store, publicationWest, input, "old database")
 	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
 		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
 			t.Errorf("concurrent withdrawal: %v", err)
@@ -77,8 +92,11 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	index := readPublicationIndex(t, store, publicationWest, engine)
-	wantRetired := []codegraphbases.RetiredEntry{{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now}}
-	if len(index.Entries) != 0 || !reflect.DeepEqual(index.Retired, wantRetired) || !reflect.DeepEqual(index.Withdrawn, []string{entry.Generation}) {
+	wantRetired := []retirementWireEntry{{Generation: input.Generation, RunSequence: 1, LeftAt: now, Run: run, Commit: target}}
+	if retired := readRetirementsFromWire(t, fake, engine); !reflect.DeepEqual(retired, wantRetired) {
+		t.Fatalf("retired tombstones = %+v, want %+v", retired, wantRetired)
+	}
+	if len(index.Entries) != 0 || !reflect.DeepEqual(index.Withdrawn, []string{entry.Generation}) {
 		t.Fatalf("retired index = %+v", index)
 	}
 	if got := fake.preconditions(publicationWest, publicationIndex(engine)); got != 1 {
@@ -87,9 +105,33 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 	if err := Retire(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if got := readPublicationIndex(t, store, publicationWest, engine).Retired; !reflect.DeepEqual(got, wantRetired) {
-		t.Fatalf("retry reset retirement time: %v", got)
+	if retired := readRetirementsFromWire(t, fake, engine); !reflect.DeepEqual(retired, wantRetired) {
+		t.Fatalf("retry changed retired tombstones from %+v to %+v", wantRetired, retired)
 	}
+}
+
+type retirementWireEntry struct {
+	Generation  string    `json:"generation"`
+	RunSequence int64     `json:"runSequence"`
+	LeftAt      time.Time `json:"leftAt"`
+	Run         string    `json:"run"`
+	Commit      string    `json:"commit"`
+}
+
+func readRetirementsFromWire(t *testing.T, fake *publicationStorage, engine codegraphbases.Engine) []retirementWireEntry {
+	t.Helper()
+	key := publicationIndex(engine)
+	object, exists := fake.object(publicationWest, key)
+	if !exists {
+		t.Fatalf("missing stored index %s", key)
+	}
+	var index struct {
+		Retired []retirementWireEntry `json:"retired"`
+	}
+	if err := json.Unmarshal(object.body, &index); err != nil {
+		t.Fatalf("decode stored index %s: %v", key, err)
+	}
+	return index.Retired
 }
 
 func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
@@ -255,6 +297,9 @@ func TestInstallParentValidatesEachCandidate(t *testing.T) {
 			const database = "predecessor database contents"
 			fake, store := newPublicationStore(t)
 			engine := publicationEngine()
+			if err := store.InitializeIndex(t.Context(), publicationCentral, publicationRepo, publicationRepositoryID, engine); err != nil {
+				t.Fatalf("initialize healthy Central index: %v", err)
+			}
 			now := fake.now()
 			old := now.Add(-48 * time.Hour)
 			parent := publishFixture(t, store, publicationWest, publicationEntry(1, 1, old), database)
@@ -313,11 +358,11 @@ func TestInstallParentValidatesEachCandidate(t *testing.T) {
 				}
 			} else {
 				var failure *stageFailure
-				if got != nil || downloaded != 0 || !errors.As(err, &failure) || failure.outcome != "parent-missing" {
-					t.Errorf("installParent = (%+v, %d, %v), want parent-missing", got, downloaded, err)
+				if got != nil || downloaded != 0 || err == nil || errors.As(err, &failure) {
+					t.Errorf("installParent = (%+v, %d, %v), want a retryable refusal", got, downloaded, err)
 				}
-				if tc.rawDigest && !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
-					t.Errorf("corrupt download error = %v, want object integrity failure", err)
+				if !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+					t.Errorf("invalid predecessor error = %v, want object integrity failure", err)
 				}
 				if _, statErr := os.Stat(db); !errors.Is(statErr, os.ErrNotExist) {
 					t.Errorf("invalid predecessor database state = %v, want absent", statErr)

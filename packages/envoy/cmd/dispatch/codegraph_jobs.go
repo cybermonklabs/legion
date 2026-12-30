@@ -517,8 +517,8 @@ func (b *codegraphBackend) verifySealedCodegraphTestTargets(job *batchv1.Job) er
 	return nil
 }
 
-func (b *codegraphBackend) sealedInitializerBuckets(request codegraphsched.JobRequest) (codegraphbases.BucketPair, error) {
-	if request.Kind != codegraphsched.KindInitializeIndex || request.JobUID == "" {
+func (b *codegraphBackend) sealedInitializerBuckets(request codegraphsched.JobRequest, requireUID bool) (codegraphbases.BucketPair, error) {
+	if request.Kind != codegraphsched.KindInitializeIndex || (requireUID && request.JobUID == "") {
 		return nil, fmt.Errorf("no bound initializer Job for %s", request.Name)
 	}
 	if _, err := b.buckets(request.Test); err != nil {
@@ -620,11 +620,12 @@ func codegraphAdmissionVisible(job *batchv1.Job) bool {
 }
 
 func (b *codegraphBackend) verifyCodegraphJob(ctx context.Context, request codegraphsched.JobRequest, job, existing *batchv1.Job) (codegraphsched.Job, error) {
-	if existing.Name != job.Name || existing.Namespace != job.Namespace ||
-		existing.Labels[jobspec.ChainLabel] != job.Labels[jobspec.ChainLabel] ||
-		existing.Labels[jobspec.AttemptLabel] != job.Labels[jobspec.AttemptLabel] ||
-		existing.Spec.Template.Spec.ServiceAccountName != job.Spec.Template.Spec.ServiceAccountName ||
-		(request.JobUID != "" && string(existing.UID) != request.JobUID) {
+	uidChanged := request.JobUID != "" && string(existing.UID) != request.JobUID
+	replacement := uidChanged && existing.UID != "" && (request.Kind == codegraphsched.KindFull || request.Kind == codegraphsched.KindUpdate)
+	sameOwner := !uidChanged && existing.Labels[jobspec.ChainLabel] == job.Labels[jobspec.ChainLabel] &&
+		existing.Labels[jobspec.AttemptLabel] == job.Labels[jobspec.AttemptLabel] &&
+		existing.Spec.Template.Spec.ServiceAccountName == job.Spec.Template.Spec.ServiceAccountName
+	if existing.Name != job.Name || existing.Namespace != job.Namespace || (!sameOwner && !replacement) {
 		return codegraphsched.Job{}, fmt.Errorf("%w: Job %s exists with another owner", codegraphsched.ErrJobRefused, job.Name)
 	}
 	if existing.UID == "" {
@@ -642,11 +643,16 @@ func (b *codegraphBackend) verifyCodegraphJob(ctx context.Context, request codeg
 	if err != nil {
 		return codegraphsched.Job{}, err
 	}
-	if found != want {
-		return codegraphsched.Job{}, &codegraphsched.JobSpecMismatch{
+	if replacement || found != want {
+		mismatch := &codegraphsched.JobSpecMismatch{
 			UID: string(existing.UID), ExpectedHash: fmt.Sprintf("%x", want), ObservedHash: fmt.Sprintf("%x", found),
 			ObservedAnnotation: existing.Annotations[codegraphJobSpecAnnotation],
 		}
+		if replacement {
+			logCodegraphJobMismatch(ctx, existing, request, mismatch)
+			return codegraphsched.Job{}, errors.Join(codegraphsched.ErrBuildJobReplaced, mismatch)
+		}
+		return codegraphsched.Job{}, mismatch
 	}
 	if admissionErr != nil {
 		return codegraphsched.Job{}, admissionErr
@@ -658,6 +664,9 @@ func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request code
 	mismatch := request.JobMismatch
 	if mismatch == nil || mismatch.UID == "" || len(request.JobManifest) == 0 {
 		return codegraphsched.MismatchRecheck{}, fmt.Errorf("cannot delete Job %s without its recorded UID and manifest", request.Name)
+	}
+	if request.JobUID != "" && request.JobUID != mismatch.UID {
+		return codegraphsched.MismatchRecheck{}, fmt.Errorf("%w: Job %s with UID %q is not the recorded Job", codegraphsched.ErrJobRefused, request.Name, mismatch.UID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
@@ -692,9 +701,7 @@ func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request code
 	if err := ownsLease(); err != nil {
 		return codegraphsched.MismatchRecheck{}, err
 	}
-	slog.WarnContext(ctx, "job-spec-mismatch", "job", job.Name, "namespace", job.Namespace, "uid", existing.UID,
-		"found_annotation", current.ObservedAnnotation, "expected", current.ExpectedHash, "observed", current.ObservedHash,
-		"run", request.RunID, "attempt", request.Attempt, "lease_generation", duty.WatchedLeaseGeneration(ctx))
+	logCodegraphJobMismatch(ctx, existing, request, current)
 	remove := context.WithValue(ctx, codegraphLeaseCheckKey{}, ownsLease)
 	err = b.jobs.Delete(remove, existing.Name, metav1.DeleteOptions{
 		Preconditions:     &metav1.Preconditions{UID: &existing.UID, ResourceVersion: &existing.ResourceVersion},
@@ -704,6 +711,12 @@ func (b *codegraphBackend) DeleteMismatchedJob(ctx context.Context, request code
 		return codegraphsched.MismatchRecheck{}, fmt.Errorf("delete mismatched Job %s: %w", job.Name, err)
 	}
 	return codegraphsched.MismatchRecheck{Deleted: true}, nil
+}
+
+func logCodegraphJobMismatch(ctx context.Context, job *batchv1.Job, request codegraphsched.JobRequest, mismatch *codegraphsched.JobSpecMismatch) {
+	slog.WarnContext(ctx, "job-spec-mismatch", "job", job.Name, "namespace", job.Namespace, "uid", mismatch.UID,
+		"found_annotation", mismatch.ObservedAnnotation, "expected", mismatch.ExpectedHash, "observed", mismatch.ObservedHash,
+		"run", request.RunID, "attempt", request.Attempt, "lease_generation", duty.WatchedLeaseGeneration(ctx))
 }
 
 func codegraphJobSpecHash(job *batchv1.Job) ([sha256.Size]byte, error) {
