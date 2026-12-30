@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -110,6 +112,7 @@ type Rig struct {
 	Secrets         *memory.Store
 	Registry        *metrics.Registry
 	Policy          *policy.Current
+	OpenAnswers     *openanswer.Answers
 	podIssuer       *oidctest.Issuer
 	podKey          *oidctest.Key
 	secondIssuer    *oidctest.Issuer
@@ -384,7 +387,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.renewalAnswer > 0 {
 		handler = answerRenewals(t, handler, config.renewalAnswer)
 	}
-	srv := httptest.NewServer(handler)
+	open := openanswer.New(serviceends.Store{Pool: st.Pool})
+	srv := httptest.NewUnstartedServer(handler)
+	open.Watch(srv.Config)
+	srv.Start()
 	t.Cleanup(srv.Close)
 	var edgeMux *http.ServeMux
 	var edgeURL string
@@ -512,6 +518,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
 		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+
+		OpenAnswers: open,
 	}
 	if config.rereadBudget != nil {
 		deps.RereadRate = api.NewRereadRate(*config.rereadBudget, slog.Default())
@@ -529,10 +537,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 
 	rig := &Rig{
 		URL: srv.URL, EdgeURL: edgeURL, Operator: operator, OperatorFile: operatorFile,
-		Store:     st,
-		Secrets:   local,
-		Registry:  registry,
-		Policy:    cur,
+		Store:    st,
+		Secrets:  local,
+		Registry: registry,
+		Policy:   cur,
+
+		OpenAnswers: open,
+
 		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
