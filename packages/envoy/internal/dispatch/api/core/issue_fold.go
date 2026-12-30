@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,13 +57,8 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 }
 
 func (fold issueFold) seesTarget(ctx context.Context, q Queryer, writer IssueWriter) (bool, error) {
-	found, err := readDependencyKeys(ctx, q, []string{fold.target})
-	if err != nil {
-		return false, err
-	}
-	target := found[0]
-	return target.project != "" && ReferenceSeen(ctx)(target.project) &&
-		(writer.CallerProject == "" || access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), target.project, target.private)), nil
+	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{fold.target})
+	return visible[fold.target], err
 }
 
 func (fold issueFold) verifyTarget(ctx context.Context, q Queryer, writer IssueWriter) error {

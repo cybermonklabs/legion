@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,7 +30,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(core.DocumentSocketPattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(trackTransactions(s.socketGate(core.DocumentSocketPattern, caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
-	return accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares)
+	return NameCaller(accesslog.HandlerOn(core.DocumentSocketPattern, nameDocumentSocketProcess(process, serve), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 type documentSocketReaderKey struct{}
@@ -73,7 +74,7 @@ type planDocumentSocket struct {
 func (socket planDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	reader := ctx.Value(documentSocketReaderKey{}).(documentSocketReader)
-	if room := r.PathValue("room"); !reader.caller.ReadOnly && canonicalUUID(room) {
+	if room := r.PathValue("room"); !reader.caller.ReadOnly && apiform.CanonicalUUID(room) {
 		protected, err := managedPlanRoom(ctx, socket.server.Deps.Store.Pool, room)
 		if err != nil {
 			socket.server.WriteHandlerError(w, r, err)

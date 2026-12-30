@@ -41,7 +41,6 @@ type storedTaskDefinition struct {
 	CustodyPrevious *string          `json:"custody_previous,omitempty"`
 	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
 	RevokedByFold   bool             `json:"revoked_by_fold,omitempty"`
-	TeamSeq         *int64           `json:"team_seq,omitempty"`
 }
 
 // RevokeFoldedTaskAttempts fences the source issue's selected attempts while leaving their release grants in place.

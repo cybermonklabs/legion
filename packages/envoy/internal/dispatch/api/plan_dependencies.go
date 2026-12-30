@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,11 +22,9 @@ import (
 )
 
 func planIssueVisible(ctx context.Context, tx pgx.Tx, caller string) func(string) (bool, error) {
-	seen := core.ReferenceSeen(ctx)
-	credential := core.ListedCredential(ctx, caller)
 	return func(issue string) (bool, error) {
-		project, private, err := core.IssueProject(ctx, tx, issue)
-		return project != "" && seen(project) && (caller == "" || access.CredentialCovers(credential, project, private)), err
+		visible, err := core.IssuesVisibleTo(ctx, tx, caller, []string{issue})
+		return visible[issue], err
 	}
 }
 

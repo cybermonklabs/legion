@@ -10,12 +10,18 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newFoldParentAtTesting(t *testing.T, rig *testserver.LegionStatusRig, session string) string {
@@ -386,9 +392,9 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, project)
-			served, handler, pid := testserver.OneConnectionServerOn(t, rig.Served.Deps, rig.Database.Pool.Config())
+			served, handler, pid := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(rig.Served)), rig.Database.Pool.Config())
 			if test.appears {
-				served.AfterIssueLoad = func(context.Context, string) {
+				(*api.ServerAfterIssueLoadForTest(served)) = func(context.Context, string) {
 					if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = $1`, project); err != nil {
 						t.Errorf("make the receiving project public: %v", err)
 					}
@@ -424,8 +430,8 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
-	served, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, rig.Database.Pool.Config())
-	served.AfterIssueLoad = func(context.Context, string) {
+	served, handler, _ := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(rig.Served)), rig.Database.Pool.Config())
+	(*api.ServerAfterIssueLoadForTest(served)) = func(context.Context, string) {
 		created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.BrokerTestProject, "title": "Receiving work", "force": true})
 		if key := apitest.DecodeBody[model.Issue](t, created).Key; key != unborn {
 			t.Errorf("the project's next issue is %q (%d %s), want %s", key, created.Code, created.Body, unborn)
@@ -441,4 +447,58 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 		"expected_sequence": apitest.IssueLastSeq(t, rig.Database, child),
 	})
 	apitest.RequireRefused(t, <-apitest.StartResultRequest(handler, fold), http.StatusBadRequest, "INVALID_ISSUE")
+}
+
+func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *testing.T) {
+	rig := childStatusRig(t)
+	ctx := context.Background()
+	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject))
+	child := rig.Issue(t, []string{"legion"}, parent, "todo")
+	caller := testserver.NewBrokerCaller(t)
+	token := "token." + caller.Jkt
+	rig.Broker.Says(token, testserver.LiveDaemonToken(caller.Jkt))
+	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
+	for round := 1; round <= 3; round++ {
+		unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
+		gate, err := rig.Database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, func() { _ = gate.Rollback(ctx) })
+		if err := store.LockOwner(ctx, gate, store.IssueOwner(child)); err != nil {
+			t.Fatal(err)
+		}
+		fold := apitest.StartResultRequest(handler, caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+child, token, map[string]any{
+			"status": "done", "folded_into": unborn, "fold_reason": "The other issue holds the work.",
+			"expected_sequence": apitest.IssueLastSeq(t, rig.Database, child), "check_admission": true,
+		}))
+		if early, answered := storetest.WaitForQueuedBehind(t, gate, pid, fold); answered {
+			t.Fatalf("the fold answered %d %s before it waited for the owner lock of %s", early.Code, early.Body, child)
+		}
+		locked := make(chan error, 1)
+		go func() {
+			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, apitest.BrokerTestProject)
+		}()
+		if err := testwait.Receive(t, "the test's transaction to take the dependency lock", locked); err != nil {
+			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+				t.Fatalf("take the dependency lock: %v", err)
+			}
+			_ = gate.Rollback(ctx)
+			apitest.RequireRefusedNaming(t, "the fold whose cycle Postgres broke in the test's transaction",
+				testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
+			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
+			continue
+		}
+		if created := rig.Issue(t, nil, "", ""); created != unborn {
+			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
+		}
+		if err := gate.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		apitest.RequireRefusedNaming(t, "the fold after its deadlock",
+			testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
+		return
+	}
+	t.Fatal("in each of 3 rounds Postgres broke the cycle in the test's transaction, so no round reached the fold's deadlock")
 }

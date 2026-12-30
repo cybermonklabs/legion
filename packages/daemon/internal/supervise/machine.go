@@ -3988,10 +3988,14 @@ func (m *Machine) fire(ev Timer) {
 const timerLine = "supervise: timer"
 
 func DecisionErrorLevel(err error) slog.Level {
-	if wait.OnlyRoutine(err) {
+	switch {
+	case wait.OnlyRoutine(err):
 		return slog.LevelDebug
+	case wait.OnlyWaits(err, runtime.ErrProcessStartStopped) && errors.Is(err, ErrLaunchWaits):
+		return slog.LevelWarn
+	default:
+		return slog.LevelError
 	}
-	return slog.LevelError
 }
 
 func StartLeftAlone(err error) bool {

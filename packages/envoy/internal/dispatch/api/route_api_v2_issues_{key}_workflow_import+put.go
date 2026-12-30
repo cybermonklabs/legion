@@ -93,14 +93,20 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	if err := preparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
-	visible := planIssueVisible(ctx, tx, caller)
+	var issues []string
+	for _, task := range candidate.Tasks {
+		for _, input := range task.DependencyInputs {
+			issues = append(issues, input.Issue)
+		}
+	}
+	slices.Sort(issues)
+	visible, err := core.IssuesVisibleTo(ctx, tx, caller, slices.Compact(issues))
+	if err != nil {
+		return err
+	}
 	for i, task := range candidate.Tasks {
 		for _, input := range task.DependencyInputs {
-			ok, err := visible(input.Issue)
-			if err != nil {
-				return err
-			}
-			if !ok {
+			if !visible[input.Issue] {
 				return core.Errorf(apicode.PlanInput, "task %s holds a dependency result of missing or inaccessible issue %s", task.ID, input.Issue)
 			}
 		}

@@ -112,6 +112,7 @@ const (
 	uppercaseSecret   = "UPPER_KEY"
 	appSecret         = "APP_KEY"
 	azureSecret       = "azure.acme.login"
+	loaderMintSource  = "minting-source@example-agent-identities.iam.gserviceaccount.com"
 )
 
 var otherPrefixID = loaderOtherPrefix + strings.TrimPrefix(policytest.ID(otherPrefixSecret), policytest.Prefix)
@@ -195,6 +196,15 @@ func azureLoginOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprint(err)
 }
 
+// mintSourceOutcome is the account the boot's request machine holds as devBoundSecret's minting
+// source, the one a release of it reads the live token record of, or none.
+func mintSourceOutcome(_ *testing.T, b configurationBoot) string {
+	if source := b.machine.GoogleMintSources[devBoundSecret]; source != "" {
+		return source
+	}
+	return "none"
+}
+
 func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -276,6 +286,10 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 			"the github_app field's answer for " + appSecret, gitHubFieldOutcome, "refused by the requesters", "refused by the secrets"},
 		{"azure_login_secret", func(c *policy.Configuration) { c.AzureLoginSecret = azureSecret },
 			"the azure-login minter's answer for " + azureSecret, azureLoginOutcome, "its own ServiceAccount", "the projected token's secret"},
+		{"service_account_mint_sources", func(c *policy.Configuration) {
+			c.GoogleMintSources = map[string]string{devBoundSecret: loaderMintSource}
+		},
+			"the request machine's minting source of " + devBoundSecret, mintSourceOutcome, "none", loaderMintSource},
 	}
 	boot, baseDigest := bootConfiguration(t, base)
 	for _, row := range rows {
@@ -296,5 +310,44 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 				t.Fatalf("with %s changed, the head carries the changed configuration's digest and %s is %s, want %s", row.input, row.subject, got, row.changed)
 			}
 		})
+	}
+}
+
+// TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource: the broker's own loader
+// (policyLoader) runs with BROKER_SERVICE_ACCOUNT_MINT_SOURCES as a member of its configuration,
+// so a name whose minting source is a one-live-token secret's account is refused at the first
+// load, and the configuration's digest differs from the one without it. The control: the same
+// configuration with no minting source serves the name.
+func TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource(t *testing.T) {
+	t.Parallel()
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	tagged := policytest.TypeSecret("GCP_TAGGED", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+protected+`"}`)
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	reader := policytest.TypeSecret("GCP_READER", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+target+`"}`)
+	digests := map[string]bool{}
+	for _, mintSources := range []map[string]string{nil, {"GCP_READER": protected}} {
+		var cfg config.Config
+		cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix, ServiceAccounts: map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}, GoogleMintSources: mintSources}
+		_, digest, err := cfg.PolicyConfiguration.Descriptor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests[digest] = true
+		current, err := policy.NewCurrentOn(t.Context(), policyLoader(cfg, nil, memory.New(tagged, reader), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{}), time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := current.Get()
+		_, served := set.Secrets["GCP_READER"]
+		refusal := set.Refused[policytest.ID("GCP_READER")]
+		if mintSources == nil && (!served || refusal.Reason != "") {
+			t.Errorf("with no minting source GCP_READER served = %t, refusal %+v; want it served", served, refusal)
+		}
+		if mintSources != nil && (served || refusal.Reason != policy.ReasonOneLiveTokenMintSource) {
+			t.Errorf("with GCP_READER minting through %s GCP_READER served = %t, refusal %+v; want %s", protected, served, refusal, policy.ReasonOneLiveTokenMintSource)
+		}
+	}
+	if len(digests) != 2 {
+		t.Errorf("the configurations with and without the minting source have %d configuration digests; want 2", len(digests))
 	}
 }

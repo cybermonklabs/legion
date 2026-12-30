@@ -1005,7 +1005,7 @@ func TestATakeRefusesATeamIssueCreatedWhileItWaited(t *testing.T) {
 			team, unborn := uuid.NewString(), apitest.NextIssueKey(t, source.Database, project)
 			take := source.RequestFor(t, http.MethodPost, "/tasks/work/take", taker.Daemon,
 				apitest.WithFields(apitest.OutsideTaskTakeBody(unborn, team, revision, "acme/source", "implementer"), test.changed))
-			handler, pid := testserver.OneConnectionHandler(t, source.Served.Deps)
+			handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(source.Served)))
 			hold := apitest.HoldKeyOwner(t, source.Database, source.Issue.Key)
 			defer hold.Release()
 			answered := apitest.StartResultRequest(handler, take)

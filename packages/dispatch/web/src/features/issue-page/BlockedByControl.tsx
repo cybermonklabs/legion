@@ -4,12 +4,13 @@ import { Link } from "react-router-dom";
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageFailedText, pageField } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
 import { PageButton } from "./PageButton";
+import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -105,10 +106,9 @@ export function BlockedByControl({
           onSubmit={save}
           ref={editorLeft}
         >
-          <input
-            aria-describedby="issue-blocked-by-help"
-            aria-label={`Issues ${issue.key} waits on`}
-            className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
+          <PageField
+            describedBy="issue-blocked-by-help"
+            label={`Issues ${issue.key} waits on`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
             ref={input}

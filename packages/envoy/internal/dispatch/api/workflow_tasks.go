@@ -244,6 +244,15 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			owners = taskTakeOwners(key, "")
 		}
 	}
+	project, _, err := core.IssueProject(ctx, tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if project == "" {
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
+		return
+	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
 		lock = core.LockDeploymentIssueDependencies
