@@ -184,12 +184,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$STOP_DIR"
           stopped_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          printf 'record written at %s in run %s attempt %s\n' \
+          printf 'cancellation record written at %s in run %s attempt %s\n' \
             "$stopped_at" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             >> "$STOP_DIR/stop-reason.txt"
           runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"
           if [[ ! -f "$runner" ]]; then
-            printf '%s\n' "$STOP_STEPS" > "$STOP_DIR/stop-steps.json"
+            printf '%s\n' "$STOP_STEPS" > "$RUNNER_TEMP/stop-steps.json.part"
+            mv "$RUNNER_TEMP/stop-steps.json.part" "$STOP_DIR/stop-steps.json"
             echo '::warning::The job stopped before its workflow checkout; stop-reason.txt and stop-steps.json are the whole record.'
             exit 0
           fi

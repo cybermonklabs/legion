@@ -1,6 +1,10 @@
 """Check workflow and action pins, workflow file sizes, and safe use of background steps."""
 
+import json
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -219,6 +223,48 @@ class StopRecordTest(unittest.TestCase):
         for name in ("Stop isolated test Docker", "Collect and verify test evidence"):
             self.assertTrue(steps[names.index(name)].get("id"),
                             f"{name} needs an id so the record can name its outcome")
+
+    def run_step(self, step, runner_temp):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "the recorder runs under bash")
+        stop_dir = runner_temp / "bazel-bep"
+        self.assertEqual("${{ runner.temp }}/bazel-bep", step["env"]["STOP_DIR"])
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(runner_temp),
+            "STOP_DIR": str(stop_dir), "GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "2",
+            "STOP_STEPS": json.dumps({"checkout-runner": {"outcome": "cancelled", "conclusion": "cancelled"}}),
+            "WORKFLOW_SHA": "a" * 40, "TESTED_SHA": "b" * 40, "BASE_SHA": "",
+            "REQUESTED_LABELS": "//example:proof_test", "REQUEST_ID": "r", "EVIDENCE": "target-exit",
+        }
+        done = subprocess.run([bash, "-c", step["run"]], env=environment, capture_output=True, text=True,
+                              timeout=30)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        return stop_dir
+
+    def test_a_job_cancelled_before_its_workflow_checkout_leaves_a_whole_record(self):
+        for path, job, _ in UPLOADS:
+            with self.subTest(path=path, job=job), tempfile.TemporaryDirectory() as temp:
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                stop_dir = self.run_step(steps[names.index(STOP_RECORD)], Path(temp))
+                self.assertEqual(["stop-reason.txt", "stop-steps.json"], sorted(p.name for p in stop_dir.iterdir()))
+                text = (stop_dir / "stop-reason.txt").read_text()
+                self.assertRegex(text, r"^cancel[^\n]* at 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z in run 52571754081 attempt 2\n$")
+                self.assertEqual("cancelled", json.loads((stop_dir / "stop-steps.json").read_text())
+                                 ["checkout-runner"]["outcome"])
+                self.assertEqual([], [p.name for p in Path(temp).glob("*.part")])
+
+    def test_the_early_note_names_the_cancellation_and_the_record_adds_to_it(self):
+        path, job = UPLOADS[0][0], UPLOADS[0][1]
+        steps = self.steps_of(path, job)
+        names = [step.get("name") for step in steps]
+        with tempfile.TemporaryDirectory() as temp:
+            stop_dir = self.run_step(steps[names.index(NOTE_RECORD)], Path(temp))
+            self.run_step(steps[names.index(STOP_RECORD)], Path(temp))
+            lines = (stop_dir / "stop-reason.txt").read_text().splitlines()
+        self.assertEqual(2, len(lines), lines)
+        self.assertTrue(lines[0].startswith("cancellation seen at "), lines[0])
+        self.assertTrue(lines[1].startswith("cancellation record written at "), lines[1])
 
 
 class BackgroundStepsTest(unittest.TestCase):

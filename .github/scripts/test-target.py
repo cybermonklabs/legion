@@ -118,8 +118,9 @@ def stopped(args):
 
     A cancelled job reaches no verdict, and `collect` refuses a request whose `request.json` the job
     never wrote. This record is what the run leaves instead, and the upload step needs it to find a
-    file at all. The draft is staged outside the uploaded directory, so a write the runner kills
-    leaves no half-written file for the upload to take.
+    file at all. The draft is staged outside the uploaded directory and renamed into place, so the
+    upload takes a whole record or none; when the write fails, `stop-reason.txt`, which the workflow
+    writes first, is the record.
     """
     args.output.mkdir(parents=True, exist_ok=True)
     files = []
@@ -147,7 +148,8 @@ def stopped(args):
         write_json(draft, record)
         os.replace(draft, record_path)
     except OSError:
-        write_json(record_path, record)
+        draft.unlink(missing_ok=True)
+        raise
     ran = sorted(name for name, step in (steps or {}).items() if step["conclusion"] != "skipped")
     skipped = sorted(name for name, step in (steps or {}).items() if step["conclusion"] == "skipped")
     print(f"Stopped: {args.reason}. Steps that ran: {', '.join(ran) if ran else 'none'}.")

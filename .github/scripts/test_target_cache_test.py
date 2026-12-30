@@ -927,6 +927,18 @@ esac
                 self.assertEqual(record["reason"], "cancelled")
                 self.assertIn(record["steps"], (None, {}))
 
+    def test_a_failed_record_write_leaves_no_partial_record_where_the_upload_reads(self):
+        self.output.mkdir(parents=True)
+        (self.output / "stop-reason.txt").write_text("cancellation seen\n")
+        with patch.object(TEST_TARGET.os, "replace", side_effect=OSError("No space left on device")):
+            with patch.dict(os.environ, {"STOP_STEPS": "{}"}):
+                self.command(
+                    "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                    f"--labels={LABEL}", "--output", self.output, succeeds=False,
+                )
+        self.assertEqual(["stop-reason.txt"], sorted(item.name for item in self.output.iterdir()))
+        self.assertFalse((self.output.parent / "stop-reason.json.part").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

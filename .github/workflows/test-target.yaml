@@ -104,7 +104,8 @@ jobs:
             > "$STOP_DIR/stop-reason.txt"
           runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"
           if [[ ! -f "$runner" ]]; then
-            printf '%s\n' "$STOP_STEPS" > "$STOP_DIR/stop-steps.json"
+            printf '%s\n' "$STOP_STEPS" > "$RUNNER_TEMP/stop-steps.json.part"
+            mv "$RUNNER_TEMP/stop-steps.json.part" "$STOP_DIR/stop-steps.json"
             echo '::warning::The job stopped before its workflow checkout; stop-reason.txt and stop-steps.json are the whole record.'
             exit 0
           fi
