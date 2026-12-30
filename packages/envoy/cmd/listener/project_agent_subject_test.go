@@ -248,6 +248,7 @@ func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 			claimRoleFor(t, owner.registry, owner.sessions, projectAgentNext, role, nil)
 			client, tap := rig.open(t, projectAgentNext, []string{held, lacked}, []string{held})
 			rig.owner.subscribe(t, steeredRegistration(t, projectAgentNext))
+			rig.owner.storeProjects(t, projectAgentNext, held, lacked)
 			subject, item := row.copy(t)
 			item.IssuedAt = contracts.NowMillis()
 			rig.store(t, subject, item, nil)

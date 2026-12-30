@@ -203,9 +203,19 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
     its parts and tagged tests, which compile those sources, take the same patch. A test without it
-    keeps its sources as given."""
+    keeps its sources as given.
+
+    glob_test_srcs = True compiles every `*_test.go` file of the package's folder, so a new test
+    file there edits no BUILD file. The test's srcs, kept with `# keep` so that Gazelle adds no
+    line to them, may still name the folder's test files and add none: each name must be a
+    `*_test.go` file name of the folder, and a name whose file is gone is read no more."""
     if shard_check_tags and not shards:
         fail("%s: shard_check_tags requires shards" % name)
+    if kwargs.pop("glob_test_srcs", False):
+        odd = [src for src in kwargs.get("srcs", []) if "/" in src or ":" in src or not src.endswith("_test.go")]
+        if odd:
+            fail("%s: glob_test_srcs takes the folder's *_test.go files, and srcs names %s" % (name, ", ".join(odd)))
+        kwargs["srcs"] = native.glob(["*_test.go"])
     all_files()
     kwargs = _cgo_cdeps(name, kwargs)
     vet_twin(name, kwargs)

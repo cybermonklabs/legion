@@ -4,7 +4,7 @@
 
   the default results read, `GET /api/v1/issues/{key}/results` as the packaged `dispatch results` command makes it, compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, the head's real Envoy listener, through which the head's CI reaches Dispatch's CI record, and a capturing proxy between the command and the server:
   the head answers what the baseline answers with no delay, in full, brief, JSON, `--at` and the v2 checks route;
-  with a control delay on each commit-pulls request the baseline times out and the head answers whole;
+  with a control delay on each commit-pulls request the baseline times out through released client 21.93.0 and the head answers whole through that client and the current one;
   three released clients read the head as they read the baseline;
   a failed GitHub discovery of a result's pull requests reads not known for `read_failed` at the head, never `other_commit` and never a pass of a narrowed comparison, and names no linked repository whose discoveries all answered;
   the head's packed client prints such a check's pass with the cause first and the heads Dispatch knows, where the released 21.104.0 prints its tally alone;
@@ -76,10 +76,20 @@ and `latest`, `21.93.0`, `21.56.0` and `21.104.0`, the released `@sjawhar/pi-env
 21.104.0 is the client cell 5h reads beside the head's.
 The run prints each version it took.
 Each run of a client gets a home of its own, the run's session, the proxy's URL and the agent token, and nothing else of the caller's (`runDispatchCommand`, `lib/dispatch-results-rig.ts`).
+The driver also supplies the harness-only preload and its logical-read and receipt-file settings ([`lib/results-many-heads-consumed.ts`](lib/results-many-heads-consumed.md)).
 
 The capturing proxy, `results-many-heads-proxy.ts`, sits between the client and the server.
 It records each exchange's status, its bytes and whether the answer ended, because the server logs `status=200` for an answer whose client gave up after part of it.
 It writes every credential header as `<redacted>`.
+The preload tags each request with its CLI invocation's logical-read id, which the proxy records and removes before forwarding.
+The proxy appends `results-exchange/<n>` to the upstream user agent so its response can be paired with the exact server access line, and returns the exchange number in `x-results-exchange` on results and checks responses.
+The observer records the exchange number, status, byte count and SHA-256 only after the client has consumed the whole response body.
+The hedged client buffers each attempt's stream before choosing one and then reads the chosen response as text, preserving its headers, so a cancelled loser leaves an exchange but no consumed-response receipt.
+The judge requires the receipt to name an attempt of that invocation, match its captured bytes and exactly one server request, and, for `--json`, equal the answer printed by the client.
+Missing, conflicting or uncorrelated evidence fails the read; no first, last or merely successful exchange substitutes for the consumed answer.
+The invocation's wall time remains the bound, including the time before a second attempt starts.
+Every attempt, cancelled response, byte count and access line remains recorded, and the once-per-key gate still counts all attempts together.
+Captures without consumed-response receipts cannot establish which response the client consumed.
 
 The fake GitHub (`packages/dispatch/e2e/fake-github.ts`) answers every route the results read calls, and counts each request by its route, its key, its page and its attempt, which `GET /__fixture/requests` answers beside the check-runs counts.
 A key is what the results read keys a dependency by: a repository and a commit for a commit's pull requests and, for the baseline, a head's check runs, a repository and a number for a pull request and its commits, a repository and the two sides of a comparison, a repository for its installation and repository reads, and an installation id for its grant and token.
@@ -178,10 +188,14 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
 
   each equals its oracle, in its answer and its printed text, inside the client's bound, no key is fetched twice, and no check runs are asked of GitHub: every head read (`boundProblems`) takes CI from Dispatch's CI record alone
 
-- 3, the control delay (`c3-*`) — the baseline full and brief, then the head full, `--brief` and `--json`
+- 3, the control delay (`c3-*`) — the baseline full and brief through released client 21.93.0, then the head full, `--brief` and `--json` through the head's packed client
 
   the baseline's two reads are the negative control: each must exit non-zero at the client's 60 s with `The operation timed out.`, and a baseline read that completes fails the run.
-  The head's three exit 0 under 60 s, each equal to the oracle
+  Client 21.93.0 asks only once and has the same 60 s deadline.
+  The current client asks again after 10 s without progress, and the baseline can share work between those requests and finish before 60 s, so that client no longer demonstrates the baseline timeout.
+  The guide's most-used released client, 21.93.0, is the control client, not an identified version from the original report.
+  Its paired head reads are `c4-21.93.0-head-delay-full` and `c4-21.93.0-head-delay-brief`, with the same issue, data, delay and bound, held to that client's undelayed baseline answers.
+  The head's three current-client reads exit 0 under 60 s, each equal to the oracle, with every physical attempt counted by the once-per-key gate.
 
 - 4, each released client (`c4-<client>-*`) — the baseline with no delay, full, `--brief` and `--at`, which are that client's own oracle; the head with no delay, the same three; and the head with the delay, full and brief
 
@@ -230,7 +244,7 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
 
 - 6, two default reads at once — the head with the delay, and the baseline with no delay
 
-  both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
+  both head reads exit 0 under 60 s, and each invocation's independently correlated consumed answer and printed text equal the oracle's; any difference, missing receipt or uncorrelated response fails the cell.
   The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
 
 - 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `credentialOf` (`packages/envoy/internal/dispatch/api/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
@@ -249,9 +263,11 @@ Cell 6's GitHub counts are recorded and not gated.
 
 Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
-- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`, read by name in either form the server writes the line, `lib/dispatch-request-line.ts`), its GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
+- `cell.json`: the server's label, commit and binary SHA-256, each logical read's id, client with its version and integrity, command, exit status, wall time, consumed-response receipts, every physical answer (exchange number, status, bytes, whether each ended), the server's access-log lines paired by exchange (`elapsed_ms`, `db_calls`, `bytes`, read by name in either form the server writes the line, `lib/dispatch-request-line.ts`), any uncorrelated exchanges or access lines, GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
 
 - `<read>.stdout` and `<read>.stderr`, whole
+
+- `<read>.consumed.jsonl`: every whole-body consumption receipt from that invocation, without response content or credentials
 
 - `<read>.github-requests.json`: the fake GitHub's counts of the read by route and key, page and attempt, its totals, its peaks and the log of each request
 
