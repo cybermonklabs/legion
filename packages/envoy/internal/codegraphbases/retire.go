@@ -859,7 +859,8 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			return ctx, func() {}, nil
 		}
-		err := c.retireDirectory(ctx, checkout, checkoutDir, name, status, scope, removal, retry, protectedTargets, protectedTokens, recorded, scope == nil && cancellation != nil, witnessedHistorical, resume, remember, admit)
+		err := c.retireDirectory(ctx, checkout, checkoutDir, name, status, scope, removal, retry, record.RetryTargets,
+			protectedTargets, protectedTokens, recorded, scope == nil && cancellation != nil, witnessedHistorical, resume, remember, admit)
 		var deferRetry *retirementDirectoryRetry
 		switch {
 		case errors.As(err, &deferRetry):
@@ -1140,7 +1141,10 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	return finish()
 }
 
-func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkoutDir int, name string, status retirementStatus, scope map[string]retirementRemoval, removal retirementRemoval, retry retirementDirectoryRetry, protectedTargets, protectedTokens map[string]string, recorded, cancel, witnessedHistorical bool, resume *retirementCheckpoint, remember func(retirementRemoval) error, admit func(func() error) (context.Context, func(), error)) error {
+func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkoutDir int, name string, status retirementStatus,
+	scope map[string]retirementRemoval, removal retirementRemoval, retry retirementDirectoryRetry, activeRetries map[string]retirementDirectoryRetry,
+	protectedTargets, protectedTokens map[string]string, recorded, cancel, witnessedHistorical bool, resume *retirementCheckpoint,
+	remember func(retirementRemoval) error, admit func(func() error) (context.Context, func(), error)) error {
 	legacy := recorded && removal.legacyFormat()
 	started := len(removal.Files) != 0 && !legacy
 	retrying := retry.Path != ""
@@ -1195,6 +1199,15 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		return fmt.Errorf("%w: converted retirement retry at %q changed directory identity", errRetirementUnknown, path)
 	}
 	discovery := !recorded && !retrying
+	if discovery {
+		// A directory that an active retry holds stays under that retry's
+		// checks under any name it has now, so discovery saves no removal for it.
+		for _, activeRetry := range activeRetries {
+			if directory == activeRetry.Identity {
+				return nil
+			}
+		}
+	}
 	checkProtectedAliases := func() error {
 		if !discovery {
 			return nil

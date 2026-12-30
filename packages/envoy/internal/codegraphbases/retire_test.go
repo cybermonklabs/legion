@@ -3165,6 +3165,90 @@ esac
 	assertLegacyIndex(t, parked, true)
 }
 
+func TestR175RenamedRetryCannotBeDiscoveredAsNewTarget(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, index, _ := retireFixture(t)
+	writer := lifecycleFlock(t, index, unix.LOCK_EX)
+	var before unix.Stat_t
+	if err := unix.Fstat(int(writer.Fd()), &before); err != nil {
+		t.Fatal(err)
+	}
+	identity := retirementIdentity{Device: uint64(before.Dev), Inode: before.Ino}
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	first, err := readJSONFile[pendingIndexDeletion](pending)
+	retry := first.RetryTargets[filepath.Base(index)]
+	if err != nil || len(first.RetryTargets) != 1 || len(first.Removals) != 0 ||
+		retry.Path != index || retry.Alias != filepath.Base(index) || retry.Identity != identity {
+		t.Fatalf("first enqueue did not save only the writer-held retry: %+v, %v", first, err)
+	}
+	lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), false)
+	lifecycleRelease(t, writer)
+
+	sibling := filepath.Join(checkout, ".codegraph")
+	for _, name := range legacyIndexNames {
+		lifecycleWrite(t, filepath.Join(sibling, name), "independent legacy index")
+	}
+	var siblingStat unix.Stat_t
+	if err := unix.Stat(sibling, &siblingStat); err != nil {
+		t.Fatal(err)
+	}
+	siblingIdentity := retirementIdentity{Device: uint64(siblingStat.Dev), Inode: siblingStat.Ino}
+	if siblingIdentity == identity {
+		t.Fatal("discovery control must have a distinct directory identity")
+	}
+	renamed := filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])
+	t.Setenv("R175_RENAMED_INDEX", renamed)
+	c.CodeGraph = retirementStatusCLI(t, `
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
+case "$*" in
+    'status --json')
+        if [ -d "$LIFECYCLE_INDEX_PATH" ]; then
+            mv "$LIFECYCLE_INDEX_PATH" "$R175_RENAMED_INDEX"
+        fi
+        [ -d "$R175_RENAMED_INDEX" ]
+        printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$R175_RENAMED_INDEX"
+        ;;
+    'retirement-verifier --native-root-fd 3')
+        printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$R175_RENAMED_INDEX"
+        ;;
+    *) exit 11 ;;
+esac
+`)
+	enqueueErr := c.QueueRetirement(t.Context(), checkout)
+	var after unix.Stat_t
+	if err := unix.Stat(renamed, &after); err != nil || before.Dev != after.Dev || before.Ino != after.Ino {
+		t.Fatalf("status did not rename the same directory: before %d:%d, after %d:%d, error %v",
+			before.Dev, before.Ino, after.Dev, after.Ino, err)
+	}
+	if !errors.Is(enqueueErr, errRetirementRetryTargetChanged) || !errors.Is(enqueueErr, errRetirementUnknown) {
+		t.Errorf("second enqueue should report UNKNOWN for the changed retry: %v", enqueueErr)
+	}
+	second, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, removal := range second.Removals {
+		if removal.Directory == identity {
+			t.Errorf("second enqueue reported UNKNOWN but saved removal %q for the renamed retry inode", name)
+		}
+	}
+	control := second.Removals[filepath.Base(sibling)]
+	if control.Directory != siblingIdentity || control.DirectoryPath != sibling || !completeRetirementDirectoryIdentity(control) {
+		t.Fatalf("second enqueue did not witness the distinct ready directory: %+v", control)
+	}
+	owner := Consumer{Root: c.Root, CodeGraph: c.CodeGraph}
+	if err := owner.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, sibling, false)
+	assertLegacyIndex(t, renamed, true)
+	lifecycleExists(t, pending, false)
+}
+
 func TestR175ReplayPreservesAFormerAliasTarget(t *testing.T) {
 	for _, scenario := range []string{"unchanged", "retargeted"} {
 		t.Run(scenario, func(t *testing.T) {
