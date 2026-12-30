@@ -16,7 +16,8 @@ export default class FailureReporter implements Reporter {
 
   onTestEnd(test: TestCase, result: TestResult): void {
     recordRow(test.outcome() === "unexpected" || result.status === "interrupted");
-    if (!process.env.XML_OUTPUT_FILE || (result.status === "skipped" && result.duration <= 0)) return;
+    if (!process.env.XML_OUTPUT_FILE || (result.status === "skipped" && result.duration <= 0))
+      return;
     const timings = this.timings.get(test) ?? [];
     timings.push({ retry: result.retry, timeout: test.timeout, duration: result.duration });
     this.timings.set(test, timings);
