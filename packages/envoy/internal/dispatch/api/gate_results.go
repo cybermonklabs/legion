@@ -188,7 +188,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
-	if len(evidence.carried) == 0 || !evidence.accepted || len(evidence.failing) != 0 || len(failing) == 0 ||
+	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
 		return false
 	}
