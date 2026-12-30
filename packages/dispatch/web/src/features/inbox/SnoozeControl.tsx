@@ -99,7 +99,7 @@ export function SnoozePick({
             <span aria-hidden="true" className="max-md:sr-only @max-[40rem]/askhead:sr-only">
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden" />
+            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
           </span>
         ) : (
           <span
