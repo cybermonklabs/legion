@@ -149,6 +149,33 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	return time.Time{}, err == nil && !left, err
 }
 
+func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.Issue,
+	payload record.SuperviseRequest, machine *supervise.Machine, found bool,
+) (*supervise.ReleaseStart, bool, error) {
+	generation := payload.ReleaseGeneration
+	if generation == 0 && (!found || !payload.BareRootRestart(issue.Key)) {
+		return nil, true, nil
+	}
+	if !found {
+		return nil, false, nil
+	}
+	held := machine.Claim()
+	if generation == 0 && held.ProjectReleased() && held.Session != "" {
+		generation = held.Generation
+	}
+	start := &supervise.ReleaseStart{Generation: generation, Row: id}
+	if !start.Holds(held) {
+		return nil, false, nil
+	}
+	if generation != 0 {
+		runs, err := r.inRunningTree(ctx, issue)
+		if err != nil || !runs {
+			return nil, false, err
+		}
+	}
+	return start, true, nil
+}
+
 func (r *outbox) inRunningTree(ctx context.Context, issue record.Issue) (bool, error) {
 	if !record.InWorkflow(issue) {
 		return false, nil

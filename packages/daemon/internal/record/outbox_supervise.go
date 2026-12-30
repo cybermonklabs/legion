@@ -37,6 +37,7 @@ type SuperviseRequest struct {
 	ResumeTask           bool           `json:"resumeTask,omitempty"`
 	RoundNamed           bool           `json:"roundNamed,omitempty"`
 	RuleResume           bool           `json:"ruleResume,omitempty"`
+	ReleaseGeneration    uint64         `json:"releaseGeneration,omitempty"`
 	NeedsSlot            bool           `json:"needsSlot,omitempty"`
 	Relaunch             bool           `json:"relaunch,omitempty"`
 	Assignment           string         `json:"assignment,omitempty"`
@@ -109,6 +110,12 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 
 func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, generation uint64) SuperviseRequest {
 	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, RuleResume: true}
+}
+
+func (r SuperviseRequest) BareRootRestart(issue string) bool {
+	bare := ReleaseStoppedStart(r.Tree, r.Role, r.Claim, r.Generation)
+	bare.ReleaseGeneration = r.ReleaseGeneration
+	return r == bare && claim.IsTreeArchitect(r.Role, issue, r.Tree)
 }
 
 func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }

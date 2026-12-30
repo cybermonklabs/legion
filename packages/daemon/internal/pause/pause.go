@@ -377,7 +377,11 @@ func OwedStartRow(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, er
 	if err != nil {
 		return store.PauseRow{}, fmt.Errorf("the claim %s pause %d owes a launch: %w", owed.Claim, ended.ID, err)
 	}
-	return pauseRow(owed.Issue, record.ReleaseStoppedStart(owed.Tree, owed.Role, named, owed.Generation), ended.EndedAt)
+	start := record.ReleaseStoppedStart(owed.Tree, owed.Role, named, owed.Generation)
+	if named == "" && start.BareRootRestart(owed.Issue) {
+		start.ReleaseGeneration = owed.ReleaseGeneration
+	}
+	return pauseRow(owed.Issue, start, ended.EndedAt)
 }
 
 func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.PauseRow, error) {

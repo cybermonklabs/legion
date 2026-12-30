@@ -1044,6 +1044,28 @@ func (m *Machine) DropBoundTaskDelivery(ctx context.Context, launch claim.TaskLa
 	return m.dropTaskDelivery(ctx, launch, &proof, false)
 }
 
+// DropReleasedImportedTaskDelivery retires the exact delivery an ended import bound after this machine loaded it.
+func (m *Machine) DropReleasedImportedTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof, session string, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	c := m.claim
+	p := c.Pending
+	if !c.ProjectReleased() || c.Locator != nil || c.Issue != launch.Issue || c.Session != session || c.Generation != generation ||
+		p == nil || p.TaskLaunch != nil {
+		return nil
+	}
+	stored, found, err := m.deps.Store.ReadClaim(ctx, c.Token)
+	if err != nil || !found || !stored.ProjectReleased() || stored.Locator != nil ||
+		stored.Session != session || stored.Generation != generation {
+		return err
+	}
+	kept := stored.Pending
+	if kept == nil || kept.ID != p.ID || kept.TaskLaunch == nil || *kept.TaskLaunch != launch || kept.TaskLaunchProof != proof {
+		return nil
+	}
+	return m.retirePending(ctx)
+}
+
 // DropSettledTaskDelivery drops the launch's delivery once Dispatch holds its task's report, but not
 // while the claim still owes the result of the prompt that carried it (resultPending): that result marks
 // the delivery ran (promptResulted, markDeliveryRan), and a drop before it leaves the mark no row, so the

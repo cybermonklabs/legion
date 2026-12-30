@@ -106,24 +106,34 @@ type idleRigWorkspaceAnswer struct {
 
 var idleRigReleaseAsk = regexp.MustCompile(`round: \\?"(release:[0-9]+)\\?"`)
 
+type idleRigLauncher struct {
+	dir, podUID string
+}
+
+type idleRigProcessStart struct {
+	key, podUID string
+	generation  uint64
+}
+
 type idleRigAgents struct {
 	t    *testing.T
 	url  string
 	pool *store.Pool
 
 	mu        sync.Mutex
-	private   map[string]string
+	private   map[string]idleRigLauncher
 	roles     map[string]*idleRigRole
 	plans     map[string]idleRigPlan
 	turns     map[string]chan struct{}
 	held      map[string]int
 	plan      idleRigPlan
+	starts    []idleRigProcessStart
 	workspace func(pod string) (idleRigWorkspaceAnswer, bool)
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
 	t.Helper()
-	a := &idleRigAgents{t: t, pool: pool, private: map[string]string{}, roles: map[string]*idleRigRole{},
+	a := &idleRigAgents{t: t, pool: pool, private: map[string]idleRigLauncher{}, roles: map[string]*idleRigRole{},
 		plans: map[string]idleRigPlan{}, plan: idleRigPlan{TakeTurn: true}, turns: map[string]chan struct{}{}, held: map[string]int{}}
 	server := httptest.NewServer(a)
 	t.Cleanup(server.Close)
@@ -133,10 +143,16 @@ func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
 
 func idleRigKey(pod, role string) string { return pod + "/" + role }
 
-func (a *idleRigAgents) setPrivate(pod, role, dir string) {
+func (a *idleRigAgents) setPrivate(pod, role, dir, podUID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.private[idleRigKey(pod, role)] = dir
+	a.private[idleRigKey(pod, role)] = idleRigLauncher{dir: dir, podUID: podUID}
+}
+
+func (a *idleRigAgents) processStarts() []idleRigProcessStart {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.starts)
 }
 
 func (a *idleRigAgents) setPlan(pod, role string, plan idleRigPlan) {
@@ -247,14 +263,16 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	key := idleRigKey(request.Pod, request.Role)
 	a.mu.Lock()
-	dir := a.private[idleRigKey(request.Pod, request.Role)]
+	launcher := a.private[key]
+	a.starts = append(a.starts, idleRigProcessStart{key: key, podUID: launcher.podUID, generation: request.Generation})
 	a.mu.Unlock()
-	if dir == "" {
-		http.Error(w, "no launcher private directory for "+idleRigKey(request.Pod, request.Role), http.StatusNotFound)
+	if launcher.dir == "" {
+		http.Error(w, "no launcher private directory for "+key, http.StatusNotFound)
 		return
 	}
-	path := filepath.Join(dir, shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
+	path := filepath.Join(launcher.dir, shimwire.GenerationDir(request.Generation), "LEGION_BOOT_TOKEN")
 	token, err := os.ReadFile(path)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)

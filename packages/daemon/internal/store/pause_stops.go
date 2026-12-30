@@ -149,18 +149,20 @@ func replaysPauseStop(ctx context.Context, c supervise.Claim) bool {
 // PauseLaunch names a start owed by an ended pause. Recorded launches use the issue's outbox.
 // An unrecorded launch owes a wake on the claim at ClaimGeneration.
 type PauseLaunch struct {
-	Claim           claim.Token
-	Issue           string
-	Role            claim.Role
-	Tree            string
-	Generation      uint64
-	ClaimGeneration uint64
-	Recorded        bool
+	Claim             claim.Token
+	Issue             string
+	Role              claim.Role
+	Tree              string
+	Generation        uint64
+	ClaimGeneration   uint64
+	ReleaseGeneration uint64
+	Recorded          bool
 }
 
 func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Token) ([]PauseLaunch, error) {
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
-			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.generation
+			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.generation,
+			case when c.release_stopped and c.state = 'queued' and c.session <> '' then c.generation else 0 end
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
@@ -178,7 +180,7 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Tok
 		var token, role, project string
 		var recorded bool
 		var generation, treeRun, claimGeneration int64
-		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration); err != nil {
+		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration, &l.ReleaseGeneration); err != nil {
 			return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
 		}
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)
