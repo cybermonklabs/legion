@@ -83,7 +83,7 @@ func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 		targets := "t." + class.TargetColumn()
 		return "(select case when " + targets + " is not null then public.session_use_unmarked(" + targets + ") || array(select used.key from (" + lines +
 			") line cross join lateral public.session_use_facts(line.session_id) facts cross join lateral jsonb_each(facts.counted_times) used where used.key in (" + judgedProjectsSQL +
-			") and (line.waits = 'origin' or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
+			") and (public.session_use_waits(line.session_id, 'uses', line.since) = 'origin' or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
 			" or line.written_at >= (used.value #>> '{}')::timestamptz)) end from (select " + alias + ".*) t)", nil
 	case class.HasTargets() && len(class.CustomKeyColumns) == 0:
 		return alias + "." + class.TargetColumn(), nil
