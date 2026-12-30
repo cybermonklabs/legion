@@ -216,13 +216,22 @@ func (w questionWork) Show(ctx context.Context, frame string, data any) error {
 	if err := w.saveSources(ctx); err != nil {
 		return err
 	}
-	answer, err := w.a.Wire.Frames(ctx, agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{shown}})
-	if refusal := refusalOf(err); refusal != nil {
-		return refusal
-	}
-	if answer.Unsaved {
+	for saved := false; ; saved = true {
+		answer, err := w.a.Wire.Frames(ctx, agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{shown}})
+		if refusal := refusalOf(err); refusal != nil {
+			return refusal
+		}
+		if !answer.Unsaved {
+			return nil
+		}
+		if saved {
+			return errFramesHeld
+		}
 		w.unsaved.Store(true)
-		return w.saveSources(ctx)
+		if err := w.saveSources(ctx); err != nil {
+			return err
+		}
 	}
-	return nil
 }
+
+var errFramesHeld = errors.New("goingagent: the server held the frames back after their sources were saved")

@@ -422,6 +422,9 @@ type FramesRequest struct {
 	Frames     []Frame `json:"frames"`
 }
 
+// FramesAnswer is the sequence of the event that holds the frames. Unsaved says that the server
+// appended nothing because the frames name sources the run has not saved yet: the agent saves
+// them with a step and sends the frames again.
 type FramesAnswer struct {
 	Sequence int64 `json:"sequence"`
 	Unsaved  bool  `json:"unsaved,omitempty"`
