@@ -1,5 +1,5 @@
 // trial.c: starts a program with the recorder's filter and serves its stops. A trial, no product code.
-// trial -m plain|filter|stop|page [-c NS: each note costs the recorder that much more] [-k NS: the same for a note about what some unit noted before] [-s NS: the same for each call that stops] [-g FILE: one recorder for all who name it: they pay one after another] [-G: but a lock for each] [-o TABLE] [-t THREADS] [-w PREFIX: own, never remembered] [-n: nothing is remembered] [-e: the table lapses at each new link and each move of a directory or a link] [-S: the repairs for the courses in which a changed file is kept] [-d: open door] [-l: say each stopped look] -- PROGRAM ...
+// trial -m plain|filter|stop|page [-c NS: each note costs the recorder that much more] [-k NS: the same for a note about what some unit noted before] [-s NS: the same for each call that stops] [-g FILE: one recorder for all who name it: they pay one after another] [-G: but a lock for each] [-o TABLE] [-t THREADS] [-w PREFIX: own, never remembered] [-n: nothing is remembered] [-e: the table lapses at each new link and each move of a directory or a link] [-S: the repairs for the courses in which a changed file is kept; twice: the page takes no young file for the unit's own, and the listing of a young directory stops] [-d: open door] [-l: say each stopped look] -- PROGRAM ...
 #define _GNU_SOURCE
 #include "inside.h"
 #include <dirent.h>
@@ -447,7 +447,7 @@ int main(int count, char **args) {
     case 'm': mode = !strcmp(optarg, "plain") ? PLAINMODE : !strcmp(optarg, "filter") ? FILTER : !strcmp(optarg, "stop") ? STOP : PAGE; break;
     case 'o': out = optarg; break; case 't': nthreads = atoi(optarg); break; case 'w': { char *w = !strcmp(optarg, "@") ? getenv("TMPDIR") : optarg; char real[4096]; if (w && realpath(w, real)) snprintf(own, 256, "%.255s", real); break; }
     case 'c': charge = atoll(optarg); if (!again_charge) again_charge = charge; break; case 'k': again_charge = atoll(optarg); break; case 'K': known_charge = atoll(optarg); break; case 's': stop_charge = atoll(optarg); break; case 'g': { int g = open(optarg, O_RDWR | O_CREAT | O_CLOEXEC, 0600); if (g < 0 || ftruncate(g, 4096 + 8ul * ASKED)) return 69; gate = mmap(0, 4096 + 8ul * ASKED, PROT_READ | PROT_WRITE, MAP_SHARED, g, 0); asked = (void *)((char *)gate + 4096); break; }
-    case 'S': strict = 1; break; case 'G': own_lock = 1; break; case 'n': memo = 0; break; case 'd': door = 1; break; case 'e': lapses = 1; break; case 'W': watched = 1; break; case 'l': says = 1; break; default: return 64;
+    case 'S': strict++; break; case 'G': own_lock = 1; break; case 'n': memo = 0; break; case 'd': door = 1; break; case 'e': lapses = 1; break; case 'W': watched = 1; break; case 'l': says = 1; break; default: return 64;
   }
   args += optind; if (own_lock) gate = &own_gate;
   if (mode == PLAINMODE) { execvp(args[0], args); return 127; }

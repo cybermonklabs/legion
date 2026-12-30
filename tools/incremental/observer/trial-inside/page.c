@@ -77,7 +77,7 @@ static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path,
   int is_device = IS("/dev/null") || IS("/dev/zero") || IS("/dev/full") || IS("/dev/urandom") || IS("/dev/random"); // these never change
   if (is_device) ;
   else if (kind != K_CWD && kind != K_LIST && (UNDER("/proc/") || UNDER("/sys/") || UNDER("/dev/"))) *told = T_MADEUP;
-  else if (st[5] && !is_own && (kind == K_STAT || kind == K_LSTAT || kind == K_OPEN)) {
+  else if (st[5] && (S->strict > 1 || !is_own) && (kind == K_STAT || kind == K_LSTAT || kind == K_OPEN)) {
     u64 now[2]; PASS(__NR_clock_gettime, 5, now, 0, 0);
     if (st[5] + 20000000ull > now[0] * 1000000000ull + now[1]) *told = T_YOUNG;
   }
@@ -140,10 +140,14 @@ long core(regs *r) {
   char at[512]; u32 atlen = 0, pathlen = 0;
   if (kind == K_LIST) {
     PASS(__NR_fstat, a, &s, 0, 0);
+    if (S->strict > 1) { // names can come within the tick of the last change, and one piece of a listing can't be compared: the recorder looks first, as today
+      u64 now[2]; PASS(__NR_clock_gettime, 5, now, 0, 0);
+      if (s.st_ctime * 1000000000ull + s.st_ctime_nsec + 20000000ull > now[0] * 1000000000ull + now[1]) { __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE); goto plain; }
+    }
     res = PASS(nr, a, b, c, d);
     PASS(__NR_fstat, a, &t, 0, 0);
     of_stat(st, &t);
-    if (S->strict && res >= 0) mode = (u32)hash(res, (const char *)b, res) << 1; // the answer itself: a state can stay the same where the names don't
+    if (S->strict == 1 && res >= 0) mode = (u32)hash(res, (const char *)b, res) << 1; // the answer itself: a state can stay the same where the names don't
     if (res < 0 || s.st_mtime_nsec != t.st_mtime_nsec || s.st_ctime_nsec != t.st_ctime_nsec) mode = 1; // it changed under the look
     char name[32] = "/proc/self/fd/"; int k = 14, v = a, digits = 1;
     for (int x = v; x > 9; x /= 10) digits++;
