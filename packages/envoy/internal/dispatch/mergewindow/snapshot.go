@@ -116,7 +116,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 		pr.IssueBacklog = !p.LinkReadOwed && in.Issues[p.IssueKey].Backlog
 		switch {
 		case p.ReadOwedAt == nil:
-		case now.Sub(*p.ReadOwedAt) > GitHubReadBound:
+		case true:
 			pr.ReadOwedSince = p.ReadOwedAt
 		default:
 			s.owedReadDue = sooner(s.owedReadDue, p.ReadOwedAt.Add(GitHubReadBound+time.Nanosecond))
