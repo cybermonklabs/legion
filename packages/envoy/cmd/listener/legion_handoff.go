@@ -124,7 +124,10 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errHandoffUnjudged, err)
 	}
-	if verdict.outcome == recipientRefused {
+	if verdict.outcome == recipientUndecided {
+		return nil, errHandoffUnjudged
+	}
+	if verdict.outcome != recipientAllowed {
 		h.logger.Info("listener legion hand-off refused by Dispatch for the stopped agent; answering as without one",
 			slog.String("session_id", agent.SessionID), slog.String("topic", target.envelope.Topic), slog.String("event_id", target.envelope.EventID))
 		if target.refused != nil {

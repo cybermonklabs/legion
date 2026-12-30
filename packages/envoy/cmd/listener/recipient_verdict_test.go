@@ -394,7 +394,7 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		answer                  bus.DispatchSessionAccessAnswer
 		err                     error
 		before, during, reading func(rigState)
-		away, own               bool
+		away, own, unasked      bool
 		form                    bool
 		holder                  string
 		outcome                 recipientOutcome
@@ -407,6 +407,7 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 		{name: "an allowed item (control)", answer: allows, outcome: recipientAllowed, action: framePass},
 		{name: "Dispatch fails", answer: allows, err: errors.New("the database is unavailable"), action: frameGiveBack},
 		{name: "nothing answers", away: true, action: frameGiveBack},
+		{name: "this process has no way to ask", unasked: true, action: frameGiveBack},
 		{name: "the privacy answer is unknown", answer: allows, before: func(state rigState) { state.answer.view.Store(nil) }, action: frameGiveBack},
 		{name: "the registration cannot be read", answer: allows, before: stored(nil, false, unread), action: frameGiveBack},
 		{name: "no registration is stored", answer: allows, before: stored(nil, false, nil), action: frameGiveBack},
@@ -488,6 +489,9 @@ func TestEveryUndecidedRecipientAnswerGivesItsFrameBack(t *testing.T) {
 				}
 			}
 			arrange()
+			if row.unasked {
+				cfg.sessionAccess, relays.cfg.sessionAccess = nil, nil
+			}
 			if recipient, err := cfg.judgeRecipient(testwait.Context(t), privOwner, item); recipient.outcome != row.outcome {
 				t.Errorf("the recipient's outcome = %d (%v), want %d", recipient.outcome, err, row.outcome)
 			}

@@ -512,15 +512,17 @@ func TestAHandOffTooLargeToAskAboutFailsBeforeItIsPublished(t *testing.T) {
 		return bus.StoredAck{Sequence: 1}, nil
 	}
 	for _, row := range []struct {
-		name     string
-		question int
-		tooLarge bool
+		name        string
+		question    int
+		sourceEvent string
+		tooLarge    bool
 	}{
-		{"a question one byte past the server's limit", limit + 1, true},
-		{"a smaller one (control)", limit - 1024, false},
+		{"a question one byte past the server's limit", limit + 1, "42", true},
+		{"one past it about an item that names no source event", limit + 1, "", true},
+		{"a smaller one (control)", limit - 1024, "42", false},
 	} {
 		item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "dispatch-42", "dispatch")
-		item.SourceEventID, item.Role = "42", "a-role"
+		item.SourceEventID, item.Role = row.sourceEvent, "a-role"
 		withBody := func(body string) contracts.Envelope {
 			sized := item
 			sized.Payload = payloadJSON(t, map[string]any{"type": "message.created", "payload": map[string]string{"body": body}})
@@ -534,6 +536,12 @@ func TestAHandOffTooLargeToAskAboutFailsBeforeItIsPublished(t *testing.T) {
 		}, row.question))
 		retained = 0
 		handed, err := rig.handoff.handOffToLegion(testwait.Context(t), legionHandoffTarget{envelope: item, session: handoffAgent})
+		if row.sourceEvent == "" {
+			if len(asked) != 0 || !errors.Is(err, errHandoffUnjudged) || handed != nil || retained != 0 {
+				t.Errorf("%s: %d questions, handed over %t after %d publishes, %v; want none of them and errHandoffUnjudged", row.name, len(asked), handed != nil, retained, err)
+			}
+			continue
+		}
 		if len(asked) != 1 {
 			t.Fatalf("%s: the listener asked Dispatch nothing about the item: %v", row.name, err)
 		}

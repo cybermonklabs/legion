@@ -378,7 +378,7 @@ func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context
 }
 
 func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string, msg bus.SessionMessage) frameVerdict {
-	if m.cfg.sessionAccess == nil {
+	if !m.cfg.recipientAccess().stands() {
 		return framePasses()
 	}
 	var item contracts.Envelope
