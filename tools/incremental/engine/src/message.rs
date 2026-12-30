@@ -762,6 +762,13 @@ pub struct Ran<Q = Question> {
     /// Its outputs by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, Output>,
+    /// For a file of an output, by its whole path as the engine finds it, also in an output that is a directory: a file of the
+    /// host's own with the same bytes, such as its cache's copy. The store keeps that file itself in place of a copy of its own,
+    /// as another name of it, where it is no link, nobody may write it, it is this user's on the file system of the store, and
+    /// the engine finds the same bytes in it. Else the store copies the output, as it does where the host names none.
+    /// It is boxed, as [`Ran::own`] is, so that a [`Reply`] stays small.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub copies: Box<BTreeMap<PathBuf, PathBuf>>,
     /// What it asked.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked<Q>>,

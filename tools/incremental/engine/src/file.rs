@@ -41,7 +41,9 @@ const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
-const STAMPS: &str = "incremental stamps 2";
+const STAMPS: &str = "incremental stamps 3";
+/// The stamps of the version before, which counted no links.
+const STAMPS_BEFORE: &str = "incremental stamps 2";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
 /// record in, or that made one look better than it was.
@@ -1066,7 +1068,7 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     to.text(&stamps.whose);
     to.count(stamps.files.len());
     // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
-    for (path, Known { stamp, content, may }) in &stamps.files {
+    for (path, Known { stamp, content, may, links }) in &stamps.files {
         to.bytes(path.as_os_str().as_bytes());
         for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
             to.number(number);
@@ -1076,13 +1078,17 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
         }
         to.maybe(content.as_ref(), |to, content| to.text(content));
         to.0.push(*may);
+        to.number(*links);
     }
     to.finish(STAMPS).1
 }
 
-/// Reads a file of stamps.
+/// Reads a file of stamps. One of the version before counted no links.
 pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
-    let mut from = Reader::open(STAMPS, None, bytes)?;
+    let (mut from, counts_links) = match Reader::open(STAMPS, None, bytes) {
+        Ok(from) => (from, true),
+        Err(error) => (Reader::open(STAMPS_BEFORE, None, bytes).map_err(|_| error)?, false),
+    };
     let whose = from.string();
     let files = from.all(|from| {
         let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
@@ -1091,9 +1097,44 @@ pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
         let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
         let (changed, modified) = (time()?, time()?);
         let stamp = Stamp { file, size, mode, changed, modified };
-        Some((path, Known { stamp, content: from.maybe(Reader::string)?, may: from.byte()? }))
+        let (content, may) = (from.maybe(Reader::string)?, from.byte()?);
+        let links = if counts_links { from.number()? } else { 0 };
+        Some((path, Known { stamp, content, may, links }))
     });
     let stamps = whose.zip(files).filter(|_| from.0.is_empty());
     let (whose, files) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
     Ok(Stamps { files: files.into_iter().collect(), whose })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stamps as the version before wrote them, which counted no links: [`write_stamps`] of 51fa74ee82.
+    fn write_stamps_before(stamps: &Stamps) -> Vec<u8> {
+        let mut to = Writer::default();
+        to.text(&stamps.whose);
+        to.count(stamps.files.len());
+        for (path, Known { stamp, content, may, .. }) in &stamps.files {
+            to.bytes(path.as_os_str().as_bytes());
+            for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
+                to.number(number);
+            }
+            for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
+                to.number(number.cast_unsigned());
+            }
+            to.maybe(content.as_ref(), |to, content| to.text(content));
+            to.0.push(*may);
+        }
+        to.finish(STAMPS_BEFORE).1
+    }
+
+    #[test]
+    fn stamps_of_the_version_before_are_read_with_no_links() {
+        let stamp = Stamp { file: (1, 2), size: 3, mode: 0o100_444, changed: (4, 5), modified: (6, 7) };
+        let known = |links| Known { stamp, content: Some("file 00".to_owned()), may: 1, links };
+        let stamps = |links| Stamps { files: [(PathBuf::from("/a"), known(links))].into(), whose: "me".to_owned() };
+        assert_eq!(read_stamps(&write_stamps_before(&stamps(9))).unwrap(), stamps(0));
+        assert_eq!(read_stamps(&write_stamps(&stamps(9))).unwrap(), stamps(9));
+    }
 }
