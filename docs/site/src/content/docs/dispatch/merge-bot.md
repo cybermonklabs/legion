@@ -920,8 +920,12 @@ An absent build-result list or an empty GitHub list means the verdict compared n
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.
 The build-service tester journals each Job's run token and output prefix before submitting it and saves the name and unique identifier that the manager returns.
-From before the create until the Job ends, the tester watches the Jobs and pods that carry the run token on each worker that `workers` in its settings names, and on the worker that the manager placed the Job on once it is placed.
-It journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, so the record outlives the worker's cleanup.
+The tester keeps three watches open while Dispatch runs: Dispatch's Jobs on the manager, and their copies and pods on the one worker that `worker` in its settings names, each selected by the run-token label.
+Kubernetes sends each change, and a change of a Job or pod of a run that the bot reads wakes the bot.
+After a lost connection, each watch reads its objects once and opens again; a failed read is tried again after waits that grow from one second to one minute.
+A run reads the manager only on its first read in a process, after the manager's Jobs were read again, after a change of one of its Jobs or pods, or once one of its Jobs passes a limit: its admission limit, its deadline and the grace after it, or the grace after a manager end whose pod end the tester has not seen.
+A Job that the manager places on another cluster is lost.
+The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, so the record outlives the worker's cleanup.
 After that same Job completes, the tester ties the result to one pod that it saw on that worker, owned by the worker's copy of the Job, with a journaled end.
 For a Job whose `test` container sets `RT_ONE_SHOT=1`, that is the pod that the run's `one-shot-claim` object names; for any other Job, it is the one pod that succeeded.
 The pod's `test` container must exit 0 with the termination message `LEGION_REMOTE_TEST_EXIT=0`, then `LEGION_REMOTE_TEST_MANIFEST_SHA256=` and a lowercase hex SHA-256, then optionally `LEGION_REMOTE_TEST_DISPATCHED=1`, one per line.
@@ -931,7 +935,7 @@ It checks the objects' generations and digests and reads the build verdict from 
 A failed manager Job, or a result that the tester cannot tie to its pod in this way, yields a lost run.
 The bot's command writes those manifest fields from `PROOF_POD_NAME`, `PROOF_POD_UID` and `PROOF_JOB_UID`, and the digest to `$RUNNER_TEMP/legion-remote-test-manifest.sha256`, which the launcher puts in the termination message.
 A Kata template's fixed entrypoint must write the same fields and digest.
-Dispatch's identity needs read and watch access to Jobs and pods in the namespace on each worker that `workers` names.
+Dispatch's identity needs to create, read, list, watch and delete Jobs and read Workloads in the namespace on the manager, and to read, list and watch Jobs and pods there on the worker.
 `remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
 native and Arm builder scripts read from that cache and upload local results. Where Bazel
 authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply

@@ -270,10 +270,13 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		}},
 		{"job_gone", "no Job with its run token", func(r *buildRig) BuildRead {
 			r.read()
-			plan := r.jobName(r.jobsOf(BuildRolePlan)[0])
-			r.mgr.mu.Lock()
-			delete(r.mgr.jobs, plan)
-			r.mgr.mu.Unlock()
+			r.mgr.remove(r.jobName(r.jobsOf(BuildRolePlan)[0]))
+			return r.read()
+		}},
+		{"part_missing_no_result", "no Job with its run token", func(r *buildRig) BuildRead {
+			parts := r.toParts(jobRun{})
+			r.completeServiceJob(parts[0], r.partObjects(1, 0, nil))
+			r.mgr.remove(r.jobName(parts[1]))
 			return r.read()
 		}},
 		{"evidence_off_plan", "share is not the plan's", func(r *buildRig) BuildRead {
@@ -519,8 +522,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
 			t.Fatal("the cut-off end reported no error")
 		}
-		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Workers: r.workers, Bucket: r.bkt, Journal: r.jr,
-			PublishTargetReports: r.tester.PublishTargetReports}
+		r.restart(func(tester *BuildTester) { tester.Manager = newFakeManager() })
 		b.BuildTester = r.tester
 		r.stepBot(b)
 		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.pushes) != 0 {
@@ -559,6 +561,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, stagings := r.bot()
+		r.now = r.now.Add(r.tester.Settings.EndGrace)
 		r.stepBot(b)
 		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.bkt.reads) != 0 {
 			t.Fatalf("legacy receipt gave ends %v, pushes %v, bucket reads %v; want a rerun without a verdict",
@@ -581,11 +584,8 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 				r.read()
 				plan := r.jobsOf(BuildRolePlan)[0]
 				r.run(plan, jobRun{objects: r.planObjects(), claim: "-"})
-				settings := r.tester.Settings
-				settings.NativeJob = tc.later
-				stopRigFollowers(r.tester)
-				r.tester = &BuildTester{Settings: settings, Manager: r.mgr, Workers: r.workers, Bucket: r.bkt, Journal: r.jr}
-				read := r.read()
+				r.restart(func(tester *BuildTester) { tester.Settings.NativeJob = tc.later })
+				read := r.atReadAgain(r.read())
 				if tc.wantLoss != "" {
 					wantNoResult(t, read, tc.wantLoss)
 				} else if parts := r.jobsOf(BuildRolePart); read.State != BuildPending || len(parts) != 2 {

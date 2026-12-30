@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type fakeBuildJob struct {
@@ -611,9 +610,9 @@ func (r *buildRig) startWatch() {
 
 func (r *buildRig) awaitWatches(open int) {
 	r.t.Helper()
-	r.mgr.await(r.t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.active == open })
+	r.tester.Manager.(*fakeManager).await(r.t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.active == open })
 	for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
-		r.workers.await(r.t, resource, func(s *fakeWatchStream) bool { return s.active == open })
+		r.tester.Worker.(*fakeWatch).await(r.t, resource, func(s *fakeWatchStream) bool { return s.active == open })
 	}
 }
 
@@ -1141,6 +1140,17 @@ func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 		}
 		r.run(name, run)
 	}
+	return r.read()
+}
+
+// atReadAgain reads a pending run once more at the stored time that its read gave, as the bot does
+// when no change comes first: a Job whose pod end Dispatch has not seen is lost there.
+func (r *buildRig) atReadAgain(read BuildRead) BuildRead {
+	r.t.Helper()
+	if read.State != BuildPending || read.ReadAgainAt.IsZero() {
+		return read
+	}
+	r.now = read.ReadAgainAt
 	return r.read()
 }
 

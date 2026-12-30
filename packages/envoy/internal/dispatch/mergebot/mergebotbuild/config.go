@@ -28,7 +28,6 @@ type Config struct {
 	AdmitLimit            string                        `json:"admit_limit"`
 	EndGrace              string                        `json:"end_grace"`
 	Deadline              string                        `json:"deadline"`
-	Interval              string                        `json:"interval"`
 	MaxObjectBytes        int64                         `json:"max_object_bytes"`
 	MaxRunBytes           int64                         `json:"max_run_bytes"`
 	NativePlatform        string                        `json:"native_platform"`
@@ -42,10 +41,8 @@ type Config struct {
 	ArmJobFile            string                        `json:"arm_job_file"`
 	KataJobFile           string                        `json:"kata_job_file"`
 	Manager               EndpointFile                  `json:"manager"`
-	Worker                string                        `json:"worker"`
-	ClusterAnnotation     string                        `json:"cluster_annotation"`
+	Worker                WorkerFile                    `json:"worker"`
 	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
-	Workers               map[string]EndpointFile       `json:"workers"`
 	GoogleServiceAccount  string                        `json:"google_service_account"`
 	WorkloadAPIVersion    string                        `json:"workload_api_version"`
 }
@@ -56,11 +53,18 @@ type EndpointFile struct {
 	CAFile string `json:"ca_file"`
 }
 
+// WorkerFile is the worker cluster where the Job templates place Dispatch's Jobs: its name, as the
+// manager's Workloads give it, and its API server.
+type WorkerFile struct {
+	Name string `json:"name"`
+	EndpointFile
+}
+
 // Loaded is a settings file with the tester's settings and cluster endpoints.
 type Loaded struct {
 	Settings             mergebot.BuildSettings
 	Manager              Endpoint
-	Workers              map[string]Endpoint
+	Worker               Endpoint
 	GoogleServiceAccount string
 	WorkloadAPIVersion   string
 }
@@ -84,14 +88,14 @@ func LoadConfig(path string) (Loaded, error) {
 	}
 	s := mergebot.BuildSettings{
 		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
-		Worker: c.Worker, ClusterAnnotation: c.ClusterAnnotation,
+		Worker: c.Worker.Name,
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, RemoteCache: c.RemoteCache, CacheCredentialHelper: c.CacheCredentialHelper, WriterPin: c.WriterPin,
 	}
 	for name, d := range map[string]struct {
 		text string
 		to   *time.Duration
-	}{"admit_limit": {c.AdmitLimit, &s.AdmitLimit}, "end_grace": {c.EndGrace, &s.EndGrace}, "deadline": {c.Deadline, &s.Deadline}, "interval": {c.Interval, &s.Interval}} {
+	}{"admit_limit": {c.AdmitLimit, &s.AdmitLimit}, "end_grace": {c.EndGrace, &s.EndGrace}, "deadline": {c.Deadline, &s.Deadline}} {
 		if d.text == "" {
 			continue
 		}
@@ -133,22 +137,8 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if len(c.Workers) == 0 {
-		return Loaded{}, fmt.Errorf("%s: no workers", path)
-	}
-	if _, ok := c.Workers[c.Worker]; c.Worker != "" && !ok {
-		return Loaded{}, fmt.Errorf("%s: worker %q is not in workers", path, c.Worker)
-	}
-	out.Workers = make(map[string]Endpoint, len(c.Workers))
-	for name, file := range c.Workers {
-		if name == "" {
-			return Loaded{}, fmt.Errorf("%s: worker name is empty", path)
-		}
-		endpoint, err := file.load(fmt.Sprintf("worker %q", name))
-		if err != nil {
-			return Loaded{}, fmt.Errorf("%s: %w", path, err)
-		}
-		out.Workers[name] = endpoint
+	if out.Worker, err = c.Worker.load("worker"); err != nil {
+		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return out, nil
 }
@@ -199,18 +189,14 @@ func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log
 		return nil, err
 	}
 	manager.WorkloadAPIVersion = l.WorkloadAPIVersion
-	workers := make(Workers, len(l.Workers))
-	for name, endpoint := range l.Workers {
-		worker, err := NewKube(endpoint, l.Settings.Namespace, tokens)
-		if err != nil {
-			return nil, fmt.Errorf("worker %q: %w", name, err)
-		}
-		workers[name] = worker
+	worker, err := NewKube(l.Worker, l.Settings.Namespace, tokens)
+	if err != nil {
+		return nil, fmt.Errorf("worker %q: %w", l.Settings.Worker, err)
 	}
 	client, err := storage.NewClient(ctx, option.WithTokenSource(tokens))
 	if err != nil {
 		return nil, fmt.Errorf("mergebotbuild: Cloud Storage client: %w", err)
 	}
-	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Workers: workers,
+	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Worker: worker,
 		Bucket: Bucket{Handle: client.Bucket(l.Settings.Bucket)}, Journal: journal, Log: log}, nil
 }

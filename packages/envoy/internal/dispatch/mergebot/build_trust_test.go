@@ -96,8 +96,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
-			stopRigFollowers(r.tester)
-			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Workers: r.workers, Bucket: r.bkt, Journal: r.jr}
+			r.restart(nil)
 			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			return r.read()
 		}},
@@ -185,7 +184,12 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			}})
 			return r.read()
 		}},
-		{name: "manifest_digest_mismatch", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "manifest_digest_mismatch", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, m buildManifest) {
+				r.bkt.write(r.tester.Settings.object(job, BuildManifestObject), append(mustJSON(m), '\n'))
+			}}})
+		}},
+		{name: "manifest_object_digest_mismatch", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
 				for i := range m.Objects {
 					if m.Objects[i].Name == BuildBEPObject {
@@ -384,7 +388,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
-			read := tc.run(t, r)
+			read := r.atReadAgain(tc.run(t, r))
 			if tc.passes {
 				if read.State != BuildPassed {
 					t.Fatalf("state %v, reason %q; want passed", read.State, read.Reason)
@@ -466,7 +470,6 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, manifestBytes: tc.manifestBytes,
 				afterPublish: func(_ *buildRig, _ string, m buildManifest) { published = m }})
 
-			r.now = r.now.Add(r.tester.Settings.Interval)
 			read, err := r.tester.Read(t.Context(), r.s, r.push, r.now)
 			parts := r.jobsOf(BuildRolePart)
 			if tc.reason == "" {
@@ -706,7 +709,7 @@ func TestBuildServiceRequiresTheKataRunKey(t *testing.T) {
 				t.Fatalf("Kata Job was submitted under %q", kata)
 			}
 			if wrongKey {
-				stopRigFollowers(r.tester)
+				r.restart(nil)
 				r.jr.mu.Lock()
 				invalid := strings.Replace(kata, "mbb-kata-", "mbb-", 1)
 				for i := range r.jr.events {

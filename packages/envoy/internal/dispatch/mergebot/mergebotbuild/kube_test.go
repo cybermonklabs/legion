@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,15 +167,15 @@ func TestBuildWorkersListPodSnapshotAndContainerEnds(t *testing.T) {
 	t.Parallel()
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/namespaces/builds/pods" ||
-			r.URL.Query().Get("labelSelector") != "test.example/attempt=selected" {
+			r.URL.Query().Get("labelSelector") != "test.example/attempt" {
 			t.Errorf("unexpected Pod snapshot request: %s %s", r.Method, r.URL)
 		}
 		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"collection-uid"},"items":[{"metadata":{"name":"p","uid":"uid-p","resourceVersion":"pod-version","labels":{"test.example/attempt":"selected"},"ownerReferences":[{"uid":"uid-w","controller":true}]},
 "status":{"phase":"Succeeded","containerStatuses":[{"name":"test","state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=ab\n"}}}],
 "initContainerStatuses":[{"name":"postgres","state":{"terminated":{"exitCode":0}}}]}}]}`))
 	})
-	batch, err := (Workers{"worker": k}).ListWatch(t.Context(), mergebot.BuildWatchQuery{
-		Cluster: "worker", Resource: mergebot.BuildWatchPods, Label: "test.example/attempt", Token: "selected",
+	batch, err := k.ListWatch(t.Context(), mergebot.BuildWatchQuery{
+		Resource: mergebot.BuildWatchPods, Label: "test.example/attempt",
 	})
 	if err != nil || batch.Version != "collection-uid" || len(batch.Objects) != 1 {
 		t.Fatalf("Pod snapshot = %+v, %v", batch, err)
@@ -191,14 +190,6 @@ func TestBuildWorkersListPodSnapshotAndContainerEnds(t *testing.T) {
 	}
 }
 
-func TestBuildWorkersClustersAreSorted(t *testing.T) {
-	t.Parallel()
-	workers := Workers{"worker-c": &Kube{}, "worker-a": &Kube{}, "worker-b": &Kube{}}
-	if got := workers.Clusters(); !slices.Equal(got, []string{"worker-a", "worker-b", "worker-c"}) {
-		t.Fatalf("clusters = %v", got)
-	}
-}
-
 func TestBuildWorkersListSnapshot(t *testing.T) {
 	t.Parallel()
 	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
@@ -208,16 +199,15 @@ func TestBuildWorkersListSnapshot(t *testing.T) {
 				r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
 		}
 		query := r.URL.Query()
-		if len(query) != 1 || query.Get("labelSelector") != "test.example/attempt=selected" {
-			t.Errorf("Job list query = %v, want only the attempt selector", query)
+		if len(query) != 1 || query.Get("labelSelector") != "test.example/attempt" {
+			t.Errorf("Job list query = %v, want only the selector of the token label", query)
 		}
 		_, _ = io.WriteString(w, `{"kind":"JobList","apiVersion":"batch/v1","metadata":{"resourceVersion":"list/0006+?"},"items":[
 {"metadata":{"name":"test-job","uid":"job-uid","resourceVersion":"item/0004","labels":{"test.example/attempt":"from-API","other":"kept"}},
 "status":{"conditions":[{"type":"Failed","status":"True","reason":"BackoffLimitExceeded"}]}}]}`)
 	})
-	workers := Workers{"worker": k}
-	batch, err := workers.ListWatch(context.Background(), mergebot.BuildWatchQuery{
-		Cluster: "worker", Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt", Token: "selected",
+	batch, err := k.ListWatch(context.Background(), mergebot.BuildWatchQuery{
+		Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt",
 	})
 	if err != nil || batch.Version != "list/0006+?" || len(batch.Objects) != 1 {
 		t.Fatalf("Job snapshot = %+v, %v", batch, err)
@@ -243,10 +233,9 @@ func TestBuildWorkersWatchStreamsPodEvents(t *testing.T) {
 				r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
 		}
 		query := r.URL.Query()
-		seconds, err := strconv.Atoi(query.Get("timeoutSeconds"))
-		if len(query) != 5 || query.Get("labelSelector") != "test.example/attempt=selected" ||
+		if len(query) != 4 || query.Get("labelSelector") != "test.example/attempt" ||
 			query.Get("watch") != "true" || query.Get("allowWatchBookmarks") != "true" ||
-			query.Get("resourceVersion") != "list/0006+?" || err != nil || seconds <= 0 || seconds >= 60 {
+			query.Get("resourceVersion") != "list/0006+?" {
 			t.Errorf("Pod watch query = %v", query)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -266,8 +255,8 @@ func TestBuildWorkersWatchStreamsPodEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var batches []mergebot.BuildWatchBatch
-	err := (Workers{"worker": k}).Watch(ctx, mergebot.BuildWatchQuery{
-		Cluster: "worker", Resource: mergebot.BuildWatchPods, Label: "test.example/attempt", Token: "selected",
+	err := k.Watch(ctx, mergebot.BuildWatchQuery{
+		Resource: mergebot.BuildWatchPods, Label: "test.example/attempt",
 	}, "list/0006+?", func(batch mergebot.BuildWatchBatch) error {
 		batches = append(batches, batch)
 		if len(batches) == 1 {
@@ -278,17 +267,20 @@ func TestBuildWorkersWatchStreamsPodEvents(t *testing.T) {
 	if !errors.Is(err, io.EOF) || len(batches) != 4 {
 		t.Fatalf("watch delivered %d batches, returned %v", len(batches), err)
 	}
-	for i, want := range []struct{ version, token, phase string }{
-		{"pod/0009", "different", "Pending"},
-		{"pod/0002", "selected", "Running"},
-		{"pod/0001", "selected", "Succeeded"},
+	for i, want := range []struct {
+		version, token, phase string
+		deleted               bool
+	}{
+		{"pod/0009", "different", "Pending", false},
+		{"pod/0002", "selected", "Running", false},
+		{"pod/0001", "selected", "Succeeded", true},
 	} {
 		batch := batches[i]
 		if batch.Version != want.version || len(batch.Objects) != 1 {
 			t.Fatalf("batch %d = %+v", i, batch)
 		}
 		object := batch.Objects[0]
-		if object.Version != want.version || object.Token != want.token || object.Job != nil ||
+		if object.Version != want.version || object.Token != want.token || object.Deleted != want.deleted || object.Job != nil ||
 			object.Pod == nil || object.Pod.UID != "pod-uid" || object.Pod.Phase != want.phase {
 			t.Fatalf("event %d object = %+v, pod = %+v", i, object, object.Pod)
 		}
@@ -312,11 +304,11 @@ func TestBuildWorkersWatchStopsOnConsumerError(t *testing.T) {
 `)
 	})
 	query := mergebot.BuildWatchQuery{
-		Cluster: "worker", Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt", Token: "selected",
+		Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt",
 	}
 	saveErr := errors.New("could not save cursor")
 	var versions []string
-	err := (Workers{"worker": k}).Watch(context.Background(), query, "cursor", func(batch mergebot.BuildWatchBatch) error {
+	err := k.Watch(context.Background(), query, "cursor", func(batch mergebot.BuildWatchBatch) error {
 		versions = append(versions, batch.Version)
 		return saveErr
 	})
@@ -328,7 +320,7 @@ func TestBuildWorkersWatchStopsOnConsumerError(t *testing.T) {
 func TestBuildWorkersWatchReportsExpiredCursor(t *testing.T) {
 	t.Parallel()
 	query := mergebot.BuildWatchQuery{
-		Cluster: "worker", Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt", Token: "selected",
+		Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt",
 	}
 	for _, tc := range []struct {
 		name    string
@@ -346,7 +338,7 @@ func TestBuildWorkersWatchReportsExpiredCursor(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			})
-			err := (Workers{"worker": k}).Watch(context.Background(), query, "expired-cursor", func(batch mergebot.BuildWatchBatch) error {
+			err := k.Watch(context.Background(), query, "expired-cursor", func(batch mergebot.BuildWatchBatch) error {
 				t.Errorf("error response delivered as a batch: %+v", batch)
 				return nil
 			})

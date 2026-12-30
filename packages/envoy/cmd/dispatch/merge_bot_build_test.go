@@ -25,8 +25,7 @@ func buildTesterFile(t *testing.T) string {
 	data, _ := json.Marshal(map[string]any{
 		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"workers": map[string]any{"dispatch": map[string]string{"server": "https://worker.example.invalid"}},
-		"worker":  "dispatch", "cluster_annotation": "example.invalid/cluster",
+		"worker": map[string]any{"name": "dispatch", "server": "https://worker.example.invalid"},
 	})
 	path := filepath.Join(dir, "tester.json")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
@@ -149,7 +148,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	db := storetest.Open(t)
 	bot := newMergeBot(boot, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{})
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Namespace != "builds" ||
-		bot.BuildTester.Settings.Worker != "dispatch" || bot.BuildTester.Settings.ClusterAnnotation != "example.invalid/cluster" ||
+		bot.BuildTester.Settings.Worker != "dispatch" || bot.BuildTester.Worker == nil ||
 		bot.BuildTester.Settings.RemoteCache != "" || bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}

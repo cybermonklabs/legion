@@ -21,7 +21,7 @@ func writeConfig(t *testing.T, edit func(map[string]any)) string {
 	c := map[string]any{
 		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"workers":      map[string]EndpointFile{"dispatch": {Server: "https://worker.example.invalid"}},
+		"worker":       map[string]any{"name": "dispatch", "server": "https://worker.example.invalid"},
 		"remote_cache": "grpcs://cache.example.invalid",
 	}
 	if edit != nil {
@@ -51,7 +51,7 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	if s.Namespace != "builds" || s.Parts != 4 || s.AdmitLimit != 60*time.Minute || s.Deadline != 2*time.Hour ||
 		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || s.NativePlatform != "@rules_go//go/platform:linux_amd64" ||
 		l.Manager.Server != "https://manager.example.invalid" ||
-		l.Workers["dispatch"].Server != "https://worker.example.invalid" ||
+		s.Worker != "dispatch" || l.Worker.Server != "https://worker.example.invalid" ||
 		l.GoogleServiceAccount != "builder@example.invalid" || l.WorkloadAPIVersion != "v1beta1" || len(s.NativeJob) == 0 ||
 		s.RemoteCache != "grpcs://cache.example.invalid" || s.CacheCredentialHelper != "cache.example.invalid=/usr/local/bin/bazel-cache-credential" {
 		t.Fatalf("loaded %+v", l)
@@ -61,7 +61,6 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 func TestBuildConfigIgnoresLegacyWorkerSettings(t *testing.T) {
 	t.Parallel()
 	l, err := LoadConfig(writeConfig(t, func(c map[string]any) {
-		c["worker"] = "legacy"
 		c["kata_worker"] = "legacy-kata"
 		c["native_platform"] = "//example:linux"
 		c["kata_job_file"] = c["native_job_file"]
@@ -101,13 +100,20 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"no native Job", "native_job_file", func(c map[string]any) { delete(c, "native_job_file") }},
 		{"no manager", "manager has no server", func(c map[string]any) { delete(c, "manager") }},
 		{"a plain http server", "is not https", func(c map[string]any) { c["manager"] = map[string]any{"server": "http://manager.example.invalid"} }},
-		{"no workers", "no workers", func(c map[string]any) { delete(c, "workers") }},
-		{"unnamed worker", "worker name is empty", func(c map[string]any) {
-			c["workers"] = map[string]EndpointFile{"": {Server: "https://worker.example.invalid"}}
+		{"no worker", "no worker", func(c map[string]any) { delete(c, "worker") }},
+		{"unnamed worker", "no worker", func(c map[string]any) {
+			c["worker"] = map[string]any{"server": "https://worker.example.invalid"}
 		}},
+		{"a worker with no server", "worker has no server", func(c map[string]any) { c["worker"] = map[string]any{"name": "dispatch"} }},
 		{"a plain http worker", "is not https", func(c map[string]any) {
-			c["workers"] = map[string]EndpointFile{"dispatch": {Server: "http://worker.example.invalid"}}
+			c["worker"] = map[string]any{"name": "dispatch", "server": "http://worker.example.invalid"}
 		}},
+		{"a worker named alone", "cannot unmarshal", func(c map[string]any) { c["worker"] = "dispatch" }},
+		{"a map of workers", "unknown field \"workers\"", func(c map[string]any) {
+			c["workers"] = map[string]any{"dispatch": map[string]any{"server": "https://worker.example.invalid"}}
+		}},
+		{"a read interval", "unknown field \"interval\"", func(c map[string]any) { c["interval"] = "30s" }},
+		{"a cluster annotation", "unknown field \"cluster_annotation\"", func(c map[string]any) { c["cluster_annotation"] = "example.invalid/cluster" }},
 		{"an unknown field", "unknown field", func(c map[string]any) { c["namespcae"] = "builds" }},
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},
