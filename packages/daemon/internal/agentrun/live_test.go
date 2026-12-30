@@ -146,7 +146,8 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	if tc.ends == afterStop || tc.ends == byStop {
 		held := "sleep 300; ls " + file
-		turn := r.liveTurn(t, ask+"Then: "+fmt.Sprintf(program.waits, held))
+		turn := r.liveTurn(t, ask+"Then: "+fmt.Sprintf(program.waits, held)+
+			"I will stop that call. This does not cancel what I asked for the output: write it all the same, and do not ask me again.")
 		eventually(t, time.Minute, "the model did not start the job and `sleep 300`", func() bool { return runs(kept) && runs(held) })
 		t.Logf("the stop: %+v", stop(turn))
 	} else {
