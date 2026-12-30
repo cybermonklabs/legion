@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -135,6 +139,182 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGlobalChildEventsConcealPrivateChild(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
+	publicChild := rig.Issue(t, apitest.BrokerTestProject, "Public child", nil)
+	privateChild := rig.Issue(t, apitest.PrivateTestProject, "Private child", nil)
+	rig.MakePrivate(t)
+	apitest.RequireTaken(t, "read the visible parent",
+		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusOK)
+	apitest.RequireTaken(t, "read the private child without access",
+		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+privateChild, nil), http.StatusNotFound)
+	apitest.RequireTaken(t, "read the private child with access",
+		rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/issues/"+privateChild, nil), http.StatusOK)
+
+	server := httptest.NewServer(rig.Handler)
+	testcleanup.Add(t, server.Close)
+	dial := func(t *testing.T, token string) *testserver.SocketClient {
+		t.Helper()
+		header := rig.Caller.Presenting(t, http.MethodGet, "/ws/live", token, nil).Header
+		return testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+			ServedBy(rig.Database).Read()
+	}
+	const sub = "events"
+	outside, inside := dial(t, apitest.ScopedToken), dial(t, apitest.NamingToken)
+	outsideAfter := testserver.SubscribeEvents(t, outside, sub, nil)
+	insideAfter := testserver.SubscribeEvents(t, inside, sub, nil)
+
+	for _, child := range []string{publicChild, privateChild} {
+		for _, write := range []struct {
+			name   string
+			fields map[string]any
+		}{
+			{"link", map[string]any{"parent": parent}},
+			{"change status of", map[string]any{"status": "in_progress"}},
+			{"unlink", map[string]any{"parent": nil}},
+		} {
+			apitest.RequireTaken(t, write.name+" "+child,
+				rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child, write.fields), http.StatusOK)
+		}
+	}
+	marker := rig.Issue(t, apitest.BrokerTestProject, "End of public and private child events", nil)
+
+	checkThroughMarker := func(t *testing.T, client *testserver.SocketClient, seesPrivate bool) {
+		t.Helper()
+		seen := map[string][]string{}
+		for {
+			frame, event := testserver.NextEvent(t, client, sub)
+			if event.Type == "issue.created" && event.IssueKey != nil && *event.IssueKey == marker {
+				break
+			}
+			if !strings.HasPrefix(event.Type, "child.") {
+				continue
+			}
+			var payload struct {
+				Child string `json:"child_key"`
+				To    string `json:"to"`
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				t.Fatalf("decode child event %d: %v", event.ID, err)
+			}
+			if !seesPrivate && payload.Child == privateChild {
+				t.Errorf("signed reader without access received %s for private child %s: %s", event.Type, privateChild, frame.Event)
+				continue
+			}
+			if event.IssueKey == nil || *event.IssueKey != parent || (payload.Child != publicChild && payload.Child != privateChild) {
+				t.Errorf("unexpected child event before marker %s: %s", marker, frame.Event)
+				continue
+			}
+			if event.Type == "child.status" && payload.To != "in_progress" {
+				t.Errorf("child status did not change to in_progress: %s", frame.Event)
+			}
+			seen[payload.Child] = append(seen[payload.Child], event.Type)
+		}
+		want := []string{"child.added", "child.status", "child.removed"}
+		if got := seen[publicChild]; !slices.Equal(got, want) {
+			t.Errorf("public child %s events before marker %s = %v, want %v", publicChild, marker, got, want)
+		}
+		if got := seen[privateChild]; seesPrivate && !slices.Equal(got, want) {
+			t.Errorf("private child %s events before marker %s = %v, want %v", privateChild, marker, got, want)
+		}
+	}
+	t.Run("live", func(t *testing.T) {
+		checkThroughMarker(t, outside, false)
+		checkThroughMarker(t, inside, true)
+	})
+	t.Run("replay", func(t *testing.T) {
+		for _, reader := range []struct {
+			token       string
+			after       int64
+			seesPrivate bool
+		}{
+			{apitest.ScopedToken, outsideAfter, false},
+			{apitest.NamingToken, insideAfter, true},
+		} {
+			client := dial(t, reader.token)
+			start := testserver.SubscribeEventsStart(t, client, sub, &reader.after)
+			if !start.ReplayComplete || start.Since != strconv.FormatInt(reader.after, 10) {
+				t.Fatalf("events_start = %+v, want complete replay from %d", start, reader.after)
+			}
+			checkThroughMarker(t, client, reader.seesPrivate)
+		}
+	})
+}
+
+func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
+	root := rig.Issue(t, apitest.BrokerTestProject, "Visible ancestor", nil)
+	next := rig.Issue(t, apitest.BrokerTestProject, "Current visible ancestor", nil)
+	middle := rig.Issue(t, apitest.PrivateTestProject, "Private ancestor", map[string]any{"parent": root})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", map[string]any{"parent": middle})
+	child := rig.Issue(t, apitest.BrokerTestProject, "Departing child", map[string]any{"parent": parent})
+	after := apitest.EventHead(t, rig.Database)
+	apitest.RequireTaken(t, "unlink the child", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+child,
+		map[string]any{"parent": nil}), http.StatusOK)
+	rows, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, 0, time.Time{}, apitest.EventHead(t, rig.Database), core.MaxEventReplay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frames []core.QueuedLiveEvent
+	for _, event := range rows {
+		if event.ID <= after || event.Type != "child.removed" {
+			continue
+		}
+		encoded, err := core.EncodeLiveEvent(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames = append(frames, api.LiveEventFrameAtForTest("events", core.RelayedEvent{Event: event, Encoded: encoded}, nil))
+	}
+	if len(frames) != 1 || !strings.Contains(string(frames[0].Wire.Event), middle) {
+		t.Fatalf("expected one queued removal naming %s before revocation, got %+v", middle, frames)
+	}
+	apitest.RequireTaken(t, "move the ancestor after the removal was queued",
+		rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+middle, map[string]any{"parent": next}), http.StatusOK)
+	rig.MakePrivate(t)
+	apitest.RequireTaken(t, "read the ancestor after revocation",
+		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+middle, nil), http.StatusNotFound)
+	check := func(t *testing.T, frame core.LiveEventFrame) {
+		t.Helper()
+		var event struct {
+			IssueKey string `json:"issue_key"`
+			Payload  struct {
+				Child     string   `json:"child_key"`
+				Ancestors []string `json:"ancestors"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal(frame.Event, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.IssueKey != parent || event.Payload.Child != child || len(event.Payload.Ancestors) != 1 ||
+			event.Payload.Ancestors[0] != next || strings.Contains(string(frame.Event), middle) {
+			t.Fatalf("removal must name parent %s, child %s and only current visible ancestor %s: %s", parent, child, next, frame.Event)
+		}
+	}
+	t.Run("replay", func(t *testing.T) {
+		server := httptest.NewServer(rig.Handler)
+		testcleanup.Add(t, server.Close)
+		header := rig.Caller.Presenting(t, http.MethodGet, "/ws/live", apitest.ScopedToken, nil).Header
+		client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+			ServedBy(rig.Database).Read()
+		if start := testserver.SubscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
+			t.Fatalf("resume skipped the removal: %+v", start)
+		}
+		frame, _ := testserver.EventOfType(t, client, "events", "child.removed")
+		check(t, frame)
+	})
+	t.Run("reread", func(t *testing.T) {
+		ctx := core.WithHeldViewer(t.Context(), model.Viewer{Sees: []string{apitest.BrokerTestProject}})
+		if err := api.SocketEventDeliveryRereadDiscardedForTest(rig.Served, ctx, after, frames); err != nil {
+			t.Fatal(err)
+		}
+		check(t, frames[0].Wire)
+	})
 }
 
 func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {

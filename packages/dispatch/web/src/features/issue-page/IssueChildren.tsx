@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
@@ -6,10 +6,10 @@ import { HolderLine } from "../../components/list/holder";
 import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { ChildBlockers, ChildBranchOwner } from "../issue/ChildRows";
 import { buildIssuePath } from "../refs/page-routes";
 import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
-import { PROPERTY_LABELS } from "./property-labels";
 
 export function ChildIssueTag({
   child,
@@ -38,7 +38,7 @@ export function ChildIssueFacts({
   child: IssueChild;
   tabStops?: boolean;
 }): ReactNode {
-  const blockers = child.needs ?? [];
+  const showsProgress = useContext(ChildBranchOwner) !== undefined;
   return (
     <span
       className={`ml-1.5 text-xs leading-6 [overflow-wrap:anywhere] ${pageQuietText}`}
@@ -46,26 +46,19 @@ export function ChildIssueFacts({
       data-child-status={child.status}
     >
       <StatusWord status={child.status} wording="page" words={PAGE_WORDS} {...pageChrome} />
-      {blockers.length === 0 ? null : (
-        <span data-testid="issue-child-blocked-by">
-          <span {...pageChrome}> · </span>
-          <span {...pageChrome}>{PROPERTY_LABELS.blocked_by}</span>{" "}
-          {blockers.map((key, index) => (
-            <Fragment key={key}>
-              {index === 0 ? null : ", "}
-              <Link
-                className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
-                tabIndex={tabStops ? undefined : -1}
-                to={buildIssuePath({ key, kind: "issue" })}
-                {...authorText}
-              >
-                {key}
-              </Link>
-            </Fragment>
-          ))}
-        </span>
-      )}
-      {}
+      <ChildBlockers
+        child={child}
+        linkClassName={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
+        tabStops={tabStops}
+      />
+      {showsProgress ? (
+        <>
+          <span aria-hidden="true"> · </span>
+          <span>
+            {child.subtree_done}/{child.subtree_total} done
+          </span>
+        </>
+      ) : null}
       {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
     </span>
   );

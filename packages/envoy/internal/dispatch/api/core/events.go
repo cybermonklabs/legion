@@ -30,12 +30,21 @@ const (
 	MaxEventReplay = 1000
 )
 
-const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const eventHeaderColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, `
+const eventColumns = eventHeaderColumns + `e.payload`
 
 const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+// Only the live feed needs the former parent's current chain for refreshing subtree
+// counts. Do not persist it in activity or send it through the outbox. Socket delivery
+// projects these keys for each viewer, including on replay and after an access change.
+var LiveEventSelect = eventHeaderColumns + `case when e.type = '` + contracts.DispatchChildRemoved + `'
+	and i.key is not null and jsonb_typeof(e.payload->'` + contracts.DispatchChildKeyField + `') = 'string'
+	then e.payload || jsonb_build_object('ancestors', ` + refs.IssueAncestorsTerm("i.parent_key") + `)
+	else e.payload end` + eventFrom
 
 const EventSelect = eventColumns + eventFrom
 
@@ -193,19 +202,19 @@ func EventAnswerPayload(event model.Event) (any, error) {
 	return payload, nil
 }
 
-func EventsAfterIDSQL(prefix, condition string) string {
+func EventsAfterIDSQL(selected, prefix, condition string) string {
 	return `with picked as materialized (` + prefix + `
 		select e.id from events e
 		where e.id > $1 and e.id <= $2` + condition + `
 		order by e.id limit $3
-	) ` + EventSelect + `
+	) ` + selected + `
 		where e.id = any(array(select id from picked))
 		order by e.id
 	`
 }
 
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, who, EventsAfterIDSQL("", `
+	return s.ReadEventRows(ctx, who, EventsAfterIDSQL(LiveEventSelect, "", `
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
 		after, through, limit, afterAt)
 }

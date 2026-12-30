@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -199,6 +201,10 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				resolved, resolvedEpoch = true, d.epoch
 			}
 			if seesUnknownReplySource != nil {
+				if !socketChildEventVisible(event.Event, viewer) {
+					after = event.Event.ID
+					continue
+				}
 				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
 				if err == nil && changed {
 					event.Encoded, err = core.EncodeLiveEvent(event.Event)
@@ -219,6 +225,24 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 
 func liveEventNeedsProjection(kind string) bool {
 	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchRelationships(kind).Needed()
+}
+
+func socketChildEventVisible(event model.Event, viewer model.Viewer) bool {
+	if !contracts.IsDispatchChildEvent(event.Type) {
+		return true
+	}
+	raw, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false
+	}
+	var payload struct {
+		Child string `json:"child_key"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	project, valid := contracts.IssueProject(payload.Child)
+	return valid && slices.Contains(viewer.Sees, project)
 }
 
 // eventVisible is whether the reader sees event: a workflow record by its issue's project
@@ -373,7 +397,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 	for i, frame := range frames {
 		ids[i] = frame.Position
 	}
-	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.LiveEventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
@@ -411,6 +435,10 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			resolved = true
 		}
 		if seesUnknownReplySource != nil {
+			if !socketChildEventVisible(event, viewer) {
+				frames[i].Wire.Event = nil
+				continue
+			}
 			if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
@@ -507,7 +535,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	missed, err := s.ReadEventRows(core.WithHeldViewer(ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+	missed, err := s.ReadEventRows(core.WithHeldViewer(ctx, *model.ServerViewer), model.Actor{}, core.LiveEventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
