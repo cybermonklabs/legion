@@ -1271,24 +1271,22 @@ func TestASettingsSaveWakesAPendingRead(t *testing.T) {
 	rig.heldOne.letGo()
 	saveArchSource(t, rig.handler, "the first save")
 	testserver.AwaitBackgroundWrites(t, rig.served)
-	tx, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	// Keep an ordinary push mark pending until the Settings save clears its retry delay.
+	tag, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources
+		set read_retry_at = now() + interval '1 hour' where project_key = 'CORE' and repo = 'legion/arch'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delay the existing source's next read: %v", err)
 	}
-	defer tx.Rollback(t.Context())
 	importer := api.ServerDepsForTest(rig.served).Architecture
-	marked, err := importer.MarkReached(t.Context(), tx, 77, "legion", "legion/arch")
-	if err != nil || marked != 1 {
-		t.Fatalf("the grant marked %d sources, want one: %v", marked, err)
+	if err := importer.Pushed(t.Context(), "legion/arch", "main", nil); err != nil {
+		t.Fatalf("mark the pushed branch: %v", err)
 	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	testserver.AwaitBackgroundWrites(t, rig.served)
 	rig.moving.moveHead(apitest.ShaTwo)
-	saveArchSource(t, rig.handler, "the save with a pending grant mark")
+	saveArchSource(t, rig.handler, "the save with a pending push mark")
 	testserver.AwaitBackgroundWrites(t, rig.served)
 	if got := rig.moving.headLookups(); got != 1 {
-		t.Errorf("the pending grant and save made %d head reads, want one", got)
+		t.Errorf("the pending push and save made %d head reads, want one", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
 }

@@ -162,7 +162,9 @@ The reconcile checks such a row again only after a write changes it.
 
 Each architecture worker marks sources on startup and hourly using the database clock.
 It marks enabled sources that have never answered, were saved in Settings, or last answered at least 24 hours ago.
-Pushes, GitHub App access changes and Refresh can mark a source sooner.
+Pushes and Refresh can mark a source sooner.
+The end of GitHub App access invalidates stored authority. The source's next scheduled or requested read checks current access.
+A GitHub App grant marks the sources for their next existing read. Adding repositories to an installation marks only the repositories named in the event.
 Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed.
 Saving an idle source leaves it for the next mark or Refresh.
 A worker claims only owed reads, and a failed import keeps its mark with a retry time.

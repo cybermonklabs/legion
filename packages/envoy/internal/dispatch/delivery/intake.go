@@ -156,16 +156,12 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands the
 // message back for redelivery, as it does one whose head row was not stored.
 //
-// MarkReached (architecture.Importer.MarkReached) marks, in tx, each source a grant or an end of
-// the App's access reaches: the repository it names, or the installation or account. A grant's tx
-// claims the delivery (markGrant); an end's is the authority's own (endGitHubAuthority).
-//
-// Wake (architecture.Importer.Wake) starts this process's reads of the owed sources once a mark
-// committed. It returns without waiting for them.
+// MarkGranted records a grant in the transaction that claims its delivery, without scheduling
+// a read. An installation-wide grant passes nil repositories. A repository grant names only
+// its added repositories.
 type ArchitectureImports interface {
 	Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error
-	MarkReached(ctx context.Context, tx pgx.Tx, installationID int64, account, repo string) (int64, error)
-	Wake()
+	MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")

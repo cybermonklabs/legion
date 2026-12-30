@@ -69,36 +69,29 @@ func newClaimToken() string {
 	return hex.EncodeToString(id[:])
 }
 
-// MarkReached writes, in tx, the mark of each enabled source a grant or an end of the App's access
-// reaches: each source on repo when repo is not empty (an event of that repository), else each
-// source whose installation is installationID or whose repository's owner is account. The caller's
-// transaction is the one that claims the event's delivery, so the mark and the claim commit
-// together, and Wake after the commit starts the reads. It locks the rows it marks in the order of
-// project_key and id, the order a store's lockProjectSources locks a project's rows in, so the two
-// never wait on each other.
-func (i *Importer) MarkReached(ctx context.Context, tx pgx.Tx, installationID int64, account, repo string) (int64, error) {
+// MarkGranted records a grant on the enabled sources it reaches. The next independently claimed
+// read can clear the mark. The grant does not set read_owed_at or extend an active read's work.
+func (i *Importer) MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error {
 	if !i.HasApp() {
-		return 0, nil
+		return nil
 	}
-	tag, err := tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 		with locked as materialized (
 			select project_key, id from architecture_sources
 			where enabled and case
-				when $3::text <> '' then lower(repo) = lower($3::text)
+				when $3::text[] is not null then lower(repo) in (select lower(name) from unnest($3::text[]) as added(name))
 				else installation_id = $1 or ($2::text <> '' and lower(split_part(repo, '/', 1)) = lower($2::text))
 			end
 			order by project_key, id
 			for update
 		)
-		update architecture_sources s
-		set read_owed_at = coalesce(s.read_owed_at, now()), read_marks = s.read_marks + 1
+		update architecture_sources s set grant_owed_at = clock_timestamp()
 		from locked where s.project_key = locked.project_key and s.id = locked.id
-	`, installationID, account, repo)
+	`, installationID, account, repositories)
 	if err != nil {
-		return 0, fmt.Errorf("mark the architecture sources installation %d, account %s or repository %s reaches: %w",
-			installationID, githubapp.ShownBody(account), githubapp.ShownBody(repo), err)
+		return fmt.Errorf("mark an architecture grant on installation %d: %w", installationID, err)
 	}
-	return tag.RowsAffected(), nil
+	return nil
 }
 
 // Wake starts reads of the owed sources: up to four reads at once in this process, each of a
@@ -377,7 +370,7 @@ func (i *Importer) readClaimed(claim *readClaim) {
 
 // markStale marks, in the database's time, each enabled source with no owed read that no answer of
 // GitHub reached for a day, or that the release before marked by setting succeeded_at to null. It
-// asks GitHub nothing. It locks the rows it marks in the order of project_key and id, as MarkReached
+// asks GitHub nothing. It locks the rows it marks in the order of project_key and id, as MarkGranted
 // does.
 func (i *Importer) markStale(ctx context.Context) {
 	var marked int64

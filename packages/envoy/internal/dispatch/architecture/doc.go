@@ -13,9 +13,10 @@
 //
 // A read of GitHub starts only from a read the source's row says is owed (read_owed_at). An event
 // that says the source may have changed marks it owed in the transaction that claims the event: a
-// push of its branch (Importer.Pushed), a grant of the App's access or an end of it
-// (Importer.MarkReached, in the delivery's or the authority's own transaction), a save of it in
-// Settings, and a person's sync (the Refresh button or `dispatch architecture-sync`). A person's
+// push of its branch (Importer.Pushed), a save in Settings during a read, and a person's sync
+// (the Refresh button or `dispatch architecture-sync`).
+// A grant (Importer.MarkGranted) leaves a separate mark for the next read already due. Adding
+// repositories to an installation marks only the repositories the event names. A person's
 // sync writes its mark and claims the read in one statement, and takes the source from a read that
 // holds it: that read was claimed before the mark, so its head may be older than the person's call,
 // and it stores nothing. A person's sync answers with what its own read stored. When its read

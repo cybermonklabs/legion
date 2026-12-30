@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,13 +87,7 @@ func marked(t *testing.T, database *store.Store) bool {
 	return marked
 }
 
-// An event that ends the App's access (an installation deleted or suspended, the repository removed
-// from the installation, or a change to the repository) reads each source it reaches once, so the
-// source records that GitHub now refuses its read, rather than keep the notes of a read GitHub no
-// longer allows until its next push. A change to the repository reaches that repository's source
-// alone: a second source on the same installation, in another repository, is neither marked nor
-// read.
-func TestAnEventThatEndsAccessReadsEachSourceItReachesOnce(t *testing.T) {
+func TestAnEventThatEndsAccessDefersItsInstallationReadUntilFirstUse(t *testing.T) {
 	t.Parallel()
 	installation := map[string]any{"id": float64(11), "account": map[string]any{"login": "legion"}}
 	arch := map[string]any{"id": float64(7), "name": "arch", "full_name": archRepo, "private": true,
@@ -100,68 +95,71 @@ func TestAnEventThatEndsAccessReadsEachSourceItReachesOnce(t *testing.T) {
 	for _, row := range []struct {
 		name, event string
 		body        map[string]any
-		second      bool
 	}{
 		{"an installation deleted", "installation", map[string]any{"action": "deleted", "installation": installation,
-			"repositories": []any{arch}}, false},
+			"repositories": []any{arch}}},
 		{"an installation suspended", "installation", map[string]any{"action": "suspend", "installation": installation,
-			"repositories": []any{arch}}, false},
+			"repositories": []any{arch}}},
 		{"the repository removed from the installation", "installation_repositories", map[string]any{"action": "removed",
-			"installation": installation, "repositories_added": []any{}, "repositories_removed": []any{arch}}, false},
+			"installation": installation, "repositories_added": []any{}, "repositories_removed": []any{arch}}},
 		{"the repository made private", "repository", map[string]any{"action": "privatized", "repository": arch,
-			"installation": map[string]any{"id": float64(11)}}, true},
+			"installation": map[string]any{"id": float64(11)}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
+			var total, installationReads atomic.Int64
+			upstream := fake.handler()
+			importer.github = newGitHubClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				total.Add(1)
+				if r.Header.Get("Authorization") == "Bearer ghs_fake_source" {
+					installationReads.Add(1)
+				}
+				upstream.ServeHTTP(w, r)
+			}))
 			if answer := syncCore(context.Background(), importer); answer.err != nil {
 				t.Fatalf("import the source: %+v", answer)
 			}
-			if row.second {
-				if _, err := database.Pool.Exec(context.Background(), `
-					insert into architecture_sources (project_key, repo, branch, installation_id, created_by, answered_at)
-					values ('CORE', 'legion/ops', 'main', 11, '{"kind":"user","id":"alice"}', now())
-				`); err != nil {
-					t.Fatalf("add a second source on the installation: %v", err)
-				}
-			}
 			fake.installationStatus = http.StatusNotFound
 			pushes := startPushBus(t, importer, database)
-			before := countsOf(fake)
+			before := total.Load()
 			pushes.publishGitHub(t, row.event, "end-1", "end-1", row.body)
 			pushes.awaitHandedOver(t)
 			waitForPushWorkers(t, importer)
-			if row.second {
-				var marks int64
-				var unread bool
-				if err := database.Pool.QueryRow(context.Background(), `
-					select read_marks, last_sync_at is null from architecture_sources where project_key = 'CORE' and repo = 'legion/ops'
-				`).Scan(&marks, &unread); err != nil || marks != 0 || !unread {
-					t.Fatalf("the repository's event marked legion/ops %d times (unread %t, err %v); want no mark and no read: it reaches %s alone",
-						marks, unread, err, archRepo)
-				}
+			if got := total.Load() - before; got != 0 {
+				t.Fatalf("the access event reached GitHub %d times, want zero", got)
 			}
-			if made := countsOf(fake).since(before); made.installations != 1 {
-				t.Fatalf("the event made %+v GitHub calls; want 1 installation lookup, the read that records GitHub's refusal", made)
+			var invalidations int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where type = 'github_repository.invalidated'`).Scan(&invalidations); err != nil || invalidations != 1 {
+				t.Fatalf("the access event published %d invalidations, want one: %v", invalidations, err)
 			}
+			t.Log("AUTHORITY_RECEIVES event charged=0 total=0")
+			beforeInstallation := installationReads.Load()
+			beforeLookups, _ := fake.lookups()
+			if answer := syncCore(t.Context(), importer); answer.err == nil {
+				t.Fatalf("first use after the event answered %+v, want a refusal", answer)
+			}
+			lookups, _ := fake.lookups()
+			if got := total.Load() - before; got != 1 || lookups-beforeLookups != 1 || installationReads.Load() != beforeInstallation {
+				t.Fatalf("first use received %d requests, %d installation lookups and %d installation-token requests, want 1, 1 and 0",
+					got, lookups-beforeLookups, installationReads.Load()-beforeInstallation)
+			}
+			t.Log("AUTHORITY_RECEIVES first_use charged=0 total=1")
 			if recorded := recordedImport(t, database); !strings.Contains(recorded, " failed: ") {
-				t.Fatalf("after the event the source records %s; want GitHub's refusal of its read", recorded)
+				t.Fatalf("after first use the source records %s; want GitHub's refusal of its read", recorded)
 			}
 		})
 	}
 }
 
-// A grant reads every enabled source of its installation, or of an installation of its account,
-// and not only one whose last read GitHub refused the App: a read GitHub refused while the grant was
-// on its way may record its refusal only after the grant looked for it.
-func TestAGrantReadsEverySourceOfItsInstallationOrAccount(t *testing.T) {
+func TestAGrantMarksSourcesOnItsInstallationOrAccount(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
 		installation int64
 		account      string
-		read         bool
+		marked       bool
 	}{
 		{"a grant on the source's installation", 11, "", true},
 		{"a grant on another installation of the repository's owner", 12, "Legion", true},
@@ -178,23 +176,20 @@ func TestAGrantReadsEverySourceOfItsInstallationOrAccount(t *testing.T) {
 			fake.commit = commitTwo
 			before := countsOf(fake)
 			grantReaches(t, importer, database, row.installation, row.account)
-			heads, commit := 0, commitOne
-			if row.read {
-				heads, commit = 1, commitTwo
+			if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+				t.Fatalf("the grant made %+v GitHub calls; want zero", made)
 			}
-			if made := countsOf(fake).since(before); made.heads != heads {
-				t.Fatalf("the grant made %+v GitHub calls; want %d head lookups", made, heads)
+			if marked := grantMarked(t, database, archRepo); marked != row.marked {
+				t.Fatalf("the source has a pending grant mark: %t, want %t", marked, row.marked)
 			}
-			if got := lastCommitOf(t, database, archRepo); got != commit {
-				t.Fatalf("after the grant the source holds %s; want %s", got, commit)
+			if got := lastCommitOf(t, database, archRepo); got != commitOne {
+				t.Fatalf("after the grant the source holds %s; want %s", got, commitOne)
 			}
 		})
 	}
 }
 
-// A grant stores its mark on each source in its own transaction, so a process that stops after the
-// intake acknowledged the grant and before the read leaves the source owed to the next process.
-func TestAGrantStoresItsMarkBeforeItAnswers(t *testing.T) {
+func TestAGrantStoresItsMarkForTheNextProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
@@ -204,14 +199,30 @@ func TestAGrantStoresItsMarkBeforeItAnswers(t *testing.T) {
 	}
 	importer.Close()
 	grantReaches(t, importer, database, 11, "legion")
-	if !marked(t, database) {
-		t.Fatal("the grant answered with the source not owed a read; want it owed, so the next process reads it")
+	if marked(t, database) || !grantMarked(t, database, archRepo) {
+		t.Fatal("the grant did not leave only a deferred grant mark")
 	}
 	fake.commit = commitTwo
-	drainOwed(t, restartedImporter(t, importer))
-	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Fatalf("after the next process's reads the source holds %s; want %s", got, commitTwo)
+	next := restartedImporter(t, importer)
+	drainOwed(t, next)
+	if got := lastCommitOf(t, database, archRepo); got != commitOne || !grantMarked(t, database, archRepo) {
+		t.Fatalf("the next process read before the source was due: commit %s", got)
 	}
+	ageSync(t, database, "25 hours")
+	startReads(t, next)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo || grantMarked(t, database, archRepo) {
+		t.Fatalf("the backstop read stored %s and left a grant mark: %t", got, grantMarked(t, database, archRepo))
+	}
+}
+
+func grantMarked(t *testing.T, database *store.Store, repo string) bool {
+	t.Helper()
+	var marked bool
+	if err := database.Pool.QueryRow(t.Context(), `select grant_owed_at is not null
+		from architecture_sources where project_key = 'CORE' and repo = $1`, repo).Scan(&marked); err != nil {
+		t.Fatalf("read the grant mark of %s: %v", repo, err)
+	}
+	return marked
 }
 
 // The start mark reads a source no answer reached for a day, so a push that never reached the
@@ -376,5 +387,45 @@ func TestAReadWhoseTokenMintGitHubFailedWithA5xxIsReadAgainAtItsRetry(t *testing
 	}
 	if mints := fake.mintCount(); mints != 2 {
 		t.Fatalf("the reads asked GitHub for %d tokens; want 2, the failed mint and the one at the retry time", mints)
+	}
+}
+
+func TestAnAddedRepositoryWaitsForItsNextArchitectureRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
+	for _, repo := range []string{archRepo, infraRepo} {
+		if _, err := importer.Sync(ctx, "CORE", repo); err != nil {
+			t.Fatalf("import %s: %v", repo, err)
+		}
+	}
+	pushes := startPushBus(t, importer, database)
+	before := countsOf(fake)
+	body := map[string]any{
+		"action": "added", "installation": map[string]any{"id": float64(11), "account": map[string]any{"login": "legion"}},
+		"repositories_added":   []any{map[string]any{"id": float64(7), "full_name": strings.ToUpper(archRepo)}},
+		"repositories_removed": []any{map[string]any{"id": float64(8), "full_name": infraRepo}},
+	}
+	pushes.publishGitHub(t, "installation_repositories", "grant-1", "grant-1", body)
+	pushes.awaitHandedOver(t)
+	drainOwed(t, importer)
+	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+		t.Fatalf("the grant caused eager GitHub reads: %+v", made)
+	}
+	if !grantMarked(t, database, archRepo) || grantMarked(t, database, infraRepo) {
+		t.Fatalf("the grant did not mark only its named repository %s", archRepo)
+	}
+	fake.commit = commitTwo
+	pushImport(t, importer)
+	if result := lastCommitOf(t, database, archRepo); result != commitTwo || grantMarked(t, database, archRepo) {
+		t.Fatalf("the next push read stored %s and left the grant owed: %t", result, grantMarked(t, database, archRepo))
+	}
+	if result := lastCommitOf(t, database, infraRepo); result != commitInfraOne || grantMarked(t, database, infraRepo) {
+		t.Fatalf("the other repository stored %s and is owed from the grant: %t", result, grantMarked(t, database, infraRepo))
+	}
+	if made := countsOf(fake).since(before); made.heads != 1 {
+		t.Fatalf("the grant and push made %+v GitHub calls; want the push's one branch-head read", made)
 	}
 }

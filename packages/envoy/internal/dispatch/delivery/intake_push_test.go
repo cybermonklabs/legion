@@ -36,7 +36,6 @@ type recordingPushes struct {
 	pushes    []recordedPush
 	reaches   []recordedReach
 	attempts  int
-	wakes     int
 	markError error
 }
 
@@ -47,21 +46,20 @@ func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string, claim
 	return nil
 }
 
-func (r *recordingPushes) MarkReached(_ context.Context, _ pgx.Tx, installationID int64, account, repo string) (int64, error) {
+func (r *recordingPushes) MarkGranted(_ context.Context, _ pgx.Tx, installationID int64, account string, repositories []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.attempts++
 	if r.markError != nil {
-		return 0, r.markError
+		return r.markError
 	}
-	r.reaches = append(r.reaches, recordedReach{installationID: installationID, account: account, repo: repo})
-	return 1, nil
-}
-
-func (r *recordingPushes) Wake() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.wakes++
+	if repositories == nil {
+		repositories = []string{""}
+	}
+	for _, repo := range repositories {
+		r.reaches = append(r.reaches, recordedReach{installationID: installationID, account: account, repo: repo})
+	}
+	return nil
 }
 
 func (r *recordingPushes) recorded() []recordedPush {
@@ -76,10 +74,10 @@ func (r *recordingPushes) markAttempts() int {
 	return r.attempts
 }
 
-func (r *recordingPushes) recordedReaches() ([]recordedReach, int) {
+func (r *recordingPushes) recordedReaches() []recordedReach {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.reaches), r.wakes
+	return slices.Clone(r.reaches)
 }
 
 type failingPushes struct {

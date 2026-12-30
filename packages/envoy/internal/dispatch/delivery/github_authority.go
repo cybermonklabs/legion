@@ -33,15 +33,11 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if event.Grants() {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
-		if in.pushes == nil {
+		if in.pushes == nil || event.Kind == contracts.GitHubAuthorityKindInstallationRepositories && len(event.AddedRepositories) == 0 {
 			return nil
 		}
-		marked, err := in.markGrant(ctx, event.InstallationID, event.Account)
-		if err != nil {
+		if err := in.markGrant(ctx, event); err != nil {
 			return fmt.Errorf("%w: delivery %s (%s %s): %w", errGrantNotMarked, event.Delivery, event.Kind, event.Action, err)
-		}
-		if marked > 0 {
-			in.pushes.Wake()
 		}
 		return nil
 	}
@@ -59,14 +55,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 			change.GitHubUserID = event.GitHubUserID
 		}
 	}
-	var reach *architectureReach
-	if in.pushes != nil && event.Kind != contracts.GitHubAuthorityKindAuthorization {
-		reach = &architectureReach{installationID: event.InstallationID, account: event.Account}
-		if event.Kind == contracts.GitHubAuthorityKindRepository {
-			reach.repo = repo
-		}
-	}
-	applied, ended, err := in.endGitHubAuthority(ctx, change, reach)
+	applied, ended, err := in.endGitHubAuthority(ctx, change)
 	if err != nil {
 		return fmt.Errorf("%w: delivery %s (%s %s): %w", errGitHubAuthorityNotApplied, event.Delivery, event.Kind, event.Action, err)
 	}
@@ -79,43 +68,30 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "repository_ids", event.RepositoryIDs,
 		"every_repository", event.EveryRepository, "installation_id", event.InstallationID, "github_user_id", event.GitHubUserID,
 		"generations_moved", ended.Repositories, "connections_ended", ended.Connections)
-	if reach != nil && reach.marked > 0 {
-		in.pushes.Wake()
-	}
 	return nil
-}
-
-// architectureReach names the architecture sources an end of the App's access reaches
-// (ArchitectureImports.MarkReached), and counts those its transaction marked.
-type architectureReach struct {
-	installationID int64
-	account        string
-	repo           string
-	marked         int64
 }
 
 // markGrant marks, in one transaction with the claim of the grant's delivery, each architecture
 // source the grant reaches. A delivery the intake receives again claims nothing and marks nothing.
 // The transaction is fenced by the intake's hold, as endGitHubAuthority's is: a process whose hold
 // another process has since taken claims and marks nothing (duty.ErrFenced).
-func (in *Intake) markGrant(ctx context.Context, installationID int64, account string) (int64, error) {
+func (in *Intake) markGrant(ctx context.Context, event contracts.GitHubAuthorityEvent) error {
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
 	if err != nil || !claimed {
-		return 0, err
+		return err
 	}
-	marked, err := in.pushes.MarkReached(ctx, tx, installationID, account, "")
-	if err != nil {
-		return 0, err
+	if err := in.pushes.MarkGranted(ctx, tx, event.InstallationID, event.Account, event.AddedRepositories); err != nil {
+		return err
 	}
-	return marked, tx.Commit(ctx)
+	return tx.Commit(ctx)
 }
 
-func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange, reach *architectureReach) (bool, store.GitHubAuthorityEnded, error) {
+func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange) (bool, store.GitHubAuthorityEnded, error) {
 	var ended store.GitHubAuthorityEnded
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
@@ -143,11 +119,6 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 			return false, ended, fmt.Errorf("append %s: %w", wireevents.GitHubRepositoryInvalidatedEvent, err)
 		}
 		invalidated = append(invalidated, event)
-	}
-	if reach != nil {
-		if reach.marked, err = in.pushes.MarkReached(ctx, tx, reach.installationID, reach.account, reach.repo); err != nil {
-			return false, ended, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err

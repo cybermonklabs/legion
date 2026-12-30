@@ -706,19 +706,19 @@ func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
 func TestAMarkOfManySourcesAndAStoreLockTheirRowsInOneOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		mark func(ctx context.Context, importer *Importer) error
+		name   string
+		mark   func(ctx context.Context, importer *Importer) error
+		column string
 	}{
-		{"an end of access", func(ctx context.Context, importer *Importer) error {
+		{"a grant", func(ctx context.Context, importer *Importer) error {
 			return pgx.BeginFunc(ctx, importer.store.Pool, func(tx pgx.Tx) error {
-				_, err := importer.MarkReached(ctx, tx, 11, "", "")
-				return err
+				return importer.MarkGranted(ctx, tx, 11, "", nil)
 			})
-		}},
+		}, "grant_owed_at"},
 		{"the hourly mark", func(ctx context.Context, importer *Importer) error {
 			importer.markStale(ctx)
 			return nil
-		}},
+		}, "read_owed_at"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -770,7 +770,7 @@ func TestAMarkOfManySourcesAndAStoreLockTheirRowsInOneOrder(t *testing.T) {
 			}
 			var owed int
 			if err := database.Pool.QueryRow(ctx,
-				`select count(*) from architecture_sources where project_key = 'CORE' and read_owed_at is not null`).Scan(&owed); err != nil {
+				`select count(*) from architecture_sources where project_key = 'CORE' and `+row.column+` is not null`).Scan(&owed); err != nil {
 				t.Fatalf("count the owed sources: %v", err)
 			}
 			if owed != 2 {

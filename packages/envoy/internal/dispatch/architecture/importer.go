@@ -60,9 +60,11 @@ type loadedSource struct {
 // its own mark with), and clears the owed read unless an event marked the source again during the
 // read.
 func answerColumns(claimedMarks string) string {
-	return `read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
-		answered_marks = ` + claimedMarks + `,
-		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end`
+	return fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
+		answered_marks = %[1]s,
+		read_owed_at = case when read_marks = %[1]s then null else read_owed_at end,
+		grant_owed_at = case when grant_owed_at <= read_claim_until - make_interval(secs => %[2]d) then null else grant_owed_at end`,
+		claimedMarks, int(claimFor.Seconds()))
 }
 
 func succeededAtColumn(claimedMarks, value string) string {

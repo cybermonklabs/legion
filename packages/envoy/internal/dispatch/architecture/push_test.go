@@ -84,8 +84,8 @@ func grantReaches(t *testing.T, importer *Importer, database *store.Store, insta
 		t.Fatalf("begin the grant's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := importer.MarkReached(ctx, tx, installation, account, ""); err != nil {
-		t.Fatalf("MarkReached answered %v; want nil", err)
+	if err := importer.MarkGranted(ctx, tx, installation, account, nil); err != nil {
+		t.Fatalf("MarkGranted answered %v; want nil", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the grant's marks: %v", err)
@@ -777,16 +777,13 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	})
 }
 
-// A source whose last read GitHub refused the App for its access is read by no hourly mark within
-// the day, and once by a grant on its installation or on an installation of its repository's
-// owner; a grant elsewhere reads it not at all.
-func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
+func TestAGrantLeavesARefusedSourceForItsNextRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
 		installation int64
 		account      string
-		read         bool
+		marked       bool
 	}{
 		{"a grant on the source's installation", 11, "", true},
 		{"a grant on another installation of the repository's owner", 12, "Legion", true},
@@ -805,23 +802,21 @@ func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
 
 			before := countsOf(fake)
 			grantReaches(t, importer, database, row.installation, row.account)
-			want := 0
-			if row.read {
-				want = 1
+			if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+				t.Fatalf("the grant made %+v GitHub calls; want zero", made)
 			}
-			if made := countsOf(fake).since(before); made.heads != want {
-				t.Fatalf("the grant made %+v GitHub calls; want %d head lookups", made, want)
+			if deferred := grantMarked(t, database, archRepo); deferred != row.marked {
+				t.Fatalf("the grant left a pending mark: %t, want %t", deferred, row.marked)
 			}
-			if recorded := recordedImport(t, database); row.read != strings.HasPrefix(recorded, commitOne) {
-				t.Fatalf("after the grant the source records %s; want an import of %s: %t", recorded, commitOne, row.read)
+			pushImport(t, importer)
+			if got := lastCommitOf(t, database, archRepo); got != commitOne || grantMarked(t, database, archRepo) {
+				t.Fatalf("the next push read stored %s and left a grant mark: %t", got, grantMarked(t, database, archRepo))
 			}
 		})
 	}
 }
 
-// A grant reads a source whose last read refused its notes, as it reads every source of its
-// installation, and reads none of the notes again: the tree it refused is unchanged.
-func TestAGrantReadsASourceWhoseNotesFailedWithoutReadingItsNotesAgain(t *testing.T) {
+func TestAReadAfterAGrantKeepsTheCachedFailureForUnchangedNotes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: unparsableFiles()}
@@ -831,10 +826,14 @@ func TestAGrantReadsASourceWhoseNotesFailedWithoutReadingItsNotesAgain(t *testin
 	}
 	before := countsOf(fake)
 	grantReaches(t, importer, database, 11, "legion")
+	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+		t.Fatalf("the grant made %+v GitHub calls; want zero", made)
+	}
+	pushImport(t, importer)
 	if made := countsOf(fake).since(before); made.heads != 1 || made.blobs != 0 {
-		t.Fatalf("the grant made %+v GitHub calls; want 1 head lookup and no blob read", made)
+		t.Fatalf("the next push made %+v GitHub calls; want 1 head lookup and no blob read", made)
 	}
 	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
-		t.Fatalf("after the grant the source records %s; want the parse failure kept", recorded)
+		t.Fatalf("the next push records %s; want the parse failure kept", recorded)
 	}
 }

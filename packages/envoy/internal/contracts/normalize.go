@@ -1965,7 +1965,7 @@ func payloadStrings(data map[string]string) map[string]string {
 		}
 		limit := maxEnvelopeTextRunes
 		switch key {
-		case "body":
+		case "body", "added_repositories":
 			limit = maxEnvelopeBodyRunes
 		case "body_inputs":
 			limit = maxEnvelopeInputsRunes

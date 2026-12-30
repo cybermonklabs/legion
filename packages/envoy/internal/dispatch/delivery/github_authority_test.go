@@ -322,11 +322,7 @@ func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
 	}
 }
 
-// A grant hands its installation and account to the architecture importer as a grant, and an end
-// of the App's access as a revocation: the installation and account of an installation event, the
-// repository of a repository event; a grant the importer refuses is handed back as an authority
-// event that was not applied.
-func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporter(t *testing.T) {
+func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
@@ -351,30 +347,33 @@ func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporte
 		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
 			recordedReach{installationID: 2, account: "acme"}},
 		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
-			"repositories_added": widgets, "repositories_removed": []any{}}, recordedReach{installationID: 2, account: "acme"}},
+			"repositories_added": widgets, "repositories_removed": []any{}}, recordedReach{installationID: 2, account: "acme", repo: "acme/widgets"}},
+		{"an old added event with no names", "installation_repositories", map[string]any{"action": "added", "installation": installation}, recordedReach{}},
 		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets},
-			recordedReach{installationID: 2, account: "acme"}},
+			recordedReach{}},
 		{"removed repositories", "installation_repositories", map[string]any{"action": "removed", "installation": installation,
-			"repositories_added": []any{}, "repositories_removed": widgets}, recordedReach{installationID: 2, account: "acme"}},
+			"repositories_added": []any{}, "repositories_removed": widgets}, recordedReach{}},
 		{"a repository made private", "repository", map[string]any{"action": "privatized", "installation": map[string]any{"id": float64(2)},
 			"repository": map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}}},
-			recordedReach{installationID: 2, repo: "acme/widgets"}},
+			recordedReach{}},
 	} {
 		imports := &recordingPushes{}
 		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
 			t.Fatalf("%s: route: %v", row.name, err)
 		}
-		want := []recordedReach{row.reach}
-		if got, wakes := imports.recordedReaches(); !slices.Equal(got, want) || wakes != 1 {
-			t.Fatalf("%s: the architecture importer marked %+v and was woken %d times; want %+v and 1 wake", row.name, got, wakes, want)
+		var want []recordedReach
+		if row.reach != (recordedReach{}) {
+			want = []recordedReach{row.reach}
+		}
+		if got := imports.recordedReaches(); !slices.Equal(got, want) {
+			t.Fatalf("%s: marked %+v, want %+v", row.name, got, want)
 		}
 		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
 			t.Fatalf("%s: route again: %v", row.name, err)
 		}
-		if got, wakes := imports.recordedReaches(); !slices.Equal(got, want) || wakes != 1 {
-			t.Fatalf("%s: after the delivery came again the architecture importer marked %+v and was woken %d times; want only the first's %+v and 1 wake",
-				row.name, got, wakes, want)
+		if got := imports.recordedReaches(); !slices.Equal(got, want) {
+			t.Fatalf("%s: duplicate delivery left marks %+v, want %+v", row.name, got, want)
 		}
 	}
 
@@ -420,7 +419,7 @@ func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t
 	if got := imports.markAttempts(); got != 3 {
 		t.Fatalf("the grant's mark was tried %d times before the envelope was acknowledged; want 3, one for each delivery the bound allows", got)
 	}
-	if got, wakes := imports.recordedReaches(); len(got) != 0 || wakes != 0 {
-		t.Fatalf("a grant whose every mark failed recorded %+v and woke the importer %d times; want neither", got, wakes)
+	if got := imports.recordedReaches(); len(got) != 0 {
+		t.Fatalf("a grant whose every mark failed recorded %+v, want none", got)
 	}
 }
