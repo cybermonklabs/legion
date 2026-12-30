@@ -145,7 +145,7 @@ func stampRefusedParentAnswer(ctx context.Context, pool *store.Pool, row PullReq
 	if row.State == "merged" && answered != "merged" {
 		rule = new(AttributionRuleVersion)
 	}
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
+	if err := stampHead(ctx, pool, stampPullRequestHeadChecked+`
 		and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, rule, unreadMarks, row.CheckedAt); err != nil {
 		return fmt.Errorf("stamp the refused answer of %s#%d: %w", row.Repo, row.Number, err)
 	}

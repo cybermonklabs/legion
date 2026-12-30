@@ -239,7 +239,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := lockRepositoryHeadWrites(ctx, tx, repos); err != nil {
+	if err := LockRepositoryHeadWrites(ctx, tx, repos); err != nil {
 		return fmt.Errorf("serialize finalization of the stored pull requests the pass writes: %w", err)
 	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
@@ -634,7 +634,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		head.commitKeys = &headCommitKeys{head: read.at.sha, base: read.at.base, commitKeys: read.keys}
 		head.wholeHistory = true
 		head.unreadMarks = read.unreadMarks
-		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
+		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo, clearedForID: attributed.clearedForID}
 		written, err = upsertPullRequestHeadInTx(withoutDeliveryID(ctx), tx, broker, head)
 		if err != nil {
 			return headWritten{}, credit, inputs, err
@@ -650,7 +650,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		}
 	}
 	credit.issue = held.issue
-	credit.stale = !held.complete || !sameText(held.issue, attributed.issueKey)
+	credit.stale = !held.complete && !attributed.clearedForID || !sameText(held.issue, attributed.issueKey)
 	if held.source == string(sourceTaskBinding) && held.issue != nil {
 		credit.stale = !held.complete
 	}
