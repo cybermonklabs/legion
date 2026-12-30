@@ -48,8 +48,7 @@ func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, 
 	if err != nil {
 		return nil, err
 	}
-	projected, _, err := ProjectKeptIssueKeys(ctx, q, named, status, kept)
-	return projected, err
+	return ProjectKeptIssueKeys(ctx, q, named, status, kept)
 }
 
 func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, error) {
@@ -107,57 +106,62 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 	return contracts.EncodeInStoredOrder(stored, members)
 }
 
-func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte) ([]byte, bool, error) {
+func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte) ([]byte, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) {
-		return body, false, nil
+		return body, nil
 	}
-	refused, withheld := status >= http.StatusBadRequest, false
+	refused := status >= http.StatusBadRequest
 	if refused {
 		var err error
-		if body, withheld, err = withoutWaitedIssueNotFound(body); err != nil {
-			return nil, false, err
+		if body, err = withoutWaitedIssueNotFound(ctx, q, body); err != nil {
+			return nil, err
 		}
 	}
 	var keys []string
 	records := func(key string) bool { keys = append(keys, key); return false }
-	changed := false
+	looksBelow := refused
 	if _, err := (keptIssueSight{hides: records, leavesOut: func(key string) bool {
-		changed = true
+		looksBelow = true
 		return records(key)
 	}}).project(body, refused); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if len(keys) == 0 {
-		return body, withheld, nil
+		return body, nil
 	}
 	hidden, err := HiddenIssueKeys(ctx, q, keys)
 	var below map[string]bool
-	if err == nil && changed {
+	if err == nil && looksBelow {
 		below, err = BelowHiddenIssues(ctx, q, named)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", RouteName(ctx), "error", err)
 	} else if len(hidden) == 0 && len(below) == 0 {
-		return body, withheld, nil
+		return body, nil
 	}
-	hides := func(key string) bool { return err != nil || hidden[key] }
-	projected, projectErr := keptIssueSight{hides: hides, leavesOut: func(key string) bool {
+	hides := func(key string) bool { return err != nil || hidden[key] || refused && below[key] }
+	return keptIssueSight{hides: hides, leavesOut: func(key string) bool {
 		return key != named && (hides(key) || below[key])
 	}}.project(body, refused)
-	return projected, true, projectErr
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
 	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
 
-func withoutWaitedIssueNotFound(body []byte) ([]byte, bool, error) {
+func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body)
 	if err != nil || !waitedIssueNotFound.MatchString(details.reason) {
-		return body, false, err
+		return body, err
 	}
-	kept, err := withoutReason(body)
-	return kept, true, err
+	viewer, _ := ViewerFrom(ctx)
+	misses, err := MissesProject(ctx, q, viewer)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
+	} else if !misses {
+		return body, nil
+	}
+	return withoutReason(body)
 }
 
 func answersIssue(shape RouteShape) bool {

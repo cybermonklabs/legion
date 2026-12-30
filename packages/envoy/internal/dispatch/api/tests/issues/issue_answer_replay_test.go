@@ -251,11 +251,13 @@ func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
 		name, method, path string
 		status             int
 		code               string
+		below              bool
 	}{
-		{"checks of the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusConflict, apitest.CloseCheckNotPassing},
-		{"authority over the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
-		{"authority over the child, PATCH", http.MethodPatch, "/api/v2/issues/%s", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
-		{"authority over the child, status-change", http.MethodPost, "/api/v1/issues/%s/status-change", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+		{"checks of the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusConflict, apitest.CloseCheckNotPassing, false},
+		{"checks of a public issue below the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusConflict, apitest.CloseCheckNotPassing, true},
+		{"authority over the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", false},
+		{"authority over the child, PATCH", http.MethodPatch, "/api/v2/issues/%s", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", false},
+		{"authority over the child, status-change", http.MethodPost, "/api/v1/issues/%s/status-change", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -263,11 +265,15 @@ func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
 			parent := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
 			child := rig.Issue(t, apitest.PrivateTestProject, "Private child", map[string]any{"parent": parent, "labels": []string{"legion"}})
 			apitest.SetIssueStatus(t, rig.Handler, child, "in_progress")
+			named := child
+			if row.below {
+				named = rig.Issue(t, apitest.BrokerTestProject, "Public issue below it", map[string]any{"parent": child})
+			}
 			token := apitest.NamingToken
 			if row.code == apitest.CloseCheckNotPassing {
 				token = ""
-				apitest.CloseCheckDocument(t, rig.Handler, child, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-				apitest.CloseCheckStoredMerge(t, rig.Database, child)
+				apitest.CloseCheckDocument(t, rig.Handler, named, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+				apitest.CloseCheckStoredMerge(t, rig.Database, named)
 			}
 			rig.MakePrivate(t)
 			body := map[string]any{"status": "done", "include_children": true}
@@ -285,8 +291,8 @@ func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
 			}
 			first := send(token)
 			apitest.RequireTaken(t, "the first refusal", first, row.status)
-			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first); refusal.Code != row.code || !strings.Contains(refusal.Error, child) {
-				t.Fatalf("the first refusal = %s, want %s naming %s", first.Body, row.code, child)
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, first); refusal.Code != row.code || !strings.Contains(refusal.Error, named) {
+				t.Fatalf("the first refusal = %s, want %s naming %s", first.Body, row.code, named)
 			}
 
 			scoped := send(apitest.ScopedToken)
@@ -295,10 +301,10 @@ func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
 				t.Fatalf("the request did not replay its kept refusal: %s", scoped.Body)
 			}
 			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, scoped); refusal.Code != row.code || refusal.Error != core.KeptRefusalTextForTest {
-				t.Errorf("the repeat = %s, want %s and no word of the private child", scoped.Body, row.code)
+				t.Errorf("the repeat = %s, want %s and no word of %s", scoped.Body, row.code, named)
 			}
-			if strings.Contains(scoped.Body.String(), child) {
-				t.Errorf("the repeat names the private child: %s", scoped.Body)
+			if strings.Contains(scoped.Body.String(), named) {
+				t.Errorf("the repeat names %s: %s", named, scoped.Body)
 			}
 			if again := send(token); again.Code != first.Code || again.Body.String() != first.Body.String() {
 				t.Errorf("the first caller's own repeat = %d %s, want the refusal whole", again.Code, again.Body)
@@ -347,7 +353,7 @@ func TestAKeptRefusalShowsOnlyWhatItsCallerMaySee(t *testing.T) {
 			route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{Status: http.StatusOK, Response: row.answer}}})})
 			ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, route),
 				model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: row.anyPrivate})
-			got, _, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, []byte(row.kept))
+			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, []byte(row.kept))
 			if err != nil || string(got) != want {
 				t.Errorf("the repeat = %s (%v), want %s", got, err, want)
 			}
@@ -404,13 +410,15 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 	apitest.RequireTaken(t, "create a public project whose issues sort after the private ones",
 		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
 	path := "/api/v2/issues/" + issue
-	for _, row := range []struct{ name, absent string }{
-		{"in the private project", apitest.PrivateTestProject + "-9999"},
-		{"in a public project", public + "-9999"},
-		{"in no project", "ZZZ-9999"},
+	for _, row := range []struct{ name, member, code, absent string }{
+		{"in the private project", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
+		{"in a public project", "blocked_by", "BLOCKED_BY_INPUT", public + "-9999"},
+		{"in no project", "blocked_by", "BLOCKED_BY_INPUT", "ZZZ-9999"},
+		{"in a public project", "needs", "NEEDS_INPUT", public + "-9999"},
 	} {
-		t.Run("the absent blocker is "+row.name, func(t *testing.T) {
-			body := map[string]any{"blocked_by": []string{hidden, row.absent}}
+		t.Run("the absent issue of "+row.member+" is "+row.name, func(t *testing.T) {
+			body := map[string]any{row.member: []string{hidden, row.absent}}
+			notFound := func(key string) string { return row.member + " issue " + key + " not found" }
 			key := uuid.NewString()
 			whole := func() *httptest.ResponseRecorder {
 				return apitest.KeyedRequest(t, rig.Handler, http.MethodPatch, path, body, apitest.BrokerTestPerson, key)
@@ -425,12 +433,13 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 				name, want string
 				response   *httptest.ResponseRecorder
 			}{
-				{"the person, who sees the private blocker", "blocked_by issue " + row.absent + " not found", first},
+				{"the person, who sees the private blocker", notFound(row.absent), first},
 				{"the repeat with a token for the public project", core.KeptRefusalTextForTest, scoped(key)},
-				{"a new request with that token", "blocked_by issue " + hidden + " not found", scoped(uuid.NewString())},
+				{"a new request with that token", notFound(hidden), scoped(uuid.NewString())},
+				{"the person's own repeat", notFound(row.absent), whole()},
 			} {
-				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, step.response); refusal.Code != "BLOCKED_BY_INPUT" || refusal.Error != step.want {
-					t.Errorf("%s = %d %s, want BLOCKED_BY_INPUT with %q", step.name, step.response.Code, step.response.Body, step.want)
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, step.response); refusal.Code != row.code || refusal.Error != step.want {
+					t.Errorf("%s = %d %s, want %s with %q", step.name, step.response.Code, step.response.Body, row.code, step.want)
 				}
 			}
 		})
@@ -611,15 +620,15 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 			sees = append(sees, apitest.PrivateTestProject)
 		}
 		ctx := core.WithHeldViewerForTest(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
-		got, changed, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, original)
+		got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, original)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if authorized {
-			if changed || string(got) != string(original) {
+			if string(got) != string(original) {
 				t.Errorf("authorized replay changed: %s", got)
 			}
-		} else if !changed || strings.Contains(string(got), hidden) || !strings.Contains(string(got), visible) {
+		} else if strings.Contains(string(got), hidden) || !strings.Contains(string(got), visible) {
 			t.Errorf("replay kept a hidden address in the reason or lost the visible blocker: %s", got)
 		}
 	}
