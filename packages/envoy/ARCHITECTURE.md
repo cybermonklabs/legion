@@ -1522,9 +1522,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `WriteJSON` finds the layer through each writer around it that has `Unwrap`, so a handler or the replay of a recovered write can add a writer of its own.
   An answer under a request key goes out whole in `KeyedAnswer.Deliver`, also one too large to keep, so the layer never judges a part of it.
   A kept comment list has in its key what the caller may be told of its agents (`ReadCommentListBasis`), so an agent that becomes hidden ends the kept lists that name it.
-  A delivery's reason goes out where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read, because an agent's own report belongs to that conversation.
-  A reason that names a hidden agent in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
-  A server text about an attempt that names an agent other than the attempt's own is written in one of the known forms, because Dispatch does not find it in any other.
+
+- The reason of a failed delivery goes out in an answer of Dispatch's API where it is a listed text that names no agent, where the whole of it is a known form and the caller may see each agent in it, or where the attempt records an agent whose conversation the caller may read, because an agent's own report belongs to that conversation.
+  A reason that names a hidden agent or a hidden project in a known form goes out in none of these cases, and every other reason is withheld, so a new wording is held back until `attempt_names.go` lists it.
+  A server text about an attempt can name another agent, and it does so in one of the known forms: in words, in a path of the listener's API or in a subject of the bus.
+  A subject also names the project of its agent or its role, so a text with a subject of a hidden project is withheld.
   The target that a post names stays, and so does a recipient that the caller's own write names, because the post itself gives them.
   `write_recipients` judges each recipient before it merges those that are routed, those that subscribe and those that an attempt records, so a hidden agent that the write names stands where an id that names no session stands.
   An earlier attempt to a hidden agent loses its own session alone, and the role keeps the holder that it has now.

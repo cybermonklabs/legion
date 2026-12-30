@@ -50,6 +50,10 @@ func (sight AgentSight) HidesActor(actor model.Actor) bool {
 	return sight.Hides(actor.ID) && !(actsForViewer && sight.unplaced[actor.ID])
 }
 
+func (sight AgentSight) hidesProject(project string) bool {
+	return !sight.everyone && !sight.viewer.Reads(project)
+}
+
 func (sight AgentSight) digest() string {
 	hash := sha256.New()
 	for _, session := range slices.Sorted(maps.Keys(sight.reads)) {

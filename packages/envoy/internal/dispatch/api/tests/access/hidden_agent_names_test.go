@@ -636,6 +636,7 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		{"a hidden agent past the bound", toSecret, secretAgent, past, past},
 		{"a seen agent's own report", toSeen, seenAgent, report, withheld},
 		{"a seen agent in the listener's own words", toSeen, seenAgent, listener + unknown, listener + withheld},
+		{"a seen agent's own words in the form of a mode that it lacks", toSeen, seenAgent, "session " + seenAgent + " does not advertise /private/checkout", withheld},
 		{"a seen agent that is gone", toSeen, seenAgent, "no live session " + seenAgent, "no live session " + seenAgent},
 	})
 	for text, want := range map[string]string{unknown: withheld, listener + unknown: listener + withheld} {
@@ -652,6 +653,39 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		{"a readable agent in the listener's own words", toSeen, seenAgent, listener + "too many sends", listener + "too many sends"},
 		{"a readable agent whose reason names a hidden one", toSeen, seenAgent, "handed over: no live session " + secretAgent, withheld},
 	})
+	for _, form := range []string{
+		"publish legion hand-off to notifications.legion.{token}.agents.{agent}: bus: publish denied",
+		`publish denied to "notifications.agent.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.agent.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.dispatch.agent.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.notice.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.exceptions.notifications.agent.{project}.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.resume.{agent}": nats: permissions violation`,
+		`publish denied to "notifications.envoy.takeover.reviewer.{agent}.turn-1": nats: permissions violation`,
+		`publish denied to "notifications.envoy.takeover.{project}.reviewer.` + seenAgent + `.handover-{agent}": nats: permissions violation`,
+		`publish denied to "envoy.private.direct_send.origin.{agent}.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1": nats: permissions violation`,
+		`request to "$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.{agent}": timeout`,
+		`request to "$KV.envoy_interests.{agent}": timeout`,
+		`request to "$KV.legion_agents.session.{agent}": timeout`,
+		"read role holder session: read session {agent}: nats: timeout",
+		`publish denied to "notifications.role.{project}.reviewer": nats: permissions violation`,
+		`publish denied to "notifications.role.legion-{token}-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.kept.role.legion-{token}-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.kept.for.30.role.{project}.reviewer": nats: permissions violation`,
+	} {
+		naming := func(agent, project string) string {
+			return listener + strings.NewReplacer("{agent}", agent, "{project}", project, "{token}", strings.ToLower(project)).Replace(form)
+		}
+		shown, hidden, inHidden := naming(seenAgent, apitest.SightSeen), naming(secretAgent, apitest.SightHidden), naming(seenAgent, apitest.SightHidden)
+		judged([]reason{{"a readable agent with a reason about it", toSeen, seenAgent, shown, shown}, {"a readable agent with a reason about a hidden one", toSeen, seenAgent, hidden, withheld}})
+		if inHidden != shown {
+			judged([]reason{{"a readable agent with a reason about a hidden project", toSeen, seenAgent, inHidden, withheld}})
+		}
+		if strings.Contains(form, "{agent}") {
+			stored(toRole, nil, hidden)
+			reads("a role with a reason about a hidden agent", apitest.SightOutsider, toRole, "no holder for role "+openRole)
+		}
+	}
 }
 
 func TestAListOfPostsTellsOfTheirAgentsOnlyToWhoMaySeeThem(t *testing.T) {
