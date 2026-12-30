@@ -29,8 +29,8 @@ var judgedEventTypes = []string{
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
 	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
-	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
-	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
+	"child.status", "comment.accepted", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
+	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
@@ -274,19 +274,19 @@ func init() {
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		secondProjectOf(commentDeliveryOf("t.type in ('comment.delivery', 'comment.accepted', 'comment.withdrawn')")),
 	})...)
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	contentMigrationRegistry = beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses)))
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
+	contentInstalledRegistry = beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses)))
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

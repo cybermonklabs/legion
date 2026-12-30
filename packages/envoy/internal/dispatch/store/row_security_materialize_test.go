@@ -43,6 +43,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			return RowSecuritySessionTuplesDownSQL()
 		}},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
+		{"20261230200121_comment_act_event_keys", RowSecurityCommentActsSQL, RowSecurityCommentActsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -187,7 +188,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		t.Helper()
 		var held string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
-			from messages m join comments c using (body) where body = $1`, body).Scan(&held); err != nil {
+			from messages m join comments c on c.body = m.body and c.id <> m.id where m.body = $1`, body).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held

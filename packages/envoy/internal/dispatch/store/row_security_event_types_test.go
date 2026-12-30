@@ -24,9 +24,11 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	for kind, want := range map[string]string{
-		"issue.updated":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
-		"node.changed":   `{"subject_project":"SEEDA","target_project_keys":[]}`,
-		"issue.unjudged": `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
+		"issue.updated":     `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"node.changed":      `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.accepted":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"comment.withdrawn": `{"subject_project":"SEEDA","target_project_keys":[]}`,
+		"issue.unjudged":    `{"subject_project":"SEEDA","target_project_keys":["*"]}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with stored as (
 				insert into events (issue_key, seq, type, actor, payload, notify) values ('KEYCASE-1', (select coalesce(max(seq), 0) + 1 from events where issue_key = 'KEYCASE-1'),
