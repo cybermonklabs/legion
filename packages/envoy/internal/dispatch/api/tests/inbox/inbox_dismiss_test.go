@@ -540,10 +540,10 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	for round := range apitest.RaceRounds {
 		apitest.RestoreRows(t, handler, "alice", dismissRowIDs(threads)...)
 		unreadAgain(t, database, threads)
-		gate, marks := raceGate(t, database, threads)
+		marks := raceGate(t, database, threads)
 		mark := testserver.DatabaseNow(t, database.Pool)
 		dismissing := testserver.DismissBody(t, database, "alice", dismissRowIDs(marks))
-		held := apitest.HoldGateThread(t, database, gate)
+		held := apitest.HoldGateThread(t, database)
 		first, second, queued := raceBehindGate(t, round, held,
 			[2]string{"the dismiss in thread_id order", "the dismiss in heap order"},
 			func() *httptest.ResponseRecorder {
