@@ -1,25 +1,16 @@
--- 20261229060000_check_scope_trigger_owners.up.sql — a write marks the checks of every issue that it concerns, whoever
--- makes it.
---
--- These trigger functions look for the issues whose checks a write can change. With the rights of the writer they miss
--- each issue that a row policy hides from the writer. Its checks are then not settled again, and no error says so. So
--- they run as their owner. They answer nothing to the writer. What they call runs with their rights then, so the
--- functions below them keep the rights of their callers.
---
--- search_path names public before pg_temp, so each table in their texts is the one in public.
---
--- create or replace function takes both back, unless the new text says them again
--- (TestAReplacedFunctionKeepsRunningAsItsOwner).
+-- 20261229060000_trigger_functions_closed.up.sql: no other role can bind a trigger function of Dispatch any more.
 --
 -- PostgreSQL asks for EXECUTE on a trigger's function when the trigger is made, not when it fires. A role that may
 -- execute one of these functions can bind it to a table of its own, whose column types bring that role's casts, and
--- those then run as the owner. These trigger functions of Dispatch's own migrations lose PUBLIC execution, also those that
--- run with the writer's rights, because a binding stays when a later migration turns its function over to its owner.
+-- those then run with the rights of the function. A binding stays when a later migration turns the function over to its
+-- owner, so these trigger functions of Dispatch's own migrations lose PUBLIC execution, also those that run with the
+-- writer's rights.
 --
--- A trigger that stands on another owner's table keeps firing without EXECUTE, so the migration refuses to run beside
--- one. It cannot see a trigger that an open transaction has made.
+-- It is a migration of its own because it has to be committed before the next one,
+-- 20261229060001_check_scope_trigger_owners, looks for bindings: from its commit on nobody makes a new one.
 --
 -- Only the rights of functions change. That locks no table, and an image rollback needs nothing.
+
 revoke execute on function public.artifact_deletions_question_revisions() from public;
 revoke execute on function public.artifact_review_content_sha256_insert() from public;
 revoke execute on function public.artifact_review_content_sha256_update() from public;
@@ -31,6 +22,7 @@ revoke execute on function public.artifact_versions_file_text() from public;
 revoke execute on function public.artifact_versions_issues_search() from public;
 revoke execute on function public.artifact_versions_question_revisions() from public;
 revoke execute on function public.artifact_versions_search() from public;
+revoke execute on function public.artifact_versions_search_items_queue() from public;
 revoke execute on function public.artifact_versions_version_count() from public;
 revoke execute on function public.artifacts_question_revisions() from public;
 revoke execute on function public.artifacts_ref_key() from public;
@@ -140,6 +132,7 @@ revoke execute on function public.issue_facts_changed() from public;
 revoke execute on function public.issue_filings_changed() from public;
 revoke execute on function public.issue_folds_truncate() from public;
 revoke execute on function public.issue_folds_write() from public;
+revoke execute on function public.issues_issue_list_times() from public;
 revoke execute on function public.issues_issue_resolved() from public;
 revoke execute on function public.issues_key_has_project_prefix() from public;
 revoke execute on function public.issues_never_appended_truncate() from public;
@@ -227,6 +220,7 @@ revoke execute on function public.search_coverage_truncated() from public;
 revoke execute on function public.search_items_bm25_terms_write() from public;
 revoke execute on function public.search_items_queue_by_id() from public;
 revoke execute on function public.search_items_queue_notify() from public;
+revoke execute on function public.search_items_queue_stamp() from public;
 revoke execute on function public.search_items_word_counts_after_delete() from public;
 revoke execute on function public.search_items_word_counts_after_insert() from public;
 revoke execute on function public.search_items_word_counts_after_update() from public;
@@ -239,37 +233,6 @@ revoke execute on function public.user_threads_ask() from public;
 revoke execute on function public.user_threads_comment() from public;
 revoke execute on function public.user_threads_message() from public;
 revoke execute on function public.workflow_review_checks_notify() from public;
-
-do $bindings$
-declare
-  foreign_triggers text;
-begin
-  select string_agg(format('%I on %I.%I, which %I owns, runs public.%I()',
-           t.tgname, n.nspname, c.relname, pg_catalog.pg_get_userbyid(c.relowner), p.proname),
-           '; ' order by n.nspname, c.relname, t.tgname)
-    into foreign_triggers
-    from pg_catalog.pg_trigger t
-    join pg_catalog.pg_class c on c.oid = t.tgrelid
-    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-    join pg_catalog.pg_proc p on p.oid = t.tgfoid
-   where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_get_userbyid(c.relowner) <> current_user;
-  if foreign_triggers is not null then
-    raise exception using errcode = 'object_not_in_prerequisite_state',
-      message = format('a trigger on a table that %I does not own could run its owner''s code as %I: %s; remove each such trigger, then migrate again',
-        current_user, current_user, foreign_triggers);
-  end if;
-end
-$bindings$;
-
-alter function public.check_scope_owe_applicability() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_scope_owe_document_version() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_scope_owe_former_head() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_scope_owe_head() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_scope_owe_link() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_scope_owe_window_repository() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe_issue_tree() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe_merge_basis() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe_project() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe_project_approval_requirement() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe_reparented_approval() security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe_verification_approval() security definer set search_path = pg_catalog, public, pg_temp;
+revoke execute on function public.workflow_sync_step_link() from public;
+revoke execute on function public.workflow_sync_step_node() from public;
+revoke execute on function public.workflow_truncate_step_order() from public;

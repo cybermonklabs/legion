@@ -222,10 +222,18 @@ Where a migration replaces such a function, write `security definer` and the `se
 `create function` grants it, and a role that may execute the function can bind it to a table of its own.
 A trigger bound to a function that runs with the writer's rights stays when a later migration turns that function over to its owner.
 A trigger fires for a writer that may not execute its function.
-Before a migration turns an existing trigger function over to its owner, it refuses to run if a trigger on another owner's table, a temporary one included, runs a function of `public`, as [`20261229060000`](migrations/20261229060000_check_scope_trigger_owners.up.sql) does.
-Through such a trigger, the table's owner could run code with the rights of the function's owner.
-The catalog check cannot see a trigger made by a transaction that has not committed.
-That migration names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it.
+Turning an existing trigger function over to its owner takes two migrations, because the runner commits each file by itself:
+
+1. The first one only revokes `EXECUTE` on the function from `PUBLIC`.
+   From its commit on nobody makes a new binding.
+
+2. The second one refuses to run beside a binding that exists, and then says `security definer`, as [`20261229060001`](migrations/20261229060001_check_scope_trigger_owners.up.sql) does.
+   It first looks for each open or prepared transaction that holds a `SHARE ROW EXCLUSIVE` lock on a table, which `create trigger` takes, and raises `lock_not_available` if there is one, so the runner tries again within its budget.
+   In a second statement it looks for a trigger on another owner's table, a temporary one included, that runs a function of `public`.
+   Through such a trigger, the table's owner could run code with the rights of the function's owner.
+
+In one migration, a trigger that an open transaction has made is in no catalog that the migration can read, and it gets the owner's rights when that transaction commits.
+[`20261229060000`](migrations/20261229060000_trigger_functions_closed.up.sql) names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it, so a later migration that turns one of them over needs no first step and no look of its own.
 Its down file grants execution to the same list.
 The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
 
