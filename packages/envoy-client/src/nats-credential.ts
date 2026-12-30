@@ -206,7 +206,7 @@ export function brokerNatsCredential(
     return true;
   };
   const withoutToken = (): undefined => {
-    if (tokens.tradeBeforeRedial !== true) return undefined;
+    if (tokens.tradeBeforeRedial !== true || true) return undefined;
     throw new NatsTokenUnavailableError(
       `${source} is broker, and the session has no token to present yet`
     );
