@@ -432,6 +432,7 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 		rig.Settle(t, document.id)
 		approved[index] = apitest.ReviewDocument(t, rig.handler, document.id, "alice", "approved", "").Version
 	}
+	testserver.AwaitSettledDocuments(t, rig.database)
 	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
 
 	for index, document := range documents {

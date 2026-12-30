@@ -153,6 +153,7 @@ type bootConfig struct {
 	InvocationsDeclared       bool
 	ConversationTreeOff       bool
 	IssueCreateScope          bool
+	InboxMuteEnabled          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        core.DeployRecorderRows

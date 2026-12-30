@@ -550,8 +550,6 @@
 ["TestTargetedMessageRecordsCapabilityAndListenerFailures"]	300
 ["TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting"]	300
 ["TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries"]	300
-["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]	300
-["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]	300
 ["TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument"]	300
 ["TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator"]	300
 ["TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone"]	300

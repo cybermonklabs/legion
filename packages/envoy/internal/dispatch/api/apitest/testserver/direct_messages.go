@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -61,4 +62,30 @@ func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID st
 	}
 	t.Fatalf("window of %d conversations does not hold %s", len(window), rootID)
 	return api.AgentConversationReadForTest{}
+}
+
+func UnreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID string, state core.UserAgentStateForTest) int {
+	t.Helper()
+	watermark := time.Time{}
+	for _, at := range []*string{state.ReadThrough, state.ClearedBefore} {
+		if at == nil {
+			continue
+		}
+		if parsed := apitest.ParseTimestamp(t, *at); parsed.After(watermark) {
+			watermark = parsed
+		}
+	}
+	window := apitest.DecodeBody[[]api.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
+	shown := 0
+	for _, read := range window {
+		if !read.Unread {
+			continue
+		}
+		for _, reply := range read.Replies {
+			if reply.Author.Kind == "session" && reply.Author.ID == sessionID && reply.CreatedAt.After(watermark) {
+				shown++
+			}
+		}
+	}
+	return shown
 }

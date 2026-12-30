@@ -2,9 +2,7 @@ package core
 
 import (
 	"context"
-
 	"fmt"
-
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,14 +25,38 @@ type UserAgentState struct {
 
 type UserAgentStates map[string]UserAgentState
 
-const userAgentStatesQuery = `
-	with recursive` + UnreadDirectRepliesCTE + `,
+const (
+	userAgentStatesQuery = userAgentStatesMarks + userAgentStatesClears + userAgentStatesUnread +
+		userAgentStatesPinned + userAgentStatesSelect
+	userAgentStateOneQuery = userAgentStatesMarks + userAgentStateNarrow + userAgentStatesClears +
+		userAgentStateNarrow + userAgentStatesUnread + userAgentStateNarrow + userAgentStatesPinned +
+		userAgentStateNarrow + userAgentStatesSelect
+
+	userAgentStateNarrow = ` and session_id = $3`
+	userAgentStatesMarks = `
+	with direct_marks as (
+		select coalesce(marked.session_id, cleared.session_id) as session_id,
+		       marked.read_through, cleared.cleared_before
+		from (
+			select session_id, read_through from user_agent_read
+			where login = $1`
+	userAgentStatesClears = `
+		) marked
+		full join (
+			select session_id, cleared_before from user_agent_state
+			where login = $2`
+	userAgentStatesUnread = `
+		) cleared on cleared.session_id = marked.session_id
+	),
 	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
+		select session_id, unread from user_agent_unread
+		where login = $1`
+	userAgentStatesPinned = `
 	),
 	pinned as (
 		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
+		where login = $1`
+	userAgentStatesSelect = `
 	)
 	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
 	       direct_marks.cleared_before, direct_marks.read_through,
@@ -44,9 +66,17 @@ const userAgentStatesQuery = `
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
 	order by 1
 `
+)
 
 func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, userAgentStatesQuery, UnreadDirectRepliesArgs(login, sessionID)...)
+	canonical := model.CanonicalLogin(login)
+	var rows pgx.Rows
+	var err error
+	if sessionID == nil {
+		rows, err = s.Deps.Store.Pool.Query(ctx, userAgentStatesQuery, canonical, login)
+	} else {
+		rows, err = s.Deps.Store.Pool.Query(ctx, userAgentStateOneQuery, canonical, login, *sessionID)
+	}
 	if err != nil {
 		return nil, err
 	}

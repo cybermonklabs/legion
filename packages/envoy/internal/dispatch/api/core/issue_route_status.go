@@ -26,9 +26,12 @@ type RouteRoster struct {
 	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
 	holders    map[string]string
-	Err        error `json:"-" dispatch:"private"`
+	Err        error          `json:"-" dispatch:"private"`
+	Listing    *AgentsListing `json:"-" dispatch:"private"`
 	sent       time.Time
 }
+
+func (r RouteRoster) SentAt() time.Time { return r.sent }
 
 func (r RouteRoster) state(sessionID string) string {
 	index, held := r.entries[sessionID]
@@ -107,6 +110,22 @@ func (s *Server) sendRouteRoster(ctx context.Context) *queuedRouteRoster {
 		read.readTime = time.Since(started)
 	}
 	return read
+}
+
+func (s *Server) ReadRouteRosterState(ctx context.Context) (RouteRoster, error) {
+	if s.Deps.Envoy == nil {
+		return RouteRoster{Reason: model.RouteReasonUnreachable}, nil
+	}
+	started := time.Now()
+	defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(started)) }()
+	if s.Deps.ListenerRosterUncached {
+		return s.ListRouteRoster(ctx), nil
+	}
+	roster, left, now, seen, err := s.storedRouteRosterState(ctx)
+	if err != nil {
+		return RouteRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
+	}
+	return s.finishRouteRoster(ctx, s.storedRouteRosterState, roster, left, now, seen)
 }
 
 func (s *Server) finishRouteRoster(ctx context.Context, stored storedRosterRead, roster RouteRoster, left time.Duration, now, seen time.Time) (RouteRoster, error) {
@@ -560,12 +579,26 @@ func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	return buildRouteRoster(sessions)
 }
 
+func (s *Server) FetchAndStoreRouteRoster(ctx context.Context) (RouteRoster, error) {
+	var sent time.Time
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&sent); err != nil {
+		return RouteRoster{}, fmt.Errorf("read the database's clock before the listener call: %w", err)
+	}
+	own := s.ListRouteRoster(ctx)
+	stored, _ := s.storeRouteRoster(ctx, sent, own)
+	if !own.Answered && stored.sent.Before(sent) {
+		return own, nil
+	}
+	return stored, nil
+}
+
 func buildRouteRoster(listed []envoy.Session) RouteRoster {
 	roster := RouteRoster{
 		Answered: true,
 		Sessions: listed,
 		entries:  make(map[string]int, len(listed)),
 		holders:  map[string]string{},
+		Listing:  &AgentsListing{},
 	}
 	lastSeen := map[string]int64{}
 	for index, session := range listed {

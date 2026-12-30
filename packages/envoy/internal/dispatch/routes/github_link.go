@@ -100,7 +100,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeSignInRefusal(w, req, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -272,7 +272,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeSignInRefusal(w, req, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)

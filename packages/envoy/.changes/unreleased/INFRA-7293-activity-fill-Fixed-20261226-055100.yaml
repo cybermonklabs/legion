@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The agent-activity release fill includes already-kept session IDs alongside current event and
+  ask authors. Resuming an interrupted trigger-migration set removes orphaned activity counts even
+  when the last event and ask no longer identify the session.
+time: 2026-12-26T05:51:00Z
+custom:
+  Issue: INFRA-7293

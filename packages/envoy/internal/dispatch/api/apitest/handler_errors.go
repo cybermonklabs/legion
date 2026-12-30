@@ -65,3 +65,13 @@ func RouteLines(t *testing.T, logged *LogBuffer, method, route string) []string 
 func OneLineReads(lines []string, status int) bool {
 	return len(lines) == 1 && accesslogtest.Field(lines[0], "status") == fmt.Sprint(status)
 }
+
+func OneRouteLine(t *testing.T, logged *LogBuffer, method, route string) string {
+	t.Helper()
+	named := RouteLines(t, logged, method, route)
+	if len(named) != 1 {
+		t.Fatalf("%d access-log lines name %s %s, want 1:\n%s",
+			len(named), method, route, strings.Join(AccessLines(t, logged), "\n"))
+	}
+	return named[0]
+}

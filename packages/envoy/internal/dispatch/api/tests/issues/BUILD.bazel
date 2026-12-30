@@ -11,6 +11,7 @@ go_test(
         "ask_roster_read_test.go",
         "chosen_label_trees_test.go",
         "close_checks_test.go",
+        "closed_by_client_test.go",
         "closed_issue_writes_test.go",
         "display_trees_routes_seed_test.go",
         "display_trees_routes_test.go",

@@ -39,10 +39,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
+// DB is what Seed writes through: a store's pool (store.Pool), a plain pgx pool and a connection are
+// each one.
 type DB interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 const (
@@ -192,12 +194,19 @@ func (s Sizes) check() error {
 	return nil
 }
 
-// Seed writes the corpus sizes describes on a migrated, empty Dispatch database and answers what
-// it wrote. It writes each part in a statement of its own, so a failure names the part.
+// Seed writes the corpus sizes describes on a migrated Dispatch database that holds no row of the
+// projects LS and LT (ListsProject and SecondProject), whatever else it holds, and answers what
+// it wrote. It writes each part in a statement of its own, so a failure names the part, and each
+// in a transaction of its own whose statement_timeout is off, transaction-local, as
+// storetest.WithoutStatementTimeout sets it: a part is a write of a size no production write is,
+// which the role's default statement_timeout (store.RoleStatementTimeout) would cut on a busy
+// machine. Each quoted source comment commits with its block so a live block indexer cannot
+// write that block between them.
 func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	if err := sizes.check(); err != nil {
 		return Corpus{}, err
 	}
+	db = unboundedWrites{db}
 	var now time.Time
 	if err := db.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: read the database's clock: %w", err)
@@ -256,8 +265,8 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
 		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
 		{"the ask.opened events' own ids", askOpenedIdentityStatement, []any{asks}},
-		{"the issue's comments", issueCommentsStatement, []any{sessionIDs, corpus.AnchorDocument, corpus.IssueAsk, Epoch, sizes.IssueComments}},
-		{"the document's comments", documentCommentsStatement, []any{sessionIDs, corpus.BigDocument, corpus.DocumentAsk, Epoch, sizes.DocumentComments}},
+		{"the issue's comments", issueCommentsStatement, []any{sessionIDs, corpus.AnchorDocument, corpus.IssueAsk, Epoch, sizes.IssueComments, corpus.IssueComments[0]}},
+		{"the document's comments", documentCommentsStatement, []any{sessionIDs, corpus.BigDocument, corpus.DocumentAsk, Epoch, sizes.DocumentComments, corpus.DocumentComments[0]}},
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
@@ -279,11 +288,34 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		return Corpus{}, fmt.Errorf("listseed: encode the roster: %w", err)
 	}
 	var stored bool
-	if err := db.QueryRow(ctx, storeRosterStatement,
-		true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored); err != nil {
+	if err := unbounded(ctx, db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, StoreRosterStatement,
+			true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored)
+	}); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: store the roster: %w", err)
 	}
 	return corpus, nil
+}
+
+type unboundedWrites struct{ DB }
+
+func (w unboundedWrites) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	var tag pgconn.CommandTag
+	err := unbounded(ctx, w.DB, func(tx pgx.Tx) error {
+		var err error
+		tag, err = tx.Exec(ctx, sql, arguments...)
+		return err
+	})
+	return tag, err
+}
+
+func unbounded(ctx context.Context, db DB, write func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+			return fmt.Errorf("turn the statement_timeout off: %w", err)
+		}
+		return write(tx)
+	})
 }
 
 func rosterSession(i, n int, newest int64) envoy.Session {
@@ -502,20 +534,42 @@ const askOpenedIdentityStatement = `
 
 const (
 	issueCommentsStatement = `
-	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, created_at, deleted_at, deleted_by)
+	with seeded_comments as (
+	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, deleted_at, deleted_by)
 	select md5('` + idPrefix + `issue-comment/' || n)::uuid, '` + BigIssue + `',` + commentAuthor + `,
 	       'Comment ' || n || ' on the issue.',
-	       case when n % 25 <> 0 and n % 4 <> 0 then jsonb_build_object('artifact_id', $2::text, 'quote', 'line ' || n) end,
-	       case when n % 10 = 5 then md5('` + idPrefix + `issue-comment/' || (n - 1))::uuid end,
-	       case when n % 25 = 0 then $3::uuid end,` + commentTimes + `
-	from generate_series(1, $5::int) n`
+	       case when n % 25 <> 0 and n % 4 <> 0 and n % 10 <> 5 then jsonb_build_object('artifact_id', $2::text, 'quote', 'line ' || n) end,
+	       case when n in (5005, 5015) then md5('` + idPrefix + `issue-comment/1')::uuid
+	            when n % 10 = 5 then md5('` + idPrefix + `issue-comment/' || (n - 1))::uuid end,
+	       case when n % 25 = 0 then $3::uuid end,
+	       case when n = 5015 then 'comment/' || md5('` + idPrefix + `issue-comment/1')::uuid::text || '#b1' end,
+	       case when n = 5015 then 'Comment 1 on the issue.' end,
+	       case when n = 5015 then 0 end,` + commentTimes + `
+	from generate_series(1, $5::int) n
+	returning id, body
+	)
+	insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+	select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph', encode(sha256(convert_to(c.body, 'UTF8')), 'hex'),
+	       c.body, $4::timestamptz, $4::timestamptz, 1, $4::timestamptz
+	from seeded_comments c where c.id = $6::uuid`
 	documentCommentsStatement = `
-	insert into comments (id, artifact_id, author, body, reply_to, ask_id, created_at, deleted_at, deleted_by)
+	with seeded_comments as (
+	insert into comments (id, artifact_id, author, body, reply_to, ask_id, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, deleted_at, deleted_by)
 	select md5('` + idPrefix + `document-comment/' || n)::uuid, $2::uuid,` + commentAuthor + `,
 	       'Comment ' || n || ' on the document.',
-	       case when n % 10 = 5 then md5('` + idPrefix + `document-comment/' || (n - 1))::uuid end,
-	       case when n % 25 = 0 then $3::uuid end,` + commentTimes + `
-	from generate_series(1, $5::int) n`
+	       case when n = 5005 then md5('` + idPrefix + `document-comment/1')::uuid
+	            when n % 10 = 5 then md5('` + idPrefix + `document-comment/' || (n - 1))::uuid end,
+	       case when n % 25 = 0 then $3::uuid end,
+	       case when n = 5005 then 'comment/' || md5('` + idPrefix + `document-comment/1')::uuid::text || '#b1' end,
+	       case when n = 5005 then 'Comment 1 on the document.' end,
+	       case when n = 5005 then 0 end,` + commentTimes + `
+	from generate_series(1, $5::int) n
+	returning id, body
+	)
+	insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+	select c.id, 'b1', 'comment/' || c.id::text || '#b1', 0, 'paragraph', encode(sha256(convert_to(c.body, 'UTF8')), 'hex'),
+	       c.body, $4::timestamptz, $4::timestamptz, 1, $4::timestamptz
+	from seeded_comments c where c.id = $6::uuid`
 	commentAuthor = `
 	       case when n % 3 = 0 then jsonb_build_object('kind', 'session', 'id', ($1::text[])[n % cardinality($1::text[]) + 1])
 	            else '{"kind":"user","id":"` + Author + `"}'::jsonb end`
@@ -638,7 +692,13 @@ const (
 	from generate_series(0, $2::int - 1) k`
 )
 
-const storeRosterStatement = `
+// StoreRosterStatement is the statement the server stores a listener answer with
+// (storeRouteRosterQuery, internal/dispatch/api/issue_route_status.go), word for word, so the
+// roster row is written as every build writes it and a trigger on it fires as it fires there. It
+// is a copy, not an import of the server, so this package builds in a tree older than the kept
+// values; internal/dispatch/api's TestTheListSeedStoresItsRosterWithTheStatementTheServerDoes
+// holds the two equal.
+const StoreRosterStatement = `
 	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
 	values ($1::boolean, $2::jsonb, $3::timestamptz,
 	        case when $1::boolean then $3::timestamptz + make_interval(secs => $4::float8)
@@ -650,4 +710,5 @@ const storeRosterStatement = `
 	    reason = excluded.reason, retry_after = excluded.retry_after,
 	    reason_sent_at = excluded.reason_sent_at
 	where route_roster.sent_at < excluded.sent_at
+	  and (excluded.answered or not route_roster.answered or route_roster.expires_at <= now())
 	returning true`

@@ -138,7 +138,7 @@ func StatementList(statements []DrivenStatement) string {
 		if statement.Marked {
 			context = "request"
 		}
-		lines = append(lines, "  ["+context+"] "+oneLine(statement.Sql))
+		lines = append(lines, "  ["+context+"] "+OneLine(statement.Sql))
 	}
 	return strings.Join(lines, "\n")
 }

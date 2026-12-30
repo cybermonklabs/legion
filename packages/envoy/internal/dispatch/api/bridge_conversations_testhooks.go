@@ -14,6 +14,19 @@ import (
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type AgentActivityFieldsForTest struct {
+	LastActivity *time.Time
+	OpenAsks     int
+}
+
+type AgentActivityForTest = agentActivity
+
+func AgentActivityLastActivityForTest(v *agentActivity) *time.Time { return v.lastActivity }
+
+func AgentActivityOpenAsksForTest(v *agentActivity) int { return v.openAsks }
+
+var AgentAnswerRowForTest = agentAnswerRow
+
 type AgentConversationMessageForTest = agentConversationMessage
 
 var AgentConversationRootsCTEForTest = agentConversationRootsCTE
@@ -132,6 +145,10 @@ var MyRepliesInboxPageQueryForTest = myRepliesInboxPageQuery
 
 type MyThreadsV2ForTest = myThreadsV2
 
+func NewAgentActivityForTest(f AgentActivityFieldsForTest) *agentActivity {
+	return &agentActivity{lastActivity: f.LastActivity, openAsks: f.OpenAsks}
+}
+
 func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *commentListWarmPlan {
 	return &commentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
 }
@@ -223,6 +240,8 @@ func SendOutcomeReachedForTest(v *sendOutcome) string { return v.reached }
 func SendOutcomeRefusedForTest(v *sendOutcome) *ResolvedMention { return v.refused }
 
 var ServerCommentListAnswerForTest = (*server).CommentListAnswer
+
+var ServerCommentPageV2ForTest = (*server).CommentPageV2
 
 var ServerCreateBroadcastForTest = (*server).createBroadcast
 

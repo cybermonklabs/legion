@@ -276,6 +276,39 @@ func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 	}
 }
 
+func TestAListWhoseRowsMoveTakesOnlyTheOffsetItsDocumentStates(t *testing.T) {
+	t.Parallel()
+	for _, moves := range []bool{true, false} {
+		row := testserver.MadeUpRow()
+		row.Query = widgetQuery{}
+		row.Position = core.PositionField{Field: "seen_at,id", Type: core.PositionTimeAndID, Moves: moves}
+		route := testserver.MadeUpV2Route(row)
+		parameters, err := api.V2QueryParametersForTest(route)
+		if err != nil {
+			t.Fatalf("the query parameters of a list whose rows move %t: %v", moves, err)
+		}
+		var maximum any
+		for _, parameter := range parameters {
+			if parameter.Parameter != nil && parameter.Parameter.Name == "offset" {
+				maximum = parameter.Parameter.Schema["maximum"]
+			}
+		}
+		if moves {
+			assertQueryRefused(t, route, "/api/v2/widgets?offset=5", apicode.InvalidOffset, "after=<seen_at>,<id>")
+			if maximum != 0 {
+				t.Errorf("the document states offset's maximum %v on a list whose rows move, want 0", maximum)
+			}
+			continue
+		}
+		if query, err := decodeQuery(t, route, "/api/v2/widgets?offset=5"); err != nil || query.Offset != 5 {
+			t.Errorf("offset=5 on a list whose rows stay decoded %d, %v; want 5", query.Offset, err)
+		}
+		if maximum != nil {
+			t.Errorf("the document states offset's maximum %v on a list whose rows stay, want none", maximum)
+		}
+	}
+}
+
 func madeUpStateRoute() core.ApiRouteForTest {
 	row := testserver.MadeUpRow()
 	row.Method, row.Pattern, row.Kind = http.MethodPut, "/widgets/{id}/state", core.KindStateForTest

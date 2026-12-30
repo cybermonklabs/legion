@@ -849,6 +849,8 @@ api.inboxDismissRequest restore none
 api.inboxDismissRequest seen_replies{} none
 api.inboxDismissRequest threads[] none
 api.inboxDismissRequest urgency[] none
+api.inboxMuteRequest seen_replies{} none
+api.inboxMuteRequest threads[] none
 api.inboxReadRequest artifact none
 api.inboxReadRequest issue issue
 api.inboxReadRequest kind[] none
