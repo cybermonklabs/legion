@@ -557,16 +557,6 @@ func (s *sourceRead) Read(p []byte) (int, error) {
 // connection's deadlines reaches it through this wrapper.
 func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 
-type requestStartKey struct{}
-
-// RecordRequestStart stamps each request at the server's root handler, where Dispatch installs
-// it only when test hooks are enabled. Handler and Refused read the same timestamp.
-func RecordRequestStart(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestStartKey{}, time.Now())))
-	})
-}
-
 // Handler serves one route and logs the request when it ends. route is the route's own pattern
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
 // ids their paths carry. A handler that panics (an artifact download whose store fails mid-stream
@@ -1711,8 +1701,6 @@ const (
 
 	fieldContinuation = "continuation"
 
-	fieldRequestStartedAt = "request_started_at"
-
 	fieldMemberOf = "member_of"
 )
 
@@ -1885,9 +1873,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
-	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
-		attrs = append(attrs, slog.String(fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano)))
-	}
+	attrs = appendRequestStart(attrs, r)
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()
 	}
