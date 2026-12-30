@@ -142,11 +142,10 @@ test("words that ask and name an issue Dispatch cannot find keep the answer, the
 
   await openBar(page);
   await box(page).fill(words);
-  await expect(
-    bar(page).getByRole("option").first(),
-    "the Do row for words that ask and change"
-  ).toHaveId("search-option-do");
-  await page.keyboard.press("Enter");
+  const started = startedRuns(page);
+  await bar(page).locator("#search-option-do").click();
+  await expect.poll(() => started.length, { message: "the runs the Do row started" }).toBe(1);
+  expect(started[0], "the Do row's words and line").toMatchObject({ line: "do", words });
   const parts = bar(page).getByTestId("plan-run").locator("[data-plan-answer]");
   await expect(parts, "the two parts of the turn").toHaveCount(2, { timeout: 8000 });
   await expect(parts.nth(0), "the answer, first").toContainText(answer);
