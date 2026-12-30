@@ -240,14 +240,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if len(unruled) > 0 {
 		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
 	}
-	reserved, err := copyNodesReservedAmiss(ctx, database.Pool)
-	if err != nil {
-		return nil, err
-	}
-	if len(reserved) > 0 {
-		return nil, fmt.Errorf("the source holds author-only graph nodes of kinds that the server reserves for no author: %s; "+
-			"the copy's rules do not find their words in every table, so it copies nothing while one is held", strings.Join(reserved, ", "))
-	}
 
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
 	if err != nil {
