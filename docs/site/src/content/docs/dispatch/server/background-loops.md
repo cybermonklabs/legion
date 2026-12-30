@@ -131,9 +131,14 @@ An event has parts, such as the head of its pull request, its push or its change
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
-- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or no later read can bring the CI runs of a merged head: its CI record overflowed, NATS holds no CI bucket, or the record of a settled merge is gone.
-- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
-- **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
+- **Given up at once:** a part that no repeat can apply.
+  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or no later read can bring the CI runs of a merged head: its only CI record overflowed, NATS holds no CI bucket, or the record of a settled merge is gone.
+
+- **Kept at once:** a part that another try within minutes does not help.
+  GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
+
+- **Handed back to NATS:** a part with any other failure.
+  After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
 Three parts are not kept.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
@@ -148,7 +153,9 @@ An event that it cannot keep goes back without a limit, unless PostgreSQL refuse
 A failure is only logged where other work makes the same thing again:
 
 - the write of `last_event_at`: the next event
+
 - the read of a CI-results run: its own repair
+
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
