@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/steps", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/issues/{key}/steps"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/steps", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - " +
 			"the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the " +
 			"order of its first run - and each task's runs in the order they ran: each " + stepRecordText +
@@ -19,10 +20,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"GET /api/v2/issues/{key}/step-tasks reads each task's document, needs and planned steps. A closed issue's " +
 			"read too; an issue no step ran on reads []. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-		Handler:  s.listIssueStepsV2,
-		Resource: "steps", Kind: kindCollection, Key: "{id}",
+		Handler:  (&server{Server: s}).listIssueStepsV2,
+		Resource: "steps", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:    issueStepsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.StepRecord]{}},
-		Refusals: listRefusals(issueMissingRefusal),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepRecord]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })

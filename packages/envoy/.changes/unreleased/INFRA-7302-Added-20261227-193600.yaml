@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `envoy-dispatch recount-search-words <KEY>` counts the words of one project's search rows again,
+  as the running server's walk does for a project on its list. `store/README.md` gives the query
+  that compares every kept count with its rows in one snapshot, and says what a `relists` total
+  above 0 means.
+time: 2026-12-27T19:36:00Z
+custom:
+  Issue: INFRA-7302

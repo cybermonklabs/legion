@@ -24,12 +24,15 @@ import {
   createProject,
   createProjectDocument,
   dashboardOrigin,
+  e2eAgentToken,
   patchIssue,
   publishAgentStreamFrame,
+  publishAgentStreamImagePiece,
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
+  userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
@@ -54,6 +57,7 @@ import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
   distCommit,
@@ -135,7 +139,11 @@ const shown = {
   document: "The handbook explains the rollout.",
   issue: "Roll out two builds",
   issueArtifact: "These notes track the rollout.",
+  picture: "The rollout page as I see it.",
   spec: "Both builds serve every page.",
+  treeIssue: "Draw both builds in one outline",
+  treePost: "Each build draws the outline the other build wrote.",
+  treeRequirement: "Every row of the outline loads from either build.",
 };
 
 const longListItems = 300;
@@ -163,6 +171,46 @@ interface Seeded {
   readonly issueArtifact: string;
   readonly issueFile: string;
   readonly priority: string;
+  readonly treeIssue: string;
+  readonly treePost: string;
+  readonly treeRequirement: string;
+}
+
+async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "treeRequirement">> {
+  const issue = (await createIssue({ project: "CORE", title: shown.treeIssue })).key;
+  const posted = await fetch(new URL(`/api/v2/issues/${issue}/comments`, baseUrl), {
+    body: JSON.stringify({ body: shown.treePost, under: `dispatch://${issue}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the post in the tree: ${await posted.clone().text()}`).toBe(true);
+  const post = ((await posted.json()) as { readonly id: string }).id;
+  const proposed = await fetch(new URL(`/api/v2/issues/${issue}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: messageAuthor.actor,
+      ops: [
+        {
+          kind: "requirement",
+          op: "create",
+          text: shown.treeRequirement,
+          under: `dispatch://${issue}/comment/${post}`,
+        },
+      ],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(proposed.status, `the requirement in the tree: ${await proposed.clone().text()}`).toBe(
+    200
+  );
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await proposed.json();
+  const [requirement] = answer.nodes;
+  if (requirement === undefined) throw new Error("the proposal wrote no requirement");
+  return {
+    treeIssue: issue,
+    treePost: post,
+    treeRequirement: requirement.address.replace(/^dispatch:\/\//, ""),
+  };
 }
 
 async function seedEveryRoute(): Promise<Seeded> {
@@ -237,6 +285,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
+  await publishAgentStreamImagePiece(session.session_id, "picture-1", PNG_RED);
   await publishAgentStreamFrame(
     session.session_id,
     {
@@ -265,6 +314,28 @@ async function seedEveryRoute(): Promise<Seeded> {
           seq: 2,
           v: 1,
         },
+        {
+          kind: "message",
+          message: {
+            at: 3_000,
+            id: "u3000",
+            images: [
+              {
+                bytes: Buffer.byteLength(PNG_RED, "base64"),
+                cursor: "picture-1",
+                mimeType: "image/png",
+              },
+            ],
+            parts: [
+              { text: shown.picture, type: "text" },
+              { text: "[image]", type: "text" },
+            ],
+            role: "user",
+            streaming: false,
+          },
+          seq: 3,
+          v: 1,
+        },
       ],
       session_id: session.session_id,
       v: 1,
@@ -282,6 +353,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
     priority: priority.id,
+    ...(await seedTree()),
   };
 }
 
@@ -294,6 +366,15 @@ interface Visit {
   readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
+  readonly addsNoAsset?: true;
+}
+
+const walkParts = ["the visits that load every asset", "the visits that add no asset"] as const;
+
+type WalkPart = (typeof walkParts)[number];
+
+function partOf(visit: Visit): WalkPart {
+  return visit.addsNoAsset ? "the visits that add no asset" : "the visits that load every asset";
 }
 
 function heading(page: Page, name: string): Locator {
@@ -337,16 +418,32 @@ const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
 const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
+const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
+
+const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js$/;
+
+const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
+
+function treeRow(page: Page, row: string): Locator {
+  return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
+}
+
+const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
+  const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
+  const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
+  const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -362,6 +459,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/",
     },
     {
+      addsNoAsset: true,
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
       route: "/",
       shows: (page) => [
@@ -372,6 +470,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/",
     },
     {
+      addsNoAsset: true,
       route: "/answers",
       shows: (page) => [
         page
@@ -392,6 +491,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits",
     },
     {
+      addsNoAsset: true,
       route: "/unsent-edits/:artifactId",
       shows: (page) =>
         keepsEdits
@@ -403,12 +503,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits/00000000-0000-4000-8000-000000000000",
     },
     {
+      addsNoAsset: true,
       route: "/replies",
       shows: (page) => [heading(page, "Inbox")],
       url: "/replies",
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
+      addsNoAsset: true,
       route: "/agents/workspace",
       shows: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
       url: "/agents/workspace",
@@ -441,6 +543,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .getByTestId("agent-message-assistant")
           .locator("li")
           .nth(agentReplyNotes - 1),
+        drawsPictures
+          ? page.getByRole("img", { name: /^PNG from the conversation/ })
+          : page.getByTestId("agent-message-user").filter({ hasText: shown.picture }),
       ],
       url: `${agent}/live`,
     },
@@ -470,8 +575,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/machines/${machine}`,
     },
-    { route: "/issues/:key/*", shows: (page) => [issueHeading(page, shown.issue)], url: issue },
     {
+      addsNoAsset: true,
+      route: "/issues/:key/*",
+      shows: (page) => [issueHeading(page, shown.issue)],
+      url: issue,
+    },
+    {
+      addsNoAsset: true,
       loads: ["dashboard"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -483,6 +594,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/dashboard`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.spec),
@@ -507,6 +619,42 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
+      loads: ["issue-threads"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        threadsTab
+          ? [page.getByRole("list", { name: "Threads" }).getByText(shown.comment)]
+          : [heading(page, "Page not found")],
+      url: `${issue}/threads?threads=1`,
+    },
+    {
+      loads: ["conversation-tree"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTree
+          ? [
+              treeRow(page, `comment/${seed.treePost}`).getByText(shown.treePost),
+              treeRow(page, seed.treeRequirement).getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue), page.locator("#issue-conversation-panel")],
+      url: `/issues/${seed.treeIssue}/conversation?conversation=tree`,
+    },
+    {
+      loads: ["conversation-tree-views"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTreeViews
+          ? [
+              page
+                .locator(
+                  `[data-tree-view="spec"] [data-view-requirement="${seed.treeRequirement}"]`
+                )
+                .getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue)],
+      url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
+    },
+    {
       loads: ["issue-map"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -524,11 +672,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/children`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByTestId(`artifact-${seed.issueArtifact}`)],
       url: `${issue}/artifacts`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.issueArtifact),
@@ -545,6 +695,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -579,6 +730,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/architecture",
       shows: (page) => [
         page.getByTestId("architecture-source").filter({ hasText: "acme/architecture/main" }),
@@ -586,6 +738,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/architecture",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/issues",
       shows: (page) => [
         page.locator("#project-issues-panel").getByText(shown.issue, { exact: true }).first(),
@@ -593,6 +746,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/access",
       shows: (page) => [
         page
@@ -602,6 +756,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/access",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
@@ -609,6 +764,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/delivery",
       shows: (page) =>
         pipelinePage
@@ -621,6 +777,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/delivery",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/pipeline",
       shows: (page) =>
         pipelinePage
@@ -639,6 +796,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
+      addsNoAsset: true,
       route: "/credentials/*",
       shows: (page) => [heading(page, "Inbox")],
       url: "/credentials/record-old-broker",
@@ -648,7 +806,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) => [heading(page, "Enter machine login code")],
       url: "/credentials/machine",
     },
-    { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
+    {
+      addsNoAsset: true,
+      route: "/settings",
+      shows: (page) => [heading(page, "Settings")],
+      url: "/settings",
+    },
     {
       after: async (page) => {
         if (!prList) return;
@@ -674,7 +837,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: "/people/alice",
     },
-    { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
+    {
+      addsNoAsset: true,
+      route: "*",
+      shows: (page) => [heading(page, "Page not found")],
+      url: "/no-such-page",
+    },
     {
       after: async (page) => {
         const search = searchBar(page);
@@ -813,10 +981,11 @@ const missedReported = 20;
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
-  assetProcess: DispatchProcess
+  assetProcess: DispatchProcess,
+  part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -945,10 +1114,11 @@ async function walk(
   expect
     .soft(
       failures,
-      `every route renders with its page from Dispatch ${pageProcess.toUpperCase()} and its ` +
-        `assets from ${assetsFrom}`
+      `${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset ` +
+        `from ${assetsFrom}`
     )
     .toEqual([]);
+  if (part === "the visits that add no asset") return;
   const missed = [...dist.files.keys()].filter(
     (file) =>
       /\.(js|css)$/.test(file) &&
@@ -978,27 +1148,27 @@ async function walk(
   }
   expect(
     missed,
-    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
+    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}, in the ` +
+      "visits without addsNoAsset"
   ).toEqual([]);
 }
 
 const walkTimeout = 300_000;
 
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "a", "b");
-});
-
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "b", "a");
-});
+for (const [pageProcess, assetProcess] of [
+  ["a", "b"],
+  ["b", "a"],
+] as const) {
+  for (const part of walkParts) {
+    // SLOW(>=2s): a walk of about half the visits, one page load each, waiting on its own content.
+    test(`${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`, async ({
+      browser,
+    }) => {
+      test.setTimeout(walkTimeout);
+      await walk(browser, pageProcess, assetProcess, part);
+    });
+  }
+}
 
 async function focusedTab(
   browser: Browser,
@@ -1187,9 +1357,9 @@ async function roll(
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());
-    const mark = (await proxied()).length;
     stopped = true;
     await stopProcess(outgoing);
+    const mark = (await proxied()).length;
     await expect
       .poll(liveEntries, { ...registry, message: `only ${survivorName} is live after the stop` })
       .toEqual([to.dist.entry]);

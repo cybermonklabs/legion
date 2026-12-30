@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "displaymodel",
     srcs = [
+        "advice.go",
         "approvals.go",
+        "asks.go",
         "checks.go",
         "coverage.go",
         "decisions.go",
@@ -16,8 +18,10 @@ go_library(
         "my_answers.go",
         "my_replies.go",
         "priorities.go",
+        "reference_questions.go",
         "reference_targets.go",
         "references.go",
+        "replies.go",
         "search.go",
         "session_answers.go",
         "suggestions.go",

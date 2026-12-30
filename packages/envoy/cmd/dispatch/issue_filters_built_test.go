@@ -40,7 +40,15 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, next_number) values ('P01', 'Changed-after padding', 'person-0', $1)`, changedAfterPadding+1); err != nil {
 		t.Fatalf("write the padding project: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	paddingTx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the padding issues: %v", err)
+	}
+	defer func() { _ = paddingTx.Rollback(context.Background()) }()
+	if _, err := paddingTx.Exec(ctx, `alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`); err != nil {
+		t.Fatalf("pause the padding issues' derived insert triggers: %v", err)
+	}
+	if _, err := paddingTx.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, created_by, rank)
 		select 'P01-' || n, 'P01', n, 'Changed-after padding issue ' || n, 'icebox', '{"kind":"user","id":"person-0"}'::jsonb, lpad(n::text, 8, '0')
 		from generate_series(1, $1::int) as n
@@ -49,6 +57,38 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	}
 	for n := 1; n <= changedAfterPadding; n++ {
 		rows.padding = append(rows.padding, "P01-"+strconv.Itoa(n))
+	}
+	if _, err := paddingTx.Exec(ctx, `set constraints all immediate`); err != nil {
+		t.Fatalf("run the padding issues' other deferred triggers: %v", err)
+	}
+	if _, err := paddingTx.Exec(ctx, `alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`); err != nil {
+		t.Fatalf("resume the padding issues' derived insert triggers: %v", err)
+	}
+	for batch := range slices.Chunk(rows.padding, 500) {
+		if _, err := paddingTx.Exec(ctx, `select public.issue_resolved_recompute($1::text[], false)`, batch); err != nil {
+			t.Fatalf("resolve the padding issues from %s: %v", batch[0], err)
+		}
+		if _, err := paddingTx.Exec(ctx, `select public.priority_members_recompute($1::text[], null, false)`, batch); err != nil {
+			t.Fatalf("write the padding issues' priority members from %s: %v", batch[0], err)
+		}
+	}
+	if err := paddingTx.Commit(ctx); err != nil {
+		t.Fatalf("commit the padding issues: %v", err)
+	}
+	var resolved, members, enabled int
+	if err := database.Pool.QueryRow(ctx, `
+		select
+		  (select count(*) from issue_resolved where issue_key = any($1::text[]) and repo is null
+		     and not repo_too_deep and priority is null and priority_source is null and component_owner is null),
+		  (select count(*) from priority_members where issue_key = any($1::text[])),
+		  (select count(*) from pg_trigger where tgrelid = 'issues'::regclass
+		     and tgname in ('issues_issue_resolved_insert', 'issues_priority_members_insert') and tgenabled = 'O')
+	`, rows.padding).Scan(&resolved, &members, &enabled); err != nil {
+		t.Fatalf("read the padding's derived rows and trigger states: %v", err)
+	}
+	if resolved != changedAfterPadding || members != 0 || enabled != 2 {
+		t.Fatalf("padding holds %d resolved rows, %d priority members and %d enabled insert triggers, want %d, 0 and 2",
+			resolved, members, enabled, changedAfterPadding)
 	}
 	if err := database.Pool.QueryRow(ctx, `
 		select (array_agg(key order by number))[1], (array_agg(key order by number))[2]
@@ -110,28 +150,35 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	return rows
 }
 
+type builtIssueItem struct {
+	Key              string   `json:"key"`
+	Status           string   `json:"status"`
+	Parent           *string  `json:"parent"`
+	Route            *string  `json:"route"`
+	RouteStatus      *string  `json:"route_status"`
+	LastEventID      *int64   `json:"last_event_id"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	Advances         []struct {
+		ID        string `json:"id"`
+		Inherited bool   `json:"inherited"`
+	} `json:"advances"`
+	Progress struct {
+		Children *struct {
+			Total int `json:"total"`
+		} `json:"children"`
+	} `json:"progress"`
+}
+
 type builtIssuePage struct {
-	Items []struct {
-		Key              string   `json:"key"`
-		Parent           *string  `json:"parent"`
-		LastEventID      *int64   `json:"last_event_id"`
-		ResolvedPriority *int     `json:"resolved_priority"`
-		PriorityFrom     *string  `json:"priority_from"`
-		BlockedBy        []string `json:"blocked_by"`
-		Needs            []string `json:"needs"`
-		Advances         []struct {
-			ID        string `json:"id"`
-			Inherited bool   `json:"inherited"`
-		} `json:"advances"`
-		Progress struct {
-			Children *struct {
-				Total int `json:"total"`
-			} `json:"children"`
-		} `json:"progress"`
-	} `json:"items"`
-	Total           *int   `json:"total"`
-	ChangedThrough  *int64 `json:"changed_through"`
-	ChangedComplete *bool  `json:"changed_complete"`
+	Items           []builtIssueItem `json:"items"`
+	Total           *int             `json:"total"`
+	Limit           int              `json:"limit"`
+	Offset          int              `json:"offset"`
+	ChangedThrough  *int64           `json:"changed_through"`
+	ChangedComplete *bool            `json:"changed_complete"`
 }
 
 func (p builtIssuePage) keys() []string {
@@ -350,95 +397,101 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 			t.Fatalf("read the priorities of %s, %s and %s: %v", corpus.StatingChild, corpus.HiddenMiddle, corpus.PriorityTop, err)
 		}
 		level, middle, top := strconv.Itoa(statingLevel), strconv.Itoa(middleLevel), strconv.Itoa(topLevel)
+		var running sync.WaitGroup
+		defer running.Wait()
 		for _, reader := range []struct {
 			login  string
 			member bool
 		}{{corpus.Member, true}, {corpus.Outsider, false}} {
-			answers := map[string]builtIssuePage{}
-			read := func(path string) builtIssuePage {
-				t.Helper()
-				if all, sent := answers[path]; sent {
-					return all
-				}
-				var all builtIssuePage
-				for offset := 0; ; offset += 250 {
-					paged := path + "&limit=250&offset=" + strconv.Itoa(offset)
-					page := builtPage(t, paged+" as "+reader.login, process.send(t, http.MethodGet, paged, "", asUser(reader.login)))
-					all.Items = append(all.Items, page.Items...)
-					if len(page.Items) < 250 {
-						answers[path] = all
-						return all
-					}
-				}
-			}
-			throughHidden, pastLink, restating, belowStating := "", "", "access-01:false", "access-02:true"
-			throughFrom := ""
-			if reader.member {
-				throughHidden, pastLink = "access-01:true", "access-01:true,access-03:true"
-				restating, belowStating = "access-01:false,access-03:true", "access-01:true,access-02:true"
-				throughFrom = corpus.HiddenMiddle
-			}
 			for _, route := range []string{"/api/v2/issues?", project + "?"} {
-				texts := func(key, anchor string, reaches bool) []string {
-					paths := []string{route, route + "key=" + key}
-					if reaches {
-						paths = append(paths, route+"ancestor="+anchor)
-					}
-					return paths
-				}
-				for _, row := range []struct {
-					key, anchor, entries, level, from string
-					reaches                           bool
-					filters                           map[string]bool
-				}{
-					{corpus.VisibleChild, corpus.AboveHidden, throughHidden, middle, throughFrom, reader.member,
-						map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member, "priority=" + middle: true, "priority=none": false}},
-					{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, top, corpus.PriorityTop, reader.member,
-						map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member, "priority=" + top: true, "priority=none": false}},
-					{corpus.RestatingChild, corpus.PriorityTop, restating, "", "", reader.member,
-						map[string]bool{"advances=access-01&own=true": !reader.member, "advances=access-03": reader.member, "advances=access-01": true}},
-					{corpus.BelowStatingChild, corpus.StatingChild, belowStating, level, corpus.StatingChild, true,
-						map[string]bool{"advances=access-02": true, "priority=" + level: true, "advances=access-01": reader.member, "advances=none": false}},
-				} {
-					for _, path := range texts(row.key, row.anchor, row.reaches) {
-						var found bool
-						for _, item := range read(path).Items {
-							if item.Key != row.key {
-								continue
+				running.Go(func() {
+					t.Run(reader.login+" "+route, func(t *testing.T) {
+						answers := map[string]builtIssuePage{}
+						read := func(path string) builtIssuePage {
+							t.Helper()
+							if all, sent := answers[path]; sent {
+								return all
 							}
-							found = true
-							entries := make([]string, len(item.Advances))
-							for i, entry := range item.Advances {
-								entries[i] = entry.ID + ":" + strconv.FormatBool(entry.Inherited)
-							}
-							if got := strings.Join(entries, ","); got != row.entries {
-								t.Errorf("%s as %s: %s answers advances %q, want %q", path, reader.login, row.key, got, row.entries)
-							}
-							if row.level == "" {
-								continue
-							}
-							priority, from := "none", ""
-							if item.ResolvedPriority != nil {
-								priority = strconv.Itoa(*item.ResolvedPriority)
-							}
-							if item.PriorityFrom != nil {
-								from = *item.PriorityFrom
-							}
-							if priority != row.level || from != row.from {
-								t.Errorf("%s as %s: %s answers resolved_priority %s from %q, want %s from %q",
-									path, reader.login, row.key, priority, from, row.level, row.from)
+							var all builtIssuePage
+							for offset := 0; ; offset += 250 {
+								paged := path + "&limit=250&offset=" + strconv.Itoa(offset)
+								page := builtPage(t, paged+" as "+reader.login, process.send(t, http.MethodGet, paged, "", asUser(reader.login)))
+								all.Items = append(all.Items, page.Items...)
+								if len(page.Items) < 250 {
+									answers[path] = all
+									return all
+								}
 							}
 						}
-						if !found {
-							t.Errorf("%s as %s did not answer %s", path, reader.login, row.key)
+						throughHidden, pastLink, restating, belowStating := "", "", "access-01:false", "access-02:true"
+						throughFrom := ""
+						if reader.member {
+							throughHidden, pastLink = "access-01:true", "access-01:true,access-03:true"
+							restating, belowStating = "access-01:false,access-03:true", "access-01:true,access-02:true"
+							throughFrom = corpus.HiddenMiddle
 						}
-						for filter, want := range row.filters {
-							if found := slices.Contains(read(path+"&"+filter).keys(), row.key); found != want {
-								t.Errorf("%s&%s as %s answered %s: %v, want %v", path, filter, reader.login, row.key, found, want)
+						texts := func(key, anchor string, reaches bool) []string {
+							paths := []string{route, route + "key=" + key}
+							if reaches {
+								paths = append(paths, route+"ancestor="+anchor)
+							}
+							return paths
+						}
+						for _, row := range []struct {
+							key, anchor, entries, level, from string
+							reaches                           bool
+							filters                           map[string]bool
+						}{
+							{corpus.VisibleChild, corpus.AboveHidden, throughHidden, middle, throughFrom, reader.member,
+								map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member, "priority=" + middle: true, "priority=none": false}},
+							{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, top, corpus.PriorityTop, reader.member,
+								map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member, "priority=" + top: true, "priority=none": false}},
+							{corpus.RestatingChild, corpus.PriorityTop, restating, "", "", reader.member,
+								map[string]bool{"advances=access-01&own=true": !reader.member, "advances=access-03": reader.member, "advances=access-01": true}},
+							{corpus.BelowStatingChild, corpus.StatingChild, belowStating, level, corpus.StatingChild, true,
+								map[string]bool{"advances=access-02": true, "priority=" + level: true, "advances=access-01": reader.member, "advances=none": false}},
+						} {
+							for _, path := range texts(row.key, row.anchor, row.reaches) {
+								var found bool
+								for _, item := range read(path).Items {
+									if item.Key != row.key {
+										continue
+									}
+									found = true
+									entries := make([]string, len(item.Advances))
+									for i, entry := range item.Advances {
+										entries[i] = entry.ID + ":" + strconv.FormatBool(entry.Inherited)
+									}
+									if got := strings.Join(entries, ","); got != row.entries {
+										t.Errorf("%s as %s: %s answers advances %q, want %q", path, reader.login, row.key, got, row.entries)
+									}
+									if row.level == "" {
+										continue
+									}
+									priority, from := "none", ""
+									if item.ResolvedPriority != nil {
+										priority = strconv.Itoa(*item.ResolvedPriority)
+									}
+									if item.PriorityFrom != nil {
+										from = *item.PriorityFrom
+									}
+									if priority != row.level || from != row.from {
+										t.Errorf("%s as %s: %s answers resolved_priority %s from %q, want %s from %q",
+											path, reader.login, row.key, priority, from, row.level, row.from)
+									}
+								}
+								if !found {
+									t.Errorf("%s as %s did not answer %s", path, reader.login, row.key)
+								}
+								for filter, want := range row.filters {
+									if found := slices.Contains(read(path+"&"+filter).keys(), row.key); found != want {
+										t.Errorf("%s&%s as %s answered %s: %v, want %v", path, filter, reader.login, row.key, found, want)
+									}
+								}
 							}
 						}
-					}
-				}
+					})
+				})
 			}
 		}
 	})
