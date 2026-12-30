@@ -99,7 +99,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		return func(t *testing.T) bool {
 			t.Helper()
 			var goesOn bool
-			if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(t.Context(), query, args...).Scan(&goesOn); err != nil {
+			if err := api.ServerDepsForTest(served).System.Pool.QueryRow(t.Context(), query, args...).Scan(&goesOn); err != nil {
 				t.Fatalf("read whether the run goes on: %v", err)
 			}
 			return goesOn
@@ -122,7 +122,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	}
 	say := func(t *testing.T, s stream, id string, texts ...string) {
 		t.Helper()
-		pool := api.ServerDepsForTest(s.served).Store.Pool
+		pool := api.ServerDepsForTest(s.served).System.Pool
 		lease, err := goingrun.Claim(t.Context(), pool, "worker", 1)
 		if err != nil || lease == nil || lease.ID != id {
 			t.Fatalf("claim the run: %+v, %v", lease, err)
@@ -252,7 +252,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		admitted := signIn.asked.Load()
 		apitest.WaitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.Armed.Store(true)
-		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, "alice", api.GoingStoppedByPersonForTest); err != nil {
+		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).System.Pool, id, "alice", api.GoingStoppedByPersonForTest); err != nil {
 			t.Fatalf("stop the run: %v", err)
 		}
 		api.ServerGoingRunEventsForTest(s.served).NotifyRunChanged(id)
@@ -295,7 +295,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		{"an answer's, during a frame's write", func(t *testing.T) stream {
 			s, id := answer(t, testserver.TestServerOptions{})
 			for _, text := range []string{"The ferry", " left."} {
-				if _, err := api.AppendGoingEventForTest(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, going.Text(text)); err != nil {
+				if _, err := api.AppendGoingEventForTest(t.Context(), api.ServerDepsForTest(s.served).System.Pool, id, going.Text(text)); err != nil {
 					t.Fatalf("store the frame %q: %v", text, err)
 				}
 			}

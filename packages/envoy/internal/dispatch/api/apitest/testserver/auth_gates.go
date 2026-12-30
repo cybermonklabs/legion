@@ -182,7 +182,7 @@ func (g *GateReads) Inside(served *api.ServerForTest, asked *http.Request, gate 
 			if err := gate(r); err != nil {
 				api.ServerWriteHandlerErrorForTest(served, w, r, err)
 			}
-		}))(response, asked)
+		}))(response, asked.WithContext(api.ServerRequestContextForTest(served, asked.Context())))
 		return response
 	}
 }

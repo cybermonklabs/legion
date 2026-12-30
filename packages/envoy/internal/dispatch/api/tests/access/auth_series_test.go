@@ -744,8 +744,8 @@ func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
 			held.When = inARequest
 			rig := newAuthSocketRig(t, time.Hour, clocktest.New(time.Now()), registry, held)
 			rig.CreateSpec(t)
-			apitest.PublishBuild(t, api.ServerDepsForTest(rig.Served).Store, "build-live", entry)
-			apitest.RegisterProcess(t, api.ServerDepsForTest(rig.Served).Store, "build-live", 0)
+			apitest.PublishBuild(t, api.ServerDepsForTest(rig.Served).System, "build-live", entry)
+			apitest.RegisterProcess(t, api.ServerDepsForTest(rig.Served).System, "build-live", 0)
 			before, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthCookieForTest)
 
 			held.Armed.Store(true)
