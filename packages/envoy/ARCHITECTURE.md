@@ -935,6 +935,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The metric of the contact is what the follower's own statements find in the state's row, so it covers the other processes and a restart.
   Without a login database of its own (`BROKER_NATS_LOGIN_DATABASE_URL`) the follower uses the broker's pool, and a full pool there delays a cut.
 
+- The sign-ins at the hub that wait at the same moment write their paths and lists in one transaction (`logindb.Writes`), so a wave after a restart of the hub waits for the disk once for each batch and not once or twice for each session.
+  None is answered before that commit, and none waits for others to come: one that finds no batch under way goes out at once.
+  A batch that fails says nothing about the sign-ins in it, so each of them then writes alone, as a question of its own.
+  A batch locks its rows in the order of table and session, and the sweeps skip locked rows.
+  A new statement that locks several of these rows in one transaction has to do one of the two, or it can end in a deadlock with a batch.
+  A sweep picks its rows in a materialized `with`, since PostgreSQL may run a limited subquery again for each row of the table, and no connection keeps its plan (`logindb.DeleteInBatches`).
+
+- A sign-in asks the login's database only in one of the 64 places for decisions, and for 200 ms a question (`logindb.Ask`).
+  Its write waits for the shared commit outside of them (`logindb.Wait`), as one of at most 1,024, so a disk that stands still holds up neither a service nor a session that writes nothing.
+  That wait may take what is left of the decision's 1.5 s, less the 200 ms of a list that is still to come and 100 ms for the answer, and never less than a question may.
+  Past the bound a write waits in its place, and for no longer than a question.
+  A new question of a sign-in to that database has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
+
 - A sign-in is judged by the applied list without a further trip to the login's database.
   Its prepared path statement also reads the current list hash and remaining database-clock contact, and takes no state-row lock.
   The token-neutral verdict runs before a first path is written, and the write stands only while its judged hash is still applied.

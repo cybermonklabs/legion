@@ -3,12 +3,12 @@
 # must fail: TestALoginWaitsForAChangeThatIsNotCommitted/a-stored-path
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -385,7 +385,7 @@
+@@ -389,7 +389,7 @@
+ 		return storedPath{}, false, nil, fmt.Errorf("sessionpath: read the stored path and Dispatch's access list: %w", err)
  	}
- 	programs := l.programs()
- 	for {
--		stored, found, access, err := s.storedPathAndAccess(ctx, l.Session, sharedLock)
-+		stored, found, access, err := s.storedPathAndAccess(ctx, l.Session, "")
- 		if err != nil {
- 			return Admission{}, nil, err
- 		}
+ 	defer end()
+-	stored, found, access, err = s.storedPathAndAccess(ctx, session, sharedLock)
++	stored, found, access, err = s.storedPathAndAccess(ctx, session, "")
+ 	if err != nil || found {
+ 		return stored, found, access, err
+ 	}

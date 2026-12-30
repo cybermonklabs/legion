@@ -845,3 +845,59 @@ func TestACopyWithoutItsHubTakesTheOperatorsRequests(t *testing.T) {
 		})
 	}
 }
+
+const commitCanStandStill = `create function example_stands_still() returns trigger language plpgsql as $$ begin
+		perform set_config('lock_timeout', '0', true);
+		perform pg_advisory_xact_lock_shared(hashtext(tg_table_schema));
+		return null;
+	end $$`
+
+func (s *cutStand) standEveryCommitStill(t *testing.T) (holder pgx.Tx) {
+	t.Helper()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := s.db.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(commitCanStandStill)
+	rows, err := s.db.Query(t.Context(), `select oid::regclass::text from pg_class where relkind = 'r' and relnamespace = current_schema()::regnamespace`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Contains(tables, "session_lists") || !slices.Contains(tables, "nats_cuts") {
+		t.Fatalf("the tables whose commits are to stand still are %v (%v), want all of the auth service's", tables, err)
+	}
+	for _, table := range tables {
+		exec(`create constraint trigger example_stands_still after insert or update or delete on ` + table + `
+			deferrable initially deferred for each row execute function example_stands_still()`)
+	}
+	holder, err = s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext(current_schema()))`); err != nil {
+		t.Fatal(err)
+	}
+	return holder
+}
+
+func TestAServiceSignsInWhileEveryCommitStandsStill(t *testing.T) {
+	t.Parallel()
+	s := newCutStand(t)
+	p, token := s.legacySession(t, "ses_waits")
+	holder := s.standEveryCommitStill(t)
+	waits := p.signInMeanwhile(token)
+	storetest.AwaitLockWaiters(t, s.db, holder, 1)
+	for _, hub := range s.hubs {
+		requireServiceIn(t, hub.URL(), s.podToken(t, "pod-of-a-service"), "a service at "+hub.Name()+" while every commit stands still")
+	}
+	if err := holder.Rollback(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if in := testwait.Receive(t, "the hub's answer to the session whose commit stood still", waits); in.err == nil {
+		in.conn.Close()
+	}
+}
