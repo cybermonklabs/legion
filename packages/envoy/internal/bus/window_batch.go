@@ -30,7 +30,7 @@ type BatchOutcome struct {
 
 // BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
 // once the bus read the stream's acknowledgement covering it before the window stopped
-// (window.Stop). Past what was covered, it is given once the batch has ended: as BatchItemAnswer
+// (Sender.Stop). Past what was covered, it is given once the batch has ended: as BatchItemAnswer
 // reads the batch's outcome, or, where the window stopped before the batch's end, ErrWindowStopped
 // for an item the batch handed off and ErrUnsent wrapping ErrWindowStopped for one it never did.
 type BatchSends struct {
