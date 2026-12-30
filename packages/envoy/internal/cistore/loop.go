@@ -212,7 +212,7 @@ func (r scheduleReason) String() string {
 }
 
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
-	if st.SettledEmitted && !st.owesCensus {
+	if st.SettledEmitted && !st.owesCensus && !st.owesResult {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {
@@ -492,7 +492,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	running := make([]string, 0)
 	runs := observedRuns(st, currentRuns(st))
 	for _, run := range runs {
-		if !run.over && unfinished(run.Check) {
+		if run.holds() {
 			running = append(running, run.Name+":"+run.Status)
 		}
 	}
@@ -674,8 +674,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 }
 
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum, runs := summaryOf(state)
-	sum.groupUnfinishedNames(runs)
+	sum, reported, current := summaryOf(state)
+	sum.groupUnfinishedNames(reported, observedRuns(state, current))
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err
@@ -700,14 +700,29 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 	}, nil
 }
 
-func (s *Summary) groupUnfinishedNames(runs []projectedRun) {
+func (s *Summary) groupUnfinishedNames(runs, eligible []projectedRun) {
+	untold := map[string]bool{}
+	for _, run := range eligible {
+		untold[run.Name] = untold[run.Name] || run.ended
+	}
 	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
 	s.Running, s.Queued = group(nil), group(nil)
+	for _, name := range s.Passed.Checks {
+		if untold[name] {
+			names = append(names, name)
+		}
+	}
+	s.Passed = group(slices.DeleteFunc(s.Passed.Checks, func(name string) bool { return untold[name] }))
+	for i, run := range s.CheckRuns {
+		if untold[run.Name] && classify(Check{Status: "completed", Conclusion: run.Conclusion}) == catPassed {
+			s.CheckRuns[i].Conclusion = ""
+		}
+	}
 	for _, name := range names {
 		of := catSkipped
 		for _, run := range runs {
 			next := classify(*run.Check)
-			if run.Name != name || next == catRunning || next == catQueued || next == catPassed && run.unresolved {
+			if run.Name != name || next == catRunning || next == catQueued || next == catPassed && (run.unresolved || untold[name]) {
 				continue
 			}
 			if of != catFailed && (of != catCancelled || next == catFailed) {
@@ -748,6 +763,12 @@ func settledPayloadSummary(sum Summary) string {
 			summary += fmt.Sprintf("incomplete, %d unresolved; ", counts.Unresolved)
 		}
 		summary += fmt.Sprintf("%d passed, %d failed, %d cancelled, %d skipped", counts.Passed, counts.Failed, counts.Cancelled, counts.Skipped)
+		if counts.Running > 0 {
+			summary += fmt.Sprintf(", %d running", counts.Running)
+		}
+		if counts.Queued > 0 {
+			summary += fmt.Sprintf(", %d queued", counts.Queued)
+		}
 		if names := failing[dispositionCurrent]; len(names) > 0 {
 			summary += "; failing: " + strings.Join(names, ", ")
 		}

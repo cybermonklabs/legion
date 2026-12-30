@@ -11,11 +11,16 @@ import (
 
 func (r *missedRig) attemptEnds(h head, suite string, n int, ended string) {
 	r.t.Helper()
+	r.runEnds(h, suite, "48668129"+suite, n, ended)
+}
+
+func (r *missedRig) runEnds(h head, suite, run string, n int, ended string) {
+	r.t.Helper()
 	if _, err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: suite, Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "48668129" + suite, Attempt: n, RunEndedAt: ended,
+		SuiteID: suite, Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: run, Attempt: n, RunEndedAt: ended,
 	}); err != nil {
-		r.t.Fatalf("record the end of attempt %d of suite %s: %v", n, suite, err)
+		r.t.Fatalf("record the end of attempt %d of run %s in suite %s: %v", n, run, suite, err)
 	}
 }
 

@@ -477,7 +477,7 @@ func TestASettlementTheEarlierBuildVerifiedStandsUntilItsRecordChanges(t *testin
 
 func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.T) {
 	t.Parallel()
-	t.Run("run 700 rerun fails after run 701 passed and holds while queued or running", func(t *testing.T) {
+	t.Run("run 700 rerun fails after run 701 passed, holds while queued or running and tells its run once its attempt ended", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(90)
 		recordWorkflowDelivery(t, r, h, "501", "ci", 700, 1, "2026-11-19T15:29:00Z")
 		r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"))
@@ -494,24 +494,191 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("queued rerun 700 published %d settlements, want still 1", got)
 		}
-		r.record(actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", ""))
+		running := actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", "")
+		r.record(running)
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("running rerun 700 published %d settlements, want still 1", got)
 		}
-		r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
-		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
+		lint := actionsRun(h, "lint", 104, "503", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z")
+		lint.Conclusion = "failure"
+		recordWorkflowDelivery(t, r, h, "503", "lint", 702, 1, "2026-11-19T15:49:00Z")
+		r.record(lint, completedSuite(h, "503", 1, "2026-11-19T15:56:00Z"))
 		if got := r.settle(h); got != 1 {
-			t.Fatalf("rerun 700, still running after its attempt's end arrived, published %d settlements, want still 1", got)
+			t.Fatalf("beside the failure of run 702, running rerun 700 published %d settlements, want still 1", got)
+		}
+		if _, asked := readRequestOf(t, r.store, h); asked {
+			t.Fatal("the listener asked for a read before rerun 700 ended")
+		}
+		end := func() {
+			r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+			r.runEnds(h, "501", "700", 2, "2026-11-19T16:06:00Z")
+		}
+		end()
+		if got := r.settle(h); got != 2 {
+			t.Fatalf("rerun 700, whose attempt ended with its one run recorded as running, published %d settlements, want 2", got)
+		}
+		ended := r.settled()
+		details := map[uint64]CheckRunDetail{}
+		for _, detail := range ended.CheckRunDetails {
+			details[detail.ID] = detail
+		}
+		if told := details[103]; len(ended.CheckRunDetails) != 2 || details[104].Group != "failed" || told.Status != "in_progress" || told.Conclusion != "" ||
+			told.Group != "running" || told.Disposition != dispositionCurrent || told.WorkflowRunID != "700" || told.RunAttempt != 2 {
+			t.Fatalf("the settlement lists %+v, want run 104 failed and run 103 current and still in progress", ended.CheckRunDetails)
+		}
+		if want := (RunCounts{Failed: 1, Running: 1}); *ended.RunCounts != want || len(ended.FailingChecks) != 1 || ended.FailingChecks[0].Name != "lint" ||
+			!slices.Equal(ended.SupersededRunIDs, []uint64{101, 102}) {
+			t.Fatalf("the settlement counts %+v, links %+v and names %v replaced; want %+v, lint, and runs 101 and 102", *ended.RunCounts, ended.FailingChecks, ended.SupersededRunIDs, want)
+		}
+		if summary := r.pub.last().PayloadSummary; !strings.Contains(summary, "0 passed, 1 failed, 0 cancelled, 0 skipped, 1 running") {
+			t.Fatalf("the settlement reads %q, want it to say that one run is still running", summary)
+		}
+		r.record(running)
+		end()
+		if got := r.settle(h); got != 2 {
+			t.Fatalf("a redelivery that changes nothing published %d settlements, want still 2", got)
+		}
+		r.fake.Advance(heldBound)
+		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+		request, asked := readRequestOf(t, r.store, h)
+		if !asked {
+			t.Fatal("once it told run 103 without a result, the listener asked for no read that can bring one")
+		}
+		if err := (&Writer{store: r.store}).DoneReading(t.Context(), askedRead(contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, request)); err != nil {
+			t.Fatal(err)
 		}
 		failed := actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
 		failed.Conclusion = "failure"
 		r.record(failed)
-		if got := r.settle(h); got != 2 {
-			t.Fatalf("failed rerun 700 published %d settlements, want 2", got)
+		if got := r.settle(h); got != 3 {
+			t.Fatalf("failed rerun 700 published %d settlements, want 3", got)
 		}
 		got := r.settled()
-		if len(got.CheckRunDetails) != 1 || got.CheckRunDetails[0].ID != 103 || got.CheckRunDetails[0].WorkflowRunID != "700" || got.RunCounts.Failed != 1 {
+		if len(got.CheckRunDetails) != 2 || got.CheckRunDetails[0].ID != 104 || got.CheckRunDetails[1].ID != 103 || got.CheckRunDetails[1].WorkflowRunID != "700" || *got.RunCounts != (RunCounts{Failed: 2}) {
 			t.Fatalf("rerun 700 did not replace run 701: %+v", got)
+		}
+		r.fake.Advance(24 * time.Hour)
+		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+		if _, asked := readRequestOf(t, r.store, h); asked {
+			t.Fatal("with every result told the listener still asks for a read")
+		}
+	})
+
+	t.Run("an unfinished run holds unless its rerun has ended and every run of it is recorded", func(t *testing.T) {
+		for i, tc := range []struct {
+			name             string
+			attempt, counted int
+			started          string
+			completed, ended bool
+			want             int
+		}{
+			{name: "the rerun ended", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", completed: true, ended: true, want: 1},
+			{name: "a first attempt runs and has no end", attempt: 1, counted: 1, started: "2026-11-19T16:01:00Z", completed: true},
+			{name: "a first attempt ended", attempt: 1, counted: 1, started: "2026-11-19T16:01:00Z", completed: true, ended: true},
+			{name: "the rerun's end is not recorded", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", completed: true},
+			{name: "its suite's completion is not recorded", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", ended: true},
+			{name: "GitHub counts a run that is not recorded", attempt: 2, counted: 2, started: "2026-11-19T16:01:00Z", completed: true, ended: true},
+			{name: "the run started after that end", attempt: 2, counted: 1, started: "2026-11-19T16:07:00Z", completed: true, ended: true},
+			{name: "GitHub counts no run beside a queued one", attempt: 2, completed: true, ended: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, h := newMissedRig(t), missedHead(190+i)
+				recordWorkflowDelivery(t, r, h, "501", "ci", 700, tc.attempt, "2026-11-19T16:00:00Z")
+				run := actionsRun(h, "test", 103, "501", tc.started, "")
+				if tc.started == "" {
+					run.Status = "queued"
+				}
+				r.record(run)
+				r.job(h, 103, tc.attempt)
+				if tc.completed {
+					suite := completedSuite(h, "501", tc.counted, "2026-11-19T16:06:00Z")
+					suite.SuiteNoRuns = tc.counted == 0
+					r.record(suite)
+				}
+				if tc.ended {
+					r.runEnds(h, "501", "700", tc.attempt, "2026-11-19T16:06:00Z")
+				}
+				if got := r.settle(h); got != tc.want {
+					t.Fatalf("the head published %d settlements, want %d", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("no pass of its name stands for a run whose rerun ended without its result", func(t *testing.T) {
+		for i, tc := range []struct {
+			name           string
+			passed, newest uint64
+			whole          bool
+			want           RunCounts
+		}{
+			{name: "the pass has the lower id", passed: 102, newest: 103, whole: true, want: RunCounts{Passed: 1, Running: 1}},
+			{name: "the pass has the higher id", passed: 104, newest: 104, whole: true, want: RunCounts{Passed: 1, Running: 1}},
+			{name: "the pass has the lower id and the run list is incomplete", passed: 102, newest: 103, want: RunCounts{Unresolved: 2}},
+			{name: "the pass has the higher id and the run list is incomplete", passed: 104, newest: 104, want: RunCounts{Unresolved: 2}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, h := newMissedRig(t), missedHead(200+i)
+				recordWorkflowDelivery(t, r, h, "501", "experiment-tests", 700, 2, "2026-11-19T16:00:00Z")
+				r.record(actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", ""))
+				r.job(h, 103, 2)
+				recordWorkflowDelivery(t, r, h, "502", "grade-tests", 701, 1, "2026-11-19T16:01:30Z")
+				r.record(actionsRun(h, "test", tc.passed, "502", "2026-11-19T16:02:00Z", "2026-11-19T16:03:00Z"), completedSuite(h, "502", 1, "2026-11-19T16:04:00Z"))
+				r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+				r.runEnds(h, "501", "700", 2, "2026-11-19T16:06:00Z")
+				r.put(h, func(st *State) { st.RunsWhole = tc.whole })
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("the head published %d settlements, want 1", got)
+				}
+				named := func(got Summary) string {
+					told := fmt.Sprintf("passed %v, skipped %v", got.Passed.Checks, got.Skipped.Checks)
+					for _, run := range got.CheckRuns {
+						told += fmt.Sprintf(", run %d %q", run.ID, run.Conclusion)
+					}
+					return told
+				}
+				got := r.settled()
+				if told, want := named(got), fmt.Sprintf(`passed [], skipped [test], run %d ""`, tc.newest); told != want {
+					t.Fatalf("while run 103 has no result the name-level fields hold %s; want %s, since an earlier daemon reads any other as a pass of test", told, want)
+				}
+				if *got.RunCounts != tc.want {
+					t.Fatalf("the settlement counts %+v, want %+v", *got.RunCounts, tc.want)
+				}
+				for _, detail := range got.CheckRunDetails {
+					if detail.ID == tc.passed && detail.Conclusion != "success" {
+						t.Fatalf("the settlement lists %+v, want the result of run %d kept", detail, tc.passed)
+					}
+				}
+				r.record(actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
+				if published := r.settle(h); published != 2 {
+					t.Fatalf("the result of run 103 published %d settlements, want 2", published)
+				}
+				if told, want := named(r.settled()), fmt.Sprintf(`passed [test], skipped [], run %d "success"`, tc.newest); told != want {
+					t.Fatalf("once both runs passed the name-level fields hold %s, want %s", told, want)
+				}
+			})
+		}
+	})
+
+	t.Run("a later run of its workflow replaces a run whose rerun ended without its result", func(t *testing.T) {
+		r, h := newMissedRig(t), missedHead(204)
+		recordWorkflowDelivery(t, r, h, "501", "ci", 700, 2, "2026-11-19T16:00:00Z")
+		r.record(actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", ""))
+		r.job(h, 103, 2)
+		r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		r.runEnds(h, "501", "700", 2, "2026-11-19T16:06:00Z")
+		if got := r.settle(h); got != 1 {
+			t.Fatalf("the ended rerun published %d settlements, want 1", got)
+		}
+		recordWorkflowDelivery(t, r, h, "502", "ci", 701, 1, "2026-11-19T16:10:00Z")
+		r.record(actionsRun(h, "test", 104, "502", "2026-11-19T16:11:00Z", "2026-11-19T16:12:00Z"), completedSuite(h, "502", 1, "2026-11-19T16:13:00Z"))
+		if got := r.settle(h); got != 2 {
+			t.Fatalf("the later run published %d settlements, want 2", got)
+		}
+		got := r.settled()
+		if len(got.CheckRunDetails) != 1 || got.CheckRunDetails[0].ID != 104 || *got.RunCounts != (RunCounts{Passed: 1}) ||
+			!slices.Equal(got.SupersededRunIDs, []uint64{103}) || !slices.Equal(got.Passed.Checks, []string{"test"}) || got.CheckRuns[0].Conclusion != "success" {
+			t.Fatalf("the settlement holds %+v, want run 104 alone, passed, and run 103 replaced", got)
 		}
 	})
 

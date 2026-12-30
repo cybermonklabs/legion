@@ -304,6 +304,43 @@ func (h *harness) wantRerunSettled(settlements *nats.Subscription, within time.D
 	}
 }
 
+func (h *harness) wantRerunToldRunning(settlements *nats.Subscription, within time.Duration, name string) {
+	h.t.Helper()
+	sum, after, published := h.rerunSettlement(settlements, within)
+	if !published {
+		h.t.Fatalf("nothing was published within %s, want the ended re-run told with %s still running", within, name)
+	}
+	var told []cistore.CheckRunRef
+	for _, run := range sum.CheckRuns {
+		if run.Name == name {
+			told = append(told, run)
+		}
+	}
+	want := cistore.RunCounts{Passed: 1, Skipped: 2, Running: 1}
+	if len(told) != 1 || told[0].Conclusion != "" || sum.RunCounts == nil || *sum.RunCounts != want || slices.Contains(sum.Passed.Checks, name) {
+		h.t.Fatalf("settled after %s with the runs %+v of %s, the counts %+v and %v passed, want one run of %s with no conclusion, the counts %+v and no pass of it",
+			after, told, name, sum.RunCounts, sum.Passed.Checks, name, want)
+	}
+}
+
+func (h *harness) rerunSettledAfterToldRunning(settlements *nats.Subscription, within time.Duration, times int, name string) (cistore.Summary, time.Duration) {
+	h.t.Helper()
+	began := h.ciClock.Now()
+	for range times {
+		h.wantRerunToldRunning(settlements, within-h.ciClock.Now().Sub(began), name)
+	}
+	sum, _, published := h.rerunSettlement(settlements, within-h.ciClock.Now().Sub(began))
+	after := h.ciClock.Now().Sub(began)
+	if !published {
+		h.t.Fatalf("no result of every job was published within %s, after %d settlements with %s still running", within, times, name)
+	}
+	if sum.RunCounts == nil || sum.RunCounts.Running+sum.RunCounts.Queued != 0 {
+		h.t.Fatalf("settlement %d after %s has the runs %+v, want a result of every job", times+1, after, sum.RunCounts)
+	}
+	h.wantRerunHeld(settlements, 13*time.Minute)
+	return sum, after
+}
+
 func (h *harness) wantRerunHeld(settlements *nats.Subscription, span time.Duration) {
 	h.t.Helper()
 	if sum, after, published := h.rerunSettlement(settlements, span); published {
@@ -399,14 +436,15 @@ func TestARerunSettlesAfterEveryJobPassed(t *testing.T) {
 		rerun, delivered  rerunAttempt
 		within            time.Duration
 		failed, cancelled int
+		toldRunning       map[bool]int
 	}{
-		{"one job ran again alone and failed", alone("failure"), alone("failure"), rerunSettlesIn, 1, 0},
-		{"one job ran again alone and was cancelled", alone("cancelled"), alone("cancelled"), rerunSettlesIn, 0, 1},
-		{"every job ran again and one was cancelled", rerunAllJobs("cancelled"), rerunAllJobs("cancelled"), rerunSettlesIn, 0, 1},
+		{"one job ran again alone and failed", alone("failure"), alone("failure"), rerunSettlesIn, 1, 0, nil},
+		{"one job ran again alone and was cancelled", alone("cancelled"), alone("cancelled"), rerunSettlesIn, 0, 1, nil},
+		{"every job ran again and one was cancelled", rerunAllJobs("cancelled"), rerunAllJobs("cancelled"), rerunSettlesIn, 0, 1, nil},
 		{"every job ran again, one failed and the webhook of its end was lost", rerunAllJobs("failure"),
-			rerunAllJobs("failure").but("test", func(j *rerunJob) { j.ended = "" }), 13 * time.Minute, 1, 0},
+			rerunAllJobs("failure").but("test", func(j *rerunJob) { j.ended = "" }), 13 * time.Minute, 1, 0, map[bool]int{false: 1}},
 		{"every job ran again, one failed and no webhook of it arrived", rerunAllJobs("failure"),
-			rerunAllJobs("failure").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true }), rerunSettlesIn, 1, 0},
+			rerunAllJobs("failure").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true }), rerunSettlesIn, 1, 0, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -417,10 +455,7 @@ func TestARerunSettlesAfterEveryJobPassed(t *testing.T) {
 					settlements := h.rerunHarnessSettled(verify, rerunFirst().but("test", func(j *rerunJob) { j.conclusion = "success" }))
 					h.rerunListed(row.rerun)
 					h.rerunDelivered(row.delivered)
-					sum, after, published := h.rerunSettlement(settlements, row.within)
-					if !published {
-						t.Fatalf("nothing was published within %s: the last word is that every job passed", row.within)
-					}
+					sum, after := h.rerunSettledAfterToldRunning(settlements, row.within, row.toldRunning[verify], "test")
 					if sum.Passed.Count != 1 || sum.Failed.Count != row.failed || sum.Cancelled.Count != row.cancelled || sum.Skipped.Count != 2 {
 						t.Fatalf("settled after %s with %d passed, %d failed, %d cancelled, %d skipped, want 1, %d, %d, 2",
 							after, sum.Passed.Count, sum.Failed.Count, sum.Cancelled.Count, sum.Skipped.Count, row.failed, row.cancelled)
@@ -555,6 +590,7 @@ func TestAReadThatFindsAJobRunningAsksAgainAtItsEnd(t *testing.T) {
 		delivered := rerunFailedJobs("success").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true })
 		h.rerunListed(running)
 		h.rerunDelivered(delivered)
+		h.wantRerunToldRunning(settlements, rerunSettlesIn, "test")
 		h.wantRerunHeld(settlements, 5*time.Minute)
 		if listed := h.github.countPath(rerunJobsPath); listed != 1 {
 			t.Fatalf("GitHub was asked for the run's jobs %d times while one runs, want once", listed)
@@ -738,12 +774,13 @@ func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 		return a
 	}
 	for _, row := range []struct {
-		name      string
-		delivered rerunAttempt
-		within    time.Duration
+		name        string
+		delivered   rerunAttempt
+		within      time.Duration
+		toldRunning map[bool]int
 	}{
-		{"every job's webhook arrived", third(), 20 * time.Second},
-		{"the webhook of one job's end was lost", third().but("test", func(j *rerunJob) { j.ended = "" }), 13 * time.Minute},
+		{"every job's webhook arrived", third(), 20 * time.Second, nil},
+		{"the webhook of one job's end was lost", third().but("test", func(j *rerunJob) { j.ended = "" }), 13 * time.Minute, map[bool]int{false: 1}},
 	} {
 		for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 			t.Run(row.name+", "+http.StatusText(status), func(t *testing.T) {
@@ -758,7 +795,10 @@ func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 					}
 					h.rerunListed(third())
 					h.rerunDelivered(row.delivered)
-					h.wantRerunSettled(settlements, row.within, 2, 0, 2)
+					sum, after := h.rerunSettledAfterToldRunning(settlements, row.within, row.toldRunning[h.verify], "test")
+					if sum.Passed.Count != 2 || sum.Failed.Count != 0 || sum.Skipped.Count != 2 {
+						t.Fatalf("settled after %s with %d passed, %d failed, %d skipped, want 2, 0, 2", after, sum.Passed.Count, sum.Failed.Count, sum.Skipped.Count)
+					}
 				})
 			})
 		}

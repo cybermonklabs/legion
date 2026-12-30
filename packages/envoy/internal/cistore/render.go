@@ -136,11 +136,11 @@ func statusFailed(state string) bool {
 }
 
 func SummaryOf(s State) Summary {
-	sum, _ := summaryOf(s)
+	sum, _, _ := summaryOf(s)
 	return sum
 }
 
-func summaryOf(s State) (Summary, []projectedRun) {
+func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 	groups := map[category][]string{}
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
@@ -164,7 +164,7 @@ func summaryOf(s State) (Summary, []projectedRun) {
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
-	sum := Summary{
+	sum = Summary{
 		Kind:             "checks",
 		Repo:             s.Owner + "/" + s.Repo,
 		RepositoryID:     s.RepositoryID,
@@ -183,8 +183,8 @@ func summaryOf(s State) (Summary, []projectedRun) {
 		Skipped:          group(groups[catSkipped]),
 		ConcludedRuns:    concludedRuns,
 	}
-	reported := observed(s, view)
-	sum.reportRuns(s, reported)
+	seen := observed(s, view)
+	sum.reportRuns(s, seen)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {
@@ -195,7 +195,7 @@ func summaryOf(s State) (Summary, []projectedRun) {
 	if s.EmittedCount > 0 {
 		sum.SupersededSettlement = "true"
 	}
-	return sum, reported.runs
+	return sum, seen.runs, view.runs
 }
 
 func (s *Summary) reportRuns(st State, view runView) {

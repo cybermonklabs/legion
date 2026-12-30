@@ -1019,13 +1019,14 @@ type Carriage struct {
 
 // CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
 // head on by itself when its run census is whole (holdsEveryRun), a webhook has written it
-// (State.Webhook), and it holds a check run, whose head settles once its runs are terminal and,
-// while one is not, has the listener ask for a read of the head (read requests), or a suite that
-// holds it (suiteHolds), which has the listener ask for reads too. An overflowed record carries
-// the head regardless of completeness. A record of commit statuses alone, or of finished suites
-// with no check run, carries nothing: no settlement comes of it before a read brings its runs.
-// Neither does a record without the webhook mark, which may be one only Dispatch's reads
-// change, or an incomplete census, whose settlement reports no complete result before a full-head read.
+// (State.Webhook), and it holds a check run, whose head settles once each of its runs is
+// terminal or belongs to a rerun that has ended, and has the listener ask for a read of the head
+// while one is not terminal (read requests), or a suite that holds it (suiteHolds), which has
+// the listener ask for reads too. An overflowed record carries the head regardless of
+// completeness. A record of commit statuses alone, or of finished suites with no check run,
+// carries nothing: no settlement comes of it before a read brings its runs. Neither does a
+// record without the webhook mark, which may be one only Dispatch's reads change, or an
+// incomplete census, whose settlement reports no complete result before a full-head read.
 //
 // Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
 // stop lasts, which may be for good, so a head whose pull request is open at it again would wait
@@ -1167,10 +1168,10 @@ func (r HeadRecord) Snapshot() [sha256.Size]byte {
 	return r.state.snapshot()
 }
 
-// WaitsOnAnEnd reports whether the record holds its head on something GitHub ends (waitsOnAnEnd):
-// a check run that has not finished, or a suite that holds the head. A reader that finds the end
-// in GitHub's answers knows the record lacks it, whether or not the record carries the head. A
-// head with no record waits on nothing.
+// WaitsOnAnEnd reports whether the record lacks an end that GitHub gives (waitsOnAnEnd): that of a
+// check run that has not finished, also where its rerun has ended and it holds the head no more, or
+// of a suite that holds the head. A reader that finds the end in GitHub's answers knows the record
+// lacks it, whether or not the record carries the head. A head with no record waits on nothing.
 func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }

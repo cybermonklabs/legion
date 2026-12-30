@@ -2717,7 +2717,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished and holds the record, which a job of an earlier
-    attempt whose end was lost does not, `suites` names each check suite that holds it,
+    attempt or of a re-run that has ended does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
