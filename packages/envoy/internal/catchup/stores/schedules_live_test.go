@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,11 +24,11 @@ import (
 func storeUsers(t *testing.T) string {
 	t.Helper()
 	grant := natsgrant.CatchupStore()
-	allow, err := jsonValue(grant.Publish)
+	allow, err := jsonobject.Value(grant.Publish)
 	require.NoError(t, err)
-	deny, err := jsonValue(grant.PublishDeny)
+	deny, err := jsonobject.Value(grant.PublishDeny)
 	require.NoError(t, err)
-	subscribe, err := jsonValue(grant.Subscribe)
+	subscribe, err := jsonobject.Value(grant.Subscribe)
 	require.NoError(t, err)
 	return fmt.Sprintf("authorization { users: [{user: admin, password: admin}, {user: store, password: store, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}] }\nno_auth_user: admin\n", allow, deny, subscribe)
 }

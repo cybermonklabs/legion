@@ -1,0 +1,16 @@
+# nats-stores-value-above-end: a value whose number is past the end read after it counts as settled.
+# package: ./internal/catchup/stores/
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/log/12
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/mailbox/12
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/list/12
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/bucket/12
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/record/12
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/private_project/12
+# must fail: TestEveryValueReadRejectsASequenceAboveTheSettledEnd/private_synced/12
+--- a/packages/envoy/internal/catchup/stores/reads.go
++++ b/packages/envoy/internal/catchup/stores/reads.go
+@@ -44,3 +44,3 @@
+-	if got.last > after.State.LastSeq {
++	if false {
+ 		return zero, after, bus.ErrStreamWentBack
+ 	}

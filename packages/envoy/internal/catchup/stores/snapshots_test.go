@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -272,5 +273,144 @@ func TestAFullKindCannotFailAnotherKindsSnapshot(t *testing.T) {
 		(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo("mail-a", 9)}
 		synctest.Wait()
 		require.NoError(t, <-joined)
+	})
+}
+
+func TestOneDroppedInfoAnswerStillFinishesAReadWithinFiveSeconds(t *testing.T) {
+	for _, dropped := range []string{"before", "after"} {
+		t.Run(dropped, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				api := newSnapshotAPI()
+				store := snapshotStore(api, NewPlaces())
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				type result struct {
+					reading bus.ExactReading
+					err     error
+				}
+				results := make(chan result, 100)
+				for range 100 {
+					go func() {
+						reading, err := store.ReadMailbox(ctx, 7)
+						results <- result{reading, err}
+					}()
+				}
+				synctest.Wait()
+				require.Len(t, api.infos, 1)
+				request := <-api.infos
+				if dropped == "before" {
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					require.Empty(t, results)
+					require.Len(t, api.infos, 1)
+					request = <-api.infos
+				}
+				request.answer <- snapshotAnswer{body: snapshotInfo("mail-a", 9)}
+				synctest.Wait()
+				require.Len(t, api.gets, 100)
+				for range 100 {
+					(<-api.gets).answer <- snapshotAnswer{body: snapshotValue("mailbox.ses_a", 7)}
+				}
+				synctest.Wait()
+				require.Len(t, api.infos, 1)
+				request = <-api.infos
+				if dropped == "after" {
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					require.Empty(t, results)
+					require.Len(t, api.infos, 1)
+					request = <-api.infos
+				}
+				request.answer <- snapshotAnswer{body: snapshotInfo("mail-a", 9)}
+				synctest.Wait()
+				infos := 3
+				for len(api.infos) != 0 {
+					(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo("mail-a", 9)}
+					infos++
+					synctest.Wait()
+				}
+				require.LessOrEqual(t, infos, 4)
+				require.Len(t, results, 100)
+				for range 100 {
+					got := <-results
+					require.NoError(t, got.err)
+					require.Equal(t, "mail-a", got.reading.Info.ID)
+					require.Equal(t, uint64(7), got.reading.Value.Seq)
+				}
+				require.Empty(t, api.infos)
+				require.Empty(t, api.gets)
+			})
+		})
+	}
+}
+
+func TestSharedSnapshotWaitersKeepTheirOwnDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newSnapshotAPI()
+		store := snapshotStore(api, NewPlaces())
+		short, cancelShort := context.WithTimeout(t.Context(), time.Second)
+		defer cancelShort()
+		long, cancelLong := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancelLong()
+		shortResult, longResult := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := store.beforeInfo(short, "ENVOY_MAILBOXES"); shortResult <- err }()
+		synctest.Wait()
+		<-api.infos
+		go func() { _, err := store.beforeInfo(long, "ENVOY_MAILBOXES"); longResult <- err }()
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.ErrorIs(t, <-shortResult, context.DeadlineExceeded)
+		require.Empty(t, longResult)
+		require.Len(t, api.infos, 1)
+		(<-api.infos).answer <- snapshotAnswer{body: snapshotInfo("mail-a", 9)}
+		synctest.Wait()
+		require.NoError(t, <-longResult)
+		require.Empty(t, api.infos)
+	})
+}
+
+func TestALeaderSlowerThanTheFirstWaitAnswersTheSecondQuestion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newSnapshotAPI()
+		store := snapshotStore(api, NewPlaces())
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { _, err := store.afterInfo(ctx, "ENVOY_MAILBOXES"); result <- err }()
+		synctest.Wait()
+		<-api.infos
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Len(t, api.infos, 1)
+		second := <-api.infos
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		require.Empty(t, api.infos)
+		require.Empty(t, result)
+		second.answer <- snapshotAnswer{body: snapshotInfo("mail-a", 9)}
+		synctest.Wait()
+		require.NoError(t, <-result)
+	})
+}
+
+func TestAnUnansweredSnapshotStopsAfterItsLastWaiterLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := newSnapshotAPI()
+		store := snapshotStore(api, NewPlaces())
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { _, err := store.afterInfo(ctx, "ENVOY_MAILBOXES"); result <- err }()
+		synctest.Wait()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		require.ErrorIs(t, <-result, context.DeadlineExceeded)
+		asked := len(api.infos)
+		require.GreaterOrEqual(t, asked, 2)
+		require.LessOrEqual(t, asked, 5)
+		time.Sleep(2 * bus.RequestTimeout)
+		synctest.Wait()
+		require.Len(t, api.infos, asked)
 	})
 }

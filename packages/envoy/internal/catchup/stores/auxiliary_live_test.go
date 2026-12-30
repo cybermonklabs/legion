@@ -4,6 +4,8 @@ package stores
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
+	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -173,7 +176,7 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 		Metadata: map[string]string{bus.StreamIDMetadataKey: "private-a"},
 	})
 	store := connectedStore(t, cluster.URL())
-	project, err := kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("private"))
+	project, err := kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("123 preparing"))
 	require.NoError(t, err)
 	synced, err := kvpublish.Put(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, []byte("not a time"))
 	require.NoError(t, err)
@@ -193,14 +196,14 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, got.Projects)
 
-	_, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("private"))
+	_, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("124 committed"))
 	require.NoError(t, err)
 	require.NoError(t, kvpublish.Remove(testnats.Context(t), admin, prefix+"PRJ"))
 	got, err = store.ReadPrivateProjects(testnats.Context(t))
 	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
 	require.Equal(t, PrivateProjects{}, got)
 
-	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("private"))
+	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("125 preparing []"))
 	require.NoError(t, err)
 	require.NoError(t, kvpublish.Delete(testnats.Context(t), admin, prefix+"PRJ", project))
 	_, err = kvpublish.UpdateHeaders(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, nil, map[string][]string{"Other": {"1"}}, synced)
@@ -208,4 +211,140 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	got, err = store.ReadPrivateProjects(testnats.Context(t))
 	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
 	require.Equal(t, PrivateProjects{}, got)
+}
+
+func TestPrivateProjectsReadWhatTheirWriterStored(t *testing.T) {
+	cluster, admin, js := recordsCluster(t)
+	const stream = "KV_" + bus.PrivateProjectsBucket
+	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
+	cluster.CreateStream(t, logConfig("log-a"))
+	for _, row := range topology.Declared() {
+		if row.Name() == stream {
+			config := row.Config()
+			config.Metadata = map[string]string{bus.StreamIDMetadataKey: "private-a"}
+			cluster.CreateStream(t, config)
+		}
+	}
+	writer, err := bus.ConnectPrivateProjects(cluster.URLs(), bus.WithName("private-projects-writer"),
+		bus.WithEnvironment(func(string) (string, bool) { return "", false }))
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	store := connectedStore(t, cluster.URL())
+	for _, step := range []struct {
+		revision int64
+		state    string
+		stored   string
+		projects []string
+	}{
+		{123, privacyentry.Preparing, "123 preparing", []string{"PRJ"}},
+		{124, privacyentry.Committed, "124 committed", []string{"PRJ"}},
+		{125, privacyentry.Cancelled, "", nil},
+	} {
+		synced, err := writer.Sync(testnats.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
+			return map[string]bus.ProjectPrivacy{"PRJ": {Explained: true, Newest: step.revision, NewestState: step.state}}, nil
+		})
+		require.NoError(t, err, step.state)
+		require.True(t, synced.Compared, step.state)
+		stored, err := js.GetLastMsg(stream, prefix+"PRJ")
+		require.NoError(t, err, step.state)
+		require.Equal(t, step.stored, string(stored.Data), step.state)
+		got, err := store.ReadPrivateProjects(testnats.Context(t))
+		require.NoError(t, err, step.state)
+		require.Equal(t, step.projects, got.Projects, step.state)
+		require.NotZero(t, got.Synced.Seq, step.state)
+	}
+	for project, channels := range map[string][]string{"EMPTY": {}, "NAMED": {"C0123456789"}} {
+		value := privacyentry.Encode(privacyentry.Entry{Revision: 126, State: privacyentry.Preparing, SlackChannels: channels})
+		_, err := kvpublish.Update(testnats.Context(t), admin, prefix+project, value, 0)
+		require.NoError(t, err)
+	}
+	got, err := store.ReadPrivateProjects(testnats.Context(t))
+	require.NoError(t, err)
+	require.Equal(t, []string{"EMPTY", "NAMED"}, got.Projects)
+}
+
+func TestOneLostInfoAnswerLeavesAFiveSecondReadTimeToFinish(t *testing.T) {
+	cluster, admin, _ := recordsCluster(t)
+	_, err := kvpublish.Update(testnats.Context(t), admin, recordsSubject+"session.ses_a", []byte(`{"v":1}`), 0)
+	require.NoError(t, err)
+	record := func(ctx context.Context, store *Store) (string, error) {
+		got, err := store.ReadRecord(ctx, "session.ses_a")
+		return string(got.Value.Data), err
+	}
+	index := func(ctx context.Context, store *Store) (string, error) {
+		got, err := store.RecordKeys(ctx, "session")
+		return strings.Join(got, " "), err
+	}
+	for _, row := range []struct {
+		name   string
+		passed int
+		sent   int
+		read   func(context.Context, *Store) (string, error)
+		want   string
+	}{
+		{"before_the_value", 0, 3, record, `{"v":1}`},
+		{"after_the_value", 1, 3, record, `{"v":1}`},
+		{"the_index", 1, 4, index, "session.ses_a"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relay := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], "$JS.API.STREAM.INFO."+recordsStream)
+			store := connectedStore(t, relay.URL())
+			relay.PassThenDrop(row.passed, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			got, err := row.read(ctx, store)
+			require.NoError(t, err)
+			require.Equal(t, row.want, got)
+			require.Equal(t, row.sent, relay.Sent())
+		})
+	}
+}
+
+func TestMarkReadRejectsEitherRevisionAboveTheSettledEnd(t *testing.T) {
+	conn := testnats.Connect(t, testnats.URL(t), nats.ReconnectBufSize(-1))
+	t.Cleanup(conn.Close)
+	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
+	require.NoError(t, err)
+	mark, err := native.EncodeMark(native.Mark{
+		State: native.MarkStateStands, ID: "11111111111111111111111111111111",
+		At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended",
+	})
+	require.NoError(t, err)
+	message := func(key string, seq uint64, value []byte) string {
+		body, err := json.Marshal(map[string]any{"message": map[string]any{
+			"subject": "$KV." + native.MarksBucket + "." + key, "seq": seq, "data": value,
+		}})
+		require.NoError(t, err)
+		return string(body)
+	}
+	for _, row := range []struct {
+		name     string
+		complete uint64
+		mark     uint64
+		valid    bool
+	}{
+		{"at_end", 9, 8, true},
+		{"complete_above_end", 12, 8, false},
+		{"mark_above_end", 8, 12, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			info := string(snapshotInfo("marks-a", 9))
+			s := recordStore(t, info,
+				message("complete.runtime-a", row.complete, complete),
+				message("mark.runtime-a.ses_a", row.mark, mark), info)
+			s.conn = conn
+			got, err := s.ReadMark(testnats.Context(t), "runtime-a", "ses_a")
+			if !row.valid {
+				require.ErrorIs(t, err, bus.ErrStreamWentBack)
+				require.Zero(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, row.complete, got.Complete.Revision)
+			require.Equal(t, row.mark, got.Mark.Revision)
+			standing, gotMark := got.Judge(marks.Owners{"runtime-a": {}})
+			require.Equal(t, marks.Stands, standing)
+			require.Equal(t, "11111111111111111111111111111111", gotMark.ID)
+		})
+	}
 }

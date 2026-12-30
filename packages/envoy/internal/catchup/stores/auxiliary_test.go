@@ -72,7 +72,7 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 		"conditional synced put":              {map[string]int{"$KV.envoy_private_projects.synced": 1}, []string{message("$KV.envoy_private_projects.synced", 3, conditional, "not a time")}, nil, true},
 		"conditional deletion and synced put": {map[string]int{"$KV.envoy_private_projects.PRJ": 1, "$KV.envoy_private_projects.synced": 1}, []string{message("$KV.envoy_private_projects.PRJ", 2, deleted, ""), message("$KV.envoy_private_projects.synced", 3, conditional, "")}, nil, true},
 		"plain deletion":                      {map[string]int{"$KV.envoy_private_projects.PRJ": 1}, []string{message("$KV.envoy_private_projects.PRJ", 2, "NATS/1.0\r\nKV-Operation: DEL\r\n\r\n", "")}, nil, false},
-		"private project before synced":       {map[string]int{"$KV.envoy_private_projects.PRJ": 1, "$KV.envoy_private_projects.synced": 1}, []string{message("$KV.envoy_private_projects.PRJ", 2, "", "private"), message("$KV.envoy_private_projects.synced", 3, conditional, "")}, []string{"PRJ"}, true},
+		"private project before synced":       {map[string]int{"$KV.envoy_private_projects.PRJ": 1, "$KV.envoy_private_projects.synced": 1}, []string{message("$KV.envoy_private_projects.PRJ", 2, "", "123 preparing"), message("$KV.envoy_private_projects.synced", 3, conditional, "")}, []string{"PRJ"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			index, err := json.Marshal(map[string]any{"config": map[string]any{"metadata": map[string]string{bus.StreamIDMetadataKey: "private-a"}}, "state": map[string]any{"subjects": row.subjects, "first_seq": 1, "last_seq": 3}, "total": len(row.subjects), "cluster": map[string]any{"leader": "n1"}})
@@ -132,7 +132,7 @@ func TestTransfersKeepTheirStoreAndSessionIdentity(t *testing.T) {
 func TestPrivateProjectsWithoutSyncedNeverCountAsWhole(t *testing.T) {
 	const info = `{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"first_seq":1,"last_seq":3},"cluster":{"leader":"n1"}}`
 	const index = `{"config":{"metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.PRJ":1},"first_seq":1,"last_seq":3},"total":1,"cluster":{"leader":"n1"}}`
-	answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "$KV.envoy_private_projects.PRJ", "seq": 3, "data": []byte("private")}})
+	answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "$KV.envoy_private_projects.PRJ", "seq": 3, "data": []byte("123 committed")}})
 	require.NoError(t, err)
 	store := recordStore(t, info, index, string(answer), info)
 	got, err := store.ReadPrivateProjects(t.Context())

@@ -2,12 +2,14 @@ package listentry_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const body = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{"scope":"public","member":"full"},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"sign_in":true,"taken_off":{},"left_out":0,"owner":"runtime-a","came_by":7,"future":{"keep":true}}`
@@ -85,6 +87,33 @@ func TestAListEntryRefusesRepeatedHeadersAndMalformedNumbers(t *testing.T) {
 	}
 	_, err := listentry.Decode(headers(), []byte(strings.Replace(body, `"came_by":7`, `"came_by":7,"came_by":8`, 1)))
 	require.Error(t, err)
+}
+
+func TestAnExtraFieldCannotReplaceAKnownOne(t *testing.T) {
+	list, err := listentry.DecodeList([]byte(body))
+	require.NoError(t, err)
+	list.Extra["owner"] = json.RawMessage(`"runtime-b"`)
+	_, err = listentry.EncodeList(list)
+	require.Error(t, err)
+	delete(list.Extra, "owner")
+	_, err = listentry.EncodeList(list)
+	require.NoError(t, err)
+}
+
+func TestStoredListObjectsRefuseRepeatedFieldsAndTrailingTokens(t *testing.T) {
+	for name, stored := range map[string]string{
+		"scope":     strings.Replace(body, `"scope":"public"`, `"scope":"public","scope":"other"`, 1),
+		"from":      strings.TrimSuffix(body, "}") + `,"from":{"log_id":"l","log_seq":7,"log_seq":8}}`,
+		"waiting":   strings.TrimSuffix(body, "}") + `,"waiting":{"since":1,"since":2,"topics":[]}}`,
+		"handover":  strings.Replace(body, `"topics":["notifications.github.>"]`, `"handover":{"to":"ses_b","to":"ses_c","since":1,"of_list":7,"own_end":false}`, 1),
+		"came_back": withCameBack(body, `{"after":7,"after":8,"projects":["ALPHA"],"others":false}`),
+		"trailing":  body + ` null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := listentry.DecodeList([]byte(stored))
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestRenewedListsKeepUnknownNestedValues(t *testing.T) {
@@ -344,4 +373,73 @@ func TestClearedReturnedProjectsDoNotReturnFromUnknownFields(t *testing.T) {
 	fields = nil
 	require.NoError(t, json.Unmarshal(repeated, &fields))
 	require.NotContains(t, fields, "came_back")
+}
+
+func TestTheLargestListEntryFitsItsBound(t *testing.T) {
+	const (
+		number       = "9007199254740991"
+		moment       = "9223372036854775807"
+		sessionBytes = 200
+	)
+	list := func(items []string) string { return `["` + strings.Join(items, `","`) + `"]` }
+
+	rightsProjects := make([]string, 1_210)
+	for i := range rightsProjects {
+		rightsProjects[i] = fmt.Sprintf("P%09d", i)
+	}
+	rights, err := native.EncodeTokenAnswer(native.TokenAnswer{
+		Scope: "public", Projects: rightsProjects, Owner: strings.Repeat("o", 64),
+		BindingGeneration: 9_007_199_254_740_991, OnBehalfOf: strings.Repeat("b", 453),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 16_384, len(rights))
+
+	topics := make([]string, 117)
+	for i := range topics {
+		topics[i] = fmt.Sprintf("notifications.github.owner.%0515d.>", i)
+	}
+	require.Equal(t, 64_000, len(list(topics)))
+	reasons := []string{"ci_not_yet", "limited_member", "name_of_another_session", "no_right", "not_a_topic", "private_lane", "private_project", "raw_ci"}
+	takenOff := make([]string, len(reasons))
+	for i, reason := range reasons {
+		takenOff[i] = `"` + reason + `":` + list([]string{topics[i]})
+	}
+	returned := make([]string, 16)
+	for i := range returned {
+		returned[i] = fmt.Sprintf("PROJECT%03d", i+1)
+	}
+
+	stored := `{"came_back":{"after":` + number + `,"others":false,"projects":` + list(returned) + `}` +
+		`,"came_by":` + number +
+		`,"context_id":"` + strings.Repeat("c", 64) + `"` +
+		`,"first_seq":` + number + `,"first_write":"` + firstWrite + `"` +
+		`,"from":{"log_id":"` + strings.Repeat("l", 97) + `","log_seq":` + number + `}` +
+		`,"handover":{"of_list":` + number + `,"of_write":"` + repeatedWrite + `","own_end":false,"since":` + moment + `,"to":"` + strings.Repeat("s", sessionBytes) + `"}` +
+		`,"left_out":` + number + `,"left_out_since":` + moment +
+		`,"list_id":"` + strings.Repeat("i", 97) + `","owner":"` + strings.Repeat("o", 64) + `"` +
+		`,"rests_on":` + number + `,"scope":` + string(rights) + `,"sign_in":false` +
+		`,"taken_off":{` + strings.Join(takenOff, ",") + `}` +
+		`,"topics":` + list(topics[8:116]) +
+		`,"waiting":{"since":` + moment + `,"topics":` + list(topics[116:]) + `}}`
+	entry, err := listentry.Decode(headers(), []byte(stored))
+	require.NoError(t, err)
+	require.Equal(t, listentry.Handover, entry.Kind())
+	_, encoded, err := listentry.Encode(entry)
+	require.NoError(t, err)
+	require.Equal(t, 81_845, len(encoded))
+	require.True(t, stored == string(encoded), "the entry was written back with other bytes")
+
+	withFuture := func(n int) string {
+		return strings.TrimSuffix(stored, "}") + `,"future":"` + strings.Repeat("a", n) + `"}`
+	}
+	full, err := listentry.DecodeList([]byte(withFuture(63)))
+	require.NoError(t, err)
+	encoded, err = listentry.EncodeList(full)
+	require.NoError(t, err)
+	require.Equal(t, 81_920, len(encoded))
+	_, err = listentry.DecodeList([]byte(withFuture(64)))
+	require.Error(t, err)
+	full.Extra["future"] = json.RawMessage(`"` + strings.Repeat("a", 64) + `"`)
+	_, err = listentry.EncodeList(full)
+	require.Error(t, err)
 }

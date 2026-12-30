@@ -3,6 +3,7 @@ package stores
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks/markstore"
 )
@@ -10,28 +11,13 @@ import (
 // ReadMark retains markstore's complete-before-mark reading and shared mark judgement.
 func (s *Store) ReadMark(ctx context.Context, owner, session string) (markstore.Reading, error) {
 	const stream = "KV_" + native.MarksBucket
-	connection := s.connection()
-	before, err := s.beforeInfo(ctx, stream)
-	if err != nil {
-		return markstore.Reading{}, err
-	}
-	store, err := markstore.NewWithAPI(s.conn, "catchup", s.api)
-	if err != nil {
-		return markstore.Reading{}, err
-	}
-	got, err := store.ReadAt(ctx, owner, session, before)
-	if err != nil {
-		return markstore.Reading{}, err
-	}
-	after, err := s.afterInfo(ctx, stream)
-	if err != nil {
-		return markstore.Reading{}, err
-	}
-	if err := sameStore(before, after); err != nil {
-		return markstore.Reading{}, err
-	}
-	if err := s.sameConnection(connection); err != nil {
-		return markstore.Reading{}, err
-	}
-	return got, nil
+	got, _, err := settledRead(ctx, s, stream, func(before bus.StreamInfo) (readFacts[markstore.Reading], error) {
+		store, err := markstore.NewWithAPI(s.conn, "catchup", s.api)
+		if err != nil {
+			return readFacts[markstore.Reading]{}, err
+		}
+		got, err := store.ReadAt(ctx, owner, session, before)
+		return readFacts[markstore.Reading]{value: got, last: max(got.Complete.Revision, got.Mark.Revision)}, err
+	})
+	return got, err
 }

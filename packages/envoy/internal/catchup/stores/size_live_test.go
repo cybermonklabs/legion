@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func sizedRecord(t *testing.T, body []byte, size int) []byte {
-	t.Helper()
-	const field = `,"future":"`
-	const end = `"}`
-	start := string(body[:len(body)-1]) + field
-	padding := size - len(start) - len(end)
-	require.GreaterOrEqual(t, padding, 0)
-	return []byte(start + strings.Repeat("a", padding) + end)
-}
-
 func TestTheLargestRecordsFitAndOversizedRecordsAreNeverSent(t *testing.T) {
 	cluster, _, js := recordsCluster(t)
 	store := connectedStore(t, cluster.URL())
@@ -78,7 +68,7 @@ func TestTheLargestRecordsFitAndOversizedRecordsAreNeverSent(t *testing.T) {
 			before, err := js.StreamInfo(recordsStream)
 			require.NoError(t, err)
 			_, err = store.WriteRecord(testnats.Context(t), time.Second, current, append(body, ' '), false)
-			require.Error(t, err)
+			require.ErrorIs(t, err, ErrRecordTooLarge)
 			after, err := js.StreamInfo(recordsStream)
 			require.NoError(t, err)
 			require.Equal(t, before.State.LastSeq, after.State.LastSeq)

@@ -1,0 +1,14 @@
+# nats-stores-literal-private: only the word private counts as a private project's entry.
+# package: ./internal/catchup/stores/
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/preparing
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/committed
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/empty_channels
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/channels
+# must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/literal_private
+--- a/packages/envoy/internal/catchup/stores/auxiliary.go
++++ b/packages/envoy/internal/catchup/stores/auxiliary.go
+@@ -150,3 +150,3 @@
+-			if _, ok := privacyentry.Decode(value.Data); !ok {
++			if _, ok := privacyentry.Decode(value.Data); ok || string(value.Data) != "private" {
+ 				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
+ 			}

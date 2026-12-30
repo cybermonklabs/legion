@@ -3,14 +3,13 @@ package listentry
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 )
 
 func nestedFields(body []byte, value any, names ...string) (map[string]json.RawMessage, error) {
-	fields, err := object(body)
+	fields, err := jsonobject.DecodeInto(body, value)
 	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(body, value); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
@@ -20,20 +19,16 @@ func nestedFields(body []byte, value any, names ...string) (map[string]json.RawM
 }
 
 func nestedJSON(extra map[string]json.RawMessage, value any) ([]byte, error) {
-	body, err := encode(value)
+	body, err := jsonobject.Value(value)
 	if err != nil {
 		return nil, err
 	}
-	fields, err := object(body)
+	fields, err := jsonobject.Decode(body)
 	if err != nil {
 		return nil, err
 	}
-	for name, value := range extra {
-		if _, modeled := fields[name]; !modeled {
-			fields[name] = value
-		}
-	}
-	return writeObject(fields)
+	jsonobject.Merge(fields, extra)
+	return jsonobject.Encode(fields)
 }
 
 func checkIdentity(fields map[string]json.RawMessage, name, value string) error {

@@ -3,10 +3,10 @@
 # must fail: TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut
 --- a/packages/envoy/internal/catchup/stores/auxiliary.go
 +++ b/packages/envoy/internal/catchup/stores/auxiliary.go
-@@ -141,5 +141,5 @@
--		if value.Marker || key == bus.PrivateProjectsSyncedKey {
-+		if false {
- 			if err := privateProjectsProvenance(value); err != nil {
- 				return PrivateProjects{}, err
+@@ -138,5 +138,5 @@
+-			if value.Marker || key == bus.PrivateProjectsSyncedKey {
++			if false {
+ 				if err := privateProjectsProvenance(value); err != nil {
+ 					return readFacts[PrivateProjects]{}, err
+ 				}
  			}
- 		}

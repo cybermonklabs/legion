@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -24,7 +25,7 @@ type FinishedList struct {
 // UnmarshalJSON keeps the fields that this build does not know for the next write.
 func (l *FinishedList) UnmarshalJSON(body []byte) (err error) {
 	type plain FinishedList
-	l.fields, err = decodeNested(body, (*plain)(l))
+	l.fields, err = jsonobject.DecodeInto(body, (*plain)(l))
 	return err
 }
 
@@ -55,7 +56,7 @@ type WritingList struct {
 // UnmarshalJSON keeps the fields that this build does not know for the next write.
 func (l *WritingList) UnmarshalJSON(body []byte) (err error) {
 	type plain WritingList
-	l.fields, err = decodeNested(body, (*plain)(l))
+	l.fields, err = jsonobject.DecodeInto(body, (*plain)(l))
 	return err
 }
 
@@ -77,7 +78,7 @@ type WholeWanted struct {
 // UnmarshalJSON keeps the fields that this build does not know for the next write.
 func (w *WholeWanted) UnmarshalJSON(body []byte) (err error) {
 	type plain WholeWanted
-	w.fields, err = decodeNested(body, (*plain)(w))
+	w.fields, err = jsonobject.DecodeInto(body, (*plain)(w))
 	return err
 }
 
@@ -133,12 +134,12 @@ func (l *WritingList) check() error {
 // DecodeListCopy leaves reconciliation of all three entries to the mail rules.
 func DecodeListCopy(body []byte) (ListCopy, error) {
 	var value ListCopy
-	fields, err := decodeValue(body, &value)
+	fields, err := decodeValue("list", body, &value)
 	if err != nil {
 		return ListCopy{}, err
 	}
-	if len(body) > listMaxBytes || value.RecordsID == "" || value.LogID == "" || value.LastCount > native.JSONSequenceMax {
-		return ListCopy{}, errors.New("stores: list copy identities or size are malformed")
+	if value.RecordsID == "" || value.LogID == "" || value.LastCount > native.JSONSequenceMax {
+		return ListCopy{}, errors.New("stores: list copy identities or last count are malformed")
 	}
 	if err := errors.Join(value.Newest.check(), value.Before.check(), value.Writing.check()); err != nil {
 		return ListCopy{}, err

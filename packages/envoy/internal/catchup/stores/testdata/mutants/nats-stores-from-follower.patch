@@ -3,7 +3,7 @@
 # must fail: TestPrivateProjectsNeverUseAnAnswerFromAFollower
 --- a/packages/envoy/internal/bus/stream_values.go
 +++ b/packages/envoy/internal/bus/stream_values.go
-@@ -242,3 +242,3 @@
+@@ -217,3 +217,3 @@
 -	if !leaderRuleHolds(page.Cluster, page.Config.Replicas) {
 +	if page.Cluster == nil || page.Cluster.Leader == "" {
  		return leaderAnswer{}, errNotLeader
