@@ -2,20 +2,19 @@ package main
 
 import (
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,10 +39,11 @@ func loginDatabaseWithTables(t *testing.T) string {
 	return databaseURL
 }
 
-func runReconcile(t *testing.T, binary string, settings []string, args ...string) ranAtStart {
+// runReconcile starts the command with the addresses alone.
+func runReconcile(t *testing.T, binary string, addresses []string, args ...string) ranAtStart {
 	t.Helper()
-	env := slices.Concat(os.Environ(), productionEnv(t, nil), []string{"BROKER_LISTEN_ADDR=127.0.0.1:0", "BROKER_PUBLIC_URL=http://127.0.0.1:9"}, settings)
-	return runAtStart(t, "broker "+reconcileServiceEndsCommand, binary, env, append([]string{reconcileServiceEndsCommand}, args...)...)
+	return runAtStart(t, "broker "+reconcileServiceEndsCommand, binary, append([]string{"PATH=" + os.Getenv("PATH")}, addresses...),
+		append([]string{reconcileServiceEndsCommand}, args...)...)
 }
 
 func endsChanged(login, broker, logins, enrollments int) string {
@@ -207,8 +207,8 @@ func TestReconcileServiceEndsNamesWhatItCannotUse(t *testing.T) {
 		{"a login database with two schemas", storetest.URL(t), away + "&search_path=one,two", nil, 2, config.NATSLoginDatabaseVariable},
 		{"the broker database is away", away, "", nil, exitUnknown, "the broker's database"},
 		{"the login database is away", storetest.URL(t), away, nil, exitUnknown, "the login's database"},
-		{"the broker database has no table", storetest.DatabaseURL(t), loginDatabaseWithTables(t), nil, exitUnknown, brokerEnds},
-		{"the login database has no table", storetest.URL(t), storetest.DatabaseURL(t), nil, exitUnknown, loginEnds},
+		{"no copy has used the broker database", storetest.DatabaseURL(t), loginDatabaseWithTables(t), nil, exitUnknown, "changed nothing: the broker's database: broker_schema_migrations records no version"},
+		{"no copy has used the login database", storetest.URL(t), storetest.DatabaseURL(t), nil, exitUnknown, "changed nothing: the login's database: nats_login_schema_migrations records no version"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -218,29 +218,6 @@ func TestReconcileServiceEndsNamesWhatItCannotUse(t *testing.T) {
 			}
 		})
 	}
-}
-
-func loginDatabaseBeforeTheEnds(t *testing.T) string {
-	t.Helper()
-	older, files := logindb.Migrations(), fstest.MapFS{}
-	for _, name := range []string{"migrations/0001_nats_hold.up.sql", "migrations/0002_session_paths.up.sql"} {
-		text, err := fs.ReadFile(older.Files, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = &fstest.MapFile{Data: text}
-	}
-	older.Files = files
-	databaseURL := storetest.DatabaseURL(t)
-	st, err := store.Open(testwait.Context(t), databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.MigrateSet(testwait.Context(t), older); err != nil {
-		t.Fatal(err)
-	}
-	return databaseURL
 }
 
 // backToBeforeTheEnds takes from a broker's database what the migrations from the ends on have added.
@@ -256,28 +233,194 @@ func backToBeforeTheEnds(t *testing.T, db *pgx.Conn) {
 	}
 }
 
-func TestADatabaseFromBeforeTheEndsNeedsOneStartOfACopyFirst(t *testing.T) {
+// loginBackToBeforeTheEnds takes from a login's database what the migrations from the ends on have added.
+func loginBackToBeforeTheEnds(t *testing.T, db *pgx.Conn) {
+	t.Helper()
+	for _, statement := range []string{
+		`drop table session_list_looks, nats_ended, nats_cut_looks, nats_cuts`, `drop trigger session_lists_stamp on session_lists`,
+		`drop function session_lists_stamp`, `alter table session_lists drop column stamp`, `alter table session_path_changes drop column cut_number`,
+		`delete from nats_login_schema_migrations where version in (4, 5)`,
+	} {
+		if _, err := db.Exec(testwait.Context(t), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+func tablesIn(t *testing.T, db *pgx.Conn) []string {
+	t.Helper()
+	rows, err := db.Query(testwait.Context(t), `select table_name::text from information_schema.tables where table_schema = current_schema() order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tables
+}
+
+func TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup(t *testing.T) {
 	t.Parallel()
-	for _, older := range []string{"login", "broker"} {
-		t.Run(older, func(t *testing.T) {
-			t.Parallel()
-			s := newEndsStand(t)
-			brokerURL, loginURL := storetest.URL(t), ""
-			if older == "login" {
-				loginURL = loginDatabaseBeforeTheEnds(t)
+	binary := buildBroker(t)
+	at := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	end := func(pod string) serviceends.End {
+		return serviceends.End{Kind: "pod", Record: pod, At: at, Reason: "a test ends it", By: pathOperator}
+	}
+	type databases struct {
+		login, broker *pgx.Conn
+		addresses     []string
+	}
+	two := func(t *testing.T) databases {
+		t.Helper()
+		loginURL, brokerURL := loginDatabaseWithTables(t), storetest.URL(t)
+		return databases{connectTo(t, loginURL), connectTo(t, brokerURL), []string{"BROKER_DATABASE_URL=" + brokerURL, config.NATSLoginDatabaseVariable + "=" + loginURL}}
+	}
+	requireStored := func(t *testing.T, d databases, pods ...string) {
+		t.Helper()
+		login, broker := endsIn(t, d.login, loginEnds), endsIn(t, d.broker, brokerEnds)
+		if len(login) != len(pods) || !maps.Equal(login, broker) {
+			t.Errorf("the login's database has the ends %v and the broker's %v, want those of %v in both", login, broker, pods)
+		}
+	}
+	const brokers, logins = "the broker's database", "the login's database"
+	for _, row := range []struct {
+		name          string
+		login, broker bool
+		lacking       string
+	}{
+		{"the login's", true, false, logins}, {"the broker's", false, true, brokers}, {"both", true, true, brokers + " and " + logins},
+	} {
+		older := func(t *testing.T) (databases, []string) {
+			t.Helper()
+			d, pods := two(t), []string{}
+			if !row.login {
+				pods = append(pods, "of-the-login")
+				storeEndIn(t, d.login, loginEnds, end("of-the-login"))
 			} else {
-				loginURL = loginDatabaseWithTables(t)
-				backToBeforeTheEnds(t, connectTo(t, brokerURL))
+				loginBackToBeforeTheEnds(t, d.login)
 			}
-			databases := []string{"BROKER_DATABASE_URL=" + brokerURL, config.NATSLoginDatabaseVariable + "=" + loginURL}
-			want := "changed nothing: the " + older + "'s database has no table of the ends yet: start one copy of this release that gets no calls"
-			if ran := runReconcile(t, s.binary, databases); ran.exit != exitUnknown || ran.stdout != "" || !strings.Contains(ran.stderr, want) {
-				t.Errorf("before a copy has started the command exited %d and printed %q, %q; want %d and %q", ran.exit, ran.stdout, ran.stderr, exitUnknown, want)
+			if !row.broker {
+				pods = append(pods, "of-the-broker")
+				storeEndIn(t, d.broker, brokerEnds, end("of-the-broker"))
+			} else {
+				backToBeforeTheEnds(t, d.broker)
 			}
-			stopBroker(t, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, databases, s.cuts(t), []string{"BROKER_NATS_URLS=nats://127.0.0.1:1"})}))
-			if ran := runReconcile(t, s.binary, databases); ran.exit != 0 || ran.stdout != endsChanged(0, 0, 0, 0) {
-				t.Errorf("after one start of a copy without its hub the command exited %d and printed %q, %q; want 0 and four zeros", ran.exit, ran.stdout, ran.stderr)
+			return d, pods
+		}
+		t.Run(row.name+" while no copy serves", func(t *testing.T) {
+			t.Parallel()
+			d, pods := older(t)
+			want := endsChanged(len(pods), 0, 0, 0)
+			if row.broker {
+				want = endsChanged(0, len(pods), 0, 0)
+			}
+			if ran := runReconcile(t, binary, d.addresses); ran.exit != 0 || ran.stdout != want {
+				t.Errorf("the command exited %d and printed %q (%s), want 0 and %q", ran.exit, ran.stdout, ran.stderr, want)
+			}
+			requireStored(t, d, pods...)
+		})
+		t.Run(row.name+" while a copy serves", func(t *testing.T) {
+			t.Parallel()
+			d, _ := older(t)
+			beat(t, d.broker)
+			loginTables, brokerTables := tablesIn(t, d.login), tablesIn(t, d.broker)
+			ran := runReconcile(t, binary, d.addresses)
+			for _, names := range []string{"changed nothing: " + row.lacking + ": tables of this release are missing", "a copy that serves"} {
+				if ran.exit != exitUnknown || ran.stdout != "" || !strings.Contains(ran.stderr, names) {
+					t.Errorf("the command exited %d and printed %q, %q; want %d and %q", ran.exit, ran.stdout, ran.stderr, exitUnknown, names)
+				}
+			}
+			if login, broker := tablesIn(t, d.login), tablesIn(t, d.broker); !slices.Equal(login, loginTables) || !slices.Equal(broker, brokerTables) {
+				t.Errorf("beside a serving copy the command left the tables %v and %v, want %v and %v", login, broker, loginTables, brokerTables)
 			}
 		})
+	}
+	t.Run("a copy serves and every table is there", func(t *testing.T) {
+		t.Parallel()
+		d := two(t)
+		beat(t, d.broker)
+		storeEndIn(t, d.broker, brokerEnds, end("of-the-broker"))
+		if ran := runReconcile(t, binary, d.addresses); ran.exit != 0 || ran.stdout != endsChanged(1, 0, 0, 0) {
+			t.Errorf("the command exited %d and printed %q (%s), want 0 and one end stored", ran.exit, ran.stdout, ran.stderr)
+		}
+		requireStored(t, d, "of-the-broker")
+	})
+	t.Run("one database without the login's tables", func(t *testing.T) {
+		t.Parallel()
+		brokerURL := storetest.URL(t)
+		own := connectTo(t, brokerURL)
+		for _, table := range tablesIn(t, connectTo(t, loginDatabaseWithTables(t))) {
+			if _, err := own.Exec(testwait.Context(t), `drop table if exists `+pgx.Identifier{table}.Sanitize()+` cascade`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := own.Exec(testwait.Context(t), `drop function if exists session_lists_stamp`); err != nil {
+			t.Fatal(err)
+		}
+		storeEndIn(t, own, brokerEnds, end("of-the-broker"))
+		ran := runReconcile(t, binary, []string{"BROKER_DATABASE_URL=" + brokerURL})
+		if ran.exit != 0 || ran.stdout != endsChanged(1, 0, 0, 0) || !strings.Contains(ran.stderr, config.NATSLoginDatabaseVariable+" is not set") {
+			t.Errorf("the command exited %d and printed %q, %q; want 0, one end stored, and that the login's address is not set", ran.exit, ran.stdout, ran.stderr)
+		}
+		requireStored(t, databases{login: own, broker: own}, "of-the-broker")
+	})
+	for _, row := range []struct {
+		name, names string
+		change      func(t *testing.T, d *databases)
+	}{
+		{"a login's database of a newer release", "changed nothing: " + logins + ": nats_login_schema_migrations records the versions [9000]", func(t *testing.T, d *databases) {
+			if _, err := d.login.Exec(testwait.Context(t), `insert into nats_login_schema_migrations (version) values (9000)`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a login's database whose user may not make tables", "lacks the right to make them: CREATE on the schema", func(t *testing.T, d *databases) {
+			loginBackToBeforeTheEnds(t, d.login)
+			address, _ := strings.CutPrefix(d.addresses[1], config.NATSLoginDatabaseVariable+"=")
+			d.addresses[1] = config.NATSLoginDatabaseVariable + "=" + roleIn(t, d.login, address)
+		}},
+	} {
+		t.Run(row.name+" keeps the older broker's as it is", func(t *testing.T) {
+			t.Parallel()
+			d := two(t)
+			backToBeforeTheEnds(t, d.broker)
+			row.change(t, &d)
+			before := tablesIn(t, d.broker)
+			if ran := runReconcile(t, binary, d.addresses); ran.exit != exitUnknown || ran.stdout != "" || !strings.Contains(ran.stderr, row.names) {
+				t.Errorf("the command exited %d and printed %q, %q; want %d and %q", ran.exit, ran.stdout, ran.stderr, exitUnknown, row.names)
+			}
+			if after := tablesIn(t, d.broker); !slices.Equal(after, before) {
+				t.Errorf("the refused command left the broker's tables %v, want %v", after, before)
+			}
+		})
+	}
+}
+
+func TestReconcileServiceEndsAllowsTheClocksTheMostThatAStackCan(t *testing.T) {
+	t.Parallel()
+	brokerURL, loginURL := storetest.URL(t), loginDatabaseWithTables(t)
+	broker := connectTo(t, brokerURL)
+	ended := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Microsecond)
+	storeEndIn(t, connectTo(t, loginURL), loginEnds, serviceends.End{Kind: "service", Record: poolFleetAccount, At: ended, Reason: "a test ends it", By: pathOperator})
+	left := map[string]string{}
+	for name, since := range map[string]time.Duration{"a stack that allows 60 seconds leaves it": 200 * time.Second, "no stack takes it": 400 * time.Second} {
+		id := uuid.NewString()
+		left[id] = name
+		if _, err := broker.Exec(testwait.Context(t), `insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, subject, expires_at)
+			values ($1, 'example-fleet', 'example-host', $2, '{}', $3, $4)`, id, uuid.NewString(), google.MachineSubject(google.Identity{Account: poolFleetAccount}, id), ended.Add(since+time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addresses := []string{"BROKER_DATABASE_URL=" + brokerURL, config.NATSLoginDatabaseVariable + "=" + loginURL}
+	if ran := runReconcile(t, buildBroker(t), addresses); ran.exit != 0 || ran.stdout != endsChanged(0, 1, 1, 0) {
+		t.Errorf("the command exited %d and printed %q (%s), want 0 and one machine login ended", ran.exit, ran.stdout, ran.stderr)
+	}
+	rows, err := broker.Query(testwait.Context(t), `select id::text from launcher_credentials where revoked_at is null`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(live) != 1 || left[live[0]] != "no stack takes it" {
+		t.Errorf("the machine logins %v go on (%v), want the one alone whose token is older than the end for no stack: %v", live, err, left)
 	}
 }
