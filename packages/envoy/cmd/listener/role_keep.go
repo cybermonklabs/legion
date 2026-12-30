@@ -1238,10 +1238,9 @@ func (w *keptRoleWalk) judgeHolder(ctx context.Context, stored bus.StoredMessage
 	if outcome == recipientAllowed {
 		outcome, cause = w.cfg.judgePrivateProjects(w.holder, item, stored.Keep.Origin)
 	}
-	if outcome != recipientUndecided {
+	if outcome != recipientUndecided || cause == nil {
 		return outcome, nil
 	}
-	cause = cmp.Or(cause, errRecipientUndecided)
 	if ctx.Err() != nil {
 		w.result.end = roleKeepDrainFailed
 		return outcome, fmt.Errorf("ask whether %s may take role %s's kept message %s: %w", w.holder, w.lane.role, item.EventID, cause)

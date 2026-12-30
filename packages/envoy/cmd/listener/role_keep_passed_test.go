@@ -485,7 +485,7 @@ func TestSlowAnswersAboutPassedCopiesLeaveTheLaneItsTurn(t *testing.T) {
 		}
 	})
 	p.drain(t, time.Now)
-	want := []string{"passed-1", "passed-2", "passed-3", "allowed", "allowed", "passed-4", "passed-5"}
+	want := []string{"passed-1", "passed-2", "passed-3", "allowed", "passed-4", "passed-5"}
 	if asked := p.questions(); !slices.Equal(asked, want) || !slices.Equal(p.forwards, []string{"allowed"}) {
 		t.Fatalf("the hand-over asked about %v and handed over %v, want %v with the lane's own copy before the last passed ones", asked, p.forwards, want)
 	}
