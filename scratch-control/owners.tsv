@@ -1,0 +1,427 @@
+DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}	documents	the owner in the map
+DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}	documents	the owner in the map
+DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}	documents	the owner in the map
+DELETE /api/v1/issues/_test/task-progress-worker/pause	documents	the owner in the map
+DELETE /api/v1/projects/{key}/legion/daemon	legion	the owner in the map
+DELETE /api/v1/settings/new-issue	issues	the row that declares it serves /api/v2 too, which the map gives to issues
+DELETE /api/v2/_test/artifacts/{id}/live-write-pauses/{point}	documents	the owner in the map
+DELETE /api/v2/_test/artifacts/{id}/socket-pauses/{point}	documents	the owner in the map
+DELETE /api/v2/_test/artifacts/{id}/write-pauses/{point}	documents	the owner in the map
+DELETE /api/v2/_test/issues/task-progress-worker/pause	documents	the owner in the map
+DELETE /api/v2/artifacts/{id}	documents	the owner in the map
+DELETE /api/v2/artifacts/{id}/subscribers/{session_id}	documents	the owner in the map
+DELETE /api/v2/asks/{id}/followers/{session_id}	asks	the owner in the map
+DELETE /api/v2/comments/{id}	posts	the owner in the map
+DELETE /api/v2/credential-grants/{id}	identity	the owner in the map
+DELETE /api/v2/issues/{key}/claim	issues	the owner in the map
+DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}	legion	answers the module's own refusal codes; the letter of the rule gives graph where a foreign struct field is read
+DELETE /api/v2/issues/{key}/subscribers/{session_id}	issues	the owner in the map
+DELETE /api/v2/machine-logins/{id}	identity	the owner in the map
+DELETE /api/v2/me/agent-tokens/{id}	identity	the owner in the map
+DELETE /api/v2/me/github-account	github	the owner in the map
+DELETE /api/v2/me/push-subscriptions/{id}	platform	the owner in the map
+DELETE /api/v2/me/signins/{id}	identity	the owner in the map
+DELETE /api/v2/messages/{id}	posts	the owner in the map
+DELETE /api/v2/priorities/{id}	priorities	the owner in the map
+DELETE /api/v2/projects/{key}/access/persons/{email}	projects	the owner in the map
+DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}	architecture	the owner in the map
+DELETE /api/v2/projects/{key}/legion/daemon	legion	the owner in the map
+DELETE /api/v2/settings/new-issue	issues	the owner in the map
+GET /api/v1/access/person	projects	the owner in the map
+GET /api/v1/agents/pods	agents	codes legion (POD_VIEW_UNAVAILABLE), struct deps_agents (PodView): they disagree; store package podview is in dispatch-agents
+GET /api/v1/agents/states	agents	the owner in the map
+GET /api/v1/agents/{session_id}/stream/history	agents	the owner in the map
+GET /api/v1/artifacts/_test/rooms	documents	the owner in the map
+GET /api/v1/artifacts/_test/schema-rechecks	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/ask-attributes	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/hold-verdicts	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/room-counters	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/write-pauses/{point}	documents	the owner in the map
+GET /api/v1/artifacts/{id}/_test/yjs-state	documents	the owner in the map
+GET /api/v1/asks/{id}/rewrites/stream	asks	the owner in the map
+GET /api/v1/ci-verification	checks	the owner in the map
+GET /api/v1/comments/{id}/followers	posts	the owner in the map
+GET /api/v1/covered-repositories	delivery	its one code, SERVICE_CALLER_REQUIRED, is shared by the service routes; no struct; SQL in package api on pull_request_heads, which delivery keeps
+GET /api/v1/definitions/{id}	documents	the owner in the map
+GET /api/v1/definitions/{id}/stream	documents	the owner in the map
+GET /api/v1/github/_test/authority	github	the owner in the map
+GET /api/v1/issues/_test/task-progress-worker	documents	the owner in the map
+GET /api/v1/issues/{key}/attestations	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+GET /api/v1/issues/{key}/map	issues	the owner in the map
+GET /api/v1/me/asks/by-session	asks	the owner in the map
+GET /api/v1/me/asks/waiting-count	asks	the owner in the map
+GET /api/v1/me/definitions	documents	the owner in the map
+GET /api/v1/me/github-account	github	the owner in the map
+GET /api/v1/me/push	platform	the owner in the map
+GET /api/v1/members	projects	the owner in the map
+GET /api/v1/messages/_test/queued	posts	the owner in the map
+GET /api/v1/projects/{key}/access	projects	the owner in the map
+GET /api/v1/projects/{key}/asks/waiting-count	asks	the owner in the map
+GET /api/v1/projects/{key}/controller	projects	the owner in the map
+GET /api/v1/projects/{key}/legion/board	legion	the owner in the map
+GET /api/v1/projects/{key}/legion/daemon	legion	the owner in the map
+GET /api/v1/projects/{key}/legion/observations	legion	the owner in the map
+GET /api/v1/projects/{key}/membership	projects	the owner in the map
+GET /api/v1/projects/{key}/privacy-state	projects	the owner in the map
+GET /api/v1/reference-reads	graph	the owner in the map
+GET /api/v1/repositories/{owner}/{repo}/snippet	github	the owner in the map
+GET /api/v1/request-keys/{key}/received	platform	the owner in the map
+GET /api/v1/search-records	search	the owner in the map
+GET /api/v1/server-processes	platform	the owner in the map
+GET /api/v1/settings/delivery	delivery	codes delivery (PUT), struct deps_github: they disagree; store package delivery is in dispatch-delivery
+GET /api/v1/words	documents	the owner in the map
+GET /api/v2	api	the owner in the map
+GET /api/v2/_test/artifacts/rooms	documents	the owner in the map
+GET /api/v2/_test/artifacts/schema-rechecks	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/ask-attributes	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/hold-verdicts	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/live-write-pauses/{point}	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/room-counters	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/socket-pauses/{point}	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/write-pauses/{point}	documents	the owner in the map
+GET /api/v2/_test/artifacts/{id}/yjs-state	documents	the owner in the map
+GET /api/v2/_test/github/authority	github	the owner in the map
+GET /api/v2/_test/issues/task-progress-worker	documents	the owner in the map
+GET /api/v2/_test/messages/queued	posts	the owner in the map
+GET /api/v2/access/person	projects	the owner in the map
+GET /api/v2/access/projects/{key}/repositories	projects	the owner in the map
+GET /api/v2/agents	agents	the owner in the map
+GET /api/v2/agents/pods	agents	codes legion (POD_VIEW_UNAVAILABLE), struct deps_agents (PodView): they disagree; store package podview is in dispatch-agents
+GET /api/v2/agents/states	agents	the owner in the map
+GET /api/v2/agents/{session_id}/answers	agents	the owner in the map
+GET /api/v2/agents/{session_id}/artifacts	documents	the owner in the map
+GET /api/v2/agents/{session_id}/messages	posts	the owner in the map
+GET /api/v2/agents/{session_id}/stream/history	agents	the owner in the map
+GET /api/v2/agents/{session_id}/unsubscribe-requests	legion	PUT report answers UNSUBSCRIBE_REQUEST_NOT_FOUND (legion_codes.go); GET is in the same source file
+GET /api/v2/artifacts/{id}	documents	the owner in the map
+GET /api/v2/artifacts/{id}/asks	asks	the owner in the map
+GET /api/v2/artifacts/{id}/blocks/{block_id}	documents	the owner in the map
+GET /api/v2/artifacts/{id}/changes	documents	the owner in the map
+GET /api/v2/artifacts/{id}/comments	posts	the owner in the map
+GET /api/v2/artifacts/{id}/events	documents	the owner in the map
+GET /api/v2/artifacts/{id}/references	graph	the owner in the map
+GET /api/v2/artifacts/{id}/reviews	documents	the owner in the map
+GET /api/v2/artifacts/{id}/subscribers	documents	the owner in the map
+GET /api/v2/artifacts/{id}/versions	documents	the owner in the map
+GET /api/v2/artifacts/{id}/versions/{number}	documents	the owner in the map
+GET /api/v2/asks	asks	the owner in the map
+GET /api/v2/asks/{id}	asks	the owner in the map
+GET /api/v2/asks/{id}/rewrites/stream	asks	the owner in the map
+GET /api/v2/block-links	graph	the owner in the map
+GET /api/v2/block-schema	documents	the owner in the map
+GET /api/v2/broadcasts	posts	answers the module's own refusal codes
+GET /api/v2/broadcasts/{id}	posts	answers the module's own refusal codes
+GET /api/v2/ci-reconcile-passes	checks	the owner in the map
+GET /api/v2/ci-verification	checks	the owner in the map
+GET /api/v2/comments/{id}	posts	the owner in the map
+GET /api/v2/comments/{id}/body	posts	the owner in the map
+GET /api/v2/comments/{id}/corrections	posts	the owner in the map
+GET /api/v2/comments/{id}/followers	posts	the owner in the map
+GET /api/v2/covered-repositories	delivery	its one code, SERVICE_CALLER_REQUIRED, is shared by the service routes; no struct; SQL in package api on pull_request_heads, which delivery keeps
+GET /api/v2/credential-grants	identity	the owner in the map
+GET /api/v2/credential-requests	identity	the owner in the map
+GET /api/v2/dashboard-builds	platform	the owner in the map
+GET /api/v2/definitions/{id}	documents	the owner in the map
+GET /api/v2/definitions/{id}/stream	documents	the owner in the map
+GET /api/v2/deploys	deploys	answers the module's own refusal codes and, on POST, reads struct deps_deploys
+GET /api/v2/design-gate-changes	legion	the owner in the map
+GET /api/v2/events	platform	the owner in the map
+GET /api/v2/events/pages	issues	the owner in the map
+GET /api/v2/going-actions	going	the owner in the map
+GET /api/v2/going-requests/{id}/stream	going	the owner in the map
+GET /api/v2/going-runs/{id}	going	the owner in the map
+GET /api/v2/going-runs/{id}/events	going	the owner in the map
+GET /api/v2/going-runs/{id}/plan	going	the owner in the map
+GET /api/v2/handoffs/{id}	legion	answers the module's own refusal codes
+GET /api/v2/issues	issues	the owner in the map
+GET /api/v2/issues/{key}	issues	the owner in the map
+GET /api/v2/issues/{key}/artifacts	documents	the owner in the map
+GET /api/v2/issues/{key}/asks	asks	the owner in the map
+GET /api/v2/issues/{key}/attestations	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+GET /api/v2/issues/{key}/checks	checks	the owner in the map
+GET /api/v2/issues/{key}/close	issues	the owner in the map
+GET /api/v2/issues/{key}/collaborators	issues	the owner in the map
+GET /api/v2/issues/{key}/comments	posts	the owner in the map
+GET /api/v2/issues/{key}/coverage	graph	the owner in the map
+GET /api/v2/issues/{key}/decisions	graph	the owner in the map
+GET /api/v2/issues/{key}/events	issues	the owner in the map
+GET /api/v2/issues/{key}/handoffs	legion	answers the module's own refusal codes
+GET /api/v2/issues/{key}/map	issues	the owner in the map
+GET /api/v2/issues/{key}/messages	posts	the owner in the map
+GET /api/v2/issues/{key}/pull-requests	issues	answers ISSUE_NOT_FOUND only; no struct
+GET /api/v2/issues/{key}/references	graph	the owner in the map
+GET /api/v2/issues/{key}/role-holder-session-set	issues	the owner in the map
+GET /api/v2/issues/{key}/role-holder-set	issues	the owner in the map
+GET /api/v2/issues/{key}/runs/{run}/launches/{number}	legion	answers the module's own refusal codes; the letter of the rule gives graph where a foreign struct field is read
+GET /api/v2/issues/{key}/runs/{run}/report	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+GET /api/v2/issues/{key}/step-tasks	legion	the owner in the map
+GET /api/v2/issues/{key}/steps	legion	the owner in the map
+GET /api/v2/issues/{key}/subscribers	issues	the owner in the map
+GET /api/v2/issues/{key}/tree	issues	the owner in the map
+GET /api/v2/issues/{key}/workflow	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+GET /api/v2/known-sessions	agents	the owner in the map
+GET /api/v2/legion/admission-blocks	legion	the owner in the map
+GET /api/v2/lens-kinds	graph	the owner in the map
+GET /api/v2/lenses	graph	the owner in the map
+GET /api/v2/limit-set	platform	the owner in the map
+GET /api/v2/machine-logins	identity	the owner in the map
+GET /api/v2/me	identity	the owner in the map
+GET /api/v2/me/agent-tokens	identity	the owner in the map
+GET /api/v2/me/answers	asks	the owner in the map
+GET /api/v2/me/asks/by-session	asks	the owner in the map
+GET /api/v2/me/asks/waiting-count	asks	the owner in the map
+GET /api/v2/me/definitions	documents	the owner in the map
+GET /api/v2/me/github-account	github	the owner in the map
+GET /api/v2/me/inbox	api	no code or struct of its own; package inbox is in dispatch-api
+GET /api/v2/me/marks	api	no code or struct of its own; SQL in package api on the reader state of several modules
+GET /api/v2/me/marks/{kind}/{id}	api	no code or struct of its own; SQL in package api on the reader state of several modules
+GET /api/v2/me/push	platform	the owner in the map
+GET /api/v2/me/signins	identity	the owner in the map
+GET /api/v2/me/threads	api	no code or struct of its own; package inbox is in dispatch-api
+GET /api/v2/members	projects	the owner in the map
+GET /api/v2/merge-bot/groups	delivery	struct deps_delivery (MergeBot); package mergebot is in dispatch-delivery
+GET /api/v2/merge-bot/journal	delivery	struct deps_delivery (MergeBot); package mergebot is in dispatch-delivery
+GET /api/v2/merge-bot/shadow	delivery	struct deps_delivery (MergeBot); package mergebot is in dispatch-delivery
+GET /api/v2/merge-bot/staging	delivery	struct deps_delivery (MergeBot); package mergebot is in dispatch-delivery
+GET /api/v2/merge-bot/tree-checks	delivery	struct deps_delivery (MergeBot); package mergebot is in dispatch-delivery
+GET /api/v2/merge-window/decisions	delivery	no code or struct; SQL in package api on merge_window tables, which delivery keeps
+GET /api/v2/merge-window/labels	delivery	no code or struct; SQL in package api on merge_window tables, which delivery keeps
+GET /api/v2/messages/{id}	posts	the owner in the map
+GET /api/v2/messages/{id}/corrections	posts	the owner in the map
+GET /api/v2/near-copy-checks/{id}	issues	the owner in the map
+GET /api/v2/nodes	graph	the owner in the map
+GET /api/v2/openapi	api	the owner in the map
+GET /api/v2/priorities	priorities	the owner in the map
+GET /api/v2/priorities/{id}/acts	priorities	the owner in the map
+GET /api/v2/projects	projects	the owner in the map
+GET /api/v2/projects/{key}/access	projects	the owner in the map
+GET /api/v2/projects/{key}/architecture	architecture	the owner in the map
+GET /api/v2/projects/{key}/architecture-sources	architecture	the owner in the map
+GET /api/v2/projects/{key}/artifacts	documents	the owner in the map
+GET /api/v2/projects/{key}/asks/waiting-count	asks	the owner in the map
+GET /api/v2/projects/{key}/controller	projects	the owner in the map
+GET /api/v2/projects/{key}/exclusion-roster	projects	the owner in the map
+GET /api/v2/projects/{key}/issues	issues	the owner in the map
+GET /api/v2/projects/{key}/labels	issues	the owner in the map
+GET /api/v2/projects/{key}/legion/board	legion	the owner in the map
+GET /api/v2/projects/{key}/legion/daemon	legion	the owner in the map
+GET /api/v2/projects/{key}/legion/observations	legion	the owner in the map
+GET /api/v2/projects/{key}/membership	projects	the owner in the map
+GET /api/v2/projects/{key}/near-copy-checks	issues	the owner in the map
+GET /api/v2/projects/{key}/outside-task-grants	legion	answers RUN_REPORT_FORBIDDEN (legion_codes.go); reads workflow_task_attempts
+GET /api/v2/projects/{key}/plans	legion	the owner in the map
+GET /api/v2/projects/{key}/privacy-state	projects	the owner in the map
+GET /api/v2/projects/{key}/rank-order	issues	the owner in the map
+GET /api/v2/reference-reads	graph	the owner in the map
+GET /api/v2/reference-targets	graph	the owner in the map
+GET /api/v2/references	graph	the owner in the map
+GET /api/v2/related-check-stats	search	the owner in the map
+GET /api/v2/repositories/{owner}/{repo}/app-installation	github	the owner in the map
+GET /api/v2/repositories/{owner}/{repo}/forward-merge	delivery	struct deps_delivery (ConflictWorker) and deps_github; package mergewindow/conflicts is in dispatch-delivery
+GET /api/v2/repositories/{owner}/{repo}/snippet	github	the owner in the map
+GET /api/v2/request-keys/{key}/received	platform	the owner in the map
+GET /api/v2/search-coverage	search	the owner in the map
+GET /api/v2/search-records	search	the owner in the map
+GET /api/v2/search-results	search	the owner in the map
+GET /api/v2/server-processes	platform	the owner in the map
+GET /api/v2/settings/credential-broker	identity	the owner in the map
+GET /api/v2/settings/delivery	delivery	codes delivery (PUT), struct deps_github: they disagree; store package delivery is in dispatch-delivery
+GET /api/v2/settings/new-issue	issues	the owner in the map
+GET /api/v2/settings/text-model	going	the owner in the map
+GET /api/v2/source-maps/{file}	platform	the owner in the map
+GET /api/v2/users	identity	the owner in the map
+GET /api/v2/words	documents	the owner in the map
+GET /api/v2/workflow-changes	legion	no code or struct; SQL in package api on the workflow record
+GET /ws/doc/{room}	documents	the owner in the map
+GET /ws/live	api	package api serves the socket itself
+PATCH /api/v2/artifacts/{id}	documents	the owner in the map
+PATCH /api/v2/asks/{id}	asks	the owner in the map
+PATCH /api/v2/asks/{id} asked_of	asks	the owner in the map
+PATCH /api/v2/asks/{id} question	asks	the owner in the map
+PATCH /api/v2/comments/{id}	posts	the owner in the map
+PATCH /api/v2/issues/{key}	issues	the owner in the map
+PATCH /api/v2/me/agent-tokens/{id}	identity	the owner in the map
+PATCH /api/v2/me/marks	api	no code or struct of its own; SQL in package api on the reader state of several modules
+PATCH /api/v2/me/marks/{kind}/{id}	api	no code or struct of its own; SQL in package api on the reader state of several modules
+PATCH /api/v2/messages/{id}	posts	the owner in the map
+PATCH /api/v2/priorities/{id}	priorities	the owner in the map
+PATCH /api/v2/projects/{key}	projects	the owner in the map
+PATCH /api/v2/projects/{key} default_assignee	projects	the owner in the map
+PATCH /api/v2/projects/{key} proven_sessions	projects	the owner in the map
+POST /api/v1/agents/{session_id}/stream/_test/publish	agents	the owner in the map
+POST /api/v1/artifacts/_test/quiesce	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/block-cut	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/delete-mark	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/emptied-task	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/hold-persistence	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/newer-content	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/outside-schema	documents	the owner in the map
+POST /api/v1/artifacts/{id}/_test/stored-version	documents	the owner in the map
+POST /api/v1/artifacts/{id}/restores	documents	the owner in the map
+POST /api/v1/asks/{id}/instructed-rewrites	asks	the owner in the map
+POST /api/v1/asks/{id}/rewrites	asks	the owner in the map
+POST /api/v1/definitions	documents	the owner in the map
+POST /api/v1/delivery-rank	issues	the owner in the map
+POST /api/v1/github/_test/age	github	the owner in the map
+POST /api/v1/issues/{key}/_test/ask-repair	asks	the owner in the map
+POST /api/v1/issues/{key}/_test/events	platform	writes the event log; package events is in dispatch-events, below dispatch-platform
+POST /api/v1/issues/{key}/result-carries	checks	the owner in the map
+POST /api/v1/issues/{key}/result-carries/dry-run	checks	the owner in the map
+POST /api/v1/live/_test/disconnect	platform	the owner in the map
+POST /api/v1/live/_test/rotate	platform	the owner in the map
+POST /api/v1/projects/{key}/delivery-rank	issues	the owner in the map
+POST /api/v1/search-records/{id}/opened-hits	search	the owner in the map
+POST /api/v1/settings/new-issue/_test	issues	the owner in the map
+POST /api/v1/writes/_test/slow	platform	the owner in the map
+POST /api/v2/_test/agents/{session_id}/stream/publish	agents	the owner in the map
+POST /api/v2/_test/artifacts/quiesce	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/block-cut	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/delete-mark	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/emptied-task	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/hold-persistence	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/newer-content	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/outside-schema	documents	the owner in the map
+POST /api/v2/_test/artifacts/{id}/stored-version	documents	the owner in the map
+POST /api/v2/_test/github/age	github	the owner in the map
+POST /api/v2/_test/issues/{key}/ask-repair	asks	the owner in the map
+POST /api/v2/_test/issues/{key}/events	platform	writes the event log; package events is in dispatch-events, below dispatch-platform
+POST /api/v2/_test/live/disconnect	platform	the owner in the map
+POST /api/v2/_test/live/rotate	platform	the owner in the map
+POST /api/v2/_test/settings/new-issue	issues	the owner in the map
+POST /api/v2/_test/writes/slow	platform	the owner in the map
+POST /api/v2/agents/{session_id}/artifacts	documents	the owner in the map
+POST /api/v2/agents/{session_id}/interrupts	agents	the owner in the map
+POST /api/v2/agents/{session_id}/messages	posts	the owner in the map
+POST /api/v2/artifacts/{id}/approval-requests	asks	the owner in the map
+POST /api/v2/artifacts/{id}/asks	asks	the owner in the map
+POST /api/v2/artifacts/{id}/comments	posts	the owner in the map
+POST /api/v2/artifacts/{id}/edits	documents	the owner in the map
+POST /api/v2/artifacts/{id}/plan-reviews	documents	the owner in the map
+POST /api/v2/artifacts/{id}/rebuilds	documents	the owner in the map
+POST /api/v2/artifacts/{id}/restores	documents	the owner in the map
+POST /api/v2/artifacts/{id}/reviews	documents	the owner in the map
+POST /api/v2/artifacts/{id}/versions	documents	the owner in the map
+POST /api/v2/asks/{id}/instructed-rewrites	asks	the owner in the map
+POST /api/v2/asks/{id}/rewrites	asks	the owner in the map
+POST /api/v2/broadcasts	posts	answers the module's own refusal codes
+POST /api/v2/comments/{id}/deliveries	posts	the owner in the map
+POST /api/v2/comments/{id}/replies	posts	the owner in the map
+POST /api/v2/definitions	documents	the owner in the map
+POST /api/v2/delivery-rank	issues	the owner in the map
+POST /api/v2/deploys	deploys	answers the module's own refusal codes and, on POST, reads struct deps_deploys
+POST /api/v2/going-requests	going	the owner in the map
+POST /api/v2/going-runs	going	the owner in the map
+POST /api/v2/issues	issues	the owner in the map
+POST /api/v2/issues/{key}/artifacts	documents	the owner in the map
+POST /api/v2/issues/{key}/asks	asks	the owner in the map
+POST /api/v2/issues/{key}/close	issues	the owner in the map
+POST /api/v2/issues/{key}/comments	posts	the owner in the map
+POST /api/v2/issues/{key}/handoffs	legion	answers the module's own refusal codes
+POST /api/v2/issues/{key}/lenses	graph	the owner in the map
+POST /api/v2/issues/{key}/messages	posts	the owner in the map
+POST /api/v2/issues/{key}/notice-comments	posts	the owner in the map
+POST /api/v2/issues/{key}/parent-approvals	legion	answers PARENT_APPROVAL_NEEDS_PERSON (legion_codes.go)
+POST /api/v2/issues/{key}/result-carries	checks	the owner in the map
+POST /api/v2/issues/{key}/result-carries/dry-run	checks	the owner in the map
+POST /api/v2/issues/{key}/results	checks	the owner in the map
+POST /api/v2/issues/{key}/results/dry-run	checks	the owner in the map
+POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text	legion	answers the module's own refusal codes
+POST /api/v2/issues/{key}/status-writes	issues	the owner in the map
+POST /api/v2/issues/{key}/tasks/{task}/release/close	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+POST /api/v2/issues/{key}/tasks/{task}/release/open	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+POST /api/v2/issues/{key}/tasks/{task}/take	legion	answers the module's own refusal codes; the letter of the rule gives graph where a foreign struct field is read
+POST /api/v2/issues/{key}/workflow/prepared-pull-check	legion	answers the module's own refusal codes; the letter of the rule gives graph where a foreign struct field is read
+POST /api/v2/machine-login-lookups	identity	the owner in the map
+POST /api/v2/markdown-file-round-trips	documents	the owner in the map
+POST /api/v2/markdown-round-trips	documents	the owner in the map
+POST /api/v2/me/agent-tokens	identity	the owner in the map
+POST /api/v2/me/push-subscriptions	platform	the owner in the map
+POST /api/v2/messages/{id}/deliveries	posts	the owner in the map
+POST /api/v2/messages/{id}/replies	posts	the owner in the map
+POST /api/v2/priorities	priorities	the owner in the map
+POST /api/v2/projects	projects	the owner in the map
+POST /api/v2/projects/{key}/architecture-syncs	architecture	the owner in the map
+POST /api/v2/projects/{key}/artifacts	documents	the owner in the map
+POST /api/v2/projects/{key}/delivery-rank	issues	the owner in the map
+POST /api/v2/projects/{key}/legion-outages	legion	the owner in the map
+POST /api/v2/projects/{key}/related-searches	search	the owner in the map
+POST /api/v2/search-records/{id}/opened-hits	search	the owner in the map
+POST /api/v2/session-moves	identity	answers SESSION_MOVE codes (identity_codes.go); one field of deps_projects on create
+POST /api/v2/session-moves/assign	identity	answers SESSION_MOVE codes (identity_codes.go); one field of deps_projects on create
+POST /api/v2/session-moves/consume	identity	answers SESSION_MOVE codes (identity_codes.go); one field of deps_projects on create
+PUT /api/v1/artifacts/_test/safe-delete	documents	the owner in the map
+PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}	documents	the owner in the map
+PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}	documents	the owner in the map
+PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}	documents	the owner in the map
+PUT /api/v1/issues/_test/task-progress-worker/pause	documents	the owner in the map
+PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v1/projects/{key}/legion/daemon	legion	the owner in the map
+PUT /api/v1/projects/{key}/privacy-state/acks/{store}	projects	the owner in the map
+PUT /api/v1/settings/delivery	delivery	codes delivery (PUT), struct deps_github: they disagree; store package delivery is in dispatch-delivery
+PUT /api/v1/settings/new-issue	issues	the row that declares it serves /api/v2 too, which the map gives to issues
+PUT /api/v2/_test/artifacts/safe-delete	documents	the owner in the map
+PUT /api/v2/_test/artifacts/{id}/live-write-pauses/{point}	documents	the owner in the map
+PUT /api/v2/_test/artifacts/{id}/socket-pauses/{point}	documents	the owner in the map
+PUT /api/v2/_test/artifacts/{id}/write-pauses/{point}	documents	the owner in the map
+PUT /api/v2/_test/issues/task-progress-worker/pause	documents	the owner in the map
+PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report	legion	PUT report answers UNSUBSCRIBE_REQUEST_NOT_FOUND (legion_codes.go); GET is in the same source file
+PUT /api/v2/asks/{id}/followers/{session_id}	asks	the owner in the map
+PUT /api/v2/asks/{id}/state	asks	the owner in the map
+PUT /api/v2/asks/{id}/state answered	asks	the owner in the map
+PUT /api/v2/asks/{id}/state declined	asks	the owner in the map
+PUT /api/v2/asks/{id}/state resolved	asks	the owner in the map
+PUT /api/v2/asks/{id}/state retracted	asks	the owner in the map
+PUT /api/v2/comments/{id}/body	posts	the owner in the map
+PUT /api/v2/comments/{id}/state	posts	the owner in the map
+PUT /api/v2/comments/{id}/state accepted	posts	the owner in the map
+PUT /api/v2/comments/{id}/state open	posts	the owner in the map
+PUT /api/v2/comments/{id}/state rejected	posts	the owner in the map
+PUT /api/v2/comments/{id}/state resolved	posts	the owner in the map
+PUT /api/v2/credential-requests/{id}/state	identity	the owner in the map
+PUT /api/v2/going-requests/{id}/cancellation	going	the owner in the map
+PUT /api/v2/going-runs/{id}/plan-review	going	the owner in the map
+PUT /api/v2/going-runs/{id}/reversal	going	the owner in the map
+PUT /api/v2/going-runs/{id}/state	going	the owner in the map
+PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/claim	issues	the owner in the map
+PUT /api/v2/issues/{key}/decisions/{block_id}/state	graph	the owner in the map
+PUT /api/v2/issues/{key}/plans/{id}	legion	the owner in the map
+PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/role-holder-session-set	issues	the owner in the map
+PUT /api/v2/issues/{key}/role-holder-set	issues	the owner in the map
+PUT /api/v2/issues/{key}/runs/{run}/launches/{number}	legion	answers the module's own refusal codes; the letter of the rule gives graph where a foreign struct field is read
+PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/runs/{run}/reports	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/steps/{id}	legion	the owner in the map
+PUT /api/v2/issues/{key}/steps/{id}/commit-set	legion	the owner in the map
+PUT /api/v2/issues/{key}/steps/{id}/experiment	legion	the owner in the map
+PUT /api/v2/issues/{key}/steps/{id}/rating	legion	the owner in the map
+PUT /api/v2/issues/{key}/workflow/import	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/workflow/import/continuation	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/workflow/waits/{id}	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement	legion	answers the module's own refusal codes, or stands in the same source file as handlers that do
+PUT /api/v2/members/{email}	projects	the owner in the map
+PUT /api/v2/messages/{id}/deliveries/{attempt}/state	posts	the owner in the map
+PUT /api/v2/projects/{key}/access	projects	the owner in the map
+PUT /api/v2/projects/{key}/access/persons/{email}	projects	the owner in the map
+PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}	architecture	the owner in the map
+PUT /api/v2/projects/{key}/controller	projects	the owner in the map
+PUT /api/v2/projects/{key}/legion/daemon	legion	the owner in the map
+PUT /api/v2/projects/{key}/privacy-state/acks/{store}	projects	the owner in the map
+PUT /api/v2/results/{id}/state	checks	the owner in the map
+PUT /api/v2/results/{id}/state retracted	checks	the owner in the map
+PUT /api/v2/results/{id}/state retracted, recorded on the public child against its parent's check	checks	the owner in the map
+PUT /api/v2/results/{id}/supersession	checks	the owner in the map
+PUT /api/v2/settings/delivery	delivery	codes delivery (PUT), struct deps_github: they disagree; store package delivery is in dispatch-delivery
+PUT /api/v2/settings/new-issue	issues	the owner in the map
+PUT /api/v1/artifacts/_test/version-pass	documents	the owner of the safe-delete hook beside it
+PUT /api/v2/_test/artifacts/version-pass	documents	the owner of the safe-delete hook beside it
+GET /api/v1/_test/read-check/{kind}/{id}	api	no module's note claims its handler; package api holds it
+GET /api/v2/_test/read-check/{kind}/{id}	api	no module's note claims its handler; package api holds it
+POST /api/v2/me/capability-checks	api	no module's note claims its handler; package api holds it
