@@ -2721,7 +2721,7 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 			text := rig.liveText(t, notes)
 			closeAt := func(epoch int64) *http.Request {
 				request := rig.daemonWrite(t, http.MethodPut, apitest.IssueStatePath(issue), epoch, map[string]any{
-					"status": "done", "reason": "The work is folded into another issue.",
+					"state": "done", "reason": "The work is folded into another issue.",
 				})
 				request.Header.Set("Dispatch-Invocation-Id", "a-deposed-daemons-close")
 				request.Header.Set("Dispatch-Invocation-Digest", digest)

@@ -342,8 +342,8 @@ func TestTheSessionsOwnTokenIgnoresTheFence(t *testing.T) {
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select actor->>'id', coalesce(actor->'act'->>'session', '') from events where type = $1 order by id desc limit 1`, operation.Event).Scan(&actor, &act); err != nil {
 				t.Fatal(err)
 			}
-			if actor != rig.Subject || act != "" {
-				t.Errorf("the write is stored as %q acting as %q, want the session alone", actor, act)
+			if actor != rig.Subject || act != rig.Subject {
+				t.Errorf("the write is stored as %q with %q acting, want the session %q as both", actor, act, rig.Subject)
 			}
 		})
 	}
