@@ -67,9 +67,9 @@ test("rule 7: a sign-in that is stored between two tries does not begin their pa
 
 test("rule 7: the pauses begin anew once the change itself is stored", () => {
   const { rig } = new Overtaken().changed().changed();
-  rig.advance(5_000).answer("list", { ...STORED, list: { ...list, list_seq: 9n, topics: [T] } });
+  changes(rig.advance(5_000), "c2", "unfollow");
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 9n, topics: [T] } });
   saveAll(rig);
-  changes(rig, "c2", "unfollow");
   const lists = rig.calls("list").length;
   const result = {
     status: "changed",

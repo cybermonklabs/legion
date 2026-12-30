@@ -50,8 +50,7 @@ function gapsFirst(row: Row<Queued>): Row<Queued> {
   return first === -1 ? row : putBefore(row, first, (item) => "gap" in item);
 }
 
-export const forgetMail = (row: Row<Queued>): Row<Queued> =>
-  gapsFirst(forget(row, (item) => "mail" in item));
+export const forgetMail = (row: Row<Queued>): Row<Queued> => forget(row, (item) => "mail" in item);
 
 export function movedStore(turn: Turn): void {
   update(turn, {
@@ -116,9 +115,10 @@ function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unkn
     const since = turn.state.putAside.get(key);
     if (since !== undefined && turn.now < since + PUT_OFF_MS) row = holdBack(row, key, since);
   }
-  update(turn, { row: gapsFirst(row) });
+  update(turn, { row });
 }
 
+/** Takes the gaps of a page into the row, once the copies of that page stand there. */
 export function queueGaps(
   turn: Turn,
   items: readonly Extract<Queued, { readonly gap: SessionMailPageGap }>[]
@@ -128,6 +128,7 @@ export function queueGaps(
       row: putNext(turn.state.row, { key: gapKey(item.gap), item }, (other) => "gap" in other),
     });
   }
+  update(turn, { row: gapsFirst(turn.state.row) });
 }
 
 function turnAway(
@@ -275,8 +276,8 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
           ? { kind: "host_refused" }
           : { kind: "agent_input_refused", case: answer.never }
       );
-  } else if (turnsAway(turn, item)) update(turn, { row: gapsFirst(turn.state.row) });
-  else if ("mail" in item) {
+  } else if ("gap" in item) update(turn, { row: gapsFirst(turn.state.row) });
+  else if (!turnsAway(turn, item)) {
     const { mailbox, putAside, hostPause } = turn.state;
     const id = item.mail.message_id;
     const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);
@@ -293,10 +294,10 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
     update(turn, {
       mailbox: reread(mailbox),
       hostPause: isOfPresent ? turn.now + PUT_OFF_MS : hostPause,
-      row: gapsFirst(forgetFrom(turn.state.row, 0, (entry) => "mail" in entry)),
+      row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
     });
     later(turn, turn.now + PUT_OFF_MS);
-  } else update(turn, { row: gapsFirst(turn.state.row) });
+  }
 }
 
 export function give(turn: Turn): void {
