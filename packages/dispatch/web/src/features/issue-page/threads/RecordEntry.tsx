@@ -25,7 +25,30 @@ export function depthStyle(depth: number): CSSProperties {
   return { "--row-depth": depth } as CSSProperties;
 }
 
-export const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
+export function EntryActs({
+  id,
+  onEdit,
+  onReply,
+}: {
+  readonly id: string;
+  readonly onEdit?: () => void;
+  readonly onReply: () => void;
+}): ReactNode {
+  return (
+    <PaletteScope name="page">
+      <p className={`${CONTROL_ROW} ${pressLine}`}>
+        <Button data-entry-reply={id} onClick={onReply} variant="link" {...pageChrome}>
+          {CONTROL_LABELS.reply}
+        </Button>
+        {onEdit === undefined ? null : (
+          <Button data-entry-edit={id} onClick={onEdit} variant="link" {...pageChrome}>
+            {CONTROL_LABELS.edit}
+          </Button>
+        )}
+      </p>
+    </PaletteScope>
+  );
+}
 
 export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): ReactNode {
   return (
@@ -94,18 +117,7 @@ export function RecordEntry({
         ))
       )}
       {deleted !== null || edit !== undefined ? null : (
-        <PaletteScope name="page">
-          <p className={`${CONTROL_ROW} ${pressLine}`}>
-            <Button data-entry-reply={post.id} onClick={onReply} variant="link" {...pageChrome}>
-              {CONTROL_LABELS.reply}
-            </Button>
-            {onEdit === undefined ? null : (
-              <Button data-entry-edit={post.id} onClick={onEdit} variant="link" {...pageChrome}>
-                {CONTROL_LABELS.edit}
-              </Button>
-            )}
-          </p>
-        </PaletteScope>
+        <EntryActs id={post.id} onEdit={onEdit} onReply={onReply} />
       )}
       {markRef === undefined ? null : <ReadMarkFoot markRef={markRef} />}
     </li>

@@ -7,7 +7,7 @@ import type { Locator } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { listedSession, setLiveSessions } from "./agents";
-import { createComment, createIssue, createProject } from "./api";
+import { answerAsk, createAsk, createComment, createIssue, createProject } from "./api";
 import { setDefaultFont } from "./default-font";
 import { PRESS_SQUARE } from "./design-audits";
 import { contentsPane, gotoIssue, issuePage, outlineControl, outlineSheet } from "./issue-page";
@@ -136,6 +136,9 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
 }) => {
   test.setTimeout(120_000);
   const { key, reply, thread } = await seedTalk();
+  const ask = await createAsk(key, { question: "Does the list keep its pages?" });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Yes, every page." });
+  await createComment(key, { ask_id: ask.id, body: "Noted." });
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
@@ -225,6 +228,14 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         around
       );
       await expectSharedSquare(entry.locator("[data-entry-edit]"), `an entry's Edit ${at}`, around);
+
+      await loadThreads(page, key, ask.id);
+      await expectSharedSquare(
+        recordEntry(page, ask.id).locator("[data-entry-reply]"),
+        `an answered ask's Reply ${at}`,
+        around
+      );
+      await assertPageFits(page);
 
       await loadThreads(page, key);
       await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).tap();
