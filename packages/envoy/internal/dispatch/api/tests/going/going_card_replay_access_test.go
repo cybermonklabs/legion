@@ -23,7 +23,11 @@ func shortCardReplayFixtureRun(t *testing.T, f testserver.ProjectAccessFixture, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, event := range []going.Event{going.Text(marker), going.Item(going.Hit{Kind: kind, ID: id, Title: marker, Href: "/source/" + id})} {
+	hit := going.Hit{Kind: kind, ID: id, Title: marker, Href: "/source/" + id}
+	if err := api.ServerRecordGoingSourcesForTest(f.Served, t.Context(), run.ID, []going.Hit{hit}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []going.Event{going.Text(marker), going.Item(hit)} {
 		if _, err := api.AppendGoingEventForTest(t.Context(), f.Database.Pool, run.ID, event); err != nil {
 			t.Fatal(err)
 		}

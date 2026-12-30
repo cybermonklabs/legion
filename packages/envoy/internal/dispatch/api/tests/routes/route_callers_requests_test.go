@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -522,7 +523,6 @@ func callerNamesOf(text string) []string {
 
 func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
-	ctx := context.Background()
 	if name == "going" {
 		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v1/whoami"}, callerTarget{}))
 		if err != nil {
@@ -533,13 +533,11 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			t.Fatalf("encode alice's actor: %v", err)
 		}
 		var going string
-		if err := w.database.Pool.QueryRow(ctx, `
+		facts.Row(t, w.database.Pool, &going, `
 			insert into going_requests (author, project, words, created_at, ends_at)
 			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 			returning id::text
-		`, author).Scan(&going); err != nil {
-			t.Fatalf("write a going run past its deadline: %v", err)
-		}
+		`, author)
 		return going
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)

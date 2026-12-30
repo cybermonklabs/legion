@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -197,13 +198,11 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *ap
 	older := func() string {
 		t.Helper()
 		var id string
-		if err := pool.QueryRow(ctx, `
+		facts.RowWithoutFacts(t, pool, &id, `
 			insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}'::jsonb, 'TEST', 'What did the older pod record?', now() + make_interval(secs => $1))
 			returning id::text
-		`, contracts.GoingRunWindow.Seconds()).Scan(&id); err != nil {
-			t.Fatalf("record a run as a pod of the release before: %v", err)
-		}
+		`, contracts.GoingRunWindow.Seconds())
 		return id
 	}
 	failedOlder := older()
