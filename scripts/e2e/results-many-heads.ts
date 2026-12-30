@@ -24,10 +24,12 @@ import {
   type ConsumedResponse,
   type CredentialRow,
   type CredentialWant,
+  type CutListRule,
   checkBlockOf,
   checksOfAnswer,
   consumedResponseOf,
   credentialProblems,
+  cutListProblems,
   defaultAnswerProblems,
   diffSummary,
   type FailedDiscoveryRule,
@@ -59,8 +61,19 @@ import {
   withoutKnownAdditions,
 } from "./results-many-heads-answers";
 import {
+  type CutEvent,
+  type CutPull,
+  type CutRole,
   checkRunLink,
   ciDeliveriesOf,
+  cutAuthor,
+  cutCheck,
+  cutPullOf,
+  cutRepoPatchOf,
+  cutResultCommitOf,
+  cutRoles,
+  cutVerificationOf,
+  cutWebhookOf,
   envelopeOf,
   githubSeedOf,
   type IssueRole,
@@ -100,8 +113,8 @@ const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
 
 function usage(): never {
   process.stderr.write(
-    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
-      "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
+    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | prepare | cell <id> <stack.json> [reconciled] | report\n" +
+      "  seed, prepare, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
       "  RESULTS_MANY_HEADS_DATABASE,\n" +
       "  RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
@@ -130,7 +143,7 @@ type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g";
 interface ReadSpec {
   readonly client: string;
   readonly form: Form;
-  readonly issue: IssueRole;
+  readonly issue: IssueRole | { readonly key: string };
 }
 
 type Judge =
@@ -142,7 +155,8 @@ type Judge =
   | { readonly kind: "fault"; readonly fault: FaultName; readonly oracle: string }
   | { readonly kind: "words"; readonly released: string }
   | { readonly kind: "concurrent"; readonly to: string }
-  | { readonly kind: "credentials"; readonly base: string };
+  | { readonly kind: "credentials"; readonly base: string }
+  | { readonly kind: "cut-list" };
 
 interface Cell {
   readonly id: string;
@@ -312,6 +326,14 @@ function cellsOf(): Cell[] {
       server,
     });
   }
+  cells.push({
+    delayMs: 0,
+    id: "c9-cut-list",
+    judge: { kind: "cut-list" },
+    plan: "9",
+    reads: [],
+    server: "head",
+  });
   return cells;
 }
 
@@ -409,6 +431,31 @@ async function awaitFact(what: string, ms: number, read: () => Promise<string>):
   }
 }
 
+async function postToListener(
+  stack: Stack,
+  event: string,
+  delivery: string,
+  body: unknown
+): Promise<void> {
+  const bytes = JSON.stringify(body);
+  const response = await fetch(new URL("/webhook/github", stack.listener_url), {
+    body: bytes,
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Delivery": delivery,
+      "X-GitHub-Event": event,
+      "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
+    },
+    method: "POST",
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(
+      `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
+    );
+  }
+}
+
 async function assertAnnouncedPullIdentities(
   nats: NatsConnection,
   manifest: Manifest
@@ -494,23 +541,7 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   for (const run of manifest.ci_runs) {
     for (const { body, event } of ciDeliveriesOf(run)) {
       const delivery = `results-many-heads-${event}-${run.id}-${randomBytes(4).toString("hex")}`;
-      const bytes = JSON.stringify(body);
-      const response = await fetch(new URL("/webhook/github", stack.listener_url), {
-        body: bytes,
-        headers: {
-          "Content-Type": "application/json",
-          "X-GitHub-Delivery": delivery,
-          "X-GitHub-Event": event,
-          "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
-        },
-        method: "POST",
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new Error(
-          `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
-        );
-      }
+      await postToListener(stack, event, delivery, body);
       posted.push(delivery);
     }
   }
@@ -566,22 +597,27 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 
+function callersOf(base: string, cookie: string) {
+  const origin = new URL(base).origin;
+  return {
+    asPerson: (method: string, path: string, body?: Json) =>
+      callJson(base, method, path, { Cookie: cookie, Origin: origin }, body),
+    asSession: (method: string, path: string, body?: Json) =>
+      callJson(
+        base,
+        method,
+        path,
+        { Authorization: `Bearer ${agentToken}` },
+        body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } }
+      ),
+  };
+}
+
 async function seed(stack: Stack): Promise<void> {
   const started = Date.now();
   const base = stack.dispatch_url;
-  const origin = new URL(base).origin;
   const nats = await connect({ name: "results-many-heads-seed", servers: stack.nats_url });
-  const cookie = await devSignIn(base, person);
-  const asPerson = (method: string, path: string, body?: Json) =>
-    callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
-  const asSession = (method: string, path: string, body?: Json) =>
-    callJson(
-      base,
-      method,
-      path,
-      { Authorization: `Bearer ${agentToken}` },
-      body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } }
-    );
+  const { asPerson, asSession } = callersOf(base, await devSignIn(base, person));
 
   await fixture(
     stack,
@@ -849,7 +885,7 @@ interface ReadRecord {
   };
   readonly client: { label: string; version: string; integrity: string; source: string };
   readonly form: Form;
-  readonly issue: IssueRole;
+  readonly issue: ReadSpec["issue"];
   readonly command: string;
   readonly code: number;
   readonly wall_ms: number;
@@ -899,8 +935,12 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
   };
 }
 
+function keyOf(issue: ReadSpec["issue"], manifest: Manifest): string {
+  if (typeof issue === "object") return issue.key;
+  return issue === "main" ? manifest.issue : manifest.merged_only_issue;
+}
+
 function argvOf(read: ReadSpec, manifest: Manifest): string[] {
-  const key = read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
   const flags: Readonly<Record<Form, readonly string[]>> = {
     "at-none": ["--at", manifest.at_none],
     "at-open": ["--at", manifest.at_open],
@@ -909,7 +949,7 @@ function argvOf(read: ReadSpec, manifest: Manifest): string[] {
     json: ["--json"],
     v2: [],
   };
-  return ["results", "--issue", key, ...flags[read.form]];
+  return ["results", "--issue", keyOf(read.issue, manifest), ...flags[read.form]];
 }
 
 async function runOne(
@@ -923,8 +963,7 @@ async function runOne(
   DispatchRun & { readonly command: string; readonly consumed: readonly ConsumedResponse[] }
 > {
   if (read.form === "v2") {
-    const key = read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
-    const path = `/api/v2/issues/${encodeURIComponent(key)}/checks`;
+    const path = `/api/v2/issues/${encodeURIComponent(keyOf(read.issue, manifest))}/checks`;
     const started = performance.now();
     const response = await fetch(new URL(path, stack.proxy_url), {
       headers: { Authorization: `Bearer ${agentToken}`, "x-results-logical-read": logicalRead },
@@ -1054,8 +1093,7 @@ async function runReads(
     access: access.filter(
       (line) =>
         !answers.some(
-          (answer) =>
-            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+          (answer) => answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
         )
     ),
     answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),
@@ -1186,10 +1224,8 @@ const credentialWants: readonly CredentialWant[] = [
 
 async function credentialRows(stack: Stack, manifest: Manifest): Promise<CredentialRow[]> {
   const base = stack.dispatch_url;
-  const origin = new URL(base).origin;
   const cookie = await devSignIn(base, person);
-  const asPerson = (method: string, path: string, body?: Json) =>
-    callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
+  const { asPerson } = callersOf(base, cookie);
   const mint = async (name: string, scopes: string[]) => {
     const minted = await asPerson("POST", "/api/v1/me/agent-tokens", { name, scopes });
     return { id: textOf(minted.id), token: textOf(minted.token) };
@@ -1811,12 +1847,393 @@ function judge(
   return { notes, problems };
 }
 
-async function runCell(id: string, stack: Stack): Promise<void> {
+interface CutWant {
+  readonly answer: CutListRule["answer"];
+  readonly attribution_commit_list_cut: boolean | null;
+  readonly attribution_source: string;
+  readonly commit_list_read: string | null;
+}
+
+const cutWants = {
+  intake: {
+    answer: "unknown",
+    attribution_commit_list_cut: true,
+    attribution_source: "commit_message",
+    commit_list_read: "merged_cut",
+  },
+  forgotten: {
+    answer: "yes",
+    attribution_commit_list_cut: null,
+    attribution_source: "commit_message",
+    commit_list_read: null,
+  },
+  pass: {
+    answer: "unknown",
+    attribution_commit_list_cut: null,
+    attribution_source: "commit_message",
+    commit_list_read: "merged_cut",
+  },
+  labeled: {
+    answer: "unknown",
+    attribution_commit_list_cut: null,
+    attribution_source: "commit_message",
+    commit_list_read: "merged_cut",
+  },
+  linked: {
+    answer: "yes",
+    attribution_commit_list_cut: null,
+    attribution_source: "external_link",
+    commit_list_read: "merged_cut",
+  },
+} satisfies Record<string, CutWant>;
+
+type CutMomentName = keyof typeof cutWants;
+const cutMomentNames = Object.keys(cutWants) as CutMomentName[];
+
+const cutReads = [...cutRoles, "plain"] as const;
+type CutRead = (typeof cutReads)[number];
+
+interface CutMoment {
+  readonly name: CutMomentName;
+  readonly step: string | null;
+  readonly problems: readonly string[];
+  readonly rows: JsonObject | null;
+  readonly reads: Readonly<Partial<Record<CutRead, ReadRecord>>>;
+}
+
+interface CutRecord {
+  readonly keys: Readonly<Record<CutRole, string>>;
+  readonly moments: CutMoment[];
+}
+
+interface CutStack {
+  readonly cell: Cell;
+  readonly stack: Stack;
+  readonly manifest: Manifest;
+  readonly provenance: Provenance;
+}
+
+type CutRun = CutStack & CutRecord;
+
+const cutRecordFile = "cut-list.json";
+
+async function prepareCell(): Promise<void> {
+  await psql(
+    databaseUrl,
+    `insert into delivery_settings (singleton, deploy_repo, deploy_workflow_path, production_job_names,
+       pr_checks_workflow_path, population_authors, updated_by)
+     values (true, '${own}', '.github/workflows/deploy.yml', array['release'],
+       '.github/workflows/checks.yml', array['${cutAuthor}'], '${JSON.stringify({ id: session, kind: "session" })}');
+     delete from duty_passes;
+     delete from pull_request_heads`
+  );
+}
+
+const whereCutPull = (pull: CutPull) => `repo = '${pull.repo}' and number = ${pull.number}`;
+
+async function cutRowsOf(pull: CutPull): Promise<JsonObject> {
+  const rows = await psql(
+    databaseUrl,
+    `select jsonb_build_object(
+       'delivery_pull_requests', (select jsonb_build_object('issue_key', issue_key,
+           'attribution_commit_list_cut', attribution_commit_list_cut)
+         from delivery_pull_requests where ${whereCutPull(pull)}),
+       'pull_request_heads', (select jsonb_build_object('issue_key', issue_key,
+           'attribution_source', attribution_source, 'commit_list_read', commit_list_read)
+         from pull_request_heads where ${whereCutPull(pull)}))`
+  );
+  return objectOf(parsedJson(rows));
+}
+
+async function postCutEvent(run: CutRun, event: CutEvent): Promise<string> {
+  const pull = cutPullOf(run.keys);
+  await fixture(
+    run.stack,
+    "PATCH",
+    `/__fixture/repos/${pull.repo}`,
+    cutRepoPatchOf(run.manifest.github_seed, pull, event)
+  );
+  const delivery = `results-many-heads-${event}-${pull.number}-${randomBytes(4).toString("hex")}`;
+  await postToListener(run.stack, "pull_request", delivery, cutWebhookOf(pull, event));
+  const effects = ["pull_request_head", ...(event === "closed" ? ["pull_request"] : [])];
+  await awaitFact(`Dispatch's intake to apply the delivery ${delivery}`, 120_000, async () => {
+    const applied = await psql(
+      databaseUrl,
+      `select count(*) from applied_deliveries where delivery_id = '${delivery}'
+         and effect in (${effects.map((effect) => `'${effect}'`).join(", ")})`
+    );
+    return applied === String(effects.length) ? "" : `${applied} of ${effects.length} effects`;
+  });
+  return `the intake applied ${effects.join(" and ")} of the delivery ${delivery}`;
+}
+
+async function cutMoment(
+  run: CutRun,
+  name: CutMomentName,
+  step: () => Promise<string>
+): Promise<StoredCell> {
+  const { cell, keys, manifest, moments, provenance, stack } = run;
+  const problems: string[] = [];
+  const attempt = <T>(action: () => Promise<T>): Promise<T | null> =>
+    action().catch((error: unknown) => {
+      problems.push(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  const taken = await attempt(step);
+  const requests = await attempt(() => fixture(stack, "GET", "/__fixture/requests"));
+  writeJson(join(stack.cell_dir, `${name}.github-requests.json`), requests);
+  const rows = await attempt(() => cutRowsOf(cutPullOf(keys)));
+  const reads: Partial<Record<CutRead, ReadRecord>> = {};
+  for (const read of cutReads) {
+    const spec: ReadSpec = {
+      client: "head",
+      form: read === "plain" ? "full" : "json",
+      issue: { key: keys[read === "plain" ? "credited" : read] },
+    };
+    const [record] =
+      (await attempt(() => runReads(stack, manifest, provenance, [spec], `${name}-${read}`))) ?? [];
+    if (record !== undefined) reads[read] = record;
+  }
+  await attempt(() => fixture(stack, "PUT", "/__fixture/requests", {}));
+  moments.push({ name, problems, reads, rows, step: taken });
+  writeJson(join(stack.cell_dir, cutRecordFile), { keys, moments });
+  const verdict = cutListVerdict({ keys, moments }, stack.cell_dir);
+  const server = provenance.servers[cell.server];
+  const stored: StoredCell = {
+    cpus: provenance.cpus,
+    credentials: [],
+    delay_ms: cell.delayMs,
+    fault: null,
+    faults_set: [],
+    gate_set: null,
+    id: cell.id,
+    judge: cell.judge,
+    notes: verdict.notes,
+    ok: verdict.problems.length === 0,
+    plan: cell.plan,
+    problems: verdict.problems,
+    reads: moments.flatMap((moment) => cutReads.flatMap((read) => moment.reads[read] ?? [])),
+    server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
+  };
+  writeJson(join(stack.cell_dir, "cell.json"), stored);
+  return stored;
+}
+
+function cutListVerdict(
+  { keys, moments }: CutRecord,
+  dir: string
+): { notes: string[]; problems: string[] } {
+  const pull = cutPullOf(keys);
+  const notes: string[] = [];
+  const problems: string[] = [];
+  const afterIntake = new Map<CutRead, JsonValue>();
+  for (const name of cutMomentNames) {
+    const moment = moments.find((each) => each.name === name);
+    if (moment === undefined) {
+      problems.push(`${name}: the cell did not reach this moment`);
+      continue;
+    }
+    const want: CutWant = cutWants[name];
+    const found = [...moment.problems];
+    const answers = new Map<CutRead, JsonValue>();
+    let printed = "";
+    for (const read of cutReads) {
+      const record = moment.reads[read];
+      if (record === undefined) {
+        found.push(`${read}: not read`);
+        continue;
+      }
+      const loaded = loadRead(dir, record);
+      const answer = answerOf(loaded);
+      if (answer !== undefined) answers.set(read, answer);
+      if (read === "plain") printed = loaded.stdout;
+      found.push(
+        ...boundProblems(loaded, routesOf(dir, record), true).map(
+          (problem) => `${read}: ${problem}`
+        )
+      );
+    }
+    const credited = answers.get("credited");
+    if (credited !== undefined) {
+      found.push(
+        ...cutListProblems(credited, printed, { answer: want.answer, check: cutCheck, pull })
+      );
+    }
+    if (name === "intake") for (const [read, answer] of answers) afterIntake.set(read, answer);
+    for (const role of ["other", "unrelated"] as const) {
+      const answer = answers.get(role);
+      const first = afterIntake.get(role);
+      if (answer === undefined || first === undefined) continue;
+      const diff = answerDiff(answer, first, githubOrigins(), false);
+      if (diff.length > 0) {
+        found.push(`${role}: the answer differs from the one after intake: ${diffSummary(diff)}`);
+      }
+    }
+    const wantRows = {
+      delivery_pull_requests: {
+        attribution_commit_list_cut: want.attribution_commit_list_cut,
+        issue_key: keys.credited,
+      },
+      pull_request_heads: {
+        attribution_source: want.attribution_source,
+        commit_list_read: want.commit_list_read,
+        issue_key: keys.credited,
+      },
+    };
+    found.push(...jsonDiff(moment.rows, wantRows).map((line) => `the stored rows: ${line}`));
+    problems.push(...found.map((problem) => `${name}: ${problem}`));
+    notes.push(
+      `${name}: ${moment.step ?? "its step failed"}; the client prints for ${keys.credited}: ${passLineOf(printed, cutCheck) || "no pass line"}; the stored rows are ${JSON.stringify(moment.rows)}; GitHub requests of its reads: ${cutReads.map((read) => `${read} ${moment.reads[read]?.github.requests ?? "none"}`).join(", ")}`
+    );
+  }
+  return { notes, problems };
+}
+
+async function cutListBeforeRestart(cut: CutStack): Promise<void> {
+  const { cell, manifest, provenance, stack } = cut;
+  const base = stack.dispatch_url;
+  const { asPerson, asSession } = callersOf(base, await devSignIn(base, person));
+  const created: [CutRole, string][] = [];
+  for (const role of cutRoles) {
+    const issue = await asPerson("POST", "/api/v1/issues", {
+      force: true,
+      project,
+      spec: `The ${role} issue.\n\n:::requirement{#r1}\nA pull request whose commit list was cut decides nothing without a link.\n:::\n`,
+      title: `Cut commit list: the ${role} issue`,
+    });
+    created.push([role, textOf(issue.key)]);
+  }
+  const keys = Object.fromEntries(created) as Record<CutRole, string>;
+  const pull = cutPullOf(keys);
+  await fixture(
+    stack,
+    "PATCH",
+    `/__fixture/repos/${pull.repo}`,
+    cutRepoPatchOf(manifest.github_seed, pull, "closed")
+  );
+  for (const role of cutRoles) {
+    const key = keys[role];
+    await asSession("POST", issuePath(key, "/artifacts"), {
+      content: cutVerificationOf(key),
+      name: "verification.md",
+    });
+    await publishRoleHolders(base, agentToken, key, { tester: session });
+    await asSession("POST", issuePath(key, "/results"), {
+      check: cutCheck,
+      commit: cutResultCommitOf(role, pull),
+      negative_control: "The same check failed with the change taken out.",
+      observed: `synthetic reading of the ${role} issue`,
+      role: "tester",
+      run: "bash scripts/e2e/results-many-heads.sh",
+      surface: "cli",
+      verdict: "pass",
+    });
+  }
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  console.log(
+    `== ${cell.id}: plan cell ${cell.plan}, the head server ${provenance.servers.head.commit.slice(0, 12)}, ${pull.repo}#${pull.number} merged with ${pull.messages.length} commits; ${cutRoles.map((role) => `${role} ${keys[role]}`).join(", ")}`
+  );
+  const run: CutRun = { ...cut, keys, moments: [] };
+  await cutMoment(run, "intake", async () => {
+    const nats = await connect({ name: `results-many-heads-${cell.id}`, servers: stack.nats_url });
+    try {
+      await awaitDeliveryIntake(nats, 60_000, 250);
+    } finally {
+      await nats.close();
+    }
+    await awaitFact(`Dispatch to record GitHub's id of ${own}`, 120_000, async () =>
+      (await psql(
+        databaseUrl,
+        `select count(*) from project_repository_ids
+         where project = '${project}' and repo = '${own}' and repository_id = ${repositoryId(own)}`
+      )) === "0"
+        ? "project_repository_ids holds no such row"
+        : ""
+    );
+    return postCutEvent(run, "closed");
+  });
+  await cutMoment(run, "forgotten", async () => {
+    await psql(
+      databaseUrl,
+      `update pull_request_heads set commit_list_read = null where ${whereCutPull(pull)};
+       update delivery_pull_requests set attribution_commit_list_cut = null where ${whereCutPull(pull)}`
+    );
+    return "both rows forgot that the list was cut";
+  });
+}
+
+async function cutListAfterRestart(cut: CutStack): Promise<void> {
+  const { stack } = cut;
+  const run: CutRun = {
+    ...cut,
+    ...readOwn<CutRecord>(join(stack.cell_dir, cutRecordFile)),
+  };
+  const pull = cutPullOf(run.keys);
+  await cutMoment(run, "pass", async () => {
+    await awaitFact("the restarted server to answer /healthz", 120_000, () =>
+      fetch(new URL("/healthz", stack.dispatch_url), { signal: AbortSignal.timeout(2_000) }).then(
+        (response) => (response.ok ? "" : `it answered ${response.status}`),
+        (error: unknown) => String(error)
+      )
+    );
+    await awaitFact("the delivery reconcile pass to end", 300_000, async () =>
+      (await psql(
+        databaseUrl,
+        "select count(*) from duty_passes where lease = 'delivery-reconcile'"
+      )) === "0"
+        ? "duty_passes holds no pass of it"
+        : ""
+    );
+    const failure = await psql(
+      databaseUrl,
+      "select coalesce(last_error, '') from delivery_settings"
+    );
+    if (failure !== "") throw new Error(`the reconcile pass failed: ${failure.slice(0, 300)}`);
+    return "the restarted server ran one delivery reconcile pass";
+  });
+  await cutMoment(run, "labeled", () => postCutEvent(run, "labeled"));
+  const stored = await cutMoment(run, "linked", async () => {
+    const base = stack.dispatch_url;
+    const { asPerson } = callersOf(base, await devSignIn(base, person));
+    await asPerson("PATCH", issuePath(run.keys.credited), { external_links: [{ url: pull.url }] });
+    const step = await postCutEvent(run, "linked");
+    await awaitFact("the head row to rest on the link", 60_000, async () => {
+      const source = await psql(
+        databaseUrl,
+        `select attribution_source from pull_request_heads where ${whereCutPull(pull)}`
+      );
+      return source === cutWants.linked.attribution_source ? "" : `it rests on ${source}`;
+    });
+    return `${person} linked ${pull.url} on ${run.keys.credited}, and ${step}`;
+  });
+  printCell(stored);
+}
+
+function printCell(stored: StoredCell): void {
+  for (const line of stored.notes) note(line);
+  for (const row of stored.credentials) note(`${row.credential}: ${row.status} ${row.code}`.trim());
+  const shown = stored.problems.slice(0, 6).join("; ");
+  const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
+  if (stored.ok) {
+    console.log(`ok ${stored.id}${stored.judge.kind === "recorded" ? " (recorded)" : ""}`);
+  } else console.log(`FAIL ${stored.id}: ${shown}${more}`);
+}
+
+async function runCell(id: string, stack: Stack, reconciled: boolean): Promise<void> {
   const cell = cellsOf().find((each) => each.id === id);
   if (cell === undefined) throw new Error(`no cell ${id}`);
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
   mkdirSync(stack.cell_dir, { recursive: true });
+  if (cell.judge.kind === "cut-list") {
+    await (reconciled ? cutListAfterRestart : cutListBeforeRestart)({
+      cell,
+      manifest,
+      provenance,
+      stack,
+    });
+    return;
+  }
   const notes: string[] = [];
   const nats = await connect({ name: `results-many-heads-${id}`, servers: stack.nats_url });
   try {
@@ -1894,12 +2311,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
   };
   writeJson(join(stack.cell_dir, "cell.json"), stored);
-  for (const line of stored.notes) note(line);
-  for (const row of rows) note(`${row.credential}: ${row.status} ${row.code}`.trim());
-  const shown = stored.problems.slice(0, 6).join("; ");
-  const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
-  if (stored.ok) console.log(`ok ${id}${cell.judge.kind === "recorded" ? " (recorded)" : ""}`);
-  else console.log(`FAIL ${id}: ${shown}${more}`);
+  printCell(stored);
 }
 
 interface NegativeControl {
@@ -2374,22 +2786,34 @@ function report(): number {
 }
 
 if (mode === "cells") {
-  for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
+  for (const cell of cellsOf()) {
+    console.log(`${cell.id} ${cell.server}${cell.judge.kind === "cut-list" ? " reconcile" : ""}`);
+  }
   process.exit(0);
 }
 if (mode === "released") {
   for (const label of [...releasedClients, wordsClient]) console.log(label);
   process.exit(0);
 }
-if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
+if (mode !== "seed" && mode !== "prepare" && mode !== "cell" && mode !== "report") usage();
 requireEnvironment();
 if (mode === "report") process.exit(report());
-const [first, second] = args;
-if (first === undefined || (mode === "cell" && second === undefined)) usage();
+if (mode === "prepare") {
+  await prepareCell().catch((error: unknown) => stopped("the preparation", error));
+  process.exit(0);
+}
+const [first, second, third] = args;
+if (
+  first === undefined ||
+  (mode === "cell" && second === undefined) ||
+  (third !== undefined && third !== "reconciled")
+) {
+  usage();
+}
 if (mode === "seed") {
   await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
 } else {
-  await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
-    stopped(`cell ${first}`, error)
+  await runCell(first, readOwn<Stack>(second ?? ""), third === "reconciled").catch(
+    (error: unknown) => stopped(`cell ${first}`, error)
   );
 }

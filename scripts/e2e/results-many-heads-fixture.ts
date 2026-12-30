@@ -459,21 +459,25 @@ export function checkRunLink(run: CIRun): string {
   return `https://github.com/${run.repo}/runs/${run.id}`;
 }
 
+function repositoryPayloadOf(fullName: string) {
+  const [owner = "", name = ""] = fullName.split("/");
+  return {
+    default_branch: "main",
+    full_name: fullName,
+    id: repositoryId(fullName),
+    name,
+    owner: { login: owner },
+  };
+}
+
 export function ciDeliveriesOf(
   run: CIRun
 ): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {
-  const [owner = "", name = ""] = run.repo.split("/");
   const ended = Date.parse(run.completed_at);
   const minutes = (count: number) => new Date(ended + count * 60_000).toISOString();
   const suiteCreated = minutes(-2);
   const app = { id: 15368, slug: "github-actions" };
-  const repository = {
-    default_branch: "main",
-    full_name: run.repo,
-    id: repositoryId(run.repo),
-    name,
-    owner: { login: owner },
-  };
+  const repository = repositoryPayloadOf(run.repo);
   const sender = { login: "github-actions[bot]", type: "Bot" };
   const branch = `pr-${run.number}`;
   return [
@@ -577,23 +581,164 @@ export function envelopeOf(pull: Pull): Record<string, string> {
   return payload;
 }
 
+function checkBlockOf(key: string, check: Pick<CheckPlan, "id" | "when" | "ci">): string {
+  const attributes = [
+    `#${check.id}`,
+    ...(check.when === "before_merge" ? [] : [`when="${check.when}"`]),
+    `serves="dispatch://${key}/spec#b-r1"`,
+    'surface="cli"',
+    ...(check.ci === undefined
+      ? ['run="bash scripts/e2e/results-many-heads.sh"']
+      : [`ci_check="${check.ci}"`]),
+    'negative_control="Break what the check proves and its run fails."',
+  ];
+  return `:::check{${attributes.join(" ")}}\nThe synthetic check ${check.id}.\n:::\n`;
+}
+
 export function verificationOf(key: string, issue: IssueRole): string {
   const blocks = checksOf()
     .filter((check) => check.issue === issue)
-    .map((check) => {
-      const attributes = [
-        `#${check.id}`,
-        ...(check.when === "before_merge" ? [] : [`when="${check.when}"`]),
-        `serves="dispatch://${key}/spec#b-r1"`,
-        'surface="cli"',
-        ...(check.ci === undefined
-          ? ['run="bash scripts/e2e/results-many-heads.sh"']
-          : [`ci_check="${check.ci}"`]),
-        'negative_control="Break what the check proves and its run fails."',
-      ];
-      return `:::check{${attributes.join(" ")}}\nThe synthetic check ${check.id}.\n:::\n`;
-    });
+    .map((check) => checkBlockOf(key, check));
   return `How ${key} is proved.\n\n${blocks.join("\n")}`;
+}
+
+export const cutRoles = ["credited", "other", "unrelated"] as const;
+export type CutRole = (typeof cutRoles)[number];
+
+export const cutCheck = "w-cut";
+export const cutAuthor = "cache-keeper";
+
+const cutCommits = 300;
+const cutTrailers: Readonly<Record<number, CutRole>> = { 20: "other", 280: "credited" };
+
+export interface CutPull {
+  readonly repo: Repository;
+  readonly number: number;
+  readonly url: string;
+  readonly title: string;
+  readonly body: string;
+  readonly head: string;
+  readonly head_ref: string;
+  readonly base_sha: string;
+  readonly merge_commit: string;
+  readonly merged_at: string;
+  readonly messages: readonly string[];
+}
+
+export function cutPullOf(keys: Readonly<Record<CutRole, string>>): CutPull {
+  return {
+    base_sha: sha(`${own}-main-head`),
+    body: "Moves every cache file into one layout.",
+    head: sha("cut-list-head"),
+    head_ref: "work/cache-layout",
+    merge_commit: sha("cut-list-merge"),
+    merged_at: at(50_000),
+    messages: Array.from({ length: cutCommits }, (_, index) => {
+      const step = `Lay out the cache, step ${index + 1}`;
+      const role = cutTrailers[index + 1];
+      return role === undefined ? step : `${step}\n\nDispatch: ${keys[role]}`;
+    }),
+    number: 3001,
+    repo: own,
+    title: "Lay out the cache",
+    url: `https://github.com/${own}/pull/3001`,
+  };
+}
+
+export function cutResultCommitOf(role: CutRole, pull: CutPull): string {
+  return role === "credited" ? pull.head : sha(`cut-list-${role}-result`);
+}
+
+export function cutVerificationOf(key: string): string {
+  return `How ${key} is proved.\n\n${checkBlockOf(key, { id: cutCheck, when: "before_merge" })}`;
+}
+
+export type CutEvent = "closed" | "labeled" | "linked";
+
+const cutEvents: Readonly<
+  Record<CutEvent, { action: string; labels: readonly string[]; updated_at: string }>
+> = {
+  closed: { action: "closed", labels: ["non-task"], updated_at: at(50_000) },
+  labeled: { action: "labeled", labels: ["non-task", "follow-up"], updated_at: at(50_010) },
+  linked: {
+    action: "labeled",
+    labels: ["non-task", "follow-up", "cache"],
+    updated_at: at(50_020),
+  },
+};
+
+export function cutRepoPatchOf(
+  seed: Record<string, unknown>,
+  pull: CutPull,
+  event: CutEvent
+): Record<string, unknown> {
+  const repo = seed[pull.repo] as {
+    readonly branch_commits: { readonly main: readonly string[] };
+    readonly pulls: Readonly<Record<string, unknown>>;
+  };
+  const { labels, updated_at } = cutEvents[event];
+  return {
+    branch_commits: {
+      main: [
+        cutResultCommitOf("other", pull),
+        cutResultCommitOf("unrelated", pull),
+        pull.merge_commit,
+        ...repo.branch_commits.main,
+      ],
+    },
+    pulls: {
+      ...repo.pulls,
+      [String(pull.number)]: {
+        author: cutAuthor,
+        base_ref: "main",
+        base_sha: pull.base_sha,
+        body: pull.body,
+        head_ref: pull.head_ref,
+        head_repo: pull.repo,
+        head_sha: pull.head,
+        labels,
+        merge_commit_sha: pull.merge_commit,
+        merged: true,
+        merged_at: pull.merged_at,
+        messages: pull.messages,
+        state: "closed",
+        title: pull.title,
+        updated_at,
+      },
+    },
+  };
+}
+
+export function cutWebhookOf(pull: CutPull, event: CutEvent): Record<string, unknown> {
+  const { action, labels, updated_at } = cutEvents[event];
+  const repository = repositoryPayloadOf(pull.repo);
+  const author = { login: cutAuthor };
+  return {
+    action,
+    ...(action === "labeled" ? { label: { name: labels.at(-1) } } : {}),
+    number: pull.number,
+    pull_request: {
+      base: { ref: "main", repo: repository, sha: pull.base_sha },
+      body: pull.body,
+      commits: pull.messages.length,
+      draft: false,
+      head: { ref: pull.head_ref, repo: repository, sha: pull.head },
+      html_url: pull.url,
+      id: pullRequestIdOf(repositoryId(pull.repo), pull.number),
+      labels: labels.map((name) => ({ name })),
+      merge_commit_sha: pull.merge_commit,
+      merged: true,
+      merged_at: pull.merged_at,
+      merged_by: author,
+      number: pull.number,
+      state: "closed",
+      title: pull.title,
+      updated_at,
+      user: author,
+    },
+    repository,
+    sender: author,
+  };
 }
 
 export interface OpenHead {

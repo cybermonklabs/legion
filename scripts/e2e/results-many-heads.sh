@@ -57,6 +57,8 @@ dispatch_pid=''
 dispatch_proxy_pid=''
 dispatch_port_keeper_pid=''
 dispatch_kept=''
+stack_server_bin=''
+stack_server_settings=()
 
 stop_stack() {
   stop_pid "$dispatch_proxy_pid"
@@ -217,11 +219,20 @@ dispatch_url=http://127.0.0.1:$dispatch_port
 note "every stack's server serves $dispatch_url"
 pass
 
+start_dispatch() {
+  if [ -n "$dispatch_kept" ]; then
+    setting_flags "${stack_server_settings[@]}"
+    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$stack_server_bin"
+  else
+    start_with_settings dispatch "${stack_server_settings[@]}" -- "$stack_server_bin"
+  fi
+}
+
 start_stack() {
   local dir=$1 server=$2 db=$3 id=${4:-} port nats_address nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
   local listener_url='' listener_address
-  local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
+  local -a fixed=("$envoy_port" "$github_port" "$proxy_port")
   [ -n "$dispatch_kept" ] || fixed+=("$dispatch_port")
   stack_dir=$dir
   evidence=$dir
@@ -277,7 +288,8 @@ start_stack() {
     await_start listener "$listener_pid" 60 "the listener's /healthz to report it healthy" \
       bash -c 'curl -fsS --max-time 2 "$1/healthz" | grep -qF "\"status\":\"healthy\""' _ "$listener_url"
   fi
-  settings=(
+  stack_server_bin=$server
+  stack_server_settings=(
     PATH="$PATH"
     TMPDIR="$dir/tmp"
     HOME=/nonexistent
@@ -303,12 +315,7 @@ start_stack() {
     NATS_URLS="$nats_url"
     ENVOY_MACHINE_ID=dispatch-local
   )
-  if [ -n "$dispatch_kept" ]; then
-    setting_flags "${settings[@]}"
-    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
-  else
-    start_with_settings dispatch "${settings[@]}" -- "$server"
-  fi
+  start_dispatch
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"
   RESULTS_MANY_HEADS_PROXY_PORT=$proxy_port RESULTS_MANY_HEADS_PROXY_UPSTREAM=$dispatch_url \
@@ -354,7 +361,7 @@ mapfile -t cells < <(bun "$root/scripts/e2e/results-many-heads.ts" cells)
 [ "${#cells[@]}" -gt 0 ] || fail "the driver listed no cells"
 driver_db=$cell_db
 for line in "${cells[@]}"; do
-  read -r id server <<<"$line"
+  read -r id server restart <<<"$line"
   check=$id
   case "$server" in
     base) bin=$base_bin ;;
@@ -365,9 +372,18 @@ for line in "${cells[@]}"; do
   cell_created=''
   admin_sql "create database $cell_db template $seed_db" || fail "could not copy the seeded database"
   cell_created=1
+  if [ "$restart" = reconcile ]; then
+    driver prepare || fail "the driver could not prepare the database of cell $id"
+  fi
   start_stack "$evidence_root/cells/$id" "$bin" "$cell_url" "$id"
   status=0
   driver cell "$id" "$evidence_root/cells/$id/stack.json" || status=$?
+  if [ "$status" -eq 0 ] && [ "$restart" = reconcile ]; then
+    stop_pid "$dispatch_pid"
+    stack_server_settings+=(DISPATCH_TEST_RECONCILE_AT_START=1)
+    start_dispatch
+    driver cell "$id" "$evidence_root/cells/$id/stack.json" reconciled || status=$?
+  fi
   kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $evidence_root/cells/$id/logs/dispatch.log"
   stop_stack
   [ "$status" -eq 0 ] || fail "the driver stopped in cell $id with status $status; see $evidence_root/cells/$id"

@@ -78,7 +78,9 @@ export function consumedResponseOf(
   const receipts = read.consumed ?? [];
   const receipt = receipts.at(-1);
   if (receipt === undefined) {
-    return { problems: ["no consumed-response receipt; the client's response cannot be identified"] };
+    return {
+      problems: ["no consumed-response receipt; the client's response cannot be identified"],
+    };
   }
   const problems: string[] = [];
   if ((read.uncorrelated?.answers.length ?? 0) > 0 || (read.uncorrelated?.access.length ?? 0) > 0) {
@@ -89,14 +91,16 @@ export function consumedResponseOf(
   }
   if (
     receipts.some((each) => each.logical_read !== read.logical_read) ||
-    receipts.slice(0, -1).some(
-      (each) =>
-        (each.exchange === receipt.exchange && each.status !== receipt.status) ||
-        (each.status === 200 &&
-          (each.exchange !== receipt.exchange ||
-            each.sha256 !== receipt.sha256 ||
-            each.bytes !== receipt.bytes))
-    )
+    receipts
+      .slice(0, -1)
+      .some(
+        (each) =>
+          (each.exchange === receipt.exchange && each.status !== receipt.status) ||
+          (each.status === 200 &&
+            (each.exchange !== receipt.exchange ||
+              each.sha256 !== receipt.sha256 ||
+              each.bytes !== receipt.bytes))
+      )
   ) {
     problems.push("conflicting consumed-response receipts name different successful responses");
   }
@@ -160,7 +164,8 @@ export function logicalReadProblems(
   if (read.wall_ms >= boundMs) {
     problems.push(`it took ${read.wall_ms} ms, past the client's ${boundMs}`);
   }
-  if (selected.answer === undefined) problems.push("its client got no complete consumed 200 answer");
+  if (selected.answer === undefined)
+    problems.push("its client got no complete consumed 200 answer");
   return problems;
 }
 
@@ -740,6 +745,43 @@ export function passLineOf(text: string, id: string): string {
       .find((line) => line.includes("A pass stands:"))
       ?.trim() ?? ""
   );
+}
+
+export interface CutListRule {
+  readonly answer: "unknown" | "yes";
+  readonly check: string;
+  readonly pull: { readonly repo: string; readonly number: number; readonly head: string };
+}
+
+export function cutListProblems(answer: JsonValue, printed: string, rule: CutListRule): string[] {
+  const { check: id, pull } = rule;
+  const check = checksOfAnswer(answer).find((each) => each.block_id === id);
+  if (check === undefined) return [`the answer holds no check ${id}`];
+  const problems: string[] = [];
+  if (passOf(check) !== rule.answer) {
+    problems.push(`${id}: a pass stands ${passOf(check)}, want ${rule.answer} with no reason`);
+  }
+  const explanation = textOf(objectOf(check.pass_stands).explanation);
+  if (rule.answer === "yes") {
+    if (explanation !== "") problems.push(`${id}: explained by "${explanation}", want nothing`);
+    return problems;
+  }
+  for (const phrase of [`${pull.repo}#${pull.number}`, "a link decides"]) {
+    if (!explanation.includes(phrase)) {
+      problems.push(`${id}: explained by "${explanation}", want it to hold "${phrase}"`);
+    }
+  }
+  for (const subject of subjectsOf(check)) {
+    if (isHead(objectOf(subject.basis), pull, pull.repo) && subject.answer !== "unknown") {
+      problems.push(
+        `${id}: the subject #${pull.number} reads ${textOf(subject.answer)}, want unknown`
+      );
+    }
+  }
+  if (!checkBlockOf(printed, id).split("\n").includes(`  ${explanation}`)) {
+    problems.push(`${id}: the printed text does not hold the explanation`);
+  }
+  return problems;
 }
 
 export interface ReadFailedWordsRule {
