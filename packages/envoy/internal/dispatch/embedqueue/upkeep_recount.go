@@ -131,8 +131,7 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 }
 
 const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-const upkeepRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
-	components, check_results, handoffs, embedding_queue in access share mode`
+const upkeepRecountInputs = `lock table ` + upkeep.InputTables + ` in access share mode`
 
 const upkeepRecountInputsNoWait = upkeepRecountInputs + ` nowait`
 
@@ -194,12 +193,29 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 			return active, fmt.Errorf("repair issue coverage state: %w", err)
 		}
 	}
-	for keys := range slices.Chunk(measured.windows, coverageStatementRows) {
-		if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
-			return repairUpkeepWindowAges(ctx, tx, keys, measured.activatedAt)
-		}); err != nil {
-			return active, fmt.Errorf("repair stored window ages: %w", err)
+	repairWindows := func(windows []upkeep.WindowKey, rows int) error {
+		for keys := range slices.Chunk(windows, rows) {
+			if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
+				return repairUpkeepWindowAges(ctx, tx, keys, measured.activatedAt)
+			}); err != nil {
+				return fmt.Errorf("repair stored window ages: %w", err)
+			}
 		}
+		return nil
+	}
+	var queued, aged []upkeep.WindowKey
+	for _, window := range measured.windows {
+		if window.Queued {
+			queued = append(queued, window)
+		} else {
+			aged = append(aged, window)
+		}
+	}
+	if err := repairWindows(queued, commitChunkRows); err != nil {
+		return active, err
+	}
+	if err := repairWindows(aged, coverageStatementRows); err != nil {
+		return active, err
 	}
 	d.log().Info("dispatch embedqueue: upkeep recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return active, nil

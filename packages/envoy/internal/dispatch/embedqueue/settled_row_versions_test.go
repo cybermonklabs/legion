@@ -1,0 +1,125 @@
+package embedqueue
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+)
+
+func noteVectorWrites(t *testing.T, db *store.Store) {
+	t.Helper()
+	mustExec(t, db.Pool, `create table noted_vector_writes (item text not null);
+		create function note_vector_write() returns trigger language plpgsql as $$
+		begin insert into public.noted_vector_writes values (new.kind || '/' || new.id); return null; end $$;
+		create trigger note_vector_write after insert or update on embeddings
+		for each row execute function note_vector_write()`)
+}
+
+func requireSettledRow(t *testing.T, db *store.Store, before map[string][2]string, item, text string, wantWrites int) {
+	t.Helper()
+	var writes, queued int
+	var holds bool
+	if err := db.Pool.QueryRow(t.Context(), `select
+		(select count(*) from noted_vector_writes where item = $1),
+		(select count(*) from embedding_queue where kind || '/' || id = $1),
+		coalesce((select embedding is not null and text_snapshot = $2 and content_hash = `+contentHash("$2::text")+`
+			and embedded_hash = content_hash from embeddings where kind || '/' || id = $1), false)`,
+		item, text).Scan(&writes, &queued, &holds); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 || !holds {
+		t.Errorf("%s has %d queue rows and holds its current text and hash: %t; want it settled", item, queued, holds)
+	}
+	if writes != wantWrites {
+		t.Errorf("the vector row of %s was written %d times, want %d", item, writes, wantWrites)
+	}
+	if after := vectorVersions(t, db)[item]; (before[item] == after) != (wantWrites == 0) {
+		t.Errorf("the version of the vector row of %s was %v and is %v, want it kept only where nothing is written", item, before[item], after)
+	}
+}
+
+func TestARepairedIssueThatIsStoredWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
+	t.Parallel()
+	for _, schema := range []string{"expand", "contract"} {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			for _, key := range []string{"SAME-1", "SAME-2"} {
+				seedIssue(t, db, "SAME", key, "The title of "+key)
+				embedRowAs(t, db.Pool, issueKind, key, foreignIdentity)
+			}
+			mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key)
+				select kind, id, 'The title between', `+contentHash("'The title between'")+`, project_key from embeddings where kind = 'issue'`)
+			mustExec(t, db.Pool, `update embeddings set text_snapshot = 'The title between', content_hash = `+
+				contentHash("'The title between'")+` where kind = 'issue' and id = 'SAME-2'`)
+			if schema == "contract" {
+				mustExec(t, db.Pool, kepttriggers.DropSQL)
+			}
+			activateTestQueue(t, db)
+			clearFixtureIssueMarks(t, db)
+			model := newPlaceEmbedder(foreignIdentity)
+			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model})
+			noteVectorWrites(t, db)
+			before := vectorVersions(t, db)
+			if err := Cover(t.Context(), deps); err != nil {
+				t.Fatal(err)
+			}
+			if settled, failed, _, _, err := ProcessBatch(t.Context(), deps); err != nil || settled != 2 || failed != 0 || len(model.calls) != 0 {
+				t.Fatalf("after the repair the queue settled %d and failed %d in %d model calls: %v; want both issues settled in none", settled, failed, len(model.calls), err)
+			}
+			requireSettledRow(t, db, before, "issue/SAME-1", "The title of SAME-1", 0)
+			requireSettledRow(t, db, before, "issue/SAME-2", "The title of SAME-2", 1)
+		})
+	}
+}
+
+func TestTheRecountWritesASettledWindowsVectorRowOnlyWhereItDiffers(t *testing.T) {
+	t.Parallel()
+	for _, schema := range []string{"expand", "contract"} {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			db := storetest.Open(t)
+			activateTestQueue(t, db)
+			seedIssue(t, db, "RSAM", "RSAM-1", "An issue whose document the recount repairs")
+			document := seedSpec(t, db.Pool, "RSAM", "RSAM-1", "## Summary\n\nThe repaired document.\n")
+			same, changed := document+"#b1", document+"#b2"
+			for _, window := range []string{same, changed} {
+				mustExec(t, db.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
+				embedRowAs(t, db.Pool, "document_block", window, configuredIdentity)
+				mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+					select kind, id, text_snapshot, content_hash, covers, project_key from embeddings where kind = 'document_block' and id = $1
+					on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+						covers = excluded.covers`, window)
+			}
+			mustExec(t, db.Pool, `update embeddings set text_snapshot = 'The text between', content_hash = `+
+				contentHash("'The text between'")+` where kind = 'document_block' and id = $1`, changed)
+			if schema == "contract" {
+				mustExec(t, db.Pool, kepttriggers.DropSQL)
+			}
+			var activated time.Time
+			if err := db.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
+				t.Fatal(err)
+			}
+			noteVectorWrites(t, db)
+			before := vectorVersions(t, db)
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: same}, {Kind: "document_block", ID: changed}}, activated); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireSettledRow(t, db, before, "document_block/"+same, "The text of "+same, 0)
+			requireSettledRow(t, db, before, "document_block/"+changed, "The text of "+changed, 1)
+		})
+	}
+}

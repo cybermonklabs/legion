@@ -17,35 +17,40 @@ import (
 )
 
 // The activation's counts fill takes its input tables' lock before its repeatable-read snapshot:
-// a writer that holds embeddings access exclusive, deletes a window's row and inserts two, and
+// a writer that holds one of them access exclusive, deletes a window's row and inserts two, and
 // commits after the fill queued behind it leaves the fill counting the two rows it committed, not
 // the one before it, which a snapshot taken before the lock would count.
 func TestTheCountsFillLocksItsInputsBeforeItsSnapshot(t *testing.T) {
 	t.Parallel()
-	f := openFixture(t, false)
-	id := holdUpkeep(t, f)
-	must(t, upkeep.NewTestWorker(storetest.RawLeases(t, f.Pool), id).Activate(t.Context()))
-	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash)
-		values ('comment_block', 'FILL-0#b1', 'Before the writer.', 'h0')`)
-	leases, pid := oneConnection(t, f.Pool.Config())
-	w := upkeep.NewTestWorker(leases, id)
+	for _, table := range []string{"embeddings", "embedding_queue"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			f := openFixture(t, false)
+			id := holdUpkeep(t, f)
+			must(t, upkeep.NewTestWorker(storetest.RawLeases(t, f.Pool), id).Activate(t.Context()))
+			exec(t, f.Pool, `insert into `+table+` (kind, id, text_snapshot, content_hash)
+				values ('comment_block', 'FILL-0#b1', 'Before the writer.', 'h0')`)
+			leases, pid := oneConnection(t, f.Pool.Config())
+			w := upkeep.NewTestWorker(leases, id)
 
-	holder := begin(t, f, pgx.ReadCommitted)
-	exec(t, holder, `lock table embeddings in access exclusive mode`)
-	exec(t, holder, `delete from embeddings where kind = 'comment_block'`)
-	exec(t, holder, `insert into embeddings (kind, id, text_snapshot, content_hash) values
-		('comment_block', 'FILL-1#b1', 'Committed by the writer.', 'h1'),
-		('comment_block', 'FILL-2#b1', 'Committed by the writer too.', 'h2')`)
-	filled := make(chan error, 1)
-	go func() { filled <- w.FillCounts(context.WithoutCancel(t.Context())) }()
-	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, filled); early {
-		t.Fatalf("the counts fill answered %v before it queued behind the writer", err)
-	}
-	must(t, holder.Commit(t.Context()))
-	must(t, testwait.Receive(t, "the counts fill to answer once the writer committed", filled))
+			holder := begin(t, f, pgx.ReadCommitted)
+			exec(t, holder, `lock table `+table+` in access exclusive mode`)
+			exec(t, holder, `delete from `+table+` where kind = 'comment_block'`)
+			exec(t, holder, `insert into `+table+` (kind, id, text_snapshot, content_hash) values
+				('comment_block', 'FILL-1#b1', 'Committed by the writer.', 'h1'),
+				('comment_block', 'FILL-2#b1', 'Committed by the writer too.', 'h2')`)
+			filled := make(chan error, 1)
+			go func() { filled <- w.FillCounts(context.WithoutCancel(t.Context())) }()
+			if err, early := storetest.WaitForQueuedBehind(t, holder, pid, filled); early {
+				t.Fatalf("the counts fill answered %v before it queued behind the writer", err)
+			}
+			must(t, holder.Commit(t.Context()))
+			must(t, testwait.Receive(t, "the counts fill to answer once the writer committed", filled))
 
-	if got := number(t, f, `select coalesce(sum(items), 0)::int from search_upkeep_counts where kind = 'comment_block'`); got != 2 {
-		t.Fatalf("the counts fill counted %d comment windows, want the 2 the writer committed before the fill took its lock", got)
+			if got := number(t, f, `select coalesce(sum(items), 0)::int from search_upkeep_counts where kind = 'comment_block'`); got != 2 {
+				t.Fatalf("the counts fill counted %d comment windows, want the 2 the writer committed before the fill took its lock", got)
+			}
+		})
 	}
 }
 

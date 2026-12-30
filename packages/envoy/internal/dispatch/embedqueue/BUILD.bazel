@@ -101,6 +101,7 @@ go_test(
         "queue_test.go",
         "report_hooks_test.go",
         "report_test.go",
+        "settled_row_versions_test.go",
         "sqlstate_sites_test.go",
         "upkeep_recount_schedule_test.go",
         "vector_versions_test.go",

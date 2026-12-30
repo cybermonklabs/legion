@@ -414,12 +414,17 @@ func TestARepairThatSettlesAnIssueEmbedsItsTextUnderTheNextIdentity(t *testing.T
 			}
 			activateTestQueue(t, database)
 			clearFixtureIssueMarks(t, database)
-			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
+			held := newPlaceEmbedder(foreignIdentity)
+			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: held})
 			if err := Cover(t.Context(), deps); err != nil {
 				t.Fatal(err)
 			}
+			if settled, failed, _, _, err := ProcessBatch(t.Context(), deps); err != nil || settled != 1 || failed != 0 || len(held.calls) != 0 {
+				t.Fatalf("after the repair the queue settled %d and failed %d in %d model calls: %v; want the issue settled in none",
+					settled, failed, len(held.calls), err)
+			}
 			if n := pendingCount(t, database); n != 0 {
-				t.Fatalf("%d rows wait after the repair, want none: the vector holds the issue's text", n)
+				t.Fatalf("%d rows wait after the settling, want none: the vector holds the issue's text", n)
 			}
 			var restored bool
 			if err := database.Pool.QueryRow(t.Context(), `select text_snapshot = $1 and content_hash = `+contentHash("$1::text")+`

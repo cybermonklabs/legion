@@ -1183,9 +1183,8 @@ const blockEmbeddingStatesStatement = `
 				select id, covers, content_hash, embedded_hash from embeddings
 				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
 			) e full join (
-				select id, covers, content_hash from embedding_queue
-				where kind = $1 and split_part(id, '#', 1) = $2
-				  and not public.search_upkeep_kept_triggers_stand()
+				select id, covers, content_hash from public.embedding_queue_windows($1, $2)
+				where not public.search_upkeep_kept_triggers_stand()
 			) q using (id)
 		) w cross join unnest(w.covers) as covered(block_id)
 		group by covered.block_id
@@ -1431,9 +1430,8 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	restore()
-	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
-		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
-	`, kind, ownerKey, ids)
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey),
+		`select public.embedding_queue_drop_windows($1, $2, $3)`, kind, ownerKey, ids)
 	return nil
 }
 

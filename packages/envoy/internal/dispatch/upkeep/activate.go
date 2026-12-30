@@ -16,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const upkeepInputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs`
+// InputTables are the tables that the counts and ages of search upkeep are measured from. A measurement locks them before
+// it takes its snapshot: a table that a migration rewrites while the measurement waits for it reads as empty.
+const InputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs, embedding_queue`
 
-const lockUpkeepInputs = `lock table ` + upkeepInputTables + ` in access share mode`
+const lockUpkeepInputs = `lock table ` + InputTables + ` in access share mode`
 
 func lockInputs(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
@@ -481,7 +483,7 @@ func (r *runner) fillCounts(ctx context.Context) error {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if _, err := tx.Exec(ctx, `lock table `+upkeepInputTables+` in access share mode`); err != nil {
+	if _, err := tx.Exec(ctx, `lock table `+InputTables+` in access share mode`); err != nil {
 		return err
 	}
 	if err := r.checkHold(ctx, tx, false); err != nil {
@@ -569,11 +571,15 @@ const sourceDrift = `
 	select false, kind, model, matched, dead, sum(items)::bigint
 	from differences group by kind, model, matched, dead having sum(items) <> 0
 	union all
-	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), false, false, 0
+	select true, coalesce(w.kind, a.kind), coalesce(w.id, a.id), coalesce(w.queued, false), false, 0
 	from expected_ages w full join search_upkeep_window_ages a using (kind, id)
 	where w.queued or (w.model, w.pending_since) is distinct from (a.model, a.written_at)`
 
-type WindowKey struct{ Kind, ID string }
+// WindowKey names a window whose kept age is wrong. Queued is whether the queue still holds a text that its vector is of.
+type WindowKey struct {
+	Kind, ID string
+	Queued   bool
+}
 
 func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]WindowKey, error) {
 	rows, err := tx.Query(ctx, sourceDrift)
@@ -590,7 +596,7 @@ func MeasureDrift(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) ([]Win
 			return nil, err
 		}
 		if age {
-			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel})
+			windows = append(windows, WindowKey{Kind: kind, ID: windowIDOrModel, Queued: matched})
 		} else {
 			deltas[Class{Kind: kind, Model: windowIDOrModel, Matched: matched, Dead: dead}] += items
 		}
