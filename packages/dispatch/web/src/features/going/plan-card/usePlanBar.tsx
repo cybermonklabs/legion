@@ -19,7 +19,7 @@ import {
   PLAN_TICK_ATTRIBUTE,
   type RunModel,
   type RunPhase,
-  RunView,
+  type RunViewProps,
   resultWords,
   TurnView,
   undoneWords,
@@ -93,7 +93,7 @@ export interface PlanBar {
   readonly marked: boolean;
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly stop: (() => void) | undefined;
-  readonly view: ReactNode;
+  readonly view: RunViewProps | undefined;
 }
 
 interface Ticket {
@@ -861,12 +861,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       working && startFailed === undefined
         ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
         : undefined,
-    view: (
-      <RunView
-        earlier={earlier.length === 0 ? undefined : earlier}
-        model={model}
-        viewRef={viewRef}
-      />
-    ),
+    view: { children: earlier.length === 0 ? undefined : earlier, model, viewRef },
   };
 }

@@ -19,6 +19,7 @@ export function ShellSearchButton({ className }: { className: string }): ReactNo
   const search = useContext(ShellSearchContext);
   if (search === undefined) return null;
   return (
+    // biome-ignore lint/plugin/native-control: Search takes the page header's own control look, as Open navigation beside it does; the design Button takes no className, so it cannot draw this control
     <button
       aria-expanded={search.open}
       aria-haspopup="dialog"

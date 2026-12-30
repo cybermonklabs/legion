@@ -266,12 +266,12 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     const row = search.parentElement;
     expect(row?.className).toContain("flex-wrap");
     expect(row?.className).not.toContain("flex-nowrap");
-    expect(row?.className).toContain("gap-y-2.5");
+    expect(row?.className).toContain("gap-y-3");
     const crumb = [...(row?.querySelectorAll("span") ?? [])].find(
       (one) => one.textContent === "CORE"
     );
     expect(crumb?.className).not.toContain("hidden");
-    expect(crumb?.parentElement?.className).toContain("gap-y-2.5");
+    expect(crumb?.parentElement?.className).toContain("gap-y-3");
     await user.click(search);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
   } finally {

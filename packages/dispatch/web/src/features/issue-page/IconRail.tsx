@@ -46,11 +46,12 @@ export function IconRail({
       >
         <i aria-hidden="true" className={`block size-3 rounded-full ${iconRailAccentBg}`} />
       </Link>
+      {/* biome-ignore lint/plugin/native-control: the icon rail draws its own controls, as its Open navigation button does; the design Button takes no className, so it cannot draw this control */}
       <button
         aria-expanded={search.open}
         aria-haspopup="dialog"
         aria-label="Search and actions"
-        className={`flex h-10 w-full shrink-0 items-center px-[18px] ${iconRailHoverBg} ${focusVisibleRing}`}
+        className={`flex h-10 w-full shrink-0 items-center justify-center ${iconRailHoverBg} ${focusVisibleRing}`}
         onClick={search.onOpen}
         type="button"
       >

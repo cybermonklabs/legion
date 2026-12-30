@@ -832,7 +832,7 @@ function PlanFoot({
           <span className={textPrimaryOnSurface}>{undoneWords(rows, plan, model.undo)}</span>
         ) : (
           <>
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span className={textPrimaryOnSurface}>
                 {plan.state === "rejected"
                   ? `${resultWords(plan)}. You rejected the rest.`
@@ -1140,15 +1140,13 @@ export function RunHead({
   );
 }
 
-export function RunView({
-  earlier,
-  model,
-  viewRef,
-}: {
-  readonly earlier?: ReactNode;
+export interface RunViewProps {
+  readonly children?: ReactNode;
   readonly model: RunModel;
   readonly viewRef: Ref<HTMLDivElement>;
-}): ReactNode {
+}
+
+export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
   return (
     <div
@@ -1156,7 +1154,7 @@ export function RunView({
       data-testid="plan-run"
       ref={viewRef}
     >
-      {earlier}
+      {children}
       <RequestHeading corrections={model.corrections} now words={model.words} />
       <Steps model={model} />
       {model.carried === undefined ? null : (
