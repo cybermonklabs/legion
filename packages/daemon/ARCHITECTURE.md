@@ -101,12 +101,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
   The reason of an ordinary status is a durable row of its own, so replacing a status assertion does not discard its reason.
+  An ordinary status row from an older daemon holds its reason inside; where that row is dropped or ends without posting it, the reason takes the row's id and creation time as a row of its own.
   A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
-  It replaces a close row that another run still holds, because that run can end without queuing the reason.
+  Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
   One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
   Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
   The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
-  A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.
+  A receiver that does not serve the notice route leaves the row pending.
   The fixed intake fence and generic comment callers keep the ordinary comment route.
 
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.

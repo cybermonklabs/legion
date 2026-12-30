@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -33,10 +34,12 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 		reason    string
 		final     string
 		moveAfter bool
+		oldRow    bool
 	}{
 		{name: "the reason survives", reason: reason, final: "in_progress"},
 		{name: "an ordinary row without a reason", final: "in_progress"},
 		{name: "a person overtakes the replacement read", reason: reason, final: "needs_review", moveAfter: true},
+		{name: "the row holds its reason inside, as an older build queued it", reason: reason, final: "in_progress", oldRow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -47,7 +50,8 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 			issue := record.Issue{Key: issueKey, Tree: issueKey, Project: project, Repo: repo, GitHubRepo: repo, DefaultBranch: "main",
 				Title: issueKey, Rank: "U", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped},
 				OwnState: record.IssueVerifying, Generation: 1, Status: "retro", DispatchStatus: "retro", LastDispatchSeq: 1, HandedOver: true}
-			if tc.reason == "" {
+			byFact := tc.reason != "" && !tc.oldRow
+			if !byFact {
 				issue.DispatchStatus, issue.LastDispatchSeq = "todo", 2
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -71,7 +75,7 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 				t.Fatalf("seed the verifying and stopped tasks: %v", err)
 			}
 
-			if tc.reason != "" {
+			if byFact {
 				result, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-while-verifying", intake.DispatchIssue{
 					Key: issueKey, ResolvedRepo: repo, Seq: 2, Type: "issue.updated", Status: "todo", Title: issueKey, Rank: "U",
 					PersonActor: "operator", HandedOver: true, StatusChanged: true, StatusMoveSeq: 2,
@@ -81,7 +85,7 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 					t.Fatalf("apply the person's todo while a task verifies: %+v, %v", result, err)
 				}
 			} else {
-				enqueueOutbox(t, pool, records, mustOutboxRow(t, issueKey, record.OrdinaryStatusWrite("retro", "todo", ""), time.Now().UTC()))
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, issueKey, record.OrdinaryStatusWrite("retro", "todo", tc.reason), time.Now().UTC()))
 			}
 			before := queuedReasonRows(t, ctx, pool, issueKey)
 			if len(before) == 0 || before[0].kind != record.OutboxKindDispatchStatus || before[0].statusKind != record.OrdinaryStatusRow ||
@@ -187,11 +191,182 @@ func TestSupersedingAQueuedStatusKeepsItsReasonOnce(t *testing.T) {
 			if len(messages) != 1 || messages[0].body != tc.reason {
 				t.Fatalf("QUEUED_REASON_MISSING: replacement retained message rows %+v and Dispatch received comments %q, want one exact reason %q", messages, comments, tc.reason)
 			}
+			if tc.oldRow && messages[0].id != before[0].id {
+				t.Fatalf("the reason moved from row %d to row %d, so a post that a run of the old row made is not found", before[0].id, messages[0].id)
+			}
 			want := fmt.Sprintf("%s\n\n<!-- legion-outbox:%d -->", tc.reason, messages[0].id)
 			if !slices.Equal(comments, []string{want}) {
 				t.Fatalf("Dispatch received comments %q, want exactly one %q", comments, want)
 			}
 		})
+	}
+	for _, tc := range []struct {
+		name                    string
+		status, observed, shown string
+		besideClose, closes     bool
+		end                     func(t *testing.T, o oldRow)
+	}{
+		{
+			name:   "a newer status replaces it while a run holds it, and that run posts the reason and ends first",
+			status: "retro", observed: "in_progress", shown: "in_progress",
+			end: func(t *testing.T, o oldRow) { o.runWhile(t, func() { o.supersede(t, reason) }) },
+		},
+		{
+			name:   "a newer status replaces it while a run holds it, and that run fails before it posts",
+			status: "retro", observed: "in_progress", shown: "in_progress",
+			end: func(t *testing.T, o oldRow) {
+				o.runWhile(t, func() {
+					o.supersede(t, reason)
+					o.board.getErr = errors.New("Dispatch is unreachable")
+				})
+				o.board.getErr = nil
+			},
+		},
+		{
+			name:   "a newer status replaces it while a run holds it, and the comment is sent first",
+			status: "retro", observed: "in_progress", shown: "in_progress",
+			end: func(t *testing.T, o oldRow) {
+				o.runWhile(t, func() {
+					o.supersede(t, reason)
+					runOutboxAt(t, o.second, o.second.now().Add(time.Second))
+					if len(o.board.posts) != 1 {
+						t.Fatalf("comments before the first run posts = %+v, want the one of the reason's own row", o.board.posts)
+					}
+				})
+			},
+		},
+		{
+			name:   "its issue leaves the workflow or is asked to close, and the older close request goes too",
+			status: "retro", observed: "in_progress", shown: "in_progress", besideClose: true,
+			end: func(t *testing.T, o oldRow) {
+				o.drop(t, func(ctx context.Context, tx pgx.Tx) error {
+					return o.first.records.DropStatusWrites(ctx, tx, closeRequestIssue)
+				})
+			},
+		},
+		{
+			name:   "Dispatch shows the daemon's own close, and the close request stays",
+			status: "retro", observed: "in_progress", shown: "in_progress", besideClose: true, closes: true,
+			end: func(t *testing.T, o oldRow) {
+				o.drop(t, func(ctx context.Context, tx pgx.Tx) error {
+					return o.first.records.DropStatusWritesBesideClose(ctx, tx, closeRequestIssue)
+				})
+			},
+		},
+		{
+			name:   "a person moved the issue before it ran",
+			status: "retro", observed: "in_progress", shown: "backlog",
+			end: func(t *testing.T, o oldRow) { o.runUnwritten(t) },
+		},
+		{
+			name:   "the daemon records the close Dispatch shows",
+			status: "in_progress", observed: record.DoneStatus, shown: record.DoneStatus,
+			end: func(t *testing.T, o oldRow) {
+				if tag, err := o.first.pool.Exec(t.Context(), `update issues set closed_on_checks_at = now() where key = $1`, closeRequestIssue); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("record the close of %s on its checks: %d rows, %v; want one", closeRequestIssue, tag.RowsAffected(), err)
+				}
+				o.runUnwritten(t)
+			},
+		},
+	} {
+		t.Run("an older build's row ends: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			closes := &dispatchCloses{}
+			o := oldRow{first: closeOutbox(t, closes)}
+			o.board = &reasonBoard{outboxDispatch: closes.board, now: o.first.now}
+			o.board.issue.Status, o.board.statusApplied = tc.shown, true
+			o.first.dispatch = o.board
+			o.second = &outbox{pool: o.first.pool, records: o.first.records, dispatchProject: project, dispatch: o.board,
+				requestClose: o.first.requestClose, closeState: o.first.closeState, log: quietLogger(), now: o.first.now,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: o.first.coreNow}
+			closeRow := queuedReasonRows(t, t.Context(), o.first.pool, closeRequestIssue)[0].id
+			if !tc.besideClose {
+				o.drop(t, func(ctx context.Context, tx pgx.Tx) error {
+					return o.first.records.DropStatusWrites(ctx, tx, closeRequestIssue)
+				})
+			}
+			enqueueOutbox(t, o.first.pool, o.first.records, mustOutboxRow(t, closeRequestIssue,
+				record.OrdinaryStatusWrite(tc.status, tc.observed, reason), o.first.now()))
+			queued := queuedReasonRows(t, t.Context(), o.first.pool, closeRequestIssue)
+			o.id = queued[len(queued)-1].id
+
+			tc.end(t, o)
+			for _, after := range []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute} {
+				runOutboxAt(t, o.second, o.first.now().Add(after))
+			}
+
+			post := func(row int64, text string) string {
+				return fmt.Sprintf("legion-LEGION-outbox-%d: %s\n\n<!-- legion-outbox:%d -->", row, text, row)
+			}
+			want := []string{post(o.id, reason)}
+			if tc.closes {
+				want = append(want, post(closeRow, closeReason))
+			}
+			var got []string
+			for _, sent := range o.board.posts {
+				got = append(got, sent.key+": "+sent.body)
+			}
+			slices.Sort(want)
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("comments = %q, want %q", got, want)
+			}
+			if left := queuedReasonRows(t, t.Context(), o.first.pool, closeRequestIssue); len(left) != 0 {
+				t.Fatalf("status or comment rows remain after delivery: %+v", left)
+			}
+		})
+	}
+}
+
+type oldRow struct {
+	first, second *outbox
+	board         *reasonBoard
+	id            int64
+}
+
+func (o oldRow) supersede(t *testing.T, reason string) {
+	t.Helper()
+	newer := mustOutboxRow(t, closeRequestIssue, record.OrdinaryStatusWrite("todo", "in_progress", ""), o.first.now())
+	o.drop(t, func(ctx context.Context, tx pgx.Tx) error {
+		if err := o.first.records.DropStatusWritesOfKinds(ctx, tx, closeRequestIssue, record.OrdinaryStatusRow); err != nil {
+			return err
+		}
+		return o.first.records.Enqueue(ctx, tx, newer)
+	})
+	want := queuedReasonRow{id: o.id, kind: record.OutboxKindDispatchMessage, body: reason}
+	if rows := queuedReasonRows(t, t.Context(), o.first.pool, closeRequestIssue); len(rows) != 2 || rows[1] != want {
+		t.Fatalf("rows after a newer status = %+v, want that status and the reason %+v", rows, want)
+	}
+}
+
+func (o oldRow) drop(t *testing.T, drop func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	if err := store.Transact(t.Context(), o.first.pool, drop); err != nil {
+		t.Fatalf("drop the queued status rows: %v", err)
+	}
+}
+
+func (o oldRow) runWhile(t *testing.T, meanwhile func()) {
+	t.Helper()
+	reads := 0
+	o.board.issueRead = func() {
+		if reads++; reads == 1 {
+			meanwhile()
+		}
+	}
+	held := lapsedClose{second: o.first, row: o.id, at: o.first.now()}.claim(t)
+	err := o.first.execute(t.Context(), held)
+	o.first.settle(t.Context(), held, err)
+	if reads == 0 {
+		t.Fatalf("the run of row %d never read Dispatch, so it did not hold the row", o.id)
+	}
+}
+
+func (o oldRow) runUnwritten(t *testing.T) {
+	t.Helper()
+	o.runWhile(t, func() {})
+	if len(o.board.statuses) != 0 || len(o.board.posts) != 0 {
+		t.Fatalf("the run wrote the statuses %q and the comments %+v, want its row to end before either", o.board.statuses, o.board.posts)
 	}
 }
 

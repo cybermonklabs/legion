@@ -1183,10 +1183,14 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return err
 	}
 	if statusMoved(payload, issue) {
-		return nil
+		return r.finishWithReason(row, payload)
 	}
-	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
+	over, err := r.overAcceptance(ctx, row, payload, issue)
+	if err != nil {
 		return err
+	}
+	if over {
+		return r.finishWithReason(row, payload)
 	}
 	var refused error
 	if payload.Reason != "" {
@@ -1282,12 +1286,19 @@ func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, e
 }
 
 func (r *outbox) closeTaken(row record.OutboxRow, payload record.StatusWrite, closed bool) error {
-	if !closed || payload.Reason == "" {
+	if !closed {
+		return nil
+	}
+	return r.finishWithReason(row, payload)
+}
+
+func (r *outbox) finishWithReason(row record.OutboxRow, payload record.StatusWrite) error {
+	if payload.Reason == "" {
 		return nil
 	}
 	reason, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: payload.Reason}, r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("outbox row %d: queue the reason of its close: %w", row.ID, err)
+		return fmt.Errorf("outbox row %d: queue its reason: %w", row.ID, err)
 	}
 	reason.CreatedAt = row.CreatedAt
 	return &finishedWith{successor: reason}
