@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -14,11 +15,11 @@ import (
 
 const AnswerEndedQueryForTest = answerEndedQuery
 
-const AuthSecondsMetricForTest = authSecondsMetric
-
 func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
 	return v.run
 }
+
+type DefineInputForTest = defineInput
 
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
@@ -27,6 +28,8 @@ func DocumentSocketReaderActorForTest(v *documentSocketReader) model.Actor { ret
 type DocumentSocketReaderForTest = documentSocketReader
 
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
+
+var FindWrittenNodeForTest = findWrittenNode
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
@@ -60,10 +63,12 @@ var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var RouteFactsOfForTest = routeFactsOf
 
-func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
+func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
 
+var ServerDefineSubjectForTest = (*server).defineSubject
 var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillReadsRoom
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
@@ -82,9 +87,9 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
-var ServerSignInLoginForTest = (*server).SignInLogin
+var ServerRecheckBrokerWriterForTest = (*server).recheckBrokerWriter
 
-var ServerTimeAuthForTest = (*server).timeAuth
+var ServerSignInLoginForTest = (*server).SignInLogin
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
