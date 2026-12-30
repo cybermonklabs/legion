@@ -7,10 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -396,13 +394,8 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 
 func (state *startupState) listen() (net.Listener, error) {
 	listener, err := listenDispatch(state.boot)
-	if err == nil && state.serveFailure {
-		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGUSR2)
-		go func() {
-			<-received
-			_ = listener.Close()
-		}()
+	if err == nil {
+		state.holds.failServeOnSignal(listener)
 	}
 	return listener, err
 }
