@@ -1,18 +1,20 @@
-import type { SessionMailGap, SessionMailPage, SessionPlace } from "@legion/contracts/envoy-native";
+import type { SessionMailPage, SessionPlace } from "@legion/contracts/envoy-native";
 import {
-  confirmIn,
   handled,
   isPlaceNew,
+  isReadHeard,
   isSafe,
   type Mailbox,
+  pageShown,
   place,
   type ReadCall,
+  type ReceiptCall,
   sendPlace,
   standingPlace,
 } from "../../src/native/mailbox";
 import type { MailboxHost } from "./mailbox-order-host";
 import type { MailboxJudge } from "./mailbox-order-judge";
-import { isNewer, type MailService, type Receipt } from "./mailbox-order-service";
+import { isNewer, type MailService, type Receipt, SESSION } from "./mailbox-order-service";
 import type { Question } from "./mailbox-order-statements";
 
 const PAUSES_MS = [5_000, 10_000, 20_000];
@@ -30,7 +32,7 @@ interface Read {
   readonly answer?: SessionMailPage | Other;
 }
 
-/** The tries of the one read call, the oldest first. A new version of the reading waits for none of the old ones. */
+/** The tries whose page can still come, the oldest first, also those of a read that has ended. */
 export class MailboxReads {
   #open: readonly Read[] = [];
 
@@ -38,9 +40,16 @@ export class MailboxReads {
     return this.#open.length;
   }
 
+  triesOf({ readsFrom }: Mailbox): number {
+    return this.#open.filter(({ demand }) => demand.moment > readsFrom).length;
+  }
+
   asks(read: Read): void {
-    const { version } = read.demand;
-    this.#open = [...this.#open.filter(({ demand }) => demand.version === version), read];
+    this.#open = [...this.#open, read];
+  }
+
+  givesUp(mailbox: Mailbox, now: number): void {
+    this.#open = this.#open.filter(({ demand }) => isReadHeard(mailbox, demand, now));
   }
 
   reaches(service: MailService, how: Parameters<MailService["page"]>[1]): boolean {
@@ -54,12 +63,8 @@ export class MailboxReads {
   answers(which: number) {
     const { answer, ...read } = this.#open[which] ?? {};
     if (read.demand === undefined || answer === undefined) return undefined;
-    this.#open = this.#open.slice(which + 1);
+    this.#open = this.#open.filter((_read, at) => at !== which);
     return { ...read, answer };
-  }
-
-  confirms(gaps: readonly SessionMailGap[]): void {
-    this.#open = this.#open.map((read) => ({ ...read, demand: confirmIn(read.demand, gaps) }));
   }
 
   drops(): void {
@@ -73,7 +78,11 @@ export class MailboxReads {
  */
 export class MailboxReceipts {
   told: Receipt["handled"] = null;
-  #open?: { readonly sent: Receipt; readonly answer?: SessionPlace | Other };
+  #open?: {
+    readonly sent: Receipt;
+    readonly call: ReceiptCall;
+    readonly answer?: SessionPlace | Other;
+  };
   #tries = 0;
   #until = 0;
   #isLower = false;
@@ -87,7 +96,7 @@ export class MailboxReceipts {
   ): Mailbox | undefined {
     const { store, savedGaps: gaps } = mailbox;
     if (this.#open !== undefined || store === undefined) return undefined;
-    const last = handled(mailbox);
+    const last = handled(mailbox, log);
     const fresh = last !== null && isNewer(last, this.told, log) ? last : null;
     if (this.#isLower && isPlaceNew(mailbox)) this.#allowsOne(0);
     const isRepeat = place(mailbox) !== undefined && now >= this.#until;
@@ -100,7 +109,7 @@ export class MailboxReceipts {
     const sent: Receipt = { store, handled: fresh, gaps, ...(spot === undefined ? {} : { spot }) };
     const held = host.held.map(({ store: at, copy }) => ({ store: at, spot: copy }));
     judge.receipt(sent, log, isSafe(mailbox, held, host.refusals, spot), now);
-    this.#open = { sent };
+    this.#open = { sent, call: { mailbox_id: store, gaps } };
     this.#until = now + (PAUSES_MS[this.#tries] ?? PAUSE_LONGEST_MS) * JITTER_MIDDLE;
     this.#tries += 1;
     this.#isLower = false;
@@ -109,19 +118,23 @@ export class MailboxReceipts {
 
   reaches(service: MailService, heldBack: boolean): boolean {
     if (this.#open === undefined || this.#open.answer !== undefined) return false;
-    const { sent } = this.#open;
-    const answer = service.receives(sent, heldBack) ?? { other: service.store };
-    this.#open = { sent, answer };
+    const answer = service.receives(this.#open.sent, heldBack) ?? { other: service.store };
+    this.#open = { ...this.#open, answer };
     return true;
   }
 
+  sees(read: ReadCall, page: SessionMailPage): void {
+    if (this.#open === undefined) return;
+    this.#open = { ...this.#open, call: pageShown(this.#open.call, read, page, SESSION) };
+  }
+
   answers({ sentPlace = 0n }: Mailbox) {
-    const { sent, answer } = this.#open ?? {};
-    if (sent === undefined || answer === undefined) return undefined;
+    const { sent, call, answer } = this.#open ?? {};
+    if (sent === undefined || call === undefined || answer === undefined) return undefined;
     this.#open = undefined;
     this.#isLower = !("other" in answer) && answer.seq < sentPlace;
     if (!this.#isLower) this.#allowsOne(0);
-    return { sent, answer };
+    return { sent, call, answer };
   }
 
   loses(): boolean {

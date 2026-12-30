@@ -62,20 +62,40 @@ test("RD2: page wait drops live mail and delays the next read for three seconds"
   expect(messages(rig)).toEqual(["m1", "m2"]);
 });
 
-for (const fault of ["more", "missing-through"] as const) {
+const numberedRead = () => {
+  const rig = idle();
+  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+};
+
+for (const [fault, isFirst, broken] of [
+  ["more", false, page([], 0n, { more: true })],
+  ["missing-through", true, page([], 0n, { through: new Map() })],
+  ["more with an empty through", true, page([], 0n, { through: new Map(), more: true })],
+] as const) {
   test(`RD3: ${fault} unreadable pages pause and report mail silence after two minutes`, () => {
-    const rig = new Rig().start();
-    const broken =
-      fault === "more" ? page([], 0n, { more: true }) : page([], 0n, { through: new Map() });
+    const rig = isFirst ? new Rig().start() : numberedRead();
+    const before = rig.calls("mail").length - 1;
     for (const now of [0, 5000, 15_000, 35_000, 65_000, 95_000, 125_000])
       rig.advance(now).answer("mail", broken);
     expect(rig.given()).toEqual([]);
-    expect(rig.calls("mail")).toHaveLength(7);
+    expect(rig.calls("mail")).toHaveLength(before + 7);
     expect(
       rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
     ).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
   });
 }
+
+for (const through of [0n, 5n])
+  test(`RD3: a first page that says more and ends at ${through} counts, and its repetition does not`, () => {
+    const rig = new Rig().start();
+    const again = page([], through, { more: true });
+    rig.answer("mail", again);
+    expect(rig.calls("mail")).toHaveLength(2);
+    rig.answer("mail", again).advance(4_999);
+    expect(rig.calls("mail")).toHaveLength(2);
+    rig.advance(5_000);
+    expect(rig.calls("mail")).toHaveLength(3);
+  });
 
 test("RD4: a put-off current copy returns from memory after the later calls end", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
