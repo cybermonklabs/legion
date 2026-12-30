@@ -62,7 +62,7 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
+// answer within oauthwire.MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {

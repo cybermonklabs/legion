@@ -256,16 +256,18 @@ it knows, so a typo cannot quietly produce a caller that reaches nothing.
 
 Every active scalar introspection answer includes `valid_for`, a nonnegative whole number of
 seconds, after the token and hold checks.
-It is at most eight seconds, ends at least one second before the token's `exp`, and ends no later
+It is at most six seconds, ends at least one second before the token's `exp`, and ends no later
 than a `not_held_until` deadline.
 The broker floors the remaining duration, using those serialized timestamps.
 Zero means no validity remains, including an unknown expiry or a deadline the hold gate judged passed.
 A held token stays active and held, with validity calculated by the same rule.
 An inactive answer remains `{"active":false}`, and an unavailable hold check remains `503 HOLD_UNCHECKABLE`.
 The old response members and token lifetimes do not change, so deployed readers can still read the answer.
-Deploy this producer before strict Dispatch and listener readers.
+Deploy a producer that writes validity before strict Dispatch and listener readers.
+After that, either side can deploy first, and mixed broker copies and a broker rollback work:
+readers accept whole numbers from 0 to 8, then use `min(valid_for, 6 seconds)`.
 Strict readers, including NATS session admission, reject missing or invalid validity as broker unavailable.
-Each holder uses its own monotonic send time plus `valid_for`, not receipt time or a difference between hosts' clocks.
+Each holder adds that usable duration to its own monotonic send time, not receipt time or a difference between hosts' clocks.
 The opener, every resumed waiter and every cached use share that flight's deadline.
 The holder checks it again after proof or replay-storage work, Dispatch again after it records a session's tie to its person, and NATS after its final hold-row read.
 An exhausted answer admits nobody. Dispatch and the listener ask the broker once more for an answer that ran out during proof or replay-storage work, and Dispatch for one that ran out while it recorded the session's tie, at most once a request; each decides the request on that answer, held to its own deadline, without checking the proof again; every other exhausted answer gets no same-request retry. Zero is expired.
@@ -291,7 +293,7 @@ A malformed stored claim is `500 STORED_CLAIM_MALFORMED`, except a binding claim
 A row that cannot decode or names an unregistered client is `503 DATABASE_UNAVAILABLE`.
 Other positions retain their own results.
 An empty input array returns an empty results array.
-A renewer counts each position's `valid_for` from its own send of the call, as a scalar holder counts from its send, so the time the call took is spent from every answer it returns.
+A renewer clamps each position's `valid_for` to six seconds and counts it from its own send of the call, as a scalar holder does, so the call's duration is spent from every answer.
 It drops a token whose position answers not live, and keeps a token whose position answers an `error` only until that token's earlier answer ends.
 
 The configured `listener` account can request current project access with the scalar form field `envoy_projects=current`.

@@ -94,8 +94,10 @@ documents, comments and asks. That includes a project's architecture at
 No setting holds a read entry to some projects.
 
 Dispatch, the Envoy listener and NATS session admission read a token through introspection.
-Every live answer gives `valid_for`, a whole number of seconds from 0 to 8.
-The holder starts that duration when it sends the introspection, on its own monotonic clock.
+Every live answer gives `valid_for`, a whole number of seconds from 0 to 6.
+Readers accept historical values from 0 to 8, but reuse an answer for at most six seconds.
+This permits either rollout order, mixed broker copies and broker rollback.
+The holder starts that usable duration when it sends the introspection, on its own monotonic clock.
 The opener, every single-flight waiter and every cached use share one deadline.
 A proof check or replay-storage wait does not restart it.
 An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
@@ -142,7 +144,7 @@ Capacity must stay at least twice the measured peak.
 
 A revocation that the broker commits stops the shared verifier, a batch renewer and the airlock's next request within 10 seconds of its commit, with no sweep or kick.
 The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
-So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
+So an answer still on its way when the revocation commits holds no longer than 6 seconds from a send before the commit, even when an older broker reports 8, and the 1-second clock skew the design assumes fits in the rest.
 An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
 A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the hub asked for its admission.
 `TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
