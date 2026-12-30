@@ -679,3 +679,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_p2_words",
+    size = "small",
+    srcs = ["src/host/records-outage.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-outage.test.ts", "-t", "'of a damaged file says to repair'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "p2-words"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
