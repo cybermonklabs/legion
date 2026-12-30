@@ -247,7 +247,7 @@ export function AskBody({
       answerFieldRef.current?.textarea()?.focus();
     }
     focusReasonOnShow.current = false;
-  }, [reasonRequired, reasonFieldShownBefore]);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
   const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({

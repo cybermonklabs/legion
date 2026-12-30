@@ -17,6 +17,15 @@ import (
 
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
 
+// ClaimantRowError is a role claim that wrote no claim because the role's topic was not written on
+// its claimant's interest record, or that could not take that topic back. Its text names the
+// claimant.
+type ClaimantRowError struct{ Err error }
+
+func (e *ClaimantRowError) Error() string { return e.Err.Error() }
+
+func (e *ClaimantRowError) Unwrap() error { return e.Err }
+
 type roleClaimError struct {
 	cause   error
 	cleanup error
@@ -78,7 +87,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 
 	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
 	if err != nil {
-		return Interest{}, RoleClaim{}, err
+		return Interest{}, RoleClaim{}, &ClaimantRowError{Err: err}
 	}
 
 	roles := r.roles()
@@ -198,7 +207,12 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, RoleClaim{}, err
 		}
 		if rollbackErr := r.rollBackUnlessHeld(cleanup, cleanupEnd, req, roleTopic, current, holderErr); rollbackErr != nil {
-			return Interest{}, RoleClaim{}, &roleClaimError{cause: err, cleanup: rollbackErr}
+			err = &roleClaimError{cause: err, cleanup: rollbackErr}
+			var claimantRow *ClaimantRowError
+			if errors.As(rollbackErr, &claimantRow) {
+				err = &ClaimantRowError{Err: err}
+			}
+			return Interest{}, RoleClaim{}, err
 		}
 		if !conflicted && (disposition == bus.WriteNotSent || disposition == bus.WriteExplicitlyRefused ||
 			current.GrantID != claim.GrantID) {
@@ -383,17 +397,17 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, cleanupEnd time.T
 	clk := r.timerClock()
 	usable := cleanupEnd.Sub(clk.Now()) - 2*bus.NoStreamMargin
 	if usable <= 0 {
-		return fmt.Errorf("keep role %s's topic on %s: cleanup has no time reserved for compensation", req.Role, req.SessionID)
+		return &ClaimantRowError{Err: fmt.Errorf("keep role %s's topic on %s: cleanup has no time reserved for compensation", req.Role, req.SessionID)}
 	}
 	reserve := bus.NoStreamMargin + min(claimCleanupWindow, usable/3)
 	reread, cancelReread := clk.WithDeadline(cleanup, cleanupEnd.Add(-reserve))
 	defer cancelReread()
 	removeErr := r.removeInterestTopics(reread, req.SessionID, []string{roleTopic}, req.Sent)
 	r.restoreClaimTopic(cleanup, reread, req, roleTopic, removeErr != nil && !errors.Is(removeErr, nats.ErrKeyNotFound))
-	if errors.Is(removeErr, nats.ErrKeyNotFound) {
+	if removeErr == nil || errors.Is(removeErr, nats.ErrKeyNotFound) {
 		return nil
 	}
-	return removeErr
+	return &ClaimantRowError{Err: removeErr}
 }
 
 func (r *Registry) restoreClaimTopic(ctx, reread context.Context, req RoleClaimRequest, roleTopic string, fence bool) {
