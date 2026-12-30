@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -53,8 +54,8 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select k.id::text, k.block_id from asks k
-		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
+		select k.id::text, k.block_id from `+askrows.Unchecked(askrows.ID, askrows.BlockID, askrows.BlockArtifactID, askrows.RowState)+` k
+		where k.block_artifact_id = $1 and k.row_state = 'answered' and k.block_id is not null
 		  and (not $2 or exists (
 			select 1 from document_blocks d
 			where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id and d.type = any($3::text[])))

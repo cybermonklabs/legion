@@ -1,0 +1,16 @@
+# nats-session-list-binding-number-compared: the number of an actor's binding is a part of the list, so an actor whose binding got a new number is refused beside its older connection.
+# package: ./cmd/cipherd/
+# must fail: TestARenewedCredentialKeepsItsSessionsList/a_binding_with_a_new_number
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -74,7 +74,9 @@
+ 	}
+ 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+ 	defer cancel()
+-	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
++	list := sessionlist.Of(answer)
++	list.Identity += fmt.Sprint(answer.BindingGeneration)
++	id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(deps.now()))
+ 	switch {
+ 	case err != nil:
+ 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
