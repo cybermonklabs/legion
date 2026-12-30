@@ -119,7 +119,6 @@ func (s *server) readGoingLine(ctx context.Context, decider *Decider, catalogue 
 	var shown going.Page
 	if page != nil {
 		shown = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block}
-		request.Path, request.Project, request.Issue, request.Block = page.Path, page.Project, page.Issue, page.Block
 	}
 	choosing, stop := context.WithTimeout(ctx, goingChangesTime)
 	defer stop()
