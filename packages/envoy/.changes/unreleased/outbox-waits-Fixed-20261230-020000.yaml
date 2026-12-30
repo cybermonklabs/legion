@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch no longer leaves an event waiting in three cases where its NATS connection was
+  replaced or late. The process that sends events keeps its turn when the connection is
+  replaced while a check of the old one is still out. An event whose send found no
+  connection in time is tried again after one second, where it waited for the next
+  unrelated event. A scan that stops early looks again for the events it had passed over.
+time: 2026-12-30T02:00:00Z
+custom:
+  Issue: outbox-waits
