@@ -459,9 +459,11 @@ The three share one module, which pins their dependency versions, and one image;
 - An event is stored as it happened and is cut for each reader when it is read.
   The policy on `events` decides which events a list holds: one that stands on one item and names another belongs to the projects of both.
   `ReadEventSight` (`internal/dispatch/api/core/event_sight.go`) then asks once for each page what the reader sees of everything its events name, and `EventSight.Project` takes the rest out, so a new member of a payload that names something is added there.
+  An agent whose act an event hides is not named by its session in that event either, since the session alone tells who acted.
   It asks as of now, also for a page of the past, and it asks nothing for a reader who sees every row.
   The log leaves a person's talk with an agent of somebody else out for that person's own agent.
-  A request does not see for whom a hidden agent acts, so the log asks that as the tables' owner for the conversations of its page and reads the page again without them (`readEventLogPage`).
+  A request does not see for whom a hidden agent acts, so the log asks that as the tables' owner before it reads its page (`readEventLogPage`).
+  It asks for every conversation up to the page's end, because an `offset` counts only what the log lists.
 
 - A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
 

@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -71,7 +71,7 @@ const readableItemsStatement = `
 func readableItems(ctx context.Context, q store.Queryer, viewer model.Viewer, items []referencedItem) (map[referencedItem]bool, error) {
 	named := map[string][]string{}
 	for _, item := range items {
-		if item.Kind != referencedArtifactRef && !isCanonicalUUID(item.ID) || slices.Contains(named[item.Kind], item.ID) {
+		if item.Kind != referencedArtifactRef && !apiform.CanonicalUUID(item.ID) || slices.Contains(named[item.Kind], item.ID) {
 			continue
 		}
 		named[item.Kind] = append(named[item.Kind], item.ID)
@@ -95,42 +95,6 @@ func readableItems(ctx context.Context, q store.Queryer, viewer model.Viewer, it
 	return readable, nil
 }
 
-func keepReadableReferences(fields map[string]json.RawMessage, readable map[referencedItem]bool) (bool, error) {
-	raw := fields[model.ReferencesChangedKey]
-	if len(raw) == 0 {
-		return false, nil
-	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(raw, &entries); err != nil {
-		return false, err
-	}
-	kept := make([]json.RawMessage, 0, len(entries))
-	for _, entry := range entries {
-		var reference contracts.DispatchReference
-		if err := json.Unmarshal(entry, &reference); err != nil {
-			return false, err
-		}
-		if !needsItemRead(reference) || readable[referencedItemOf(reference)] {
-			kept = append(kept, entry)
-		}
-	}
-	switch len(kept) {
-	case len(entries):
-		return false, nil
-	case 0:
-		delete(fields, model.ReferencesChangedKey)
-		return true, nil
-	}
-	var err error
-	fields[model.ReferencesChangedKey], err = json.Marshal(kept)
-	return err == nil, err
-}
-
 func isJSONObject(encoded []byte) bool {
 	return bytes.HasPrefix(bytes.TrimSpace(encoded), []byte("{"))
-}
-
-func isCanonicalUUID(id string) bool {
-	parsed, err := uuid.Parse(id)
-	return err == nil && parsed.String() == id
 }

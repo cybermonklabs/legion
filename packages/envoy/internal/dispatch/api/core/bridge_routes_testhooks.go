@@ -330,11 +330,6 @@ func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { 
 
 const EventColumnsForTest = eventColumns
 
-func EventSightSeesUnknownReplySourceForTest(sight EventSight, sees func() bool) EventSight {
-	sight.seesUnknownReplySource = sees
-	return sight
-}
-
 const ReadableItemsStatementForTest = readableItemsStatement
 
 func ServerStoreViewerForTest(s *Server) func(context.Context) (*store.PreparedViewer, error) {

@@ -55,6 +55,7 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 	ask := apitest.DecodeBody[model.Ask](t, asked).ID
 
 	person := map[string]any{"kind": "user", "id": apitest.BrokerTestPerson}
+	stranger := map[string]any{"kind": "user", "id": strangerOfTheProject}
 	agentOf := func(session, project string) map[string]any {
 		return map[string]any{"kind": "session", "id": session, "project": project}
 	}
@@ -71,7 +72,8 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 		statement, owner := `with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
 			insert into events (issue_key, seq, type, actor, payload, notify) select $1, last_seq, $2, $3::jsonb, $4::jsonb, false from next returning id`, issue
 		if project != "" {
-			statement, owner = `insert into events (project_key, seq, type, actor, payload, notify) values ($1, 0, $2, $3::jsonb, $4::jsonb, false) returning id`, project
+			statement, owner = `insert into events (project_key, seq, type, actor, payload, notify)
+				select $1, coalesce(max(seq), 0) + 1, $2, $3::jsonb, $4::jsonb, false from events where project_key = $1 returning id`, project
 		}
 		var id int64
 		if err := rig.Database.Pool.QueryRow(t.Context(), statement, owner, kind, encodedActor, encoded).Scan(&id); err != nil {
@@ -108,11 +110,30 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 			store(model.CheckStateChangedEventType, person, map[string]any{"check": words, "results": []string{hiddenResult}, "roles": []string{"tester"}}, "")},
 		{"an agent whose follow only its hidden self shows", outside, `"` + movedAgent + `"`,
 			store("ask.edited", person, map[string]any{"id": ask, "ask_id": ask, "question": words, "ask_sessions": []string{movedAgent}}, "")},
+		{"a follower that an older event names beside an approval", outside, `"` + hiddenAgent + `"`,
+			store("comment.created", person, post(map[string]any{"approval_followers": map[string]any{hiddenAgent: person}}), "")},
+		{"an agent that follows by an act that is hidden", outside, movedAgent,
+			store("ask.follower_removed", agentOf(movedAgent, apitest.PrivateTestProject), map[string]any{"ask_id": ask, "session_id": movedAgent, "words": words}, "")},
+		{"an agent that somebody else's hidden act makes follow", outside, movedAgent,
+			store("thread.follower_added", person, map[string]any{"comment_id": uuid.NewString(), "session_id": movedAgent, "by": agentOf(movedAgent, apitest.PrivateTestProject), "words": words}, "")},
+		{"an agent whose taking of a message is hidden", outside, movedAgent,
+			store("message.accepted", agentOf(movedAgent, apitest.PrivateTestProject), map[string]any{"message_id": uuid.NewString(), "attempt": 1, "session_id": movedAgent, "target": "role:reviewer", "words": words}, "")},
+		{"an agent that takes a project's control by a hidden act", outside, movedAgent,
+			store(core.ProjectControllerChangedEvent, agentOf(movedAgent, apitest.PrivateTestProject), map[string]any{"previous_session": nil, "session": movedAgent, "words": words}, apitest.BrokerTestProject)},
+		{"who gave a project's source", limited, strangerOfTheProject,
+			store("settings.spec_source.updated", stranger, map[string]any{"source": map[string]any{"repo": words, "created_by": stranger}, "deleted": false}, apitest.BrokerTestProject)},
+		{"who mapped a repository to a project", limited, strangerOfTheProject,
+			store("settings.repo_project.updated", person, map[string]any{"mapping": map[string]any{"repo": words, "created_by": stranger}, "deleted": false}, apitest.BrokerTestProject)},
+		{"who gets a project's work", limited, `"` + apitest.BrokerTestPerson + `"`,
+			store("settings.project_default_assignee.updated", person, map[string]any{"project": apitest.BrokerTestProject, "assignee": apitest.BrokerTestPerson,
+				"thread_logins": []string{apitest.BrokerTestPerson, limited}, "words": words}, apitest.BrokerTestProject)},
 		{"the priorities that an issue advances", limited, "a-priority-of-the-company",
 			store("issue.updated", person, map[string]any{"key": issue, "title": words, "advances": []string{"a-priority-of-the-company"}, "advances_revision": 4}, "")},
 		{"a person whom the reader does not know", limited, strangerOfTheProject,
-			store("project.updated", map[string]any{"kind": "user", "id": strangerOfTheProject}, map[string]any{"key": apitest.BrokerTestProject, "name": words}, apitest.BrokerTestProject)},
+			store("project.updated", stranger, map[string]any{"key": apitest.BrokerTestProject, "name": words}, apitest.BrokerTestProject)},
 	}
+	acquaintance := written{name: "a person whom the reader knows", id: store("settings.architecture_source.updated", person,
+		map[string]any{"source": map[string]any{"repo": words, "created_by": person}, "deleted": false}, apitest.BrokerTestProject)}
 
 	const page = "the page before its answer"
 	log := func(route, login string) map[int64]string {
@@ -157,7 +178,7 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 		}
 		return served
 	}
-	require := func(route, login string, event written, row string, names bool) {
+	require := func(t *testing.T, route, login string, event written, row string, names bool) {
 		t.Helper()
 		if !strings.Contains(row, words) || strings.Contains(row, event.named) != names {
 			t.Errorf("%s for %s, %s: want the event with its words, and the name %q in it: %t; got %s", route, login, event.name, event.named, names, row)
@@ -168,7 +189,7 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 	for _, route := range routes {
 		served := log(route, outside)
 		for _, event := range events {
-			require(route, outside, event, served[event.id], true)
+			require(t, route, outside, event, served[event.id], true)
 		}
 	}
 	rig.MakePrivate(t)
@@ -176,12 +197,15 @@ func TestAnEventNamesOnlyWhatItsReaderSees(t *testing.T) {
 	for _, route := range routes {
 		served := map[string]map[int64]string{outside: log(route, outside), limited: log(route, limited)}
 		owners := log(route, apitest.BrokerTestPerson)
+		if row := served[limited][acquaintance.id]; strings.Count(row, `{"id": "`+apitest.BrokerTestPerson+`"`)+strings.Count(row, `"id":"`+apitest.BrokerTestPerson+`"`) != 2 {
+			t.Errorf("%s hides from the limited member a person of their own issues: %s", route, row)
+		}
 		for _, event := range events {
 			t.Run(route+"/"+event.name, func(t *testing.T) {
-				require(route, event.reader, event, served[event.reader][event.id], false)
-				require(route, apitest.BrokerTestPerson, event, owners[event.id], true)
+				require(t, route, event.reader, event, served[event.reader][event.id], false)
+				require(t, route, apitest.BrokerTestPerson, event, owners[event.id], true)
 				if event.reader == limited {
-					require(route, outside, event, served[outside][event.id], true)
+					require(t, route, outside, event, served[outside][event.id], true)
 				}
 				if event.reader == outside && event.named == hiddenAgent && !strings.Contains(served[outside][event.id], contracts.DispatchHiddenWorkflowActorID) {
 					t.Errorf("%s names nobody for the hidden agent: %s", route, served[outside][event.id])
