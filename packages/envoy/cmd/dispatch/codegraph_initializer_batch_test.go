@@ -124,6 +124,12 @@ func TestCodegraphGroupedInitializerReadback(t *testing.T) {
 		if err != nil || !present(state[0], receiptWest) || !present(state[1], receiptCenter) {
 			t.Fatalf("valid seals on two pairs did not read every index: %+v, %v", state, err)
 		}
+		for i, want := range [2][2]string{{receiptWest, otherWest}, {receiptCenter, otherCentral}} {
+			got := state[i].ObservedIndexes
+			if len(got) != len(want) || got[0].Bucket != want[0] || got[1].Bucket != want[1] {
+				t.Fatalf("index observation addresses in %s = %+v, want %v", codegraphRegions[i], got, want)
+			}
+		}
 		requireReads(t, allPairsOnce)
 	})
 

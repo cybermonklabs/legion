@@ -122,11 +122,13 @@ type Entry struct {
 	RunSequence int64
 }
 
-// IndexObservation contains the history from one readable bucket index.
+// IndexObservation carries the history read at one physical bucket for sequence verification.
 type IndexObservation struct {
-	Bucket  string
-	Entries []codegraphbases.Entry
-	Retired []codegraphbases.RetiredEntry
+	Bucket               string
+	Entries              []codegraphbases.Entry
+	Retired              []codegraphbases.RetiredEntry
+	ConflictingSequences bool
+	ReadSeedReceipts     func(context.Context) (map[string]string, error)
 }
 
 // BucketState distinguishes an answer from an unreachable bucket. Empty requires a
@@ -141,6 +143,7 @@ type BucketState struct {
 	Empty              bool
 	HighestRunSequence int64
 	Index              *IndexObservation
+	ObservedIndexes    []*IndexObservation
 }
 
 // SeedReceipts holds receipt names and generations from West and Central in that order.

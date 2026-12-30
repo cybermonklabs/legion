@@ -118,11 +118,11 @@ func (s *Scheduler) Repair(ctx context.Context) error {
 			continue
 		}
 		state, readErr := s.ports.ReadState(ctx, chain.Chain)
-		errs = append(errs, readErr, s.ports.ObserveLag(ctx, chain.Chain, head, state))
-		if err := s.checkSequenceHistory(ctx, chain.Chain, indexObservations(state)); err != nil {
+		if err := s.checkIndexState(ctx, chain.Chain, &state, &readErr); err != nil {
 			errs = append(errs, err)
 			continue
 		}
+		errs = append(errs, readErr, s.ports.ObserveLag(ctx, chain.Chain, head, state))
 		needsRepair := behind(state, head)
 		if chain.indexesInitializedAt == nil && chain.lastSequence == 0 {
 			indexesPresent := readErr == nil && state[0].Readable && state[1].Readable && len(missingIndexRegions(state)) == 0
@@ -233,7 +233,8 @@ func establishedIndexError(chainID string, state [2]BucketState, readErr error) 
 func (s *Scheduler) requireInitializerIndexReadback(ctx context.Context, chain Chain, request JobRequest) error {
 	chain.InitializerReadback = &request
 	state, err := s.ports.ReadState(ctx, chain)
-	err = indexInventoryError(chain.ID, state, err)
+	historyErr := s.checkIndexState(ctx, chain, &state, &err)
+	err = errors.Join(historyErr, indexInventoryError(chain.ID, state, err))
 	if missing := missingIndexRegions(state); len(missing) > 0 {
 		err = errors.Join(err, fmt.Errorf("chain %s: UNKNOWN: awaiting initializer index readback in %v", chain.ID, missing))
 	}
@@ -387,7 +388,8 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				continue
 			}
 		} else {
-			if err := errors.Join(s.checkSequenceHistory(ctx, snapshot.Chain, indexObservations(state)), establishedIndexError(snapshot.ID, state, readErr)); err != nil {
+			historyErr := s.checkIndexState(ctx, snapshot.Chain, &state, &readErr)
+			if err := errors.Join(historyErr, establishedIndexError(snapshot.ID, state, readErr)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -569,17 +571,29 @@ func (s *Scheduler) settleTerminalJob(ctx context.Context, attempt attemptRow, n
 
 func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
 	result, err := s.ports.RunResult(ctx, attempt.request)
-	if result != nil && buildKind(attempt.request.Kind) {
-		var observations [2]*IndexObservation
+	if result != nil && attempt.request.ChainID != "" {
+		var observations regionalIndexHistory
 		for i, region := range indexRegions {
-			observations[i] = result.Buckets[region].ObservedIndex
+			if index := result.Buckets[region].ObservedIndex; index != nil {
+				observations[i] = []*IndexObservation{index}
+			}
 		}
-		if ownerErr := ownsLease(); ownerErr != nil {
-			return errors.Join(err, ownerErr)
+		if !observations.empty() {
+			if ownerErr := ownsLease(); ownerErr != nil {
+				return errors.Join(err, ownerErr)
+			}
+			request := attempt.request
+			chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
+			unavailable, historyErr := s.checkSequenceHistory(ctx, chain, observations)
+			err = errors.Join(err, historyErr)
+			for i, problem := range unavailable {
+				if problem != nil {
+					bucket := result.Buckets[indexRegions[i]]
+					bucket.Result, bucket.Entry, bucket.Reason = "unresolved", "", problem.Error()
+					result.Buckets[indexRegions[i]] = bucket
+				}
+			}
 		}
-		request := attempt.request
-		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
-		err = errors.Join(err, s.checkSequenceHistory(ctx, chain, observations))
 	}
 	if err != nil {
 		return err
@@ -676,7 +690,8 @@ func (s *Scheduler) submit(ctx context.Context, attempt attemptRow, now time.Tim
 		if err := ownsLease(); err != nil {
 			return err
 		}
-		if err := errors.Join(s.checkSequenceHistory(ctx, chain, indexObservations(state)), establishedIndexError(chain.ID, state, readErr)); err != nil {
+		historyErr := s.checkIndexState(ctx, chain, &state, &readErr)
+		if err := errors.Join(historyErr, establishedIndexError(chain.ID, state, readErr)); err != nil {
 			return err
 		}
 	}

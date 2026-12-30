@@ -190,7 +190,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if err := ownsLease(); err != nil {
 			return err
 		}
-		if err := s.checkSequenceHistory(ctx, chain, indexObservations(indexes)); err != nil {
+		if err := s.checkIndexState(ctx, chain, &indexes, &err); err != nil {
 			return err
 		}
 		if fallback {
@@ -198,7 +198,16 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		}
 	}
 	if result != nil && (request.Kind == KindWithdraw || request.Kind == KindBucketGC) {
-		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
+		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
+		state, readErr = s.ports.ReadState(ctx, chain)
+		if err := ownsLease(); err != nil {
+			return err
+		}
+		historyErr := s.checkIndexState(ctx, chain, &state, &readErr)
+		if historyErr != nil && (request.Kind != KindWithdraw || !errors.Is(historyErr, errIndexHistoryMismatch)) {
+			return historyErr
+		}
+		readErr = errors.Join(readErr, historyErr)
 		joined := *result
 		joined.Buckets = make(map[string]BucketResult, len(result.Buckets))
 		for i, region := range [...]string{"us-west1", "us-central1"} {

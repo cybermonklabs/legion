@@ -328,8 +328,12 @@ func (s *Scheduler) scheduleWithdrawal(ctx context.Context, request withdrawal, 
 	}
 	var errs []error
 	for _, chain := range chains {
-		state, err := s.ports.ReadState(ctx, chain.Chain)
-		errs = append(errs, err)
+		state, readErr := s.ports.ReadState(ctx, chain.Chain)
+		historyErr := s.checkIndexState(ctx, chain.Chain, &state, &readErr)
+		errs = append(errs, readErr, historyErr)
+		if historyErr != nil && !errors.Is(historyErr, errIndexHistoryMismatch) {
+			continue
+		}
 		if chainID == "" && !generationKnown(state, request.generation) {
 			continue
 		}

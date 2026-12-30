@@ -38,6 +38,7 @@ func (b *codegraphBackend) readGroupedInitializerState(ctx context.Context, chai
 			return states, err
 		}
 	}
+	var histories [2][]*codegraphsched.IndexObservation
 	for n, buckets := range pairs {
 		observed, err := b.readBucketStates(ctx, chain, buckets)
 		if err != nil {
@@ -45,10 +46,16 @@ func (b *codegraphBackend) readGroupedInitializerState(ctx context.Context, chai
 				codegraphRegions[0], buckets[codegraphRegions[0]], codegraphRegions[1], buckets[codegraphRegions[1]], err))
 		}
 		for i := range states {
+			if observed[i].Index != nil {
+				histories[i] = append(histories[i], observed[i].Index)
+			}
 			if n == 0 || initializerReadbackStrength(observed[i]) < initializerReadbackStrength(states[i]) {
 				states[i] = observed[i]
 			}
 		}
+	}
+	for i := range states {
+		states[i].ObservedIndexes = histories[i]
 	}
 	return states, errors.Join(errs...)
 }

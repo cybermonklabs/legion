@@ -44,6 +44,7 @@ type fakePorts struct {
 	indexRuns         map[string]string
 	retired           [2][]Entry
 	seedReceipts      SeedReceipts
+	indexSeedErrors   [2]error
 	duringSeedRead    func()
 	withdrawn         map[string]*[2][]string
 	missing           map[string]bool
@@ -109,7 +110,18 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 			continue
 		}
 		state[i].RunSequences = make(map[string]int64)
-		state[i].Index = &IndexObservation{Bucket: "fixture-" + regions[i]}
+		state[i].Index = &IndexObservation{
+			Bucket: "fixture-" + regions[i],
+			ReadSeedReceipts: func(context.Context) (map[string]string, error) {
+				if err := f.indexSeedErrors[i]; err != nil {
+					return nil, err
+				}
+				if f.seedReceipts[i] == nil {
+					return map[string]string{}, nil
+				}
+				return f.seedReceipts[i], nil
+			},
+		}
 		if marks != nil {
 			state[i].Withdrawn = marks[i]
 		}

@@ -9,3 +9,5 @@ create table codegraph_index_watermarks (
     primary key (test, chain_id, repo, region, bucket),
     foreign key (test, chain_id) references codegraph_chains (test, chain_id)
 );
+
+grant select (test, chain_id, repo, region, bucket, verified_sequence) on codegraph_index_watermarks to dispatch_reader;

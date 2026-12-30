@@ -155,6 +155,17 @@ func storedCodegraphEngine(engine codegraphsched.Engine) codegraphbases.Engine {
 	return codegraphbases.Engine{Hash: engine.Hash, Release: engine.Release, Settings: engine.Settings}
 }
 
+func (b *codegraphBackend) indexObservation(bucket string, source codegraphsched.Source, engine codegraphsched.Engine, index codegraphbases.Index, conflicting bool) *codegraphsched.IndexObservation {
+	return &codegraphsched.IndexObservation{
+		Bucket: bucket, Entries: index.Entries, Retired: index.Retired, ConflictingSequences: conflicting,
+		ReadSeedReceipts: func(ctx context.Context) (map[string]string, error) {
+			read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+			defer cancel()
+			return b.store.ReadSeedReceipts(read, bucket, source.Repo, source.RepositoryID, engine.Hash)
+		},
+	}
+}
+
 func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, chain codegraphsched.Chain) (codegraphsched.BucketState, error) {
 	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
@@ -163,14 +174,14 @@ func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, c
 		return codegraphsched.BucketState{}, readErr
 	}
 	state, err := indexSequenceState(index)
+	if readErr == nil {
+		state.Index = b.indexObservation(bucket, chain.Source, chain.Engine, index, err != nil)
+	}
 	if err != nil {
 		return state, err
 	}
 	state.Readable = true
 	state.IndexMissing = errors.Is(readErr, storage.ErrObjectNotExist)
-	if !state.IndexMissing {
-		state.Index = &codegraphsched.IndexObservation{Bucket: bucket, Entries: index.Entries, Retired: index.Retired}
-	}
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
 		if codegraphbases.EntryWithdrawn(index, entry) {
@@ -505,6 +516,7 @@ func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region
 			} else if observed != nil {
 				observation.Entries = append(observation.Entries, observed.Entries...)
 				observation.Retired = append(observation.Retired, observed.Retired...)
+				observation.ConflictingSequences = observation.ConflictingSequences || observed.ConflictingSequences
 			}
 			if err == nil {
 				joined.Entry = entry
@@ -532,8 +544,8 @@ func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket stri
 		if status.Result != "ok" || status.Entry != "" {
 			return "", nil, errors.New("initializer receipt must report ok without a published generation")
 		}
-		_, err := b.store.ReadIndexForEngine(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, storedCodegraphEngine(request.Engine))
-		return "", nil, err
+		_, observation, err := b.readReceiptIndex(ctx, bucket, request)
+		return "", observation, err
 	case codegraphsched.KindWithdraw, codegraphsched.KindBucketGC:
 		if status.Result != "ok" {
 			return "", nil, fmt.Errorf("unexpected %s outcome %q", request.Kind, status.Result)
@@ -543,14 +555,14 @@ func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket stri
 		if status.Result != "ok" {
 			return "", nil, fmt.Errorf("unexpected retirement outcome %q", status.Result)
 		}
-		index, err := b.store.ReadIndexForEngine(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, storedCodegraphEngine(request.Engine))
+		index, observation, err := b.readReceiptIndex(ctx, bucket, request)
 		if err != nil {
-			return "", nil, err
+			return "", observation, err
 		}
 		if len(index.Entries) == 0 {
-			return "", nil, nil
+			return "", observation, nil
 		}
-		return "", nil, errors.New("retirement left listed generations")
+		return "", observation, errors.New("retirement left listed generations")
 	case codegraphsched.KindUpdate, codegraphsched.KindFull:
 		return b.verifyReceiptPublication(ctx, bucket, request, receipt, status)
 	default:
@@ -558,18 +570,23 @@ func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket stri
 	}
 }
 
+func (b *codegraphBackend) readReceiptIndex(ctx context.Context, bucket string, request codegraphsched.JobRequest) (codegraphbases.Index, *codegraphsched.IndexObservation, error) {
+	index, err := b.store.ReadIndexForEngine(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, storedCodegraphEngine(request.Engine))
+	if err != nil {
+		return index, nil, err
+	}
+	_, err = indexSequenceState(index)
+	return index, b.indexObservation(bucket, request.Source, request.Engine, index, err != nil), err
+}
+
 func (b *codegraphBackend) verifyReceiptPublication(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult) (string, *codegraphsched.IndexObservation, error) {
 	if status.Result == "ok" && status.Entry != receipt.Generation {
 		return "", nil, fmt.Errorf("published generation %q differs from Pod generation %q", status.Entry, receipt.Generation)
 	}
-	index, err := b.store.ReadIndexForEngine(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, storedCodegraphEngine(request.Engine))
+	index, observation, err := b.readReceiptIndex(ctx, bucket, request)
 	if err != nil {
-		return "", nil, err
+		return "", observation, err
 	}
-	if _, err := indexSequenceState(index); err != nil {
-		return "", nil, err
-	}
-	observation := &codegraphsched.IndexObservation{Bucket: bucket, Entries: index.Entries, Retired: index.Retired}
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
 		if codegraphbases.EntryWithdrawn(index, entry) || (status.Entry != "" && entry.Generation != status.Entry) {
