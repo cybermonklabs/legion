@@ -8,7 +8,7 @@ export function PanelPopover(props: PanelPopoverProps): ReactNode {
   const parts = usePanelParts();
   if (parts !== undefined) return <parts.PanelPopoverBody {...props} />;
   if (!props.open) return null;
-  const { align, anchorRef, focusOnOpen, label, onOpenChange } = props;
+  const { align, anchorRef, focusOnOpen, label, onOpenChange, returnFocusRef } = props;
   return (
     <WaitingPanel
       align={align}
@@ -16,6 +16,7 @@ export function PanelPopover(props: PanelPopoverProps): ReactNode {
       focusOnOpen={focusOnOpen}
       label={label}
       onOpenChange={onOpenChange}
+      returnFocusRef={returnFocusRef}
     />
   );
 }

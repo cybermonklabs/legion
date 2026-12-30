@@ -49,9 +49,10 @@ export function WaitingPanel({
   focusOnOpen = true,
   label,
   onOpenChange,
+  returnFocusRef,
 }: Pick<
   PanelPopoverProps,
-  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange"
+  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange" | "returnFocusRef"
 >): ReactNode {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<CSSProperties>();
@@ -98,7 +99,7 @@ export function WaitingPanel({
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      anchorRef.current?.focus();
+      (returnFocusRef?.current ?? anchorRef.current)?.focus();
       close.current();
     };
     document.addEventListener("click", moveOn, true);
@@ -111,7 +112,7 @@ export function WaitingPanel({
       document.removeEventListener("input", moveOn, true);
       window.removeEventListener("keydown", cancelOnEscape, true);
     };
-  }, [anchorRef, box]);
+  }, [anchorRef, box, returnFocusRef]);
 
   useLayoutEffect(() => {
     if (failure === undefined) return;
