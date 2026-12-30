@@ -75,6 +75,11 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobIndexRetirement, func() {
 		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	})
+	if !boot.IndexBuildJobOff {
+		runner.startJob(jobOwedIndexBuild, func() {
+			api.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, api.OwedIndexBuildRetry), startup.serving)
+		})
+	}
 	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {

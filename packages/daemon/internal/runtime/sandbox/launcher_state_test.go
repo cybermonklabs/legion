@@ -264,7 +264,7 @@ func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
