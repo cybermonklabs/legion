@@ -1,10 +1,10 @@
 diff --git a/packages/dispatch/web/src/components/DataTable.tsx b/packages/dispatch/web/src/components/DataTable.tsx
 --- a/packages/dispatch/web/src/components/DataTable.tsx
 +++ b/packages/dispatch/web/src/components/DataTable.tsx
-@@ -582,7 +582,7 @@
+@@ -382,7 +382,7 @@
          {column.getCanSort() ? (
-           <button
-             className={`flex min-w-0 items-center gap-1 ${numeric ? "text-right" : wrap ? "text-left" : "whitespace-nowrap"}`}
+           <SortButton
+             align={numeric ? "end" : "start"}
 -            draggable={!pinned}
 +            draggable={false}
              onClick={column.getToggleSortingHandler()}

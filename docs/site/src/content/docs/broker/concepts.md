@@ -108,6 +108,7 @@ The NATS auth service also ends every user it admits, a session's or a service's
 It ends the role service's user at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+Both users of the read service end at most 600 seconds after the decision began (`natsgrant.MailLoginLife`).
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.

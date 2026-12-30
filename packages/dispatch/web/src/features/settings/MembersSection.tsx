@@ -58,19 +58,23 @@ export function MembersSection(): ReactNode {
   if (!canManageMembers || members.isPending || isNotOfferedYet(members.error)) return null;
   const page = members.data;
   const items = page?.items ?? [];
-  const held = save.isPending || members.isError || members.isPlaceholderData;
+  const busy = save.isPending || members.isPlaceholderData;
+  const unread = members.isError
+    ? apiErrorMessage(members.error, "Could not load members.")
+    : undefined;
+  const held = busy || members.isError;
   return (
     <section aria-labelledby="members-heading">
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
         Members
       </h2>
-      {members.isError ? (
+      {unread === undefined ? null : (
         <QueryError
-          message={apiErrorMessage(members.error, "Could not load members.")}
+          message={unread}
           onRetry={() => void members.refetch()}
           retrying={members.isFetching}
         />
-      ) : null}
+      )}
       {page === undefined ? null : (
         <>
           <TableShell label="Members" className="mt-4" holdsControls={items.length > 0}>
@@ -112,15 +116,20 @@ export function MembersSection(): ReactNode {
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
               <StepButton
-                ariaDisabled={offset === 0 || held}
                 onClick={() => setOffset(offset - pageSize)}
+                pending={busy}
+                refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
               >
                 Previous members
               </StepButton>
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
               <StepButton
-                ariaDisabled={offset + page.limit >= page.total || held}
                 onClick={() => setOffset(offset + pageSize)}
+                pending={busy}
+                refused={
+                  unread ??
+                  (offset + page.limit >= page.total ? "This is the last page." : undefined)
+                }
               >
                 Next members
               </StepButton>

@@ -99,7 +99,7 @@ export interface ProxyPlaceholder {
   readonly names: Readonly<Record<string, { readonly hosts: readonly string[] }>>;
 }
 export const RETRY_FIRST_WAIT_MS = 15_000;
-export const RETRY_MAX_WAIT_MS = 5 * 60_000;
+export const RETRY_MAX_WAIT_MS = 60_000;
 
 export const LIVE_RETRY_LEAST_MS = 1_000;
 
