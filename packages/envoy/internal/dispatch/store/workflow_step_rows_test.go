@@ -11,6 +11,11 @@ import (
 
 const workflowStepMaintenanceVersion = 20261229231400
 
+var workflowStepFunctionSignatures = []string{
+	"workflow_step_group_changed(text,text,bigint)", "workflow_step_order_changed()", "workflow_sync_step(text)",
+	"workflow_sync_step_node()", "workflow_sync_step_link()", "workflow_truncate_step_order()",
+}
+
 func seedWorkflowStepRows(t *testing.T, database *Store) {
 	t.Helper()
 	seedIssuePolicy(t, database)
@@ -22,6 +27,52 @@ func seedWorkflowStepRows(t *testing.T, database *Store) {
 		(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('step', 'public-step', 'part_of', 'issue', 'PUB-1', now(), '{"kind":"user","id":"alice"}', 0),
 			('step', 'private-step', 'part_of', 'issue', 'PRIV-1', now(), '{"kind":"user","id":"alice"}', 0)`)
+}
+
+func TestWorkflowStepProjectionKeepsTheIssueProtection(t *testing.T) {
+	t.Parallel()
+	for _, part := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"each reader gets the rows of the issues that they see", workflowStepsAnswerByPolicyAndRunAsTheirOwner},
+		{"no request writes a row", workflowStepsTakeNoRequestsWrite},
+		{"a write counts every source, whoever makes it", workflowStepsCountSourcesTheirWriterCannotRead},
+		{"a second placement and a hidden step are refused whole", workflowStepsRefuseMixedProtectionWhole},
+		{"control: without the placement guard", workflowStepsCountAHiddenStepWithoutTheGuard},
+		{"a moved step takes its new issue's protection", workflowStepsFollowAMovedStep},
+		{"a stamp of protection alone recounts nothing", workflowStepsKeepTheirRowsUnderAStampOfProtection},
+	} {
+		t.Run(part.name, part.run)
+	}
+}
+
+// requireWorkflowStepRecount compares the three projections with a recount of their sources over every issue, and
+// answers that recount.
+func requireWorkflowStepRecount(t *testing.T, q Queryer, after string) string {
+	t.Helper()
+	var recounted, held string
+	if err := q.QueryRow(t.Context(), `with placed as (
+			select t.seq, n.id, t.to_id as issue, coalesce(n.attributes->>'task', '') as task,
+				coalesce((n.attributes->>'generation')::bigint, 0) as generation, coalesce(n.attributes->>'started_at', '') as started
+			from public.workflow_tuples t join public.workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			where t.from_kind = 'step' and t.kind = 'part_of' and t.to_kind = 'issue' and t.asserted),
+		recounted as (
+			select concat_ws(' ', 'order', issue, task, seq, id) as line from placed
+			union all select concat_ws(' ', 'group', issue, task, count(*), (array_agg(id order by generation, started, id collate "C"))[1]) from placed group by issue, task
+			union all select concat_ws(' ', 'count', issue, count(*)) from placed group by issue),
+		held as (
+			select concat_ws(' ', 'order', issue, task, edge, id) as line from public.workflow_step_order
+			union all select concat_ws(' ', 'group', issue, task, runs, id) from public.workflow_step_groups
+			union all select concat_ws(' ', 'count', issue, runs) from public.workflow_step_counts)
+		select (select coalesce(string_agg(line, E'\n' order by line), '') from recounted),
+			(select coalesce(string_agg(line, E'\n' order by line), '') from held)`).Scan(&recounted, &held); err != nil {
+		t.Fatal(err)
+	}
+	if held != recounted {
+		t.Errorf("after %s the projections hold\n%s\nwant the recount of their sources\n%s", after, held, recounted)
+	}
+	return recounted
 }
 
 func workflowStepContents(t *testing.T, q Queryer) string {
@@ -36,7 +87,7 @@ func workflowStepContents(t *testing.T, q Queryer) string {
 	return contents
 }
 
-func TestWorkflowStepProjectionRefusesMixedProtectionAtomically(t *testing.T) {
+func workflowStepsRefuseMixedProtectionWhole(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
@@ -59,7 +110,7 @@ func TestWorkflowStepProjectionRefusesMixedProtectionAtomically(t *testing.T) {
 	contentWant(t, database, `select state || ':' || visibility from workflow_nodes where kind = 'step' and id = 'public-step'`, "live:project")
 }
 
-func TestWorkflowStepProjectionGuardControl(t *testing.T) {
+func workflowStepsCountAHiddenStepWithoutTheGuard(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
@@ -96,10 +147,18 @@ func TestWorkflowStepProjectionGuardControl(t *testing.T) {
 	}
 }
 
-func TestWorkflowStepProjectionPoliciesAndOwnerMaintenance(t *testing.T) {
+func workflowStepsAnswerByPolicyAndRunAsTheirOwner(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
+	for _, table := range workflowStepTables {
+		if class := RowSecurityClasses[table].Class; class != RowSecurityProject {
+			t.Errorf("%s has the class %v, want its issue's project", table, class)
+		}
+		contentWant(t, database, `select string_agg(issue || ' ' || project_key, ', ' order by issue) from `+table, "PRIV-1 PRIV, PUB-1 PUB")
+		contentWant(t, database, `select concat_ws(' ', c.relrowsecurity, (select string_agg(p.polname, ' ' order by p.polname) from pg_policy p where p.polrelid = c.oid))
+			from pg_class c where c.oid = 'public.`+table+`'::regclass`, "t dispatch_other_roles dispatch_row_security")
+	}
 	for _, role := range []string{RequestRole, "select_only"} {
 		for _, installed := range []bool{false, true} {
 			t.Run(role+"/viewer="+map[bool]string{false: "unset", true: "public"}[installed], func(t *testing.T) {
@@ -141,7 +200,7 @@ func TestWorkflowStepProjectionPoliciesAndOwnerMaintenance(t *testing.T) {
 			})
 		}
 	}
-	for _, signature := range []string{"workflow_step_group_changed(text,text,bigint)", "workflow_step_order_changed()", "workflow_sync_step(text)", "workflow_sync_step_node()", "workflow_sync_step_link()", "workflow_truncate_step_order()"} {
+	for _, signature := range workflowStepFunctionSignatures {
 		var owner, pinned, open bool
 		if err := database.Pool.QueryRow(t.Context(), `select prosecdef, proconfig @> array['search_path=pg_catalog, public, pg_temp'],
 			exists (select from aclexplode(coalesce(proacl, acldefault('f', proowner))) held where held.grantee = 0 and held.privilege_type = 'EXECUTE')
@@ -151,7 +210,7 @@ func TestWorkflowStepProjectionPoliciesAndOwnerMaintenance(t *testing.T) {
 	}
 }
 
-func TestWorkflowStepProjectionCountsSourcesItsWriterCannotRead(t *testing.T) {
+func workflowStepsCountSourcesTheirWriterCannotRead(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
@@ -167,19 +226,19 @@ func TestWorkflowStepProjectionCountsSourcesItsWriterCannotRead(t *testing.T) {
 			create policy workflow_step_hidden_nodes on workflow_nodes to dispatch_app using (false) with check (true);
 			alter table workflow_tuples enable row level security;
 			create policy workflow_step_open_tuples on workflow_tuples to dispatch_app using (true) with check (true)`
+	before := requireWorkflowStepRecount(t, tx, "the seed")
 	for _, write := range []struct {
-		name            string
-		setup           string
-		statements      []string
-		arguments       [][]any
-		public, private int
+		name       string
+		setup      string
+		statements []string
+		arguments  [][]any
 	}{
-		{"a run added to the issue that the writer reads", "", []string{added, placed}, [][]any{{"readable-step"}, {"readable-step", "PUB-1"}}, 2, 1},
-		{"a run added to a hidden issue", openSources, []string{added, placed}, [][]any{{"added-step"}, {"added-step", "PRIV-1"}}, 2, 2},
+		{"a run added to the issue that the writer reads", "", []string{added, placed}, [][]any{{"readable-step"}, {"readable-step", "PUB-1"}}},
+		{"a run added to a hidden issue", openSources, []string{added, placed}, [][]any{{"added-step"}, {"added-step", "PRIV-1"}}},
 		{"a retracted placement of a hidden issue", "", []string{`update workflow_tuples set asserted = false
-			where from_kind = 'step' and from_id = 'private-step' and kind = 'part_of'`}, [][]any{nil}, 2, 1},
+			where from_kind = 'step' and from_id = 'private-step' and kind = 'part_of'`}, [][]any{nil}},
 		{"a deleted placement of a hidden issue", "", []string{`delete from workflow_tuples
-			where from_kind = 'step' and from_id = 'added-step' and kind = 'part_of'`}, [][]any{nil}, 2, 0},
+			where from_kind = 'step' and from_id = 'added-step' and kind = 'part_of'`}, [][]any{nil}},
 	} {
 		if write.setup != "" {
 			ownerExec(t, tx, write.setup)
@@ -191,21 +250,25 @@ func TestWorkflowStepProjectionCountsSourcesItsWriterCannotRead(t *testing.T) {
 			}
 		}
 		ownerExec(t, tx, "reset role")
-		for issue, want := range map[string]int{"PUB-1": write.public, "PRIV-1": write.private} {
-			var ordered, grouped, counted int
-			if err := tx.QueryRow(t.Context(), `select (select count(*) from workflow_step_order where issue = $1),
-				(select coalesce(sum(runs), 0)::bigint from workflow_step_groups where issue = $1),
-				(select coalesce(sum(runs), 0)::bigint from workflow_step_counts where issue = $1)`, issue).Scan(&ordered, &grouped, &counted); err != nil {
-				t.Fatal(err)
-			}
-			if ordered != want || grouped != want || counted != want {
-				t.Errorf("after %s the projections of %s hold %d ordered, %d grouped and %d counted runs, want %d", write.name, issue, ordered, grouped, counted, want)
-			}
+		recounted := requireWorkflowStepRecount(t, tx, write.name)
+		if recounted == before {
+			t.Errorf("%s leaves the recount as it was, so it shows nothing", write.name)
 		}
+		before = recounted
+	}
+	for _, signature := range workflowStepFunctionSignatures {
+		ownerExec(t, tx, "alter function public."+signature+" security invoker")
+	}
+	ownerExec(t, tx, "grant execute on all functions in schema public to dispatch_app; set local role dispatch_app")
+	if _, err := tx.Exec(t.Context(), added, "caller-step"); err != nil {
+		t.Fatalf("control: add a run that no issue holds yet: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), placed, "caller-step", "PRIV-1"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Errorf("control: with the writer's own rights the placement answers %v, want it refused", err)
 	}
 }
 
-func TestNoRequestWritesTheWorkflowStepProjections(t *testing.T) {
+func workflowStepsTakeNoRequestsWrite(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
@@ -312,7 +375,7 @@ func TestWorkflowStepMaintenanceRefusesATriggerBoundBeforeIt(t *testing.T) {
 	}
 }
 
-func TestWorkflowStepProjectionFollowsAMovedStep(t *testing.T) {
+func workflowStepsFollowAMovedStep(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
@@ -329,19 +392,38 @@ func TestWorkflowStepProjectionFollowsAMovedStep(t *testing.T) {
 	contentWant(t, database, `select string_agg(concat_ws(' ', issue, runs, project_key), ', ' order by issue) from workflow_step_counts`, "PRIV-1 2 PRIV")
 }
 
-func TestWorkflowStepProjectionFillAndRekeyDoNotRecount(t *testing.T) {
+func workflowStepsKeepTheirRowsUnderAStampOfProtection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedWorkflowStepRows(t, database)
 	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `create function fail_workflow_recount() returns trigger language plpgsql as $$ begin raise exception 'key update recounted'; end $$;
-		create trigger fail_workflow_recount before update of runs on workflow_step_counts for each row execute function fail_workflow_recount();
-		alter table workflow_step_counts enable always trigger fail_workflow_recount`)
+	contentWant(t, database, `select done::text from workflow_step_fill where singleton`, "true")
 	stripRowSecurityProtection(t, database, workflowStepTables)
 	fillRowSecurityKeyCaseTables(t, database, workflowStepTables...)
+	requireWorkflowStepRecount(t, database.Pool, "the fill of the keys")
+
+	versions := func(q Queryer, issues string) string {
+		t.Helper()
+		var held string
+		if err := q.QueryRow(t.Context(), `select string_agg(line, ', ' order by line) from (
+			select concat_ws(' ', 'group', issue, task, xmin, ctid) as line from workflow_step_groups where issue like $1
+			union all select concat_ws(' ', 'count', issue, xmin, ctid) from workflow_step_counts where issue like $1) held`, issues).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	before := versions(database.Pool, "%")
+	stripRowSecurityProtection(t, database, []string{"workflow_step_order"})
+	fillRowSecurityKeyCaseTables(t, database, "workflow_step_order")
+	if after := versions(database.Pool, "%"); after != before {
+		t.Errorf("a stamp of the order's keys wrote the groups and counts %s, want them left as %s", after, before)
+	}
+
 	tx := readerTx(t, database)
+	hidden := versions(tx, "PRIV-%")
+	contents := requireWorkflowStepRecount(t, tx, "the stamp of the order")
 	ownerExec(t, tx, `alter table issues disable trigger issues_key_has_project_prefix;
 		update issues set project_key = 'PRIV', number = 99 where key = 'PUB-1'`)
 	if err := CopyKeys(t.Context(), tx, "issues", map[string]any{"key": "PUB-1"}); err != nil {
@@ -350,8 +432,19 @@ func TestWorkflowStepProjectionFillAndRekeyDoNotRecount(t *testing.T) {
 	for _, table := range workflowStepTables {
 		var key string
 		if err := tx.QueryRow(t.Context(), "select project_key from "+table+" where issue = 'PUB-1'").Scan(&key); err != nil || key != "PRIV" {
-			t.Errorf("%s retained key %q: %v", table, key, err)
+			t.Errorf("%s keeps the key %q of the issue's earlier project: %v", table, key, err)
 		}
+	}
+	if after := versions(tx, "PRIV-%"); after != hidden {
+		t.Errorf("the new project of PUB-1 wrote the groups and counts of the other issue %s, want them left as %s", after, hidden)
+	}
+	if after := requireWorkflowStepRecount(t, tx, "the issue's new project"); after != contents {
+		t.Errorf("the new project of PUB-1 changed the runs to\n%s\nwant\n%s", after, contents)
+	}
+
+	ownerExec(t, tx, `update workflow_step_groups set project_key = project_key where issue = 'PRIV-1'`)
+	if versions(tx, "PRIV-%") == hidden {
+		t.Error("control: a write of a group's unchanged key leaves its row version, so the comparison shows nothing")
 	}
 }
 

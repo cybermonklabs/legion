@@ -885,9 +885,10 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 	}
 }
 
-func TestStepsNameOnlyWhatTheirReaderSees(t *testing.T) {
+func TestIssueListStepsHoldTheHiddenViewer(t *testing.T) {
 	t.Parallel()
 	const seenSession = "session-of-SEEN-0001"
+	hiddenRun := uuid.NewString()
 	whole, reduced := map[string]model.StepRecord{}, map[string]model.StepRecord{}
 	fixture := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true}), func(f *sightFixture) {
 		handler, issue, daemon := f.rig.handler, f.seen.issue, daemonSessionOf(sightSeen)
@@ -899,6 +900,7 @@ func TestStepsNameOnlyWhatTheirReaderSees(t *testing.T) {
 				"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer"}}},
 			})
 		}
+		putStepOK(t, handler, f.hidden.issue, hiddenRun, stepIdentity(daemonSessionOf(sightHidden)))
 		seenReport := recordedHandoff(t, handler, issue, "plan", `{"plan":"seen"}`).ID
 		hiddenReport := recordedHandoff(t, handler, f.hidden.issue, "plan", `{"plan":"hidden"}`).ID
 		for index, run := range []struct {
@@ -950,6 +952,19 @@ func TestStepsNameOnlyWhatTheirReaderSees(t *testing.T) {
 				if got, want := asJSON(t, step), asJSON(t, reader.want[ids[index]]); got != want {
 					t.Errorf("%s gives %s the run\n%s\nwant\n%s", path, reader.login, got, want)
 				}
+			}
+		}
+
+		for path, refused := range map[string]int{
+			"/api/v2/issues?include=steps": http.StatusOK, "/api/v2/projects/HIDDEN/issues?include=steps": http.StatusNotFound,
+		} {
+			status := http.StatusOK
+			if !reader.sees {
+				status = refused
+			}
+			answer := wantStatus(t, path, dispatchRequest(t, fixture.rig.handler, http.MethodGet, path, nil, reader.login), status).Body.String()
+			if strings.Contains(answer, hiddenRun) != reader.sees {
+				t.Errorf("%s shows %s the run of the hidden issue=%t, want %t: %s", path, reader.login, !reader.sees, reader.sees, answer)
 			}
 		}
 
