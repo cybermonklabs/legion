@@ -293,6 +293,13 @@ for (const request of ["wish", "query"] as const) {
   });
 }
 
+test("LO2: another log with the very number of the own list is another list, so the sign-in names no base", () => {
+  const state = signed();
+  const next = heartbeat(state, state, knownMail({ log_id: "l2", list_seq: 10n }));
+  expect(nextList(next, 0)?.base).toBeNull();
+  expect(nextList(next, 0)).toMatchObject({ start: true, whole: false, add: [] });
+});
+
 test("stored under another log sets the first list without another sign-in", () => {
   const state = saved(answer(change(signed(), [marked]), stored(list(9, ["T"], "l2"))));
   expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n });
@@ -464,4 +471,15 @@ test("rule 10: a host that does not know its list hears once that its topics are
   state = saved(wholeListAfterMark(state, "not-known"));
   state = answer(state, stored(list(12)));
   expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+});
+
+test("FO5: no heartbeat sends a list past the question that a lower list opened, nor past the save of what it adds back", () => {
+  let state = lower();
+  const wanted = knownMail({ log_id: "l1", list_seq: 9n, replaces_wanted: true });
+  state = heartbeat(state, state, wanted);
+  expect(isHostAsked(state)).toBe(true);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = wholeListAfterMark(state, [marked]);
+  expect(nextList(heartbeat(state, state, wanted), 0)).toBeUndefined();
+  expect(nextList(saved(state), 0)).toMatchObject({ start: true, whole: false, add: [] });
 });

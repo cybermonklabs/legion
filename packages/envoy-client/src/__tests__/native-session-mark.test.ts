@@ -146,6 +146,38 @@ for (const { what, given, isEnd } of [
   });
 }
 
+for (const [what, happens] of [
+  ["heartbeats", (rig: Rig) => beat(beat(rig, { list_seq: 13n }), { list_seq: null })],
+  ["a new connection", reconnect],
+  ["new rights", (rig: Rig) => rig.event({ kind: "rights" }).event({ kind: "up" }).run()],
+  ["replaces_wanted", (rig: Rig) => beat(rig, { list_seq: 12n, replaces_wanted: true })],
+] as const)
+  test(`FO5: a marked start without a saved list asks the host once, and over ${what} no list goes before its answer and the save of its topics`, () => {
+    const marked = { ...T, wasFollowed: true } as const;
+    const host = new SessionRecord({ changes: [marked], isNew: false, listWasAsked: true });
+    const rig = host.start();
+    expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
+    const standing = { ...list, list_seq: 12n, topics: ["U"] };
+    rig.answer("list", { status: "changed", context_id: "c", list: standing });
+    happens(rig);
+    expect(rig.calls("list")).toHaveLength(1);
+    host.whole(rig, [marked]);
+    happens(rig);
+    expect(rig.calls("list")).toHaveLength(1);
+    host.saveAll(rig);
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: true, whole: false, base: { list_seq: 12n }, add: [] },
+    });
+    rig.answer("list", { ...STORED, list: { ...standing, list_seq: 13n } });
+    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    rig.answer("list", { ...STORED, list: { ...standing, list_seq: 14n, topics: ["U", "T"] } });
+    host.saveAll(rig);
+    expect(host.options.changes).toEqual([]);
+    expect(host.told()).toEqual({ on: ["T"], off: [] });
+    expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+  });
+
 test("FO5: a gap that names a move carries no topics of the recovery", () => {
   const { rig } = recovered();
   rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), kind: "went_to", to: "q" }] }));

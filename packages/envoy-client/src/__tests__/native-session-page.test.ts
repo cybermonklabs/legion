@@ -113,6 +113,8 @@ test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => 
     .run();
   rig.advance(10_000);
   expect(rig.calls("mail")).toHaveLength(1);
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  expect(rig.calls("mail")).toHaveLength(1);
   rig
     .event({ kind: "heartbeat", regular: true, fence: heartbeatFence(rig.state), mail: known(1n) })
     .run();
@@ -164,8 +166,11 @@ test("RD9: a gap beside seventy-three-hour open calls does not cancel them", () 
 
 test("RD10: answered heartbeats and unavailable reads never count as mail progress", () => {
   const rig = new Rig().start();
+  const silences = () =>
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent");
   for (let now = 0; now <= 7_200_000; now += 20_000) {
     rig.advance(now);
+    expect(silences()).toHaveLength(now < 120_000 ? 0 : 1);
     const call = rig.last("mail");
     rig
       .event({
@@ -179,10 +184,9 @@ test("RD10: answered heartbeats and unavailable reads never count as mail progre
     expect(rig.calls("mail")).toHaveLength(reads);
     expect(rig.state.mailbox.reading).toBe("none");
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+    expect(silences()).toHaveLength(now + 19_999 < 120_000 ? 0 : 1);
   }
-  expect(
-    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
-  ).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
+  expect(silences()).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
   rig.advance(7_220_000).answer("mail", page([copy(1)]));
   rig.word("m1", "handled");
   ack(rig);

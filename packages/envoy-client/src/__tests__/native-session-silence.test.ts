@@ -132,7 +132,7 @@ test("RD10: such a receipt ends no standstill of the reads, which is told after 
   rig.word("m1", "handled");
   const refusal = { code: "unavailable", retry_after_ms: 20_000 } as const;
   const from = rig.now;
-  for (const until = from + 600_000; rig.now < until; ) {
+  for (const until = from + 3_600_000; rig.now < until; ) {
     const [read, receipt] = [rig.last("mail").call, rig.last("receipt").call];
     rig.event({ kind: "answer", call: read, answer: { request_id: "x", refusal } }).run();
     rig
@@ -142,7 +142,10 @@ test("RD10: such a receipt ends no standstill of the reads, which is told after 
         answer: { request_id: "y", result: acknowledged(0n) },
       } as SessionEvent)
       .run();
-    rig.advance(rig.now + 1_000);
+    for (const ms of [9_999, 1]) {
+      rig.advance(rig.now + ms);
+      expect(silences(rig)).toHaveLength(rig.now < from + 120_000 ? 0 : 1);
+    }
   }
   expect(silences(rig)).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: from } }]);
   expect(
