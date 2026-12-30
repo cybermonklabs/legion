@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -45,11 +46,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -65,11 +68,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -115,6 +120,9 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		p := processes[i]
 		p.waitHealthy(t)
 		instances[i] = roleRegistryInstance(t, database, p)
+		if !upkeepSQLBool(t, database, `select exists (select from server_process_search_upkeep where instance::text = $1)`, instances[i]) {
+			t.Errorf("DISPATCH_ROLES=%q registered no knowledge of the search upkeep, which keeps it from activating", setting.value)
+		}
 		for path, status := range map[string]int{"/healthz": http.StatusOK, "/livez": http.StatusNoContent, "/metrics": http.StatusOK} {
 			p.call(t, http.MethodGet, path, "", status)
 		}
@@ -1123,6 +1131,8 @@ const (
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 var workerTakeovers = []workerTakeover{
+	{name: embedqueue.HoldName, otherTest: "TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce"},
+	{name: upkeep.HoldName, otherTest: "TestAStoppedWorkerResumesWithoutLossOrDouble"},
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
 	{name: "search-word-counts-fill", fill: "search_word_projects",
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
@@ -1243,6 +1253,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	a.waitHealthy(t)
 	roleProcessID(t, a)
 	rig.seed(a)
+	a.Terminate(t)
+	a.WaitExit(t, "seeding the worker takeover fixtures")
 	gate := rig.holdFillCursors()
 
 	options.Env = github
@@ -1473,10 +1485,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 }
 
-// requireMergeWindowOff checks that a process started without a merge window list runs no merge
-// bot. The merge window reconcile job may start there: with no list it holds no repository to
-// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
-// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
@@ -2068,6 +2076,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
+	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
+	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
 	{job: jobVersionPass, wait: 2 * time.Second, seed: (*workerAloneRig).seedVersionPass, check: workerAloneSQL(`select exists (
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
@@ -2791,8 +2801,12 @@ func (r *workerAloneRig) seedMaintenance() {
 }
 
 func (r *workerAloneRig) seedRegistry() {
-	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)`, store.OwnerLockProtocol)
+	r.exec(`with stale as (
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			returning instance
+		)
+		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
 
 func (r *workerAloneRig) checkRegistry() {
@@ -3371,6 +3385,7 @@ func (r *workerAloneRig) hasIntakeHold(reading context.Context, name string) boo
 func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
+	tap := tapRooms(t, pair)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, SettleDelay: 10 * time.Minute}
 	pair.a = startTaggedRole(t, pair.database, "room-sync-a", "api,rooms", options)
 	pair.b = startTaggedRole(t, pair.database, "room-sync-b", "api,rooms", options)
@@ -3394,10 +3409,19 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		})
 		return maps.Equal(connections, members)
 	})
+	for _, p := range []*dispatchProcess{a, b, c} {
+		awaitOnTheRoomBus(t, pair, p, multiprocessSigningKey)
+	}
 
 	b.createProject(t, "SYNC", "Room sync across roles")
 	_, artifact := b.createIssueIn(t, "SYNC", "Editors across roles", "Before the API edit.")
 	editorB := b.openEditorAs(t, dispatchTestLogin, artifact, "Before the API edit.\n")
+	var fence int64
+	waitUntil(t, 10*time.Second, "B to own the document that its editor opened", func() bool {
+		var owner string
+		owner, fence = roomProofOwner(t, pair, artifact)
+		return owner == bID
+	})
 	watchCtx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
 	defer cancel()
 	observer, err := pgx.Connect(watchCtx, pair.databaseURL(t))
@@ -3405,15 +3429,19 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		t.Fatalf("connect the room query observer: %v", err)
 	}
 	defer func(ctx context.Context) { _ = observer.Close(ctx) }(testwait.Context(t))
-	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_query; listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
+	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
 		t.Fatalf("listen for room sync notifications: %v", err)
 	}
 	rebuild := a.requestInBackground(http.MethodPost, rebuildPath(artifact), `{}`, asUser(dispatchTestLogin)).
 		await(t, "A's rebuild query with an editor open on B", a)
-	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" {
-		t.Fatalf("rebuild on A answered %v, want 409 DOCUMENT_LIVE from B's held room", rebuild)
+	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" ||
+		!strings.Contains(string(rebuild.body), "is open in another Dispatch process") {
+		t.Fatalf("rebuild on A answered %v, want 409 DOCUMENT_LIVE that says the document is open in another process, as B answers", rebuild)
 	}
-	requireRoleRoomAnswers(t, watchCtx, observer, artifact, aID, bID, cID)
+	requireOwnerAsked(t, tap, roombus.Query{Sender: aID, Room: artifact, Kind: roombus.QueryHolds, Owner: bID, Fence: fence})
+	holds := map[string]bool{aID: false, bID: true, cID: false}
+	requireRoomBusAnswers(t, watchCtx, pair, artifact, holds)
+	requireOlderBuildRoomAnswers(t, watchCtx, pair, observer, artifact, holds)
 	cancel()
 
 	edited := a.requestInBackground(http.MethodPost, editPath(artifact),
@@ -3481,9 +3509,18 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 		}
 		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")
 	}
+	a.awaitLinesQueuedSoFar(t)
+	b.awaitLinesQueuedSoFar(t)
+	c.Terminate(t)
+	c.WaitExit(t, "SIGTERM")
 	for _, p := range []*dispatchProcess{a, b, c} {
-		if lines := p.linesMatching(logLineStarting("dispatch: other processes did not answer a document room query").at("WARNING")); len(lines) > 0 {
-			t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, rawLines(lines))
+		for _, unanswered := range []string{
+			"dispatch: ask the other processes about a document's rooms; its owner alone answers",
+			"dispatch: judge a lost write with the room answers received before the owner's query ended",
+		} {
+			if lines := p.linesMatching(logLine(unanswered).at("WARNING")); len(lines) > 0 {
+				t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, rawLines(lines))
+			}
 		}
 	}
 }
@@ -3519,48 +3556,79 @@ func peerHasUnstampedAsk(peer *docstest.Peer, question string) bool {
 	return found
 }
 
-func requireRoleRoomAnswers(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, aID, bID, cID string) {
+func requireOwnerAsked(t *testing.T, tap *roomTap, want roombus.Query) {
 	t.Helper()
-	var queryID string
-	answers := make(map[string]bool, 2)
-	for len(answers) < 2 {
-		note, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("observe A's holds query for %s and answers from B (%s) and C (%s): query %q, answers %v: %v",
-				artifact, bID, cID, queryID, answers, err)
-		}
-		switch note.Channel {
-		case "dispatch_doc_query":
-			var query struct {
-				ID, Room, Kind string
-				Sender         string `json:"s"`
+	asked := tap.await(t, "the owner's answer to a question about the document's rooms", roomSubject(t, want.Owner, roombus.KindOwner), func(message capturedRoomMessage) bool {
+		query := decodeRoomMessage[roombus.Query](t, message.plain)
+		return query.Room == want.Room && query.Kind == want.Kind && len(tap.sent(message.Reply)) > 0
+	})
+	got := decodeRoomMessage[roombus.Query](t, asked.plain)
+	want.ID = got.ID
+	if got != want {
+		t.Fatalf("the document's owner was asked %+v, want %+v", got, want)
+	}
+}
+
+func requireRoomBusAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, artifact string, want map[string]bool) {
+	t.Helper()
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{},
+		auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
+	if err != nil {
+		t.Fatalf("connect to the room bus: %v", err)
+	}
+	defer rooms.Close()
+	testwait.Eventually(t, "the asker to connect to the room bus", rooms.Connected)
+	asker := roombus.New(roombus.Over(rooms), "asker", roombus.Options{})
+	answers := make(map[string]bool, len(want))
+	for process := range want {
+		if err := asker.Ask(ctx, process, roombus.Query{Room: artifact, Kind: roombus.QueryHolds}, func(answer roombus.Answer) {
+			if answer.Process == process {
+				answers[process] = answer.Holds
 			}
-			if err := json.Unmarshal([]byte(note.Payload), &query); err != nil {
-				t.Fatalf("decode room query: %v", err)
-			}
-			if query.Room == artifact && query.Sender == aID && query.Kind == "holds" {
-				queryID = query.ID
-			}
-		case "dispatch_doc_answer":
-			var answer struct {
-				ID      string
-				Process string `json:"p"`
-				Holds   *bool
-				Last    bool
-			}
-			if err := json.Unmarshal([]byte(note.Payload), &answer); err != nil {
-				t.Fatalf("decode room answer: %v", err)
-			}
-			if queryID != "" && answer.ID == queryID && answer.Last {
-				if answer.Holds == nil {
-					t.Fatalf("room answer from %s did not say whether it held the room", answer.Process)
-				}
-				answers[answer.Process] = *answer.Holds
-			}
+		}); err != nil {
+			t.Fatalf("ask process %s on the room bus whether it holds %s: %v", process, artifact, err)
 		}
 	}
-	if !maps.Equal(answers, map[string]bool{bID: true, cID: false}) {
-		t.Fatalf("A's query %s got %v, want B (%s) to hold the room and C (%s) not to hold it", queryID, answers, bID, cID)
+	if !maps.Equal(answers, want) {
+		t.Fatalf("the processes answered on the room bus that they hold %s: %v, want %v", artifact, answers, want)
+	}
+}
+
+func requireOlderBuildRoomAnswers(t *testing.T, ctx context.Context, pair *dispatchPair, observer *pgx.Conn, artifact string, want map[string]bool) {
+	t.Helper()
+	const queryID = "an-older-builds-question"
+	if _, err := pair.database.Pool.Exec(ctx, `select pg_notify('dispatch_doc_query', $1)`,
+		jsonBody(t, map[string]string{"id": queryID, "s": "an-older-build", "room": artifact, "kind": "holds"})); err != nil {
+		t.Fatalf("send an older build's holds query for %s: %v", artifact, err)
+	}
+	answers := make(map[string]bool, len(want))
+	for len(answers) < len(want) {
+		note, err := observer.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("observe the answers to an older build's holds query for %s: answers %v, want %v: %v", artifact, answers, want, err)
+		}
+		if note.Channel != "dispatch_doc_answer" {
+			continue
+		}
+		var answer struct {
+			ID      string
+			Process string `json:"p"`
+			Holds   *bool
+			Last    bool
+		}
+		if err := json.Unmarshal([]byte(note.Payload), &answer); err != nil {
+			t.Fatalf("decode room answer: %v", err)
+		}
+		if answer.ID != queryID || !answer.Last {
+			continue
+		}
+		if answer.Holds == nil {
+			t.Fatalf("room answer from %s did not say whether it held the room", answer.Process)
+		}
+		answers[answer.Process] = *answer.Holds
+	}
+	if !maps.Equal(answers, want) {
+		t.Fatalf("an older build's holds query for %s got %v, want %v", artifact, answers, want)
 	}
 }
 

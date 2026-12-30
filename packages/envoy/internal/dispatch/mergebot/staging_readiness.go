@@ -31,8 +31,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	wait := false
 	for _, member := range s.Members {
-		leaves := func(issue, fact string) {
-			left := stagingLeft(s, member, LeftNotReady, run, fact)
+		leaves := func(issue, fact string, named []int) {
+			left := stagingLeft(s, member, LeftNotReady, run, fact, named)
 			if issue != "" {
 				left.IssueKey = issue
 			}
@@ -43,12 +43,12 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			if b.Modes.Of(s.Repo) == ModeStage {
 				continue
 			}
-			leaves("", "absent from the merge window's read")
+			leaves("", "absent from the merge window's read", []int{})
 			continue
 		}
 		pr := seen.snapshot.PullRequests[index]
 		if pr.Head == "" {
-			leaves(pr.Rank.IssueKey, "head not read")
+			leaves(pr.Rank.IssueKey, "head not read", []int{})
 			continue
 		}
 		if pr.Head != member.Head {
@@ -62,25 +62,31 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		case err == errPeerReadPending:
 			wait = true
 		case err == errNoWindowAdmission:
-			leaves(pr.Rank.IssueKey, err.Error())
+			leaves(pr.Rank.IssueKey, err.Error(), []int{})
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-			leaves(pr.Rank.IssueKey, "issue facts unreadable")
+			leaves(pr.Rank.IssueKey, "issue facts unreadable", []int{})
 		case !r.Ready:
-			leaves(pr.Rank.IssueKey, readinessFact(r))
+			fact, named := readinessFact(r)
+			leaves(pr.Rank.IssueKey, fact, named)
 		}
 	}
 	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
 }
 
-func readinessFact(r Readiness) string {
+func readinessFact(r Readiness) (fact string, named []int) {
 	switch {
 	case r.Check != "":
-		return string(r.Reason) + ": " + r.Check
+		fact = string(r.Reason) + ": " + r.Check
 	case r.Fact != "":
-		return string(r.Reason) + ": " + r.Fact
+		fact = string(r.Reason) + ": " + r.Fact
+	default:
+		fact = string(r.Reason)
 	}
-	return string(r.Reason)
+	if r.Copied {
+		return fact, nil
+	}
+	return fact, []int{}
 }
 
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {

@@ -32,12 +32,13 @@ import {
 } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import { claudeToolDescriber, claudeToolRecord, claudeToolRecords } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
-import { ClaudeWork } from "./claude-work"
+import { ClaudeWork, isSubagentRow } from "./claude-work"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
@@ -160,7 +161,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     interrupt: answerInterrupt,
   })
   let statedSources: TranscriptSources | undefined
+  const toolRecords = claudeToolRecords()
   const publisher = new AgentStreamPublisher({
+    describeTools: claudeToolDescriber(toolRecords.read),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
@@ -369,6 +372,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       childPages?.clear()
       childRecord = undefined
       childCalls.clear()
+      toolRecords.clear()
       children?.follow([])
       children = undefined
       placement.reset()
@@ -409,22 +413,26 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (!current()) return
         if (runtimeSession !== undefined) childPages?.reads(path, runtimeSession)
         const follow = options.followChild ?? followClaudeChild
-        children = new ChildFollowers((agentId) =>
-          follow({
+        children = new ChildFollowers((agentId) => {
+          const record = claudeChildTranscript(path, agentId)
+          if (record === undefined) return { stop: () => undefined }
+          return follow({
             hold: () => (transcript === owner ? hold.hold() : () => undefined),
-            path: claudeChildTranscript(path, agentId),
+            path: record,
             row: (row) => {
               if (current()) work.child(agentId, row)
             },
             warn,
-          }),
-        )
+          })
+        })
         childRecord = path
         joinChildren()
       },
       row: (row) => {
         if (!current()) return
         work.row(row)
+        const record = isSubagentRow(row) ? undefined : claudeToolRecord(row)
+        if (record !== undefined) toolRecords.keep(record)
         children?.follow(work.followed())
       },
       sessionId: runtimeSession,

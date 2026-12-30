@@ -282,7 +282,8 @@ serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
-one get of each key the listings find.
+one get of each key the listings find. What the reader asks again where such a get finds no message
+is not counted.
 
 For a check that the build-service staging run must prove, set
 `ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in
@@ -733,6 +734,14 @@ each unit not merged yet it:
    `Train-Run: build:<staging UUID>/<push number>` followed by
    `Train-Member: #<number> <tested head>`. The run identifies the accepted build-service result
    for that staging push. Historical GitHub-tested squash messages use a decimal Actions run ID.
+   A pull request with the label `urgent-release`, in any capitals, gets a last line
+   `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the message, in
+   any capitals and with LF, CR or CRLF after it or nothing, so the title, a line with more words,
+   or a marker line that other lines follow does not count. The bot always sends its own
+   `commit_message`, so pull request text never reaches the message body, and the pull request
+   title, the first line, never counts. Such a push runs its release in `release.yaml`'s second
+   group, beside the release build under way. Planning, and each package's publication, Legion's
+   included, still run one release at a time across both groups.
    The title follows the repository's squash setting. GitHub squashes onto the branch as it
    stands at the call, so the bot reads its squash commit's parent. Where it differs from the
    commit the bot read and the squash carries the unit's trailers (below), the merge is still the
@@ -740,14 +749,17 @@ each unit not merged yet it:
    after it lost the lease, so no later pass merges the next unit on that commit. A GitHub
    stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its
    top layer, squashed and pinned the same way, with no `merge_action`. The shared commit message
-   carries one `Train-Run` line and one `Train-Member` line for each layer in stack order. GitHub lands one squash
+   carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
+   `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
+   urgent release lane. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. Before confirming a unit, the
    bot parses each layer's squash footer with `git interpret-trailers --parse --no-divider`.
    If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
    returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
-   `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by`, may share
-   the footer. The bot journals a direct attempt before it sends the request. A refused proxy
+   `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by` or
+   `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
+   request. A refused proxy
    tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the
    outcome stays unknown on retry, the pending attempt still requires the exact trailers.
    [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds

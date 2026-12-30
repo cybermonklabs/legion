@@ -408,7 +408,7 @@ func TestUnclassifiedEndingLeavesAPassedLandingInFlight(t *testing.T) {
 				}
 				var ended bool
 				if ending == "unknown" {
-					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", mergebot.ModeLand)
+					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", true, mergebot.ModeLand)
 				} else {
 					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", mergebot.ModeLand)
 				}

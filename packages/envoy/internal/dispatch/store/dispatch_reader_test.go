@@ -19,6 +19,8 @@ const (
 	readerIssueListGrantVersion          = 20261228150000
 	readerReplacedTextsGrantVersion      = 20261228183200
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
+	searchUpkeepFirstVersion             = 20261224030000
+	searchUpkeepLastVersion              = 20261224030651
 )
 
 var readerFormerReplayGrants = []string{
@@ -441,6 +443,18 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		name string
 		open func(*testing.T) *Store
 	}{
+		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
+				return version > searchUpkeepLastVersion && version <= readerGrantVersion
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
 		{name: "fresh version order", open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)

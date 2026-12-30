@@ -43,7 +43,7 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 	return true, nil
 }
 
-func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason, _ string) (bool, error) {
+func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
 	return true, nil
 }

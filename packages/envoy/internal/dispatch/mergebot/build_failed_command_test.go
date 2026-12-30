@@ -3,8 +3,6 @@ package mergebot
 import (
 	"encoding/json"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,154 +10,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
-const failedPartBazel = `#!/usr/bin/env bash
-set -euo pipefail
-while [[ $1 == --* ]]; do shift; done
-command=$1; shift
-case $command in
-query)
-	case " $* " in
-	*' --output=label_kind '*) echo 'sh_test rule //:gazelle_test'; exit 0 ;;
-	*' --output=streamed_jsonproto '*)
-		echo '{"type":"RULE","rule":{"name":"//:gazelle_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":["no-sandbox"]}]}}'
-		exit 0 ;;
-	esac
-	expr=${*: -1}
-	for arg; do [[ $arg != --query_file=* ]] || expr=$(cat "${arg#*=}"); done
-	case $expr in
-	*'//:gazelle_test'*'//:tree'*|*'//:tree'*'//:gazelle_test'*)
-		if [[ -f bazel/stage-change-base.py ]]; then
-			echo '//:gazelle_test'
-		else
-			[[ $expr == *'filter('* ]] || { echo 'no such target //:tree' >&2; exit 2; }
-		fi
-		;;
-	*'//:gazelle_test'*'source file'*)
-		if [[ $SPECIMEN_EMPTY_INPUTS != true ]]; then
-			printf '%s\n' '//:BUILD.bazel' '//:input.txt'
-		fi
-		exit 0 ;;
-	*) echo "unexpected query: $expr" >&2; exit 2 ;;
-	esac ;;
-cquery) echo '@@//:gazelle_test' ;;
-info)
-	case ${*: -1} in
-	bazel-testlogs|output_base) printf '%s\n' "$SPECIMEN_LOGS" ;;
-	*) exit 2 ;;
-	esac ;;
-test)
-	if [[ -n ${SPECIMEN_BAZEL_ARGS:-} ]]; then
-		printf '%s\n' "$@" > "$SPECIMEN_BAZEL_ARGS"
-	fi
-	[[ ${*: -1} == //:gazelle_test ]]
-	base='' metadata_base=''
-	for arg; do
-		case $arg in
-		--build_event_json_file=*) bep=${arg#*=} ;;
-		--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
-		--build_metadata=BASE_SHA=*) metadata_base=${arg#--build_metadata=BASE_SHA=} ;;
-		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=LEGION_BASE_SHA=} ;;
-		--test_output=*) test_output=${arg#*=} ;;
-		esac
-	done
-	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --argjson failure "${SPECIMEN_FAILURE:-null}" \
-		--argjson build_exit "${SPECIMEN_BUILD_EXIT:-1}" \
-		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" '
-		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
-		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$metadata_base}}},
-		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":(
-			[{"optionName":"test_output","optionValue":$output},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}] +
-			(if $base != "" then [{"optionName":"repo_env","optionValue":("LEGION_BASE_SHA="+$base)}] else [] end) +
-			(if $metadata_base != "" then [{"optionName":"build_metadata","optionValue":("BASE_SHA="+$metadata_base)}] else [] end)
-		)}}]}},
-		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
-		(if $failure == null then
-			{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
-			($attempts[] | {
-				"id":{"testResult":{"label":"//:gazelle_test","configuration":{"id":"cfg"},"run":.run,"shard":.shard,"attempt":.attempt}},
-				"testResult":{"status":.status,"testActionOutput":[.uri | select(. != null) | {"name":"test.log","uri":.}]}}),
-			{"id":{"testSummary":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":($attempts | length),"failed":[$attempts[].uri | select(. != null) | {"name":"test.log","uri":.}]}},
-			{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
-		else
-			{"primaryOutput":"bazel-out/gazelle_test","label":"//:gazelle_test","configuration":{"id":"cfg"}} as $action |
-			{"id":{"actionCompleted":$action},"action":{"exitCode":1,"failureDetail":$failure,"stderr":{"uri":$stderr}}},
-			{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"children":[{"actionCompleted":$action}],"completed":{"failureDetail":$failure}},
-			{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":(if $build_exit == 1 then "BUILD_FAILURE" else "INFRASTRUCTURE_FAILURE" end),"code":$build_exit},"failureDetail":$failure},"lastMessage":true}
-		end)' >"$bep"
-	[[ ${SPECIMEN_FAILURE:-null} == null ]] || exit "${SPECIMEN_BUILD_EXIT:-1}"
-	exit 3 ;;
-*) echo "unexpected bazel command: $command $*" >&2; exit 2 ;;
-esac
-`
-
-type failedPartCommandFixture struct {
-	dir, checkout, bin, commit, archive, digest string
-}
-
-func prepareFailedPartCommand(t *testing.T) failedPartCommandFixture {
+func prepareFailedPartCommand(t *testing.T) partcommandtest.Fixture {
 	t.Helper()
-	for _, tool := range []string{"bash", "git", "jq", "python3", "tar", "sha256sum"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("the part needs %s: %v", tool, err)
-		}
-	}
-	dir := t.TempDir()
-	archiveDir, checkout, bin := filepath.Join(dir, "release"), filepath.Join(dir, "specimen"), filepath.Join(dir, "bin")
-	for _, path := range []string{archiveDir, checkout, bin} {
-		if err := os.Mkdir(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writer := filepath.Join(archiveDir, "merge-bot-check")
-	if runfile := os.Getenv("MERGE_BOT_CHECK_TEST_RUNFILE"); runfile != "" {
-		runPartFixture(t, archiveDir, "cp", filepath.Join(os.Getenv("TEST_SRCDIR"), runfile), writer)
-	} else {
-		runPartFixture(t, "../../..", "go", "build", "-buildvcs=false", "-o", writer, "./cmd/merge-bot-check")
-	}
-	archive := filepath.Join(dir, "merge-bot-check.tgz")
-	writePartFixture(t, archiveDir, "THIRD_PARTY_NOTICES", "fixture\n")
-	runPartFixture(t, archiveDir, "tar", "-czf", archive, "merge-bot-check", "THIRD_PARTY_NOTICES")
-	archiveBytes, err := os.ReadFile(archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	const brokenSource = "package main\nfunc main( {\n"
-	const brokenPath = "packages/envoy/cmd/merge-bot-check/main.go"
-	writePartFixture(t, checkout, brokenPath, brokenSource)
-	if _, err := parser.ParseFile(token.NewFileSet(), brokenPath, brokenSource, 0); err == nil {
-		t.Fatal("control: the specimen writer source must fail to compile")
-	}
-	writePartFixture(t, checkout, "BUILD.bazel", "# specimen\n")
-	writePartFixture(t, checkout, "pkg/BUILD.bazel", "# another package\n")
-	writePartFixture(t, checkout, "MODULE.bazel", "module(name = \"specimen\")\n")
-	writePartFixture(t, checkout, "input.txt", "input\n")
-	writePartFixture(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
-	runPartFixture(t, checkout, "git", "init", "-q")
-	runPartFixture(t, checkout, "git", "add", ".")
-	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "break specimen writer")
-	commit := runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
-	curl := strings.Replace(fakeCurl, `case $url in`, `case $url in
-https://releases.example.invalid/merge-bot-check.tgz)
-	for ((i = 1; i <= $#; i++)); do
-		case ${!i} in -o|--output) j=$((i + 1)); cp "$SPECIMEN_ARCHIVE" "${!j}"; exit ;; esac
-	done
-	cat "$SPECIMEN_ARCHIVE" ;;`, 1)
-	for name, body := range map[string]string{"bazel": failedPartBazel, "curl": curl} {
-		if err := testexec.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return failedPartCommandFixture{dir: dir, checkout: checkout, bin: bin, commit: commit, archive: archive, digest: sha256Hex(archiveBytes)}
+	return partcommandtest.Prepare(t, "../../..")
 }
 
 func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 	t.Parallel()
 	fixture := prepareFailedPartCommand(t)
-	dir, checkout, bin, commit, archive, digest := fixture.dir, fixture.checkout, fixture.bin, fixture.commit, fixture.archive, fixture.digest
+	dir, checkout, bin, commit, archive, digest := fixture.Dir, fixture.Checkout, fixture.Bin, fixture.Commit, fixture.Archive, fixture.Digest
 
 	const rootLog = "--- BUILD.bazel\n+++ BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after\n"
 	const packageLog = "--- pkg/BUILD.bazel\n+++ pkg/BUILD.bazel\n@@ -1 +1 @@\n-# old\n+# new\n"
@@ -212,10 +74,10 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			specimen, specimenCommit := checkout, commit
 			if tc.noHook {
 				specimen = t.TempDir()
-				runPartFixture(t, dir, "git", "clone", "-q", checkout, specimen)
-				runPartFixture(t, specimen, "git", "rm", "--", "bazel/stage-change-base.py")
-				runPartFixture(t, specimen, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "remove the base hook")
-				specimenCommit = runPartFixture(t, specimen, "git", "rev-parse", "HEAD")
+				partcommandtest.Run(t, dir, "git", "clone", "-q", checkout, specimen)
+				partcommandtest.Run(t, specimen, "git", "rm", "--", "bazel/stage-change-base.py")
+				partcommandtest.Run(t, specimen, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "remove the base hook")
+				specimenCommit = partcommandtest.Run(t, specimen, "git", "rev-parse", "HEAD")
 			}
 			tmp, uploads := t.TempDir(), t.TempDir()
 			logs := t.TempDir()
@@ -229,7 +91,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					}
 					name := filepath.Join("gazelle_test", log.path)
 					if fault != "missing" {
-						writePartFixture(t, logs, name, log.text)
+						partcommandtest.Write(t, logs, name, log.text)
 					}
 					uri := "file://" + filepath.Join(logs, name)
 					if fault == "authority" {
@@ -250,7 +112,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				attempts = append(attempts, event)
 			}
 			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
-				WriterPin: map[string]WriterPin{"amd64": {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: tc.digest}}}
+				WriterPin: map[string]WriterPin{"amd64": {URL: partcommandtest.WriterURL, SHA256: tc.digest}}}
 			const cache = "grpcs://cache.example.invalid:443"
 			const helper = "cache.example.invalid=/usr/local/bin/bazel-cache-credential"
 			if tc.cache {
@@ -260,7 +122,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 			cmd.Dir = specimen
-			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
+			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
 				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive)
 			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs),
 				"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null")
@@ -326,7 +188,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			settings := &r.tester.Settings
 			settings.Parts = 1
 			settings.BazelOptions = []string{"--test_output=errors"}
-			settings.WriterPin = map[string]WriterPin{BuildArchNative: {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: digest}}
+			settings.WriterPin = map[string]WriterPin{BuildArchNative: {URL: partcommandtest.WriterURL, SHA256: digest}}
 			const label = "//:gazelle_test"
 			const actionLog = "input.txt:1: compiler rejected this action"
 			b, stagings := r.bot()
@@ -344,7 +206,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			for n := 1; n <= tries; n++ {
 				job := r.toParts(jobRun{})[0]
 				tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
-				writePartFixture(t, logs, "action.stderr", actionLog+"\n")
+				partcommandtest.Write(t, logs, "action.stderr", actionLog+"\n")
 				read := func(name string) []byte {
 					data, err := os.ReadFile(filepath.Join(uploads, name))
 					if err != nil {
@@ -356,7 +218,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 					cmd.Dir = checkout
-					cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
+					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
 						"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive,
 						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail)
 					if out, err := cmd.CombinedOutput(); err != nil {
@@ -450,10 +312,10 @@ func TestBuildServicePartCarriesTheFailureDetailAndStderr(t *testing.T) {
 	const label = "//:gazelle_test"
 	const failure = `{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":7}}`
 	const stderr = "input.txt:2: invalid declaration"
-	req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: fixture.commit, Base: strings.Repeat("b", 40)}
+	req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: fixture.Commit, Base: strings.Repeat("b", 40)}
 	settings := BuildSettings{
 		Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
-		WriterPin: map[string]WriterPin{req.Arch: {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: fixture.digest}},
+		WriterPin: map[string]WriterPin{req.Arch: {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}},
 	}
 	read := func(t *testing.T, path string) []byte {
 		t.Helper()
@@ -466,11 +328,11 @@ func TestBuildServicePartCarriesTheFailureDetailAndStderr(t *testing.T) {
 	run := func(t *testing.T, exit string) (string, string, buildManifest) {
 		t.Helper()
 		tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
-		writePartFixture(t, logs, "action.stderr", "\n  "+stderr+"\nsecond line\n")
+		partcommandtest.Write(t, logs, "action.stderr", "\n  "+stderr+"\nsecond line\n")
 		cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
-		cmd.Dir = fixture.checkout
-		cmd.Env = append(partFixtureGitEnv(), "PATH="+fixture.bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
-			"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.archive,
+		cmd.Dir = fixture.Checkout
+		cmd.Env = append(partcommandtest.GitEnv(), "PATH="+fixture.Bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
+			"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.Archive,
 			"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+failure, "SPECIMEN_BUILD_EXIT="+exit)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("the part command: %v\n%s", err, out)
@@ -612,34 +474,4 @@ func assertFailedPartUpload(t *testing.T, uploads string, req buildJobRequest, u
 		!slices.Contains(target.Defects, "no-sandbox") {
 		t.Fatalf("released writer target %+v lacks its own log, rule or checkout inputs", target)
 	}
-}
-
-func writePartFixture(t *testing.T, dir, name, content string) {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func runPartFixture(t *testing.T, dir, name string, args ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), name, args...)
-	cmd.Dir = dir
-	if name == "git" {
-		cmd.Env = partFixtureGitEnv()
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatal(fmt.Errorf("%s %q: %w\n%s", name, args, err, out))
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func partFixtureGitEnv() []string {
-	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
-	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file")
 }

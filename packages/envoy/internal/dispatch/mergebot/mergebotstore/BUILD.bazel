@@ -68,6 +68,7 @@ go_test(
         "landing_fence_test.go",
         "left_out_head_test.go",
         "lock_waits_internal_test.go",
+        "named_test.go",
         "outcome_claims_test.go",
         "queue_entry_start_test.go",
         "queue_reads_after_test.go",
@@ -94,6 +95,7 @@ go_test(
         "unknown_stagings_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotstore/mergebotstore_test.tsv",
+    data = ["//packages/envoy/internal/dispatch/model:event_payload_recordings"],  # keep
     embed = [":mergebotstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL); without
     # one storetest.Open skips them, which only the deleted native job's server used to prevent.
@@ -104,6 +106,8 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",

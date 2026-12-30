@@ -57,6 +57,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/cmd/merge-bot-check/internal/evidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -103,6 +104,7 @@ go_test(
         "job_minutes_test.go",
         "junit_writers_test.go",
         "live_test.go",
+        "main_history_test.go",
         "main_test.go",
         "native_invocation_test.go",
         "private_names_test.go",
@@ -127,13 +129,18 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
+        ":merge-bot-check",
         "//:.github/workflows/ci.yaml",
         "//packages/contracts:api_documents",
     ],
     embed = [":merge-bot-check_lib"],
+    env = {
+        "MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath :merge-bot-check)",
+    },  # keep
     tools = [
         "git",
         "jq",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/checknames",
@@ -142,6 +149,7 @@ go_test(
         "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/partcommandtest",
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",

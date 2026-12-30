@@ -235,6 +235,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ProjectResumedNotice:           ClassWake,
 	PodWaitHeldNotice:              ClassWake,
 	ArchitectStalledNotice:         ClassWake,
+	TreeStalledNotice:              ClassWake,
 	IntakeGaveUpNotice:             ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,
