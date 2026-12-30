@@ -411,36 +411,66 @@ func TestTheFanoutSkipsAMessageStoredBeforeASessionsConsumerStarts(t *testing.T)
 	}
 }
 
-func TestAMessageBelowTheConsumerStartOnATopicTheStreamDoesNotCaptureStaysAFailedDelivery(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
+func handToFollowers(t *testing.T, client *bus.Client, url, topic string, seq uint64, entries map[string]session.SessionEntry) (contracts.Envelope, ackRecord, string) {
+	t.Helper()
 	acks, sub := watchAcks(t, url), ackBoundSubscription(t, url)
-	harness := newListenerDeliveryHarnessOn(t, relayRigClient(t, url))
-	const consumer, topic, seq = "listener-uncaptured-below-start", "notifications.lxspec.below-start.mention", 7
-	sessionID := "ses_uncaptured_below_start_" + id.New()
-	if harness.client.DeployedStreamCaptures(topic) {
-		t.Fatalf("control: the deployed stream captures %s", topic)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	for sessionID, entry := range entries {
+		if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+			t.Fatalf("register %s's interest: %v", sessionID, err)
+		}
+		entry.SelfSubscribed, entry.MachineID = true, "test-machine"
+		if err := harness.sessions.Put(sessionID, entry); err != nil {
+			t.Fatalf("register %s's entry: %v", sessionID, err)
+		}
+		testwait.Eventually(t, "the seeded entry of "+sessionID+" to be readable", func() bool {
+			_, err := harness.sessions.Get(sessionID)
+			return err == nil
+		})
 	}
-	if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
-		t.Fatalf("register %s's interest: %v", sessionID, err)
-	}
-	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Delivery: session.DeliveryConsumer, ConsumerStart: seq + 1}
-	if err := harness.sessions.Put(sessionID, entry); err != nil {
-		t.Fatalf("register %s's entry: %v", sessionID, err)
-	}
-	testwait.Eventually(t, "the seeded entry of "+sessionID+" to be readable", func() bool {
-		_, err := harness.sessions.Get(sessionID)
-		return err == nil
-	})
-
-	item := listenerTestEnvelope(topic, "uncaptured-below-start-"+id.New())
+	item, consumer := listenerTestEnvelope(topic, "handed-to-followers-"+id.New()), "listener-followers-"+id.New()
 	msg := ackedDelivery(sub, consumer, seq, 1)
 	msg.Subject, msg.Data = topic, marshalListenerEnvelope(t, item)
 	jetStreamDeliveryHandler(harness.config)(context.Background(), msg)
-	if answer := acks.answer(t, consumer, seq, 1); !answer.waited(durableRetryDelay) {
+	return item, acks.answer(t, consumer, seq, 1), harness.logs.String()
+}
+
+func TestASkipForOneSessionLeavesTheMessageToTheOthers(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	const topic, seq = "notifications.github.acme.skip-among-others.mention", 7
+	run := id.New()
+	skipped, holding, failing := "ses_skipped_"+run, "ses_holding_"+run, "ses_failing_"+run
+	item, answer, logs := handToFollowers(t, relayRigClient(t, url), url, topic, seq, map[string]session.SessionEntry{
+		skipped: {Delivery: session.DeliveryConsumer, ConsumerStart: seq + 1},
+		holding: {Delivery: session.DeliveryConsumer, ConsumerStart: seq},
+		failing: {},
+	})
+	if !answer.waited(durableRetryDelay) {
+		t.Errorf("a message skipped for one session and failed for another was answered %s, want it sent back for %s", answer, durableRetryDelay)
+	}
+	for line, want := range map[string]string{storedBeforeReaderLine: skipped, "listener delivery failed": failing} {
+		if lines := linesIn(logs, line, map[string]any{"event_id": item.EventID}); len(lines) != 1 || lines[0]["session_id"] != want {
+			t.Errorf("the lines %q are %v, want one, for %s:\n%s", line, lines, want, logs)
+		}
+	}
+}
+
+func TestAMessageBelowTheConsumerStartOnATopicTheStreamDoesNotCaptureStaysAFailedDelivery(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	const topic, seq = "notifications.lxspec.below-start.mention", 7
+	if client.DeployedStreamCaptures(topic) {
+		t.Fatalf("control: the deployed stream captures %s", topic)
+	}
+	sessionID := "ses_uncaptured_below_start_" + id.New()
+	item, answer, logs := handToFollowers(t, client, url, topic, seq, map[string]session.SessionEntry{
+		sessionID: {Delivery: session.DeliveryConsumer, ConsumerStart: seq + 1},
+	})
+	if !answer.waited(durableRetryDelay) {
 		t.Errorf("the delivery was answered %s, want it sent back for %s", answer, durableRetryDelay)
 	}
-	logs := harness.logs.String()
 	lines := linesIn(logs, "listener delivery failed", map[string]any{"level": "ERROR", "session_id": sessionID, "event_id": item.EventID})
 	if len(lines) != 1 || !strings.HasPrefix(fmt.Sprint(lines[0]["error"]), session.ErrTopicNotCaptured.Error()) {
 		t.Errorf("the failed deliveries logged are %v, want one ERROR giving %q:\n%s", lines, session.ErrTopicNotCaptured, logs)
