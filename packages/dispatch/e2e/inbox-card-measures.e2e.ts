@@ -729,8 +729,7 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
     const band = box(controls);
     const group = controls.lastElementChild;
     const margin = group === null ? 0 : Number.parseFloat(getComputedStyle(group).marginRight) || 0;
-    const head = controls.closest("[data-ask-card-head]") ?? controls;
-    const edge = Math.min(band.right + Math.max(0, -margin), box(head).right);
+    const edge = Math.min(band.right + Math.max(0, -margin), box(frame).right);
     const apart = (a: DOMRect, b: DOMRect) =>
       a.right <= b.left + 0.5 ||
       b.right <= a.left + 0.5 ||
