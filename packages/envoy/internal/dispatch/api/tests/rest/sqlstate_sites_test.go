@@ -38,7 +38,7 @@ func (tx *refusedSavepointEnd) Exec(_ context.Context, sql string, _ ...any) (pg
 	return pgconn.CommandTag{}, nil
 }
 
-func TestReadOnSavepointEndsAgainAfterA57014WhoeverCancelled(t *testing.T) {
+func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
 	t.Parallel()
 	live := context.Background()
 	ended, cancel := context.WithCancel(live)
@@ -50,7 +50,7 @@ func TestReadOnSavepointEndsAgainAfterA57014WhoeverCancelled(t *testing.T) {
 		again bool
 	}{
 		{"statement timeout", live, pgerrcode.QueryCanceled, true},
-		{"query canceled after caller left", ended, pgerrcode.QueryCanceled, true},
+		{"query canceled after caller left", ended, pgerrcode.QueryCanceled, false},
 		{"different code", live, pgerrcode.UniqueViolation, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

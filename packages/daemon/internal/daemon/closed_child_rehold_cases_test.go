@@ -465,7 +465,7 @@ func TestANegativeAttemptCountOfAnOrdinaryNoticeQueuesNoCopy(t *testing.T) {
 }
 
 // TestAClosedChildExceptionWithinTheKeysLifetimeIsHeldAgain: an exception 71 hours after the last
-// publish, within the 72 hours the key is kept, queues the copy with the offered proof.
+// publish, within the 72 hours a kept notice can be re-held, queues the copy with the offered proof.
 func TestAClosedChildExceptionWithinTheKeysLifetimeIsHeldAgain(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)
