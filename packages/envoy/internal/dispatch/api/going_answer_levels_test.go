@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -70,4 +72,44 @@ func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 		run := w.settled(t, w.ask(t, goingRunInput{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
 		requireStoppedAtBound(t, w, run, "OUTPUT_TOKEN_BUDGET")
 	})
+}
+
+// slowProse writes an answer in pieces, apart pieces of time, as a model that keeps writing does.
+type slowProse struct {
+	answerProse
+	pieces []string
+	apart  time.Duration
+}
+
+func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onText func(string) error) (string, int, error) {
+	for _, piece := range p.pieces {
+		select {
+		case <-ctx.Done():
+			return "", proseTokens, context.Cause(ctx)
+		case <-time.After(p.apart):
+		}
+		if err := onText(piece); err != nil {
+			return "", proseTokens, err
+		}
+	}
+	return strings.Join(p.pieces, ""), proseTokens, nil
+}
+
+// TestAnAnswerThatKeepsWritingHasNoTimeLimit holds a panel answer whose prose call writes for
+// twice the time a call of the run is given: a call that keeps sending pieces is not cut, and
+// the answer is done.
+func TestAnAnswerThatKeepsWritingHasNoTimeLimit(t *testing.T) {
+	t.Parallel()
+	const callTime = 200 * time.Millisecond
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	scriptDecisions(t, w.server, &scriptedDecisions{})
+	prose := &slowProse{pieces: []string{"The winter ferry ", "leaves at noon ", "and again ", "at four."}, apart: callTime / 2}
+	w.server.deps.Answerer, w.server.deps.ChangeWriter = prose, scriptedTitles("")
+	runPlanner(t, w.server, func(a *AgentListener) { a.proseTime = callTime })
+	run := w.settled(t, w.ask(t, goingRunInput{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
+	if run.State != "done" {
+		t.Fatalf("an answer that kept writing for %v, past its call's %v, ended %s %q; want it done",
+			time.Duration(len(prose.pieces))*prose.apart, callTime, run.State, stopReason(run))
+	}
 }
