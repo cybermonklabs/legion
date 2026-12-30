@@ -1051,8 +1051,9 @@ func TestAStatusChangeConfirmsEachClosingIssueAgainAfterAnotherStoresAHead(t *te
 func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	t.Parallel()
 	const issue, other, branch = "CLOSE-1", "CLOSE-2", "integration/work"
-	lacking := func() *storedFacts {
-		return newStoredFacts(issue, delivery.CloseFacts{}, closeKeySet{}, &closeCopies{}, time.Now())
+	lacking := func() *viewFacts {
+		view := &closeView{}
+		return view.factsOf(issue, false, false, nil, nil, time.Now())
 	}
 	t.Run("a landing set", func(t *testing.T) {
 		t.Parallel()
@@ -1098,16 +1099,17 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 		askedFacts := delivery.CloseFacts{Predicates: []delivery.CloseHeadFact{{Repo: closeCheckRepo, Commit: headCommit}}}
 		key := [2]string{strings.ToLower(closeCheckRepo), headCommit}
 		for _, row := range []struct {
-			name    string
-			request *closeRequest
-			want    predicateAnswer
+			name   string
+			remote *closeRemote
+			want   predicateAnswer
 		}{
 			{"no live discovery", nil, predicateAnswer{failed: true}},
-			{"a live discovery that failed", &closeRequest{closeAnswers: &closeAnswers{predicates: map[[2]string]predicateAnswer{key: {failed: true}}}}, predicateAnswer{failed: true}},
-			{"a live discovery that answered", &closeRequest{closeAnswers: &closeAnswers{predicates: map[[2]string]predicateAnswer{key: {}}}}, predicateAnswer{}},
-			{"a live discovery that learned the head", &closeRequest{closeAnswers: &closeAnswers{predicates: map[[2]string]predicateAnswer{key: {learned: true}}}}, predicateAnswer{}},
+			{"a live discovery that failed", &closeRemote{predicates: map[[2]string]predicateAnswer{key: {failed: true}}}, predicateAnswer{failed: true}},
+			{"a live discovery that answered", &closeRemote{predicates: map[[2]string]predicateAnswer{key: {}}}, predicateAnswer{}},
+			{"a live discovery that learned the head", &closeRemote{predicates: map[[2]string]predicateAnswer{key: {learned: true}}}, predicateAnswer{}},
 		} {
-			asked := newStoredFacts(issue, askedFacts, closeKeySet{}, &closeCopies{request: row.request}, time.Now())
+			view := &closeView{closeStatement: closeStatement{snapshot: delivery.CloseSnapshot{Stored: askedFacts}}}
+			asked := view.factsOf(issue, false, false, row.remote, nil, time.Now())
 			if answer := asked.Predicate(t.Context(), closeCheckRepo, headCommit, issue); answer != row.want {
 				t.Errorf("the discovery at an asked commit storage holds no head of, with %s, = %+v, want %+v", row.name, answer, row.want)
 			}
@@ -1142,7 +1144,7 @@ func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testin
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
 	closeCheckResult(t, handler, issue, "k1", "fail", closeCheckStoredMerge(t, database, issue))
 	ctx := withCloseRequest(t.Context())
-	read, err := served.readCloseChecks(ctx, issue, nil, false)
+	read, err := served.readCloseChecks(ctx, issue, nil, anyCloseCaller)
 	if err != nil || read == nil || read.run == nil || read.refusal == nil {
 		t.Fatalf("the close's read = %+v, %v; want a refusal with a stored run", read, err)
 	}
@@ -1151,6 +1153,10 @@ func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testin
 		t.Fatalf("the confirmation of a read whose live answers %v do not pass, with its refusal dropped, answered %v; want the close to read again",
 			read.run.answers, err)
 	}
+}
+
+func anyCloseCaller(context.Context) error {
+	return nil
 }
 
 type closeCheckBeforeSettlementDocs struct {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -1788,5 +1791,104 @@ func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {
 				t.Fatalf("replaying verified child close changed the record or emitted another close")
 			}
 		})
+	}
+}
+
+func TestAVerifiedCloseConfirmsOnlyTheDeployProgramsItsChecksRead(t *testing.T) {
+	t.Parallel()
+	const deployed = "9d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+	for _, moves := range []bool{false, true} {
+		t.Run("another program deploys at each confirmation "+strconv.FormatBool(moves), func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "DEPLOYS")
+			record := func(program, commit string, at time.Time) {
+				t.Helper()
+				if _, created, err := delivery.RecordDeploy(t.Context(), rig.database.Pool, rig.served.deps.Events, displaymodel.Deploy{
+					Repo: closeRepo, Program: program, Commit: commit, DeployedAt: at,
+					Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
+				}); err != nil || !created {
+					t.Fatalf("record a deploy of %s at %s: %v, created %t", program, commit, err, created)
+				}
+			}
+			closeCheckDocument(t, rig.handler, rig.issue, ciCheckBlock("d1", closeLiveCheck))
+			rig.protectedMerge(t, 12)
+			record("api", deployed, time.Now().Add(-2*time.Hour))
+			record("worker", deployed, time.Now().Add(-time.Hour))
+			writeBranchAnswer(t, rig.database, closeRepo, "main", deployed, true)
+			closeHolds(t, rig.database, closeRepo, deployed, mergeCommit, true)
+			closeCheckResult(t, rig.handler, rig.issue, "d1", "pass", deployed)
+			if moves {
+				var deploys atomic.Int64
+				rig.served.closeConfirming = func(context.Context, string) func() {
+					record("api", fmt.Sprintf("%040d", deploys.Add(1)), time.Now())
+					return nil
+				}
+			}
+			wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+		})
+	}
+}
+
+func TestAVerifiedCloseReadsADefaultBranchWithoutMovingItsRevision(t *testing.T) {
+	t.Parallel()
+	const (
+		project    = "READS"
+		olderHead  = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+		olderMerge = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+	)
+	var answered atomic.Bool
+	repositoryID, _ := testPullIDs(closeRepo, 11)
+	broker := ciphertokentest.NewStubBroker(t)
+	options := resultsGitHubOptions(t, map[string]bool{closeRepo: true}, nil, "main", func(base, head string) (int, string) {
+		if base == "main" && head == mergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	}, gitHubRoute{"GET /repos/" + closeRepo, func(w http.ResponseWriter, _ *http.Request) {
+		if !answered.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"message":"repository metadata temporarily unavailable"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, repositoryID, closeRepo)
+	}})
+	options.brokerTokens = stubBrokerTokens(t, broker)
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	tour := &routeTour{handler: handler, database: database, served: served, brokerTokens: broker}
+	issue := issueInRepository(t, handler, project, closeRepo, "A verified close across a default branch GitHub now names")
+	seedExec(t, database, "the merge window's recorded default branch of "+closeRepo,
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'trunk', 'base', '{}', now()) on conflict (repo) do update set default_branch = 'trunk'`, closeRepo)
+	caller := newBrokerCaller(t)
+	token := "a-close-daemon-token-" + project
+	tour.brokerSays(token, liveDaemonTokenOf(caller.jkt, project))
+	rig := verifiedCloseRig{routeTour: tour, project: project, issue: issue.Key, daemon: tourCaller{Token: token, Broker: caller}}
+	publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
+	rig.approveVerification(t, closeDocumentCheck)
+	for _, merged := range []struct {
+		number            int
+		head, merge, base string
+	}{{11, olderHead, olderMerge, "trunk"}, {12, headCommit, mergeCommit, "main"}} {
+		repo, pull := testPullIDs(closeRepo, merged.number)
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, served.deps.Events, delivery.PullRequestHead{
+			Repo: closeRepo, Number: merged.number, HeadSHA: merged.head, HeadRef: "legion/work", BaseRef: merged.base,
+			PullRepositoryID: repo, PullRequestID: pull, State: "merged", MergeCommitSHA: merged.merge,
+			IssueKey: &rig.issue, AttributionComplete: true, AttributionSource: "title",
+			URL: fmt.Sprintf("https://github.com/%s/pull/%d", closeRepo, merged.number),
+		}); err != nil {
+			t.Fatalf("record merged #%d: %v", merged.number, err)
+		}
+		verifyFixturePullRepository(t, database, closeRepo, merged.number)
+	}
+	rig.record(t, "d1", "pass", mergeCommit)
+	finalized := rig.events(t, delivery.FinalizedEventType)
+	answered.Store(true)
+	before := rig.revision(t)
+	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), before), apicode.CloseCheckPending)
+	if after := rig.revision(t); after != before {
+		t.Errorf("the close's read moved %s from revision %d to %d", rig.issue, before, after)
+	}
+	if got := rig.events(t, delivery.FinalizedEventType); got != finalized {
+		t.Errorf("the close's read appended %d finalized events to %s, want none", got-finalized, rig.issue)
 	}
 }

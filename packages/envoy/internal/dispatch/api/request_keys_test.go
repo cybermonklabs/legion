@@ -1186,7 +1186,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}
 			case "close preflight":
-				read, err := served.readCloseChecks(ctx, issue, nil, false)
+				read, err := served.readCloseChecks(ctx, issue, nil, anyCloseCaller)
 				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
 					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
 					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)

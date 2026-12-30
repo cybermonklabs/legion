@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -37,6 +38,7 @@ type comparisonReader struct {
 	facts             checkFacts
 	asked             *closeKeySet
 	words             checkWordsMemo
+	wordsFrom         store.Queryer
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -133,8 +135,12 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 }
 
 func newReader(s *server, at string, facts checkFacts, repos map[string]repositoryAnswer) *comparisonReader {
+	var wordsFrom store.Queryer
+	if s.deps.Store != nil && s.deps.Store.Pool != nil {
+		wordsFrom = s.deps.Store.Pool
+	}
 	return &comparisonReader{
-		server: s, facts: facts,
+		server: s, facts: facts, wordsFrom: wordsFrom,
 		at: at, repos: repos,
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
@@ -187,7 +193,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	check.ComparedNothing = compared.reason
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.facts.PrefetchDefaultBranch(ctx, *check, compared)
-	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
+	if err := c.words.annotate(ctx, c.wordsFrom, check); err != nil {
 		return err
 	}
 	for index := range check.Results {
