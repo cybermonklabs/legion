@@ -449,6 +449,25 @@ describe("dispatchNotice", () => {
     }
   });
 
+  test("dispatchNotice skips check_in.changed", () => {
+    for (const session of [reader, "ses_someone_else"]) {
+      const payload = {
+        check_in_id: "c-1",
+        thread_id: thread,
+        session_id: session,
+        state: "active",
+        change: "created",
+      };
+      expect(dispatchNotice(eventOf("check_in.changed", payload), reader, own), session).toEqual({
+        kind: "skip",
+      });
+      expect(
+        renderDispatchPayload(wireEvent("check_in.changed", payload), context({ topic: own })),
+        session
+      ).toEqual({ kind: "skip" });
+    }
+  });
+
   test("every other event is no notice", () => {
     expect(
       dispatchNotice(eventOf("comment.created", { id: "c-1", body: "hi" }), reader, issueTopic)

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    A `check_in.changed` event, which Dispatch sends to the agent sessions that a check-in names,
+    shows no card and starts no agent turn: the agent's Dispatch plugin reads it.
+time: 2026-12-30T23:37:24Z
+custom:
+    Issue: INFRA-10248
