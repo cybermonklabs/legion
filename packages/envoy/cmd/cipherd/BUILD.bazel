@@ -232,6 +232,8 @@ _LIST_LOOK_LIVE_TESTS = [
 
 _STORED_ENDS = "TestStoredEndsAcrossCopiesAndRestores"
 
+_END_ROUTE = "TestTheEndRouteAcrossTwoDatabases"
+
 _LOGIN_SILENCE_TESTS = [
     "TestLoginLevelHealthOfABrokerWhoseHubIsDown",
     "TestLoginLevelHealthOfABrokerWhoseHubIsSilent",
@@ -409,6 +411,7 @@ go_test(
         "edge_line_test.go",
         "edge_server_test.go",
         "edge_test.go",
+        "end_route_live_test.go",
         "google_api_caller_test.go",
         "grant_protocol_test.go",
         "groups_test.go",
@@ -523,6 +526,7 @@ go_test(
     args = [
         "-test.skip",
         anchored([
+            _END_ROUTE,
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
             _STORED_ENDS,
@@ -646,7 +650,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -663,7 +666,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -680,7 +682,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -697,7 +698,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -714,7 +714,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -731,7 +730,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -748,7 +746,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -765,7 +762,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -782,7 +778,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -799,7 +794,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -816,7 +810,6 @@ go_test(
             "//packages/envoy/hosttool",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
-            "//packages/envoy/internal/cipher/store/serviceends",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/holdrecord",
             "//packages/envoy/natscred",
@@ -1045,6 +1038,21 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_end_route_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_END_ROUTE]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 120,
     services = ["postgres"],
     shared = True,
 )

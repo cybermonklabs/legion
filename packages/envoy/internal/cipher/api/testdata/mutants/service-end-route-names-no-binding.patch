@@ -1,0 +1,14 @@
+# service-end-route-names-no-binding: the answer to the end of the actor's account leaves its live binding out.
+# package: ./internal/cipher/api/
+# must fail: TestTheAnswerToAnEndNamesWhatItMet
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -207,7 +207,7 @@
+ 	for _, pane := range met.Panes {
+ 		meets.PaneRegistrations = append(meets.PaneRegistrations, natsEndHolder{Session: pane.Session, Generation: pane.Generation})
+ 	}
+-	if met.Binding != nil {
++	if false {
+ 		meets.ActorBinding = &natsEndHolder{Session: met.Binding.Session, Generation: met.Binding.Generation}
+ 	}
+ 	return meets
