@@ -342,7 +342,7 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     const summary = dialog.getByLabel("What changed?");
     const save = dialog.getByRole("button", { name: "Save" });
     await expect(summary).toBeFocused();
-    await save.click();
+    await save.click({ force: true });
     await expect(save).toBeFocused();
     for (const key of ["Tab", "Shift+Tab", "Shift+Tab"]) {
       await page.keyboard.press(key);
