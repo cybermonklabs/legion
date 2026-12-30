@@ -43,6 +43,7 @@
 20261110224508
 20261119000230
 20261223223505
+20261229070052
 2028
 2029
 23505
@@ -187,6 +188,7 @@ Attester
 Attests
 Attributor
 Authorities
+AuthorizeBeforeRun
 AuthorizeRequestKey
 AuthorizeStoredSuccess
 B
@@ -256,6 +258,7 @@ CHANGED
 CHANGES
 CHARACTER
 CHECK
+CHECKED
 CHECKS
 CHILD
 CHOSEN
@@ -436,6 +439,7 @@ ENDPOINT
 ENDS
 ENROLLMENT
 ENVOY
+EPOCH
 ERROR
 EVENT
 EVENTS
@@ -474,6 +478,7 @@ FAILED
 FAILURE
 FC
 FEATURE
+FENCE
 FIELDS
 FILE
 FILES
@@ -545,6 +550,7 @@ HISTORY
 HIT
 HOLD
 HOLDER
+HOLDERS
 HOLDS
 HOOK
 HOOKS
@@ -598,6 +604,8 @@ Info
 Input
 Inputs
 IntendedAt
+Invocation
+InvocationsDeclared
 IsError
 Issue
 IssueBacklog
@@ -640,6 +648,8 @@ LATEST
 LEASE
 LEGION
 LENS
+LF001
+LF002
 LIFETIME
 LIMIT
 LIMITED
@@ -663,6 +673,7 @@ LargeFileStorage
 Last
 LastMessage
 LastPushApproval
+Legion
 LegionStatus
 LinkUnread
 List
@@ -772,6 +783,7 @@ NoETag
 NoRequestKey
 NoSession
 NoWriteRecipients
+Node
 None
 NotHeldUntil
 NotPassedChecks
@@ -791,6 +803,7 @@ OOM
 OP
 OPEN
 OPENED
+OPERATION
 OPERATOR
 OR
 ORIGIN
@@ -885,6 +898,7 @@ PersonPod
 Pf
 Phase
 Place
+Placement
 PlantIssue
 PlantRoute
 PodView
@@ -929,6 +943,7 @@ QueueHead
 QueueStay
 QueueUnread
 Queued
+RAISED
 RANK
 RATE
 READ
@@ -965,6 +980,7 @@ REQUEST
 REQUESTED
 REQUESTS
 REQUIRED
+REQUIREMENT
 REQUIRES
 RESOLUTION
 RESOLVED
@@ -1069,6 +1085,7 @@ SESSION
 SETTING
 SETTINGS
 SETTLE
+SETTLED
 SHA
 SHAPE
 SHARED
@@ -1174,6 +1191,7 @@ Store
 Stored
 StoredHeadRef
 StoredPath
+StoredPathPlace
 Stream
 Sub
 Subject
@@ -1216,6 +1234,7 @@ Telemetry
 Termination
 Test
 TestHook
+TestHooks
 TestHooksEnabled
 TestModels
 TestRouteHooks
@@ -1324,6 +1343,7 @@ Zs
 a
 abandoned
 abcdefghijklmnopqrstuvwxyz0123456789
+abort
 aborted
 about
 absent
@@ -1475,10 +1495,12 @@ authors
 auto
 automatic
 automation
+avatar
 awaited
 awaiting
 awareness
 azure
+b
 b64
 b75680b6aee3ca1c4f266effe1ebbb6c
 back
@@ -1554,6 +1576,7 @@ budget
 budgets
 build
 builder
+buildid
 building
 builds
 built
@@ -1727,6 +1750,7 @@ contexts
 continuation
 continue
 continues
+contract
 contracts
 control
 controller
@@ -2255,6 +2279,7 @@ introspectors
 invalid
 invalidated
 invocation
+invocations
 io
 is
 isBinary
@@ -2262,6 +2287,7 @@ isCrossRepository
 isDraft
 isPrivate
 isTruncated
+isolation
 iss
 issue
 issued
@@ -2352,6 +2378,7 @@ lenses
 less
 letter
 level
+levels
 lid
 lifetime
 likely
@@ -2412,6 +2439,7 @@ marks
 matches
 matrix
 max
+may
 maybe
 md
 me
@@ -2669,6 +2697,7 @@ picker
 picture
 pid
 piece
+pieces
 pin
 pinned
 pipeline
@@ -2711,6 +2740,7 @@ predicate
 predicateType
 prefix
 preloads
+preparation
 prepare
 prepared
 preparing
@@ -2796,6 +2826,8 @@ quote
 quoted
 r
 race
+raised
+raises
 ran
 rank
 ranked
@@ -2844,6 +2876,7 @@ recording
 records
 recounted
 recover
+recovered
 recovery
 recreated
 red
@@ -2941,6 +2974,7 @@ rest
 restart
 restarting
 restarts
+restorable
 restore
 restored
 restricted
@@ -3078,10 +3112,12 @@ service
 serviceaccount
 serving
 session
+sessionLockBatchTracer
 sessions
 set
 setting
 settings
+settle
 settled
 settlement
 several
@@ -3223,6 +3259,7 @@ svc
 sw
 swap
 sweep
+sweeps
 swept
 sync
 synced
@@ -3312,6 +3349,7 @@ trees
 triage
 tried
 triggered
+triggers
 trimmed
 trip
 trips
@@ -3352,6 +3390,7 @@ under
 undo
 undoable
 undone
+unfenced
 unfetchable
 unfinished
 unfollow
@@ -3369,6 +3408,7 @@ unmatched
 unmet
 unowned
 unparsed
+unplaced
 unpriced
 unproven
 unreachable
@@ -3380,6 +3420,7 @@ unresponsive
 unsafe
 unscoped
 unsent
+unsettle
 unsettled
 unspent
 unstructuredCommandLine
@@ -3395,6 +3436,7 @@ update
 updated
 updatedAt
 updates
+upkeep
 upload
 upper
 upsert
@@ -3509,6 +3551,7 @@ y
 yaml
 year
 yes
+yet
 ygo
 yielded
 yjs
