@@ -3,12 +3,12 @@
 //! A project has few outputs, and its units ask about many paths, most of them the same ones. So this works out once for each
 //! question whose output it falls on. An output at another path that comes later is compared with the questions alone.
 
-use crate::facts::{Map, NoteNo, Numbers, QuestionNo};
+use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
 use crate::makers::parent;
 use crate::message::{Ended, Kept, Question, Unit};
 use crate::place::Below;
 use crate::store::Store;
-use crate::today::AskerNo;
+use crate::today::{AskerNo, Grounds, Today};
 use crate::world::{At, Ways, World, is_as_parts, path_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -84,12 +84,12 @@ impl Places {
     }
 }
 
-/// On what an answer of the plug-in rests, for whoever asks.
-pub struct Rests<A, R> {
+/// On what the answers of the plug-in rest, for whoever asks.
+pub struct Rests<'e, A> {
     /// The asker of a unit, where it has one.
     pub asker_of: A,
-    /// The questions on which the answer rests that this asker gets to a question, beside that question.
-    pub on: R,
+    /// What was found.
+    pub today: &'e Today,
 }
 
 /// The outputs, each at its path, with who makes it. The bytes are those of the path as [`Path::components`] gives it.
@@ -311,6 +311,8 @@ pub struct Reads {
     above: Map<Vec<u8>, Above>,
     /// How many questions were compared with the outputs.
     compared: usize,
+    /// How many answers and paths it went through to see on what an answer rests.
+    walked: usize,
     /// Whether a call left the questions of its units out, as nobody made anything yet.
     left_out: bool,
 }
@@ -320,8 +322,7 @@ impl Reads {
     /// all these units say what each makes, and the plug-in where each writes ([`Unit::writes`]). Every result counts that a
     /// decision can use, since an older one can come back. Each with whether the plug-in says that it writes there.
     ///
-    /// `rests` gives, for a question that falls on no path of its own, the questions on which its answer rests
-    /// ([`Engine::reads`](crate::engine::Engine::reads)).
+    /// A question that falls on no path of its own counts by all on which its answer rests, which `rests` says.
     ///
     /// A maker that was named in an earlier call still counts. Whoever orders the units leaves out one that is no more.
     pub fn of<'u>(
@@ -331,7 +332,7 @@ impl Reads {
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
         touched: &BTreeMap<String, Vec<PathBuf>>,
-        rests: &Rests<impl Fn(&str) -> Option<AskerNo>, impl Fn(Option<AskerNo>, QuestionNo) -> Vec<QuestionNo>>,
+        rests: &Rests<impl Fn(&str) -> Option<AskerNo>>,
     ) -> BTreeMap<String, BTreeMap<String, bool>> {
         self.take_all(store, world, makers);
         touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
@@ -358,13 +359,14 @@ impl Reads {
                 if known.get(asker, question).is_none() {
                     // An answer that a plug-in gives falls on no path of its own, and what it rests on can be an output of
                     // another unit. Then this unit reads from that one, and the run has to order them.
-                    let mut falls = self.compared_now(store, &mut ways, question).to_vec();
                     if path_of(store.facts.questions.get(question)).is_none() {
-                        for rest in (rests.on)(asker, question) {
-                            falls.extend(self.compared_now(store, &mut ways, rest));
-                        }
+                        let grounds = rests.today.layered_grounds(&store.facts, asker);
+                        self.below(&grounds, (asker, question), &mut known, |reads, no| {
+                            reads.compared_now(store, &mut ways, no).to_vec()
+                        });
+                    } else {
+                        known.keep(asker, question, self.compared_now(store, &mut ways, question).to_vec());
                     }
-                    known.keep(asker, question, falls);
                 }
                 found.extend(known.get(asker, question).into_iter().flatten());
             }
@@ -392,23 +394,28 @@ impl Reads {
         store: &Store,
         world: &World,
         units: &[Unit],
-        rests: &Rests<impl Fn(&str) -> Option<AskerNo>, impl Fn(Option<AskerNo>, QuestionNo) -> Vec<QuestionNo>>,
+        rests: &Rests<impl Fn(&str) -> Option<AskerNo>>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut reads = BTreeMap::new();
+        if self.made.count == 0 {
+            self.left_out |= !units.is_empty();
+            return reads;
+        }
         let (mut ways, mut known) = (Ways::new(world), Known::new(store.facts.questions.len()));
         for unit in units {
             let asker = (rests.asker_of)(&unit.unit);
             let mut found: BTreeSet<MakerNo> = BTreeSet::new();
             for note in store.all(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter()) {
                 let question = store.facts.notes.get(*note).question;
+                // A path that the unit asked about itself does not count here.
+                if path_of(store.facts.questions.get(question)).is_some() {
+                    continue;
+                }
                 if known.get(asker, question).is_none() {
-                    let mut falls = Vec::new();
-                    if path_of(store.facts.questions.get(question)).is_none() {
-                        for rest in (rests.on)(asker, question) {
-                            falls.extend(self.compared(store, &mut ways, rest));
-                        }
-                    }
-                    known.keep(asker, question, falls);
+                    let grounds = rests.today.layered_grounds(&store.facts, asker);
+                    self.below(&grounds, (asker, question), &mut known, |reads, no| {
+                        reads.compared(store, &mut ways, no).to_vec()
+                    });
                 }
                 found.extend(known.get(asker, question).into_iter().flatten());
             }
@@ -420,6 +427,42 @@ impl Reads {
             }
         }
         reads
+    }
+
+    /// Works out on whose outputs that falls on which the answer to this question rests, and keeps it in `known`. What is known is
+    /// not gone through again: a package rests on those that it imports, and a unit asks about all of them. Where all of it falls
+    /// on none, that is so for each question on the way too. `compared` gives on whose outputs a question falls by itself.
+    fn below(
+        &mut self,
+        grounds: &Grounds,
+        (asker, question): (Option<AskerNo>, QuestionNo),
+        known: &mut Known,
+        mut compared: impl FnMut(&mut Self, QuestionNo) -> Vec<MakerNo>,
+    ) {
+        let (mut next, mut seen, mut falls) = (vec![question], Set::default(), Vec::new());
+        while let Some(question) = next.pop() {
+            if let Some(all) = known.get(asker, question) {
+                falls.extend(all);
+                continue;
+            }
+            if seen.insert(question) {
+                self.walked += 1;
+                falls.extend(compared(self, question));
+                grounds.of(question, &mut next);
+            }
+        }
+        if falls.is_empty() {
+            seen.into_iter().for_each(|question| known.keep(asker, question, Vec::new()));
+        } else {
+            falls.sort_unstable();
+            falls.dedup();
+            known.keep(asker, question, falls);
+        }
+    }
+
+    /// How many answers and paths it went through on the way from an answer to what that rests on.
+    pub fn count_walked(&self) -> usize {
+        self.walked
     }
 
     /// A number that gets larger with each path of an output that was not known of its maker.
@@ -629,6 +672,63 @@ mod tests {
     use super::*;
 
     const PATHS: [&str; 7] = ["a", "a/b", "a/b/c", "a-b", "a-b/c", "ab", "d/e"];
+
+    /// Answers of the plug-in: `rests` has who asks, the question, and on which ones the answer rests that this one gets.
+    fn answers(rests: &[(Option<AskerNo>, QuestionNo, &[QuestionNo])]) -> Today {
+        let mut today = Today::default();
+        rests.iter().for_each(|(asker, question, on)| today.answer_rests_on((*asker, *question), on));
+        today
+    }
+
+    /// `1` rests on `2`, and that on `3`, which falls on the output of the maker 7. `4` rests on `5` and that on `6`, which fall on
+    /// none. In whichever order they are asked about, each has what lies below it, and what was found once is not gone through again.
+    #[test]
+    fn what_is_known_of_a_question_is_what_lies_below_it_in_whichever_order_they_are_asked_about() {
+        let today = answers(&[(None, 1, &[2]), (None, 2, &[3]), (None, 4, &[5]), (None, 5, &[6])]);
+        // Each with its steps. From above, 2 is gone through twice and 3 three times, since what falls on an output is only known of
+        // the question that was asked; 5 and 6 are known to have nothing. From below, each is gone through once.
+        for (order, steps) in [([1, 2, 3, 4, 5, 6], 9), ([2, 1, 3, 5, 4, 6], 7), ([6, 5, 4, 3, 2, 1], 6)] {
+            let (mut reads, mut known) = (Reads::default(), Known::new(8));
+            for question in order {
+                let falls = |_: &mut Reads, no: QuestionNo| if no == 3 { vec![7] } else { Vec::new() };
+                reads.below(&today.grounds(None), (None, question), &mut known, falls);
+            }
+            let all = [1, 2, 3, 4, 5, 6].map(|question| known.get(None, question).map(<[MakerNo]>::to_vec));
+            let (makes, none) = (Some(vec![7]), Some(Vec::new()));
+            assert_eq!(all, [makes.clone(), makes.clone(), makes, none.clone(), none.clone(), none], "{order:?}");
+            assert_eq!(reads.count_walked(), steps, "{order:?}");
+        }
+    }
+
+    /// The same question rests on what another unit makes for one asker, and on nothing for the other one.
+    #[test]
+    fn what_is_known_for_one_asker_is_not_known_for_another_one() {
+        let today = answers(&[(Some(0), 1, &[3]), (Some(1), 1, &[])]);
+        for order in [[0, 1], [1, 0]] {
+            let (mut reads, mut known) = (Reads::default(), Known::new(8));
+            for asker in order {
+                assert_eq!(known.get(Some(asker), 1), None, "{asker} did not ask yet");
+                let falls = |_: &mut Reads, no: QuestionNo| if no == 3 { vec![7] } else { Vec::new() };
+                reads.below(&today.grounds(Some(asker)), (Some(asker), 1), &mut known, falls);
+            }
+            assert_eq!([0, 1].map(|asker| known.get(Some(asker), 1).unwrap().len()), [1, 0], "{order:?}");
+        }
+    }
+
+    /// Where nobody made anything yet, no question is compared. So nobody may take those that were compared for all there are.
+    #[test]
+    fn where_nobody_made_anything_it_does_not_say_that_all_questions_were_compared() {
+        let dir = std::env::temp_dir().join(format!("incremental-reads-none-{}", std::process::id()));
+        let (store, today) = (Store::open(&dir).unwrap(), Today::default());
+        let world = World::new(&dir);
+        let rests = Rests { asker_of: |_: &str| None, today: &today };
+        let mut reads = Reads::default();
+        assert!(reads.of_answers(&store, &world, &[], &rests).is_empty() && !reads.left_out);
+        let unit: Unit = serde_json::from_value(serde_json::json!({ "unit": "a" })).unwrap();
+        assert!(reads.of_answers(&store, &world, &[unit], &rests).is_empty() && reads.left_out);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Three outputs at each of these paths in each order, of two makers. All is asked after each of them, so that what was
     /// remembered before the next one came is asked too. The first one or the first two come as the first ones of a run do.
