@@ -88,11 +88,7 @@ function PriorityWithWork({ work }: { work: readonly string[] }) {
           <p key={key}>{key}</p>
         ))}
       </section>
-      <PriorityMargin
-        id="rocq-lean"
-        today={activityModel.dateKey(new Date().toISOString())}
-        timeZone={new Intl.DateTimeFormat().resolvedOptions().timeZone}
-      />
+      <PriorityMargin id="rocq-lean" />
     </>
   );
 }
@@ -143,6 +139,17 @@ function relativeDayHeadings(): { at: string; heading: string }[] {
       at: heading.closest("li")?.querySelector("time")?.getAttribute("datetime") ?? "",
       heading: heading.textContent ?? "",
     }));
+}
+
+function startInLosAngeles() {
+  const previousZone = process.env.TZ;
+  restores.push(() => {
+    setSystemTime();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  });
+  process.env.TZ = "America/Los_Angeles";
+  setSystemTime(new Date("2026-11-12T18:00:00Z"));
 }
 
 test("the margin lists the priority's own history, newest first, with each actor and time", async () => {
@@ -206,14 +213,7 @@ test.each([
 ])(
   "a new history act appears under current headings without a parent work-list change after $name",
   async ({ at, now, zone, headings }) => {
-    const previousZone = process.env.TZ;
-    restores.push(() => {
-      setSystemTime();
-      if (previousZone === undefined) delete process.env.TZ;
-      else process.env.TZ = previousZone;
-    });
-    process.env.TZ = "America/Los_Angeles";
-    setSystemTime(new Date("2026-11-12T18:00:00Z"));
+    startInLosAngeles();
     const { client } = margin();
     await screen.findByText("retracted the relation to the issue CORE-4");
     const before = entries();
@@ -244,6 +244,33 @@ test.each([
     expect(relativeDayHeadings()).toEqual([...headings]);
   }
 );
+
+test("a zone that changes and changes back between two work-list changes leaves current headings", async () => {
+  startInLosAngeles();
+  const { client, rereadWork } = margin();
+  await screen.findByText("retracted the relation to the issue CORE-4");
+  const at = "2026-11-12T10:00:00Z";
+  const newest: PriorityAct = {
+    actor: alice,
+    asserted: true,
+    at,
+    field: "title",
+    issue: "",
+    value: "Speed work completed",
+  };
+
+  process.env.TZ = "Pacific/Auckland";
+  await act(async () => {
+    client.setQueryData(priorityHistoryQuery("rocq-lean").queryKey, [newest]);
+  });
+  await screen.findByText("wrote the title “Speed work completed”");
+  expect(relativeDayHeadings()).toEqual([{ at, heading: "Yesterday" }]);
+
+  process.env.TZ = "America/Los_Angeles";
+  rereadWork(["CORE-4", "CORE-5"]);
+
+  expect(relativeDayHeadings()).toEqual([{ at, heading: "Today" }]);
+});
 
 test("the visibility a priority is written with is no entry of the margin", async () => {
   const visibility: PriorityAct = {
@@ -303,11 +330,7 @@ test("a history that cannot be read says so, and lists nothing", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
-      <PriorityMargin
-        id="rocq-lean"
-        today={activityModel.dateKey(new Date().toISOString())}
-        timeZone={new Intl.DateTimeFormat().resolvedOptions().timeZone}
-      />
+      <PriorityMargin id="rocq-lean" />
     </QueryClientProvider>
   );
   restores.push(() => {

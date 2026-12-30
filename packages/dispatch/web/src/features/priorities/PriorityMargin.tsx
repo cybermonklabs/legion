@@ -47,26 +47,17 @@ function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
   return folded;
 }
 
-interface PriorityMarginProps {
-  readonly id: string;
-  readonly today: string;
-  readonly timeZone: string;
-}
-
-function PriorityHistory({ id }: { id: string }): ReactNode {
-  const history = useQuery(priorityHistoryQuery(id));
-  if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
-  if (history.isError)
-    return (
-      <p className={`text-sm ${dangerText}`} role="alert">
-        Could not load what happened to this priority.
-      </p>
-    );
-  const today = dateKey(new Date().toISOString());
+const HistoryList = memo(function HistoryList({
+  acts,
+  today,
+}: {
+  acts: readonly PriorityAct[];
+  today: string;
+}): ReactNode {
   let day = "";
   return (
     <ol className="space-y-3">
-      {foldRuns(history.data.filter((act) => act.field !== VISIBILITY)).map((act) => {
+      {foldRuns(acts.filter((act) => act.field !== VISIBILITY)).map((act) => {
         const heading = dayLabel(dateKey(act.at), today);
         const first = heading !== day;
         day = heading;
@@ -90,9 +81,27 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
       })}
     </ol>
   );
+});
+
+function PriorityHistory({ id }: { id: string }): ReactNode {
+  const history = useQuery(priorityHistoryQuery(id));
+  if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
+  if (history.isError)
+    return (
+      <p className={`text-sm ${dangerText}`} role="alert">
+        Could not load what happened to this priority.
+      </p>
+    );
+  return (
+    <HistoryList
+      acts={history.data}
+      key={new Intl.DateTimeFormat().resolvedOptions().timeZone}
+      today={dateKey(new Date().toISOString())}
+    />
+  );
 }
 
-export const PriorityMargin = memo(function PriorityMargin({ id }: PriorityMarginProps): ReactNode {
+export function PriorityMargin({ id }: { id: string }): ReactNode {
   return (
     <aside
       aria-label="Margin"
@@ -102,4 +111,4 @@ export const PriorityMargin = memo(function PriorityMargin({ id }: PriorityMargi
       <PriorityHistory id={id} />
     </aside>
   );
-});
+}
