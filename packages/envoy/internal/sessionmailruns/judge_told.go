@@ -2,6 +2,7 @@ package sessionmailruns
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,9 @@ type toldKnown struct {
 	unknownSince time.Time
 	offSince     map[string]time.Time
 	silent       bool
+	silentAt     time.Time
+	movedAt      time.Time
+	movesFrom    time.Time
 	wishSince    map[string]time.Time
 	wishesSilent map[string]bool
 	unfit        map[string]bool
@@ -32,6 +36,9 @@ func (w *world) standsSince() (time.Time, string) {
 	var since time.Time
 	why := ""
 	first := func(at time.Time, text string) {
+		if !at.IsZero() {
+			at = latest(at, w.movesFrom)
+		}
 		if !at.IsZero() && (since.IsZero() || at.Before(since)) {
 			since, why = at, text
 		}
@@ -113,19 +120,26 @@ func (w *world) judgeTold(t Told) {
 		case t.Since.Sub(since).Abs() > sinceSlack:
 			w.fail("standstill", "the host hears that the mail stands still since %s, and it was %s", t.Since.Sub(w.begin), since.Sub(w.begin))
 		}
-		w.silent = true
+		w.silent, w.silentAt = true, now
 	case ToldMailAnswers:
-		if since, why := w.standsSince(); !w.silent || !since.IsZero() {
+		if since, why := w.standsSince(); !w.silent || !since.IsZero() && !w.movedAt.After(w.silentAt) {
 			w.fail("standstill", "the host hears that the mail moves again: it was told of a standstill %v, and still %s", w.silent, why)
 		}
-		w.silent = false
+		w.silent, w.movesFrom = false, now
 	case ToldChangesSilent:
+		first := now
 		for _, topic := range t.Topics {
 			at, waits := w.wishSince[topic]
 			if !waits || w.wishesSilent[topic] || now.Sub(at) < silentAfter {
 				w.fail("standstill", "the host hears that %s has had no answer for two minutes: it waits %v, heard before %v", w.data.shortTopic(topic), waits, w.wishesSilent[topic])
 			}
 			w.wishesSilent[topic] = true
+			if waits && at.Before(first) {
+				first = at
+			}
+		}
+		if t.Since.Sub(first).Abs() > sinceSlack {
+			w.fail("standstill", "the host hears that a change has had no answer since %s, and it was %s", t.Since.Sub(w.begin), first.Sub(w.begin))
 		}
 	case ToldChangesAnswered:
 		for _, topic := range t.Topics {
@@ -141,6 +155,25 @@ func (w *world) judgeTold(t Told) {
 		w.unfitTold[t.Call] = true
 	default:
 		w.fail("standstill", "the host hears %q, which is no word of this file", t.Kind)
+	}
+}
+
+func (w *world) judgeAsked(s Status, says Said) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.run.Faults) > 0 || w.out == nil {
+		return
+	}
+	got := Said{
+		Number: s.Mail.Number, Answered: s.Mail.Answered, HandledAbove: s.Mail.HandledAbove, CameLive: s.Mail.CameLive, CameByPage: s.Mail.CameByPage,
+		DroppedLive: s.DroppedLive, Reads: s.Mail.Reads, OpenFor: says.OpenFor,
+	}
+	open := time.Duration(0)
+	if !s.Mail.OldestOpenSince.IsZero() {
+		open = time.Since(s.Mail.OldestOpenSince)
+	}
+	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce {
+		w.fail("told", "the library says of its mail %+v, open for %s, want %+v", got, open, says)
 	}
 }
 

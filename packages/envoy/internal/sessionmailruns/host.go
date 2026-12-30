@@ -32,7 +32,7 @@ type Item struct {
 type Unreadable struct {
 	MessageID string
 	Newer     bool
-	Format    uint64
+	Format    float64
 }
 
 // Gap is a gap as the service names it. FollowsSlept says that the topics brought nothing in that time.
@@ -50,7 +50,6 @@ type Change struct {
 // List is a list of the service as the host saves it.
 type List struct {
 	At        native.SessionListBase
-	ListID    string
 	Topics    []string
 	LeavesOut map[string][]string
 }
@@ -112,13 +111,12 @@ type Told struct {
 }
 
 type hostRecord struct {
+	ended map[string]bool
 	Saved
 	follows   []string
 	notKnown  bool
 	handled   map[string]bool
 	gaps      []native.SessionMailGap
-	unread    map[string]bool
-	missing   []Missing
 	changes   int
 	failUntil time.Time
 	asked     map[string]int
@@ -145,7 +143,7 @@ func (h *hostRecord) wish(topic string, ends bool) Change {
 		last := waiting[len(waiting)-1]
 		c.WasFollowed = !last.Ends && last.WasFollowed
 	default:
-		c.WasFollowed = h.List != nil && slices.Contains(h.List.Topics, topic)
+		c.WasFollowed = h.List != nil && slices.Contains(h.List.Topics, topic) && !h.ended[topic]
 	}
 	h.Changes = append(h.Changes, c)
 	h.settle()
@@ -154,7 +152,7 @@ func (h *hostRecord) wish(topic string, ends bool) Change {
 
 func (h *hostRecord) settle() {
 	if h.List != nil {
-		h.follows = slices.Clone(h.List.Topics)
+		h.follows = slices.DeleteFunc(slices.Clone(h.List.Topics), func(topic string) bool { return h.ended[topic] })
 	}
 	for _, c := range h.Changes {
 		h.follows = slices.DeleteFunc(h.follows, func(topic string) bool { return topic == c.Topic })
@@ -165,13 +163,21 @@ func (h *hostRecord) settle() {
 }
 
 func (h *hostRecord) save(news News) {
+	before := h.Changes
 	h.Changes = slices.DeleteFunc(slices.Clone(h.Changes), func(c Change) bool { return slices.Contains(news.Answered, c.ID) })
 	for _, c := range slices.Backward(news.Changes) {
 		if !slices.ContainsFunc(h.Changes, func(x Change) bool { return x.ID == c.ID }) {
 			h.Changes = append([]Change{c}, h.Changes...)
 		}
 	}
+	for _, off := range news.TakenOff {
+		if off.Reason != changedElsewhere {
+			h.Changes = slices.DeleteFunc(h.Changes, func(c Change) bool { return c.Topic == off.Topic && !c.Ends && c.WasFollowed })
+			h.ended[off.Topic] = true
+		}
+	}
 	for _, on := range news.TakenOn {
+		delete(h.ended, on.Topic)
 		for i := range h.Changes {
 			if h.Changes[i].Topic == on.Topic {
 				h.Changes[i].WasFollowed = false
@@ -181,6 +187,11 @@ func (h *hostRecord) save(news News) {
 	if news.List != nil {
 		l := *news.List
 		h.List = &l
+		for _, change := range before {
+			if slices.Contains(news.Answered, change.ID) && !change.Ends && slices.Contains(l.Topics, change.Topic) {
+				delete(h.ended, change.Topic)
+			}
+		}
 	}
 	if news.FollowsGone {
 		h.follows, h.notKnown = nil, false
@@ -193,7 +204,6 @@ func (h *hostRecord) save(news News) {
 	}
 	h.PathChangeSaved = cmp.Or(news.PathChangeSaved, h.PathChangeSaved)
 	h.ProjectRecord = cmp.Or(news.ProjectRecord, h.ProjectRecord)
-	h.missing = append(h.missing, news.Missing...)
 	h.settle()
 }
 
@@ -223,11 +233,10 @@ type hostCall struct {
 }
 
 type running struct {
-	open    []*hostCall
-	back    int
-	turns   int
-	saving  bool
-	changes []Change
+	open   []*hostCall
+	back   int
+	turns  int
+	saving bool
 }
 
 func newRunning() running { return running{} }
@@ -238,7 +247,10 @@ func newRunning() running { return running{} }
 func (o *Outside) Give(item Item, number int, answer func(Answer) int) bool {
 	taken, stops := o.world.give(o, item, number, answer)
 	if stops {
-		o.client.Stop(0)
+		o.world.mu.Lock()
+		client := o.client
+		o.world.mu.Unlock()
+		client.Stop(0)
 	}
 	return taken
 }
@@ -272,6 +284,11 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	}
 	w.say("host gets %s with %d", c.name, number)
 	c.at = w.fault(callGive)
+	c.stale = number < w.back
+	c.at.waitsNo = c.stale
+	if c.at.due == "host_not_given" || c.at.due == "host_stops" || c.at.due == "host_waits" && !c.stale {
+		w.takes(c.at)
+	}
 	w.judgeGiven(c, item)
 	if c.at.due == "host_not_given" {
 		w.say("the host does not get %s", c.name)
@@ -282,11 +299,14 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	takes := w.data.World.HostTakes.d()
 	switch {
 	case c.at.due == "host_waits":
-		takes = w.data.World.SaveWaits.d()
+		takes = max(takes, w.data.World.SaveWaits.d())
+		if c.message != nil {
+			takes = max(takes, c.message.hostTakes)
+		}
 	case c.message != nil && c.message.hostTakes > 0:
 		takes = c.message.hostTakes
 	}
-	if c.stale = number < w.back; c.stale {
+	if c.stale {
 		takes = 0
 	}
 	w.busyUntil = latest(w.busyUntil, time.Now().Add(takes))
@@ -324,7 +344,9 @@ func (w *world) decide(o *Outside, c *hostCall) {
 		a = Never
 	}
 	if a == NotNow {
-		h.asked[c.name]++
+		if c.at.due == "host_not_now" {
+			w.takes(c.at)
+		}
 		off := []*hostCall{c}
 		for _, x := range w.open {
 			if x != c && x.order.compare(c.order) > 0 {
@@ -332,11 +354,18 @@ func (w *world) decide(o *Outside, c *hostCall) {
 			}
 		}
 		slices.SortFunc(off, func(x, y *hostCall) int { return y.order.compare(x.order) })
+		for _, x := range off {
+			h.asked[x.name]++
+		}
 		w.mu.Unlock()
 		for _, x := range off {
 			w.answers(o, x, NotNow)
 		}
 		return
+	}
+	c.at.written = true
+	if c.at.due == "crash_before_save" || c.at.due == "crash_after_save" {
+		w.takes(c.at)
 	}
 	if c.at.due == "crash_before_save" {
 		w.mu.Unlock()
@@ -346,9 +375,7 @@ func (w *world) decide(o *Outside, c *hostCall) {
 	switch {
 	case c.gap != nil:
 		h.gaps = append(h.gaps, c.gap.SessionMailGap)
-	case c.unread != nil:
-		h.unread[c.message.id] = true
-	case a == Handled:
+	case c.unread == nil && a == Handled:
 		h.handled[c.message.id] = true
 	}
 	if status.ListConfirmedAt.After(h.ListConfirmedAt) {
@@ -403,6 +430,7 @@ func (o *Outside) Save(news News, stored func(error)) {
 	}
 	w.say("save %s", w.newsText(news))
 	f := w.fault(callSave)
+	w.takes(f)
 	if w.saving {
 		w.fail("save", "a second save goes to the host while one is out")
 	}
@@ -459,6 +487,7 @@ func (o *Outside) WholeList(answer func(changes []Change, known bool)) {
 	}
 	w.say("the host is asked for its whole list")
 	f := w.fault(callWhole)
+	w.takes(f)
 	w.judgeHostAsked()
 	after := w.data.World.SaveAfter.d()
 	if f.due == "save_waits" {

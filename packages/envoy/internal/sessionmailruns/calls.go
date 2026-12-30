@@ -3,6 +3,7 @@ package sessionmailruns
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -110,6 +111,9 @@ func (w *world) serve(c call) []byte {
 		}
 		return must(native.EncodeHeartbeatAnswer(a))
 	case native.SessionCallVerbList:
+		if time.Now().Before(w.listWaitsUntil) {
+			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Refusal: tryAgain(20 * time.Second)}))
+		}
 		result, no := w.stores.changeList(c.rights, *c.list)
 		return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Result: result, Refusal: no}))
 	case native.SessionCallVerbMail:
@@ -119,6 +123,8 @@ func (w *world) serve(c call) []byte {
 			w.longWait, result, no = false, nil, tryAgain(30*longestWait)
 		case time.Now().Before(w.noListUntil):
 			result, no = nil, &refusal{Code: native.SessionCallRefusalNoList}
+		case time.Now().Before(w.mailWaitsUntil):
+			result, no = nil, tryAgain(20*time.Second)
 		}
 		return must(native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: c.requestID, Result: result, Refusal: no}))
 	case native.SessionCallVerbReceipt:
@@ -307,7 +313,7 @@ func (s *stores) liveForm(c *stored, owner string) (map[string][]string, []byte)
 	}
 	out := headers.Map()
 	out[native.HeaderNatsStream] = []string{native.MailboxStream}
-	out[native.HeaderNatsSubject] = []string{must(native.SessionMailboxSubject(owner, contextID(s.world, owner, "full")))}
+	out[native.HeaderNatsSubject] = []string{must(native.SessionMailboxSubject(owner, contextID(s.world, owner, c.rights)))}
 	out[native.HeaderNatsSequence] = []string{native.FormatSequence(c.seq)}
 	out[native.HeaderNatsLastSequence] = []string{"0"}
 	if c.message.bad != "" {
@@ -322,6 +328,12 @@ func (m *message) subject() string {
 		return must(native.AgentInputSubject("acme", sessionID, native.AgentInputInstruction))
 	case kindForeign:
 		return must(native.AgentInputSubject("acme", otherSession, native.AgentInputInstruction))
+	case kindElsewhere:
+		return must(native.AgentInputSubject("ops", sessionID, native.AgentInputInstruction))
+	case kindMisshapen:
+		return must(native.AgentInputSubject("acme", sessionID, native.AgentInputInstruction)) + ".more"
+	case kindLaterOrder:
+		return strings.TrimSuffix(must(native.AgentInputSubject("acme", sessionID, native.AgentInputInstruction)), native.AgentInputInstruction) + "wish"
 	case kindModeOther, kindModeNumber, kindModeTaken:
 		return "notifications.agent." + sessionID
 	}
@@ -329,6 +341,17 @@ func (m *message) subject() string {
 		return strings.TrimSuffix(m.topic, ">") + "note"
 	}
 	return "notifications.agent." + sessionID
+}
+
+var newerFormats = map[string]float64{
+	kindNewer: 3, kindNewerLast: native.JSONSequenceMax, kindNewerPast: native.JSONSequenceMax + 1, kindNewerHuge: 1e30, kindNewerPart: 1.5,
+}
+
+func sendable(format float64) uint64 {
+	if format != math.Trunc(format) || format > native.JSONSequenceMax {
+		return 0
+	}
+	return uint64(format)
 }
 
 func (m *message) body() string {
@@ -345,8 +368,8 @@ func (m *message) body() string {
 		"event_id": m.name, "source": "agent", "source_event_id": m.name, "topic": m.subject(), "dedupe_key": m.name, "issued_at": 1,
 		"payload_summary": m.name, "payload": string(must(json.Marshal(payload))), "trace_id": "trace", "sender": map[string]any{"session_id": otherSession},
 	}
-	if m.kind == kindNewer {
-		envelope["format"] = 3
+	if format, ok := newerFormats[m.kind]; ok {
+		envelope["format"] = format
 	}
 	text := string(must(json.Marshal(envelope)))
 	if m.kind == kindBroken {

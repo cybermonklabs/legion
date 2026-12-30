@@ -62,11 +62,18 @@
     "never_ready": "the host says not now until `host_takes` seconds after it was stored",
     "never": "the host refuses it for good",
     "newer": "its format is newer than the library reads",
+    "newer_by_the_largest_number": "its format is 9007199254740991, the largest that a refusal can carry",
+    "newer_past_the_largest_number": "its format is 9007199254740992",
+    "newer_by_a_huge_number": "its format is 1e30",
+    "newer_by_a_fraction": "its format is 1.5",
     "broken": "it does not parse",
     "unknown_kind": "its kind is unknown to the library",
     "too_large": "fan-out has put a word in place of its text",
     "own_order": "an order of this session's own daemon",
     "foreign_order": "an order that names another session",
+    "order_of_another_project": "an order for this session, under the name of another project",
+    "malformed_order": "an order whose subject has one part too many",
+    "order_of_a_later_kind": "an order of a kind that no library knows",
     "mode_not_taken": "a direct message in a delivery mode that the host does not take",
     "mode_is_a_number": "a direct message whose delivery mode is no word",
     "mode_taken": "a direct message in a mode that the host takes",
@@ -86,8 +93,8 @@
     "end": "the host ends the session for good",
     "follow": "the host saves a wish to follow, and hands it on",
     "unfollow": "the host saves a wish to follow no more, and hands it on",
-    "other_program": "another program of the session changes the list, under its own `rights`",
-    "host_has": "what the host has saved before the start: the mark `listWasAsked`, no list, follows that were followed before, or that it does not know its topics",
+    "other_program": "another program of the session changes the list, under its own `rights` or without a right that names no project (`others`), or signs in with these topics where there is no list",
+    "host_has": "what the host has saved before the start: the mark `listWasAsked`, no list, follows that were followed before, that it does not know its topics, or a list of another number, `list_seq`",
     "host_forgets": "the host has lost its list and follows `topics` besides",
     "lose": "no server can read this message any more",
     "find": "it can be read again",
@@ -100,6 +107,9 @@
     "away": "the service answers nothing for some seconds",
     "unknown": "the mail part of a heartbeat is unknown for some seconds",
     "mail_no_list": "`mail` says that there is no list for some seconds",
+    "mail_waits": "`mail` names a wait of 20 seconds, for some seconds",
+    "list_waits": "`list` does",
+    "ask": "the host asks how the mail stands, and the library answers what `says` holds; `open_for` is how long the oldest call is open. Only the plain run asks",
     "long_wait": "the next `mail` is answered with a wait of 30 days",
     "note_gap": "the service notes a gap whose kind is `name`"
   },
@@ -281,12 +291,12 @@
       "has_to": "The first answer to a request counts, in either order of the two. The tries of one `list` are one call: the first definite answer to any try ends it, and settles only what that try carried. `unavailable`, `bad_request` and an answer that cannot be read end their own try alone. For two tries of `mail` or `receipt` the other rows decide."
     },
     "place": {
-      "must_not": "A receipt names a place that passes a copy which is not handled, refused with an answer, hidden, gone or under a saved gap, or a place without the `log_seq` of its own copy. Judged on arrival, by the model's own record.",
-      "has_to": "Once the first unfinished copy changes, a receipt names the new place. It goes at once when no receipt is open, without waiting for another copy. A place that was sent and that an answer shows lower goes again with growing pauses, and a place never sent goes at once also in such a pause. A wait that the service named holds each receipt."
+      "must_not": "A receipt names a place that passes a copy which is not handled, refused with an answer, hidden, gone or under a saved gap, or a place without the `log_seq` of its own copy. It passes no copy that the host still has, also where the copy itself is gone. Judged on arrival, by the model's own record.",
+      "has_to": "Once the first unfinished copy changes, a receipt names the new place. It goes at once when no receipt is open, without waiting for another copy. A place that was sent and that an answer shows lower goes again with growing pauses, and a place never sent goes at once also in such a pause. A wait that the service named holds each receipt. On a new connection whose first copy is still open, a receipt for a gap alone can leave the place out."
     },
     "handled": {
       "must_not": "`handled` names a copy that this host has not handled: a refused, a hidden or an opened one.",
-      "has_to": "It names the newest one handled, also where that lies above the place, under its own log."
+      "has_to": "It names the newest one handled, also where that lies above the place, under its own log, and goes at once. A copy of the present log takes the place of one from a log that is gone, and never the other way round."
     },
     "first page": {
       "must_not": "A receipt or a refusal goes on a new connection before its first page has come.",
@@ -298,7 +308,7 @@
     },
     "gap": {
       "must_not": "A gap is confirmed before its save, or given again after its save. A copy of its page starts before it.",
-      "has_to": "Each gap that a page brings is given, comes again after 5 seconds until it is saved, and is then confirmed, also by a receipt with nothing else. `gaps` in a heartbeat brings one read."
+      "has_to": "Each gap that a page brings is given as the page has it, with its open start, comes again after 5 seconds until it is saved, and is then confirmed, also by a receipt with nothing else. `gaps` in a heartbeat brings one read."
     },
     "sign-in": {
       "must_not": "A read goes before the sign-in is stored. A first `list` carries a change, or no `base` although the host saved one.",
@@ -314,11 +324,11 @@
     },
     "save": {
       "must_not": "A list is saved without its own number, or a change is struck without its answer. A notice stands in a save that no answer explains.",
-      "has_to": "Each list taken in is saved, with number, answers and notices in one write. A save that fails goes again after 5 seconds."
+      "has_to": "Each list taken in is saved, with number, answers, notices and what each topic leaves out in one write. A save that fails goes again after 5 seconds."
     },
     "told": {
       "must_not": "The host hears twice of the same refused, taken-off or added topic, or of one that nothing happened to.",
-      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`. The save that first tells of a removal also ends a waiting follow with `wasFollowed`. A heartbeat's removal counts for nothing while a call that asks for the topic is open."
+      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
     },
     "add back": {
       "must_not": "A topic is added back that rule 7 does not add back. The sign-in waits for another save than the one that tells of the topic.",
@@ -334,7 +344,7 @@
     },
     "waits": {
       "must_not": "A call goes again before the wait that the service named, or without a step forward sooner than 5, 10, 20 and then 30 seconds.",
-      "has_to": "It goes again at the latest a quarter after that. After a new connection it goes once at once. After an answer the pauses begin at 5 seconds again. A wait of 30 days is over after one day."
+      "has_to": "It goes again at the latest a quarter after that. After a new connection it goes once at once. After an answer the pauses begin at 5 seconds again. A named wait stands over a new connection, and one of 30 days is over after exactly one day."
     },
     "one at a time": {
       "must_not": "Two calls of `list`, `mail` or `receipt` are open together, or one goes in the wait of its own kind.",
@@ -342,19 +352,19 @@
     },
     "heartbeat": {
       "must_not": "`at_host` names a copy that the host never got. A repeated answer or one that cannot be read starts a call.",
-      "has_to": "A heartbeat goes in its period, with the highest number that was given to the host. Its mail part counts by itself, and a bad one leaves the presence as it is."
+      "has_to": "On a new connection it goes before the first read. After that a heartbeat goes in its period, with the highest number that was given to the host. Its mail part counts by itself, and a bad one leaves the presence as it is."
     },
     "standstill": {
       "must_not": "The host is told that the mail stands still while it moves, or a second time for the same standstill.",
-      "has_to": "After two minutes it is told once, and since when, over any number of connections. When the mail moves again, it is told that. The same for a change of a topic without an answer, and once for a call that the service calls malformed."
+      "has_to": "After two minutes it is told once, and since when, over any number of connections. When the mail moves again, it is told that. The same for a change of a topic without an answer, and once for a call that the service calls malformed, a heartbeat too."
     },
     "stop": {
       "must_not": "After the host's word a further copy starts. The list ends. The program is gone before its presence has ended.",
-      "has_to": "Open calls and receipts have the bound that is left. The presence ends within it."
+      "has_to": "The presence ends within the bound, and not before the open calls and the receipts have their answers, unless 5 seconds or less are left. With nothing to wait for it ends at once."
     },
     "end for good": {
       "must_not": "Another try of a `list` goes out after the host's word, or anything but the repeated end after the end, before the host opens the session again.",
-      "has_to": "The end names the list's own id and goes until it is answered. It waits only for a sign-in that is out already, and names the list of its answer. With no list known, only the presence ends."
+      "has_to": "The end names the list's own id and goes until it is answered. It waits only for a sign-in that is out already, at `try again` for an older try too, and names the newest list that an answer has named in this program. With none named, only the presence ends. An open question to the host holds nothing."
     }
   },
   "scripts": [
@@ -383,12 +393,43 @@
     },
     {
       "name": "a full row",
-      "why": "LV4, RC2: the first call takes long, and 40 more wait behind it",
+      "why": "RC2: the first call takes long, 40 more wait behind it, and a new connection brings all of them again",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 2, "do": "store", "kinds": ["slow"], "host_takes": 150 },
-        { "at": 3, "do": "store", "kinds": ["known", "known", "plain"], "count": 7, "every": 0.05 },
+        { "at": 3, "do": "live", "works": false },
+        {
+          "at": 3.1,
+          "do": "store",
+          "kinds": ["known", "known", "known", "plain"],
+          "count": 10,
+          "every": 0.05
+        },
+        { "at": 6, "do": "live", "works": true },
+        { "at": 6.1, "do": "store", "kinds": ["plain"] },
         { "at": 100, "do": "break" }
+      ]
+    },
+    {
+      "name": "a full row over a new connection",
+      "why": "RD7, RC5: the first page is read and held, and the receipt goes after it",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["slow"], "host_takes": 1.92 },
+        { "at": 2.1, "do": "store", "kinds": ["slow"], "count": 16, "host_takes": 300 },
+        { "at": 4, "do": "break" },
+        { "at": 4.2, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a full row is put off behind a first page",
+      "why": "RD7: what the new page brought is dropped, and all comes again in order",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["slow"], "count": 4, "host_takes": 60 },
+        { "at": 2.1, "do": "store", "kinds": ["off_late"], "count": 12, "host_takes": 3.4 },
+        { "at": 4, "do": "break" },
+        { "at": 4.2, "do": "store", "kinds": ["plain"], "count": 4 }
       ]
     },
     {
@@ -426,7 +467,7 @@
     },
     {
       "name": "put off behind a first page",
-      "why": "RD5, RD7, RC5: a page of the new connection holds later mail",
+      "why": "RD5, RD7: a page of the new connection holds later mail",
       "steps": [
         { "at": 0, "do": "start" },
         {
@@ -483,6 +524,39 @@
       ]
     },
     {
+      "name": "formats that no refusal can carry",
+      "why": "NF1: the refusal names no number then, and the host hears the exact one",
+      "steps": [
+        { "at": 0, "do": "start" },
+        {
+          "at": 2,
+          "do": "store",
+          "kinds": [
+            "newer_by_the_largest_number",
+            "newer_past_the_largest_number",
+            "newer_by_a_huge_number",
+            "newer_by_a_fraction",
+            "plain"
+          ],
+          "every": 0.2
+        },
+        { "at": 20, "do": "live", "works": false },
+        {
+          "at": 21,
+          "do": "store",
+          "kinds": [
+            "newer_by_the_largest_number",
+            "newer_past_the_largest_number",
+            "newer_by_a_huge_number",
+            "newer_by_a_fraction",
+            "plain"
+          ],
+          "every": 0.2
+        },
+        { "at": 30, "do": "live", "works": true }
+      ]
+    },
+    {
       "name": "orders and modes",
       "why": "NF3, NF6: what is not for this host is refused without a word to it",
       "steps": [
@@ -494,6 +568,9 @@
             "plain",
             "own_order",
             "foreign_order",
+            "order_of_another_project",
+            "malformed_order",
+            "order_of_a_later_kind",
             "mode_not_taken",
             "mode_is_a_number",
             "mode_taken",
@@ -505,7 +582,15 @@
         {
           "at": 21,
           "do": "store",
-          "kinds": ["own_order", "foreign_order", "mode_not_taken", "plain"],
+          "kinds": [
+            "own_order",
+            "foreign_order",
+            "order_of_another_project",
+            "malformed_order",
+            "order_of_a_later_kind",
+            "mode_not_taken",
+            "plain"
+          ],
           "every": 0.2
         },
         { "at": 30, "do": "live", "works": true }
@@ -513,7 +598,7 @@
     },
     {
       "name": "a hidden copy comes to light",
-      "why": "RI1, RI2, RI5, RC3, RC6: passed while hidden, and given late",
+      "why": "RI1, RI2, RI5, RC3, RC6: passed while hidden, given late, and never from the connection before",
       "steps": [
         { "at": -1, "do": "rights", "rights": "narrow" },
         { "at": 0, "do": "start" },
@@ -526,6 +611,7 @@
           "host_takes": 20
         },
         { "at": 8, "do": "rights", "rights": "full" },
+        { "at": 39.97, "do": "store", "kinds": ["plain"], "projects": ["OPS"] },
         { "at": 40, "do": "rights", "rights": "narrow" },
         {
           "at": 42,
@@ -599,13 +685,23 @@
     },
     {
       "name": "refused for good",
-      "why": "RC7, RC12: a refusal that crosses a break and a start",
+      "why": "RC7: a refusal that crosses a break and a start",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 2, "do": "store", "kinds": ["plain", "never", "plain"], "every": 0.05 },
         { "at": 2.2, "do": "break" },
         { "at": 20, "do": "crash" },
         { "at": 30, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the last message is refused by the library",
+      "why": "RC12: the receipt names the message before it as handled, and nothing is told at the start",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain", "newer"], "every": 0.05 },
+        { "at": 20, "do": "crash" },
+        { "at": 40, "do": "store", "kinds": ["plain"] }
       ]
     },
     {
@@ -659,6 +755,20 @@
         },
         { "at": 8, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
         { "at": 9, "do": "store", "kinds": ["plain", "plain"], "every": 1 }
+      ]
+    },
+    {
+      "name": "the mailbox comes back while a refusal has no answer",
+      "why": "LO1: the refusal goes out under the new number, and the other message under the old one reaches the host",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 3, "do": "moment", "name": "a" },
+        { "at": 4, "do": "away", "for": 12 },
+        { "at": 4.01, "do": "store", "kinds": ["newer"] },
+        { "at": 8, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 9, "do": "store", "kinds": ["plain"] },
+        { "at": 10, "do": "copy_again", "copies": 2 }
       ]
     },
     {
@@ -777,6 +887,20 @@
       ]
     },
     {
+      "name": "an end beside a topic that is too large",
+      "why": "FO7: the end and the other follows go through, and the host hears of the large one alone",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 3, "do": "later", "for": 0.05 },
+        { "at": 3.02, "do": "follow", "topic": "half" },
+        { "at": 3.04, "do": "unfollow", "topic": "T1" },
+        { "at": 3.05, "do": "follow", "topics": ["T2", "big", "T3"] },
+        { "at": 20, "do": "crash" },
+        { "at": 60, "do": "store", "kinds": ["plain"], "topic": "T3" }
+      ]
+    },
+    {
       "name": "the service takes a topic off",
       "why": "FO12: told once, and never added again",
       "steps": [
@@ -784,6 +908,121 @@
         { "at": 2, "do": "follow", "topics": ["T1", "T2"] },
         { "at": 30, "do": "taken_off", "topic": "T1" },
         { "at": 130, "do": "follow", "topic": "T3" }
+      ]
+    },
+    {
+      "name": "a list is the first to tell of a removal",
+      "why": "FO12: its answer names the topic, and the host hears of it once",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["T1", "T2"] },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 25, "do": "follow", "topic": "T3" },
+        { "at": 100, "do": "store", "kinds": ["plain"], "topic": "T3" }
+      ]
+    },
+    {
+      "name": "a marked follow finds its topic taken off",
+      "why": "FO12: changed names the removal to a start without a list, and the follow ends with the notice",
+      "steps": [
+        { "at": -3, "do": "other_program", "follow": ["T1", "T2"] },
+        { "at": -2, "do": "taken_off", "topic": "T1" },
+        { "at": -1, "do": "host_has", "no_list": true, "mark": true, "followed_before": ["T1"] },
+        { "at": 0, "do": "start" },
+        { "at": 30, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "a lower list names a removal",
+      "why": "FO12: one topic is added back, and the other one is told as taken off",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["T1", "T2", "T3"] },
+        { "at": 3, "do": "taken_off", "topic": "T1" },
+        { "at": 4, "do": "other_program", "unfollow": ["T3"] },
+        { "at": 10, "do": "crash" },
+        { "at": 11, "do": "host_has", "list_seq": 5000000 },
+        { "at": 60, "do": "store", "kinds": ["plain"], "topic": "T3" }
+      ]
+    },
+    {
+      "name": "a topic is followed again after the word on its removal",
+      "why": "FO12: the new follow has no mark and goes out, although the service still names the removal",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 90.17, "do": "follow", "topic": "T1" },
+        { "at": 120, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a follow comes before the word on its removal is saved",
+      "why": "FO12: no list carries it before that, and it ends with that write",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["T1", "T2"] },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 90.12, "do": "follow", "topic": "T1" },
+        { "at": 90.13, "do": "unfollow", "topic": "T2" },
+        { "at": 120, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "an end waits while its topic is taken off",
+      "why": "FO12: the notice ends no waiting end",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["T1", "T2"] },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 20.02, "do": "unfollow", "topic": "T1" },
+        { "at": 100, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "a topic is taken off twice",
+      "why": "FO12: the second removal is a new one, once an answer no longer named the first",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 100, "do": "follow", "topic": "T1" },
+        { "at": 120, "do": "taken_off", "topic": "T1" },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "an older list comes after the word on a removal",
+      "why": "FO12: it still holds the topic, and neither brings it back nor ends what was told",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 89.4, "do": "follow", "topic": "T3" },
+        { "at": 89.5, "do": "taken_off", "topic": "T1" },
+        { "at": 100, "do": "store", "kinds": ["plain"], "topic": "T3" }
+      ]
+    },
+    {
+      "name": "another program follows a removed topic again",
+      "why": "FO12: the host hears of that too",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 90.12, "do": "other_program", "follow": ["T1"] },
+        { "at": 120, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "the word on a removal stands over an unknown heartbeat",
+      "why": "FO12: an answer without taken_off ends nothing",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "taken_off", "topic": "T1" },
+        { "at": 90.12, "do": "list_waits", "for": 120 },
+        { "at": 170, "do": "unknown", "for": 15 },
+        { "at": 260, "do": "store", "kinds": ["plain"] }
       ]
     },
     {
@@ -819,11 +1058,32 @@
     },
     {
       "name": "a mark without a list",
-      "why": "FO6: a waiting follow that was followed before comes as taken on",
+      "why": "a waiting follow that was followed before comes as taken on",
       "steps": [
         { "at": -1, "do": "host_has", "no_list": true, "mark": true, "followed_before": ["T1"] },
         { "at": 0, "do": "start" },
         { "at": 30, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "another program is quicker with its whole list",
+      "why": "FO6: the list that changed brings gets the own topics back",
+      "steps": [
+        { "at": -1, "do": "host_forgets", "topics": ["T1"] },
+        { "at": -0.5, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 0, "do": "start" },
+        { "at": 0.22, "do": "other_program", "follow": ["T3"] },
+        { "at": 30, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a number that is far too high",
+      "why": "LO11: a base of 5,000,000 counts as null, and the list that changed brings is taken in",
+      "steps": [
+        { "at": -1, "do": "host_has", "list_seq": 5000000 },
+        { "at": 0, "do": "start" },
+        { "at": 20, "do": "follow", "topic": "T1" },
+        { "at": 60, "do": "store", "kinds": ["plain"], "topic": "T1" }
       ]
     },
     {
@@ -841,7 +1101,7 @@
     },
     {
       "name": "the program stops",
-      "why": "EN1, EN2, EN4: the receipt first, and the list stays",
+      "why": "EN1: the receipt first, and the list stays",
       "steps": [
         { "at": 0, "do": "start" },
         {
@@ -852,6 +1112,27 @@
           "host_takes": 3
         },
         { "at": 3, "do": "stop" },
+        { "at": 30, "do": "start" }
+      ]
+    },
+    {
+      "name": "the program stops just after a new connection",
+      "why": "EN4: one page is read, then the receipt goes, then the presence ends",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["slow"], "host_takes": 1.92 },
+        { "at": 4, "do": "break" },
+        { "at": 5.02, "do": "stop" },
+        { "at": 30, "do": "start" }
+      ]
+    },
+    {
+      "name": "the program has one second to stop",
+      "why": "EN2: a call that does not end holds nothing up",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain", "slow"], "every": 0.05, "host_takes": 600 },
+        { "at": 2.2, "do": "stop", "within": 1 },
         { "at": 30, "do": "start" }
       ]
     },
@@ -911,8 +1192,20 @@
       ]
     },
     {
+      "name": "the session ends while a heartbeat is out",
+      "why": "FO18: its answer shows no list, and brings none back",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 89, "do": "store", "kinds": ["slow"], "host_takes": 4 },
+        { "at": 90.02, "do": "end" },
+        { "at": 200, "do": "start" },
+        { "at": 202, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
       "name": "the session ends for good",
-      "why": "FO18, EN3: nothing goes out after the end",
+      "why": "EN3: the end names the list, and nothing goes out after it",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 2, "do": "follow", "topic": "T1" },
@@ -925,7 +1218,7 @@
     },
     {
       "name": "the service is away",
-      "why": "HB3, HB4, HB7, RD10: the pauses, two connections and one word of it",
+      "why": "HB3, HB4, HB7: the pauses, two connections, one word of it, and a second time",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 2, "do": "store", "kinds": ["plain"] },
@@ -933,7 +1226,21 @@
         { "at": 4, "do": "store", "kinds": ["plain"] },
         { "at": 5, "do": "follow", "topic": "T1" },
         { "at": 100, "do": "break" },
-        { "at": 300, "do": "store", "kinds": ["plain"] }
+        { "at": 300, "do": "store", "kinds": ["plain"] },
+        { "at": 1200, "do": "away", "for": 60 },
+        { "at": 1201, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the mail has to wait again and again",
+      "why": "RD10: each wait is kept, and the host hears of it after two minutes, though heartbeats are answered",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "mail_waits", "for": 200 },
+        { "at": 3, "do": "live", "works": false },
+        { "at": 4, "do": "store", "kinds": ["plain"] },
+        { "at": 5, "do": "live", "works": true },
+        { "at": 6, "do": "store", "kinds": ["plain"] }
       ]
     },
     {
@@ -980,7 +1287,7 @@
     },
     {
       "name": "a new connection every nine minutes",
-      "why": "LV13: what is open is not given again, and new mail comes once",
+      "why": "LV13: what is open is not given again, and new mail comes once, also where the old connection still brings it",
       "steps": [
         { "at": 0, "do": "start" },
         {
@@ -992,6 +1299,7 @@
         },
         { "at": 540, "do": "break" },
         { "at": 800, "do": "store", "kinds": ["plain"] },
+        { "at": 1079.97, "do": "store", "kinds": ["plain"] },
         { "at": 1080, "do": "break" },
         { "at": 1081.05, "do": "store", "kinds": ["plain"] },
         { "at": 1620, "do": "break" }
@@ -1002,7 +1310,21 @@
       "why": "LV15: dropped and counted, with no read",
       "steps": [
         { "at": 0, "do": "start" },
-        { "at": 2, "do": "store", "kinds": ["plain", "other_mailbox", "plain"], "every": 1 }
+        { "at": 2, "do": "store", "kinds": ["plain", "other_mailbox", "plain"], "every": 1 },
+        {
+          "at": 10,
+          "do": "ask",
+          "says": {
+            "number": 42,
+            "answered": 42,
+            "handled_above": 0,
+            "open_for": 0,
+            "came_live": 2,
+            "came_by_page": 0,
+            "dropped_live": 1,
+            "reads": { "first page": 1 }
+          }
+        }
       ]
     },
     {
@@ -1014,7 +1336,8 @@
         { "at": 12, "do": "store", "kinds": ["plain"], "bad": "Envoy-List-Seq" },
         { "at": 22, "do": "store", "kinds": ["plain"], "bad": "Envoy-Kind" },
         { "at": 32, "do": "store", "kinds": ["plain"], "bad": "Envoy-Mailbox-Id" },
-        { "at": 130, "do": "store", "kinds": ["plain"] }
+        { "at": 42, "do": "store", "kinds": ["plain"], "bad": "Envoy-Message-Id" },
+        { "at": 140, "do": "store", "kinds": ["plain"] }
       ]
     },
     {
@@ -1082,7 +1405,21 @@
           "host_takes": 3
         },
         { "at": 4, "do": "live", "works": true },
-        { "at": 5, "do": "store", "kinds": ["plain"] }
+        { "at": 5, "do": "store", "kinds": ["plain"] },
+        {
+          "at": 7,
+          "do": "ask",
+          "says": {
+            "number": 46,
+            "answered": 40,
+            "handled_above": 4,
+            "open_for": 1.85,
+            "came_live": 0,
+            "came_by_page": 6,
+            "dropped_live": 0,
+            "reads": { "first page": 1, "higher number": 1 }
+          }
+        }
       ]
     },
     {
@@ -1178,7 +1515,7 @@
         },
         { "at": 5.1, "do": "store", "kinds": ["plain", "plain", "plain", "plain"], "topic": "T1" },
         { "at": 5.2, "do": "live", "works": true },
-        { "at": 5.3, "do": "store", "kinds": ["plain"] },
+        { "at": 5.3, "do": "store", "kinds": ["plain"], "topic": "T1" },
         { "at": 8, "do": "unfollow", "topic": "T1" },
         { "at": 60, "do": "store", "kinds": ["plain"] }
       ]
@@ -1219,8 +1556,71 @@
       ]
     },
     {
+      "name": "another list with other rights at the start",
+      "why": "FO27: the start stands until the own rights are stored",
+      "steps": [
+        { "at": -1, "do": "other_program", "rights": "narrow", "follow": ["T3"] },
+        { "at": 0, "do": "start" },
+        { "at": 20, "do": "follow", "topic": "T1" },
+        { "at": 60, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "new rights while the whole list is asked for",
+      "why": "FO27, FO15: the whole list goes under them, and the host is not asked again",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 90.22, "do": "rights", "rights": "narrow" },
+        { "at": 120, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a follow while the own rights wait",
+      "why": "FO25: the rights go first, although the service would take the follow at once",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 95, "do": "other_program", "rights": "narrow" },
+        { "at": 200, "do": "other_program", "rights": "narrow" },
+        { "at": 400, "do": "follow", "topic": "T1" },
+        { "at": 450, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a project was away between two lists",
+      "why": "FO26: the host hears of it, although the last list has it again",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 95, "do": "other_program", "rights": "narrow" },
+        { "at": 100, "do": "other_program", "rights": "full" },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "more is missing than one project",
+      "why": "FO26: a right that names no project was away, and the host hears of it without a name",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 95, "do": "other_program", "others": true },
+        { "at": 100, "do": "other_program" },
+        { "at": 200, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a session that ended under fewer rights",
+      "why": "FO26: no_list names the project too",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 10, "do": "other_program", "rights": "narrow" },
+        { "at": 20, "do": "end" },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
       "name": "a list with other rights",
-      "why": "FO23, FO25, FO26, FO27: the own rights first, then the change, and a word on the lost project",
+      "why": "FO23: the own rights first, then the change, and a word on the lost project",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 95, "do": "other_program", "rights": "narrow", "follow": ["T3"] },
@@ -1263,7 +1663,7 @@
     },
     {
       "name": "a wait of a month",
-      "why": "HB5: the read goes again after one day",
+      "why": "HB5: the read goes again after one day, whatever its random part, and also over a new connection",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 1.9, "do": "long_wait" },
@@ -1271,6 +1671,7 @@
         { "at": 3, "do": "store", "kinds": ["plain"] },
         { "at": 4, "do": "live", "works": true },
         { "at": 5, "do": "store", "kinds": ["plain"] },
+        { "at": 100, "do": "break" },
         { "at": 86500, "do": "store", "kinds": ["plain"] }
       ]
     },
@@ -1330,6 +1731,51 @@
       ]
     },
     {
+      "name": "the session ends before any list is named",
+      "why": "FO18: no_list names none, and only the presence ends",
+      "steps": [
+        { "at": -1, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 0, "do": "start" },
+        { "at": 0.05, "do": "end", "within": 10 },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the session ends while a new sign-in is out",
+      "why": "FO18: the end names the list that its answer brings",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 1, "do": "moment", "name": "a" },
+        { "at": 30, "do": "restore", "store": "records", "to": "a", "identity": "same" },
+        { "at": 90.15, "do": "end", "within": 10 },
+        { "at": 150, "do": "start" },
+        { "at": 160, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the session ends with two tries out",
+      "why": "FO18: at try again the end still waits for the older one",
+      "steps": [
+        { "at": -0.1, "do": "away", "for": 0.4 },
+        { "at": 0, "do": "start" },
+        { "at": 11.4, "do": "end", "within": 10 },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the session ends while the host is asked",
+      "why": "FO18: the open question does not hold the end, which names the list of that changed",
+      "steps": [
+        { "at": -1, "do": "host_has", "list_seq": 5000000 },
+        { "at": 0, "do": "start" },
+        { "at": 0.12, "do": "end", "within": 10 },
+        { "at": 60, "do": "start" },
+        { "at": 70, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
       "name": "the session ends during its sign-in",
       "why": "EN3, FO18: the end waits for the sign-in that is out, and names its list",
       "steps": [
@@ -1349,13 +1795,41 @@
     },
     {
       "name": "the live way is dead",
-      "why": "HB8: all mail comes by the heartbeat's reads",
+      "why": "HB8: all mail comes by the heartbeat's reads, and whoever asks hears it",
       "steps": [
         { "at": 0, "do": "start" },
         { "at": 2, "do": "live", "works": false },
         { "at": 30, "do": "store", "kinds": ["plain"], "count": 5, "every": 110 },
         { "at": 620, "do": "live", "works": true },
-        { "at": 630, "do": "store", "kinds": ["plain"], "count": 3, "every": 1 }
+        {
+          "at": 625,
+          "do": "ask",
+          "says": {
+            "number": 45,
+            "answered": 45,
+            "handled_above": 0,
+            "open_for": 0,
+            "came_live": 0,
+            "came_by_page": 5,
+            "dropped_live": 0,
+            "reads": { "first page": 1, "higher number": 5 }
+          }
+        },
+        { "at": 630, "do": "store", "kinds": ["plain"], "count": 3, "every": 1 },
+        {
+          "at": 640,
+          "do": "ask",
+          "says": {
+            "number": 48,
+            "answered": 48,
+            "handled_above": 0,
+            "open_for": 0,
+            "came_live": 3,
+            "came_by_page": 5,
+            "dropped_live": 0,
+            "reads": { "first page": 1, "higher number": 5 }
+          }
+        }
       ]
     }
   ],

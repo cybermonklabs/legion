@@ -1,6 +1,7 @@
 package sessionmailruns
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -13,14 +14,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Outcome is what one run showed: the statements that did not hold, all that happened, and each call, save, item
-// and live copy, such as "mail 2", in order. Missed says that the run did not reach its fault, which a library with
+// Outcome is what one run showed: the statements that did not hold, and all that happened. Missed says that the run did not reach its fault, which a library with
 // random pauses can do by chance.
 type Outcome struct {
 	Broken []string
 	Log    []string
-	Calls  []string
 	Missed bool
+	calls  []*at
 }
 
 // Play plays run on a client that start starts, on a clock that the run moves. Where the host names no bound, the
@@ -31,7 +31,7 @@ func Play(t *testing.T, runs *Runs, run Run, bound time.Duration, start Start) (
 		w := &world{
 			data: runs, bound: bound, run: run, make: start, rights: "full", liveWorks: true, missed: len(run.Faults) > 0,
 			count: map[string]int{}, requests: map[string]string{}, stores: newStores(runs, sessionID), running: newRunning(),
-			host: hostRecord{handled: map[string]bool{}, unread: map[string]bool{}, asked: map[string]int{}},
+			host: hostRecord{ended: map[string]bool{}, handled: map[string]bool{}, asked: map[string]int{}},
 		}
 		if run.Script.KeptFor > 0 {
 			w.stores.kept = run.Script.KeptFor.d()
@@ -48,7 +48,7 @@ func Play(t *testing.T, runs *Runs, run Run, bound time.Duration, start Start) (
 		} else {
 			w.stores.take("full", nil, true)
 			w.stores.fanOutList = w.stores.list.ListSeq
-			w.host.List = &List{At: w.stores.list.SessionListBase, ListID: w.stores.list.id}
+			w.host.List = &List{At: w.stores.list.SessionListBase, LeavesOut: map[string][]string{}}
 		}
 		last := time.Duration(0)
 		for _, s := range run.Script.Steps {
@@ -68,10 +68,7 @@ func Play(t *testing.T, runs *Runs, run Run, bound time.Duration, start Start) (
 		}
 		w.mu.Lock()
 		w.judgeQuiet()
-		out = Outcome{Broken: w.broken, Log: w.log, Missed: w.missed}
-		for _, a := range w.went {
-			out.Calls = append(out.Calls, a.call)
-		}
+		out = Outcome{Broken: w.broken, Log: w.log, Missed: w.missed, calls: w.went}
 		w.halt()
 		w.mu.Unlock()
 		time.Sleep(time.Second)
@@ -141,19 +138,27 @@ func (w *world) step(s Step) {
 		w.judgeWishes(changes)
 		after = func() { client.Change(changes...) }
 	case "other_program":
-		if w.stores.list != nil {
+		var topics []string
+		rights := cmp.Or(s.Rights, "full")
+		if list := w.stores.list; list != nil {
 			gone := w.data.topics(s.Unfollow)
-			topics := slices.DeleteFunc(slices.Clone(w.stores.list.topics), func(topic string) bool { return slices.Contains(gone, topic) })
-			rights := s.Rights
-			if rights == "" {
-				rights = w.stores.list.rights
-			}
-			w.stores.take(rights, append(topics, w.data.topics(s.Follow)...), false)
+			topics = slices.DeleteFunc(slices.Clone(list.topics), func(topic string) bool { return slices.Contains(gone, topic) })
+			rights = cmp.Or(s.Rights, list.rights)
+		}
+		w.stores.take(rights, append(topics, w.data.topics(s.Follow)...), w.stores.list == nil)
+		for _, topic := range w.data.topics(slices.Concat(s.Follow, s.Unfollow)) {
+			delete(w.stores.list.takenOff, topic)
+		}
+		if s.Others {
+			w.stores.list.others, w.stores.lacked[""] = true, w.stores.list.ListSeq
 		}
 	case "host_has":
 		w.host.ListWasAsked, w.host.notKnown = s.Mark, s.NotKnown
 		if s.NoList {
 			w.host.List = nil
+		}
+		if s.ListSeq > 0 {
+			w.host.List.At.ListSeq = s.ListSeq
 		}
 		for _, topic := range w.data.topics(s.FollowedBy) {
 			w.host.wish(topic, false)
@@ -196,6 +201,12 @@ func (w *world) step(s Step) {
 		w.unknownUntil = time.Now().Add(s.For.d())
 	case "mail_no_list":
 		w.noListUntil = time.Now().Add(s.For.d())
+	case "ask":
+		after = func() { w.judgeAsked(client.Status(), *s.Says) }
+	case "list_waits":
+		w.listWaitsUntil = time.Now().Add(s.For.d())
+	case "mail_waits":
+		w.mailWaitsUntil = time.Now().Add(s.For.d())
 	case "long_wait":
 		w.longWait = true
 	case "note_gap":
@@ -237,6 +248,9 @@ func (w *world) copyOfMessage(m *message) *stored {
 }
 
 func (w *world) stored(s Step, kind, project string) {
+	if project == "" && slices.Contains([]string{kindOwnOrder, kindForeign, kindElsewhere, kindMisshapen, kindLaterOrder}, kind) {
+		project = "ACME"
+	}
 	n := len(w.messages) + 1
 	name := fmt.Sprintf("m%d", n)
 	sum := sha256.Sum256([]byte(name))

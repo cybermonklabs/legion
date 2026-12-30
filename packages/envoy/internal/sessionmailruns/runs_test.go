@@ -58,7 +58,7 @@ func TestTheRightClientHoldsInItsShareOfTheRuns(t *testing.T) {
 				t.Errorf("%q\n%s", out.Broken, strings.Join(out.Log, "\n"))
 			}
 			if out.Missed {
-				t.Skip("the run did not reach its fault")
+				t.Error("the run does not reach its fault")
 			}
 		})
 	}

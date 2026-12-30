@@ -58,7 +58,6 @@ var bentFlaws = []flaw{
 	{name: repeatsMalformedCalls, statement: "waits", says: "the service called it malformed", script: "one after the other", call: "mail 1", fault: "answer_malformed"},
 	{name: "ends the list unasked", statement: "stop", says: "the host has not ended the session", script: "one after the other", bend: bend{later: func(c *sample) { c.endList() }}},
 	{name: "ends another list", statement: "end for good", says: "names another list than", script: "the session ends for good", bend: bend{later: func(c *sample) { c.listID = "s.99" }}},
-	{name: "never ends its list", statement: "end for good", says: "the end of the list does not go out", script: "the session ends for good", bend: bend{later: func(c *sample) { c.listID = "" }}},
 	{name: "says goodbye unasked", statement: "stop", says: "the presence ends, and the host has not said so", script: "one after the other", bend: bend{later: func(c *sample) {
 		c.endBy = time.Now().Add(time.Second)
 		c.sayGoodbye()
@@ -139,6 +138,9 @@ var bentFlaws = []flaw{
 	{name: asksTheHostTwice, statement: "whole list", says: "again, and it has answered", script: "nobody has a list"},
 	{name: asksBeforeTheMark, statement: "whole list", says: "before it has saved that the list was asked for", script: "nobody has a list"},
 	{name: "asks the host needlessly", statement: "whole list", says: "and nothing needs them", script: "one after the other", bend: bend{later: func(c *sample) { c.askHost(func([]string, bool) {}) }}},
+	{name: "says that its mail came live", statement: "told", says: "the library says of its mail", script: "the live way is dead", bend: bend{status: func(s *runs.Status) {
+		s.Mail.CameLive, s.Mail.CameByPage = s.Mail.CameByPage, s.Mail.CameLive
+	}}},
 	{name: "says another time of the list", statement: "told", says: "that its list was confirmed at", script: "one after the other", bend: bend{status: func(s *runs.Status) { s.ListConfirmedAt = s.ListConfirmedAt.Add(-time.Second) }}},
 	{name: "says another time of the mail", statement: "told", says: "that nothing was missing at", script: "one after the other", bend: bend{status: func(s *runs.Status) { s.NothingMissingAt = s.NothingMissingAt.Add(-time.Second) }}},
 	{name: "turns the word on topics that slept round", statement: "the mark", says: "with follows slept", script: "a gap behind a full row", bend: bend{give: func(_ *sample, item *runs.Item) {
@@ -151,7 +153,7 @@ var bentFlaws = []flaw{
 	{name: "says unasked that the follows are gone", statement: "whole list", says: "follows are gone, and it has not said so", script: "one after the other", bend: saves(runs.News{FollowsGone: true})},
 	{name: "strikes a wish that has no answer", statement: "save", says: ", which has no answer", script: "one after the other", bend: saves(runs.News{Answered: []string{"change-99"}})},
 	{name: "saves a list twice", statement: "save", says: "has not taken in or has saved already", script: "one after the other", bend: bend{later: func(c *sample) {
-		c.queue(runs.News{List: &runs.List{At: *c.base, ListID: c.listID, Topics: c.topics}}, nil)
+		c.queue(runs.News{List: &runs.List{At: *c.base, Topics: c.topics}}, nil)
 	}}},
 	{name: "is silent about a refused topic", statement: "told", says: "the host saves the refusals", script: "topics that the service does not take", bend: bend{save: func(_ *sample, news *runs.News) bool {
 		news.Refused = nil
@@ -230,6 +232,16 @@ var bentFlaws = []flaw{
 	{name: "tells of a standstill twice", statement: "standstill", says: "hears again that the mail stands still", script: "the service is away", bend: bend{tell: func(c *sample, word *runs.Told) bool {
 		if word.Kind == runs.ToldMailSilent {
 			c.o.Tell(*word)
+		}
+		return true
+	}}},
+	{name: "says another time since when a wish waits", statement: "standstill", says: "that a change has had no answer since", script: "a topic that cannot be judged for long", bend: bend{tell: func(_ *sample, word *runs.Told) bool {
+		word.Since = word.Since.Add(time.Minute)
+		return true
+	}}},
+	{name: "keeps to itself what a topic leaves out", statement: "save", says: "left out, and it leaves out", script: "topics", bend: bend{save: func(_ *sample, news *runs.News) bool {
+		if news.List != nil {
+			news.List.LeavesOut = nil
 		}
 		return true
 	}}},

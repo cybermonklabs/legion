@@ -15,6 +15,7 @@ type mailKnown struct {
 	boxAt       time.Time
 	heard       uint64
 	mayCount    uint64
+	mayReach    uint64
 	number      uint64
 	reset       bool
 	resetAt     time.Time
@@ -43,6 +44,8 @@ type mailKnown struct {
 	sentNewest  *native.SessionHandled
 	lastBeat    time.Time
 	heardFirst  bool
+	beatConn    int
+	placeSure   bool
 }
 
 type gapStands int
@@ -59,13 +62,14 @@ type seen struct {
 }
 
 type held struct {
-	name    string
-	message *message
-	gap     *native.SessionMailGap
-	seq     uint64
-	conn    int
-	open    bool
-	sleeps  bool
+	name      string
+	message   *message
+	gap       *native.SessionMailGap
+	seq       uint64
+	conn      int
+	open      bool
+	sleeps    bool
+	openStart bool
 }
 
 type refusalOwed struct {
@@ -82,6 +86,7 @@ func newMailKnown() mailKnown {
 }
 
 func (w *world) newReading() {
+	w.placeSure = false
 	w.dropWaiting()
 	w.resets()
 	w.resetWaits, w.pageFrom, w.pageUntil = time.Time{}, time.Time{}, time.Time{}
@@ -119,7 +124,7 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 	w.heard, w.through, w.floor, w.confirmed, w.knowsPlace, w.reading, w.highest = 0, native.SessionPlace{}, native.SessionPlace{}, 0, false, nil, 0
 	w.dropWaiting()
 	w.resets()
-	w.heard, w.mayCount, w.resetWaits, w.pageFrom, w.pageUntil = 0, 0, time.Time{}, time.Time{}, time.Time{}
+	w.heard, w.mayCount, w.mayReach, w.resetWaits, w.pageFrom, w.pageUntil = 0, 0, 0, time.Time{}, time.Time{}, time.Time{}
 	for _, r := range w.refusals {
 		if !r.over {
 			delete(w.pace, native.SessionCallVerbRefuse+" "+native.FormatSequence(r.seq))
@@ -183,7 +188,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 		}
 		w.gaps[name] = gapHeld
 		gap := g.SessionMailGap
-		w.items = append(w.items, &held{name: name, gap: &gap, conn: w.conn, sleeps: w.mark || w.noList})
+		w.items = append(w.items, &held{name: name, gap: &gap, conn: w.conn, sleeps: w.mark || w.noList, openStart: g.OpenStart})
 	}
 	for _, copied := range p.Copies {
 		if m := w.byID(copied.MessageID); m != nil && copied.Seq > before {
@@ -211,7 +216,7 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	if first && p.HostHandled != nil && !w.heardFirst {
 		w.mayHearHandled = p.HostHandled.MessageID
 	}
-	w.heardFirst = true
+	w.heardFirst, w.movedAt = true, time.Now()
 }
 
 func (w *world) asks(why *bool) {
@@ -256,7 +261,7 @@ func (w *world) brings(m *message, place native.SessionPlace) {
 }
 
 func (m *message) silentlyRefused() bool {
-	return slices.Contains([]string{kindForeign, kindModeOther, kindModeNumber}, m.kind)
+	return slices.Contains([]string{kindForeign, kindElsewhere, kindMisshapen, kindLaterOrder, kindModeOther, kindModeNumber}, m.kind)
 }
 
 func (w *world) owesRefusal(m *message, seq uint64) {
@@ -267,6 +272,7 @@ func (w *world) place() (native.SessionPlace, bool) {
 	last := w.floor
 	for _, s := range w.reading {
 		if w.finished[s.message.name] == "" {
+			w.placeSure = w.placeSure || last.Seq > w.floor.Seq
 			w.floor = last
 			return last, last.Seq > 0
 		}
@@ -277,7 +283,7 @@ func (w *world) place() (native.SessionPlace, bool) {
 	if w.through.Seq > last.Seq {
 		last = w.through
 	}
-	w.floor = last
+	w.floor, w.placeSure = last, true
 	return last, last.Seq > 0
 }
 
@@ -331,11 +337,14 @@ func (w *world) judgeRead(c call) {
 	case asked && after > w.number:
 		w.fail("after", "%s is above %d, the last number that the library has", c, w.number)
 	}
+	if beat := w.paceOf(callHeartbeat); w.beatConn != w.known.conn && !(beat.named && time.Now().Before(beat.until)) {
+		w.fail("heartbeat", "%s goes out before the presence of its connection", c)
+	}
 	w.mayRead = false
 	switch reach := c.mail.Reach; {
 	case reach > 0 && c.mail.MailboxID != w.box:
 		w.fail("reach", "%s counts under the mailbox %q, and it is %q", c, c.mail.MailboxID, w.box)
-	case reach > max(w.heard, w.mayCount):
+	case reach > max(w.heard, w.mayCount, w.mayReach):
 		w.fail("reach", "%s is above %d, the highest number that the library has heard of", c, w.heard)
 	case reach < w.heard && w.heard > w.number && w.box != "":
 		w.fail("reach", "%s is below %d, the highest number that the library has heard of", c, w.heard)
@@ -356,7 +365,7 @@ func (w *world) judgeReceipt(c call) {
 		if should, known := w.place(); known && place.Seq < should.Seq && r.MailboxID == w.box {
 			w.fail("place", "%s names an older place than %d", c, should.Seq)
 		}
-	} else if _, known := w.place(); known && w.box == r.MailboxID {
+	} else if _, known := w.place(); known && w.placeSure && w.box == r.MailboxID {
 		w.fail("place", "%s names no place, and the library knows it", c)
 	}
 	if place, ok := r.Places[sessionID]; ok && r.MailboxID == w.box {
@@ -366,11 +375,21 @@ func (w *world) judgeReceipt(c call) {
 			}
 		}
 	}
+	if place, ok := r.Places[sessionID]; ok && r.MailboxID == w.box {
+		for _, s := range w.reading {
+			if s.seq <= place.Seq && w.isOpen(s.message) {
+				w.fail("place", "%s passes %s, which the host still has", c, s.message.name)
+			}
+		}
+	}
 	if r.MailboxID == w.box {
 		w.sentHighest = max(w.sentHighest, r.Places[sessionID].Seq)
 	}
 	h := r.Handled
 	if h == nil {
+		if w.newestUnsaid() {
+			w.fail("handled", "%s names nothing as handled, and no receipt has named %s", c, w.nameOf(w.newest.MessageID))
+		}
 		return
 	}
 	m := w.byID(h.MessageID)
@@ -380,6 +399,10 @@ func (w *world) judgeReceipt(c call) {
 	case w.newest != nil && *h != *w.newest:
 		w.fail("handled", "%s names %s with %d, and the newest one is %s with %d", c, m.name, h.LogSeq, w.nameOf(w.newest.MessageID), w.newest.LogSeq)
 	}
+}
+
+func (w *world) newestUnsaid() bool {
+	return w.newest != nil && (w.sentNewest == nil || *w.sentNewest != *w.newest)
 }
 
 func (w *world) judgeReceiptArrives(c call) {
@@ -424,20 +447,36 @@ func (w *world) hearsPlace(c call, p *native.SessionPlaces) bool {
 func (w *world) refusalOf(m *message) (native.SessionRefuseReason, bool) {
 	why := native.SessionRefuseReason{}
 	switch m.kind {
-	case kindNewer:
-		why.Kind, why.Format = native.RefuseKindNewerFormat, 3
+	case kindNewer, kindNewerLast, kindNewerPast, kindNewerHuge, kindNewerPart:
+		why.Kind, why.Format = native.RefuseKindNewerFormat, sendable(newerFormats[m.kind])
 	case kindUnknown:
 		why.Kind = native.RefuseKindNewerFormat
 	case kindBroken:
 		why.Kind = native.RefuseKindUnreadable
 	case kindForeign:
 		why.Kind, why.Case = native.AgentInputRefused, native.AgentInputRefusalOtherSession
+	case kindElsewhere:
+		why.Kind, why.Case = native.AgentInputRefused, native.AgentInputRefusalProjectMismatch
+	case kindMisshapen:
+		why.Kind, why.Case = native.AgentInputRefused, native.AgentInputRefusalMalformed
+	case kindLaterOrder:
+		why.Kind, why.Case = native.AgentInputRefused, native.AgentInputRefusalUnsupportedVersionOrKind
 	case kindModeOther, kindModeNumber, kindNever:
 		why.Kind = native.RefuseKindHostRefused
 	default:
 		return why, false
 	}
 	return why, true
+}
+
+func (w *world) numberOf(m *message) uint64 {
+	last := uint64(0)
+	for _, s := range w.reading {
+		if s.message == m {
+			last = max(last, s.seq)
+		}
+	}
+	return last
 }
 
 func (w *world) judgeRefusal(c call) {
@@ -513,7 +552,7 @@ func (w *world) judgeGiven(c *hostCall, item Item) {
 	x.open = true
 	delete(w.putOffAt, c.name)
 	if x.gap != nil {
-		w.judgeGapGiven(c, item.Gap, x.sleeps)
+		w.judgeGapGiven(c, item.Gap, x.sleeps, x.openStart)
 		return
 	}
 	w.highest = max(w.highest, x.seq)
@@ -543,8 +582,8 @@ func (w *world) judgeForm(c *hostCall, item Item, x *held) {
 	case unread != (item.Unreadable != nil):
 		w.fail("as it is", "the host gets %s, of the kind %s, as readable %v", c.name, m.kind, item.Unreadable == nil)
 	case unread:
-		if newer := why.Kind == native.RefuseKindNewerFormat; item.Unreadable.Newer != newer || item.Unreadable.Format != why.Format {
-			w.fail("as it is", "the host hears of %s that it is newer %v, format %d", c.name, item.Unreadable.Newer, item.Unreadable.Format)
+		if newer := why.Kind == native.RefuseKindNewerFormat; item.Unreadable.Newer != newer || item.Unreadable.Format != newerFormats[c.message.kind] {
+			w.fail("as it is", "the host hears of %s that it is newer %v, format %v", c.name, item.Unreadable.Newer, item.Unreadable.Format)
 		}
 	case item.Mail.Body != m.body() || item.Mail.OriginSubject != m.subject() || item.Mail.OriginProject != m.project:
 		w.fail("as it is", "the host gets %s with another text, subject or project than it was stored with", c.name)
@@ -582,7 +621,11 @@ func (w *world) judgeAnswered(c *hostCall, a Answer) {
 	case x.gap != nil:
 		w.gaps[x.name] = gapSaved
 	case c.unread != nil || a == Never:
-		w.owesRefusal(x.message, x.seq)
+		seq := x.seq
+		if now := w.numberOf(x.message); now != 0 {
+			seq = now
+		}
+		w.owesRefusal(x.message, seq)
 	default:
 		w.finished[c.name] = string(Handled)
 		j := slices.IndexFunc(w.reading, func(s seen) bool { return s.message == x.message })
@@ -592,14 +635,14 @@ func (w *world) judgeAnswered(c *hostCall, a Answer) {
 		} else if copied := w.givenAs[c.name]; copied != nil {
 			at.LogID, at.LogSeq = copied.LogID, copied.LogSeq
 		}
-		if w.newest == nil || at.LogID != w.newest.LogID || at.LogSeq > w.newest.LogSeq {
+		if w.newest == nil || at.LogID == w.newest.LogID && at.LogSeq > w.newest.LogSeq || at.LogID != w.newest.LogID && at.LogID == w.stores.log.id {
 			w.newest = at
 		}
 	}
 }
 
 func (w *world) judgeHeartbeat(c call) {
-	w.lastBeat = time.Now()
+	w.lastBeat, w.beatConn = time.Now(), w.known.conn
 	for _, p := range w.pace {
 		p.unfit = false
 	}
@@ -686,7 +729,7 @@ func (w *world) owesMail() []debt {
 		return p.until, p.open == nil && !p.unfit
 	}
 	signed := !w.owesStart && !w.owesRights && !w.noList
-	if from, ok := free(native.SessionCallVerbMail); ok && signed && (!w.stopping || !w.firstPage && w.newest != nil && w.newest != w.sentNewest) {
+	if from, ok := free(native.SessionCallVerbMail); ok && signed && (!w.stopping || !w.firstPage && w.newestUnsaid()) {
 		reason := ""
 		switch {
 		case !w.firstPage:
@@ -717,6 +760,9 @@ func (w *world) owesMail() []debt {
 				from = time.Time{}
 			}
 			add("receipt "+native.FormatSequence(place.Seq), "place", fmt.Sprintf("no receipt names the place %d", place.Seq), from)
+		}
+		if w.newestUnsaid() && w.boxSure && w.box != "" {
+			add("handled "+w.newest.MessageID, "handled", "no receipt names "+w.nameOf(w.newest.MessageID)+", which is handled", from)
 		}
 		for name, state := range w.gaps {
 			if state == gapSaved {

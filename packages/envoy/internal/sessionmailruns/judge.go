@@ -44,13 +44,14 @@ type known struct {
 }
 
 type pacing struct {
-	open        *call
-	tries       int
-	from, until time.Time
-	named, free bool
-	repairs     bool
-	unfit       bool
-	since       time.Time
+	open                *call
+	tries               int
+	from, until         time.Time
+	heldFrom, heldUntil time.Time
+	named, free         bool
+	repairs             bool
+	unfit               bool
+	since               time.Time
 }
 
 type debt struct {
@@ -65,7 +66,7 @@ func (w *world) newJudge() {
 }
 
 func newKnown() known {
-	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown()}
+	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown(), endKnown: endKnown{starts: map[string]bool{}}}
 }
 
 func (w *world) failOnce(statement, text string) {
@@ -98,12 +99,25 @@ func (p *pacing) fails(now time.Time) {
 	p.open, p.named, p.free, p.repairs = nil, false, false, false
 	p.tries++
 	p.from, p.until = now.Add(pause), now.Add(aQuarterMore(pause))
+	p.keepsHold()
 }
 
 func (p *pacing) mustWait(now time.Time, wait time.Duration) {
 	wait = min(max(wait, time.Second), longestWait)
 	p.open, p.named, p.free, p.repairs = nil, true, false, false
 	p.from, p.until = now.Add(wait), now.Add(aQuarterMore(wait))
+}
+
+func (p *pacing) holds(now time.Time, wait time.Duration) {
+	wait = min(max(wait, time.Second), longestWait)
+	p.heldFrom, p.heldUntil = now.Add(wait), now.Add(aQuarterMore(wait))
+	p.keepsHold()
+}
+
+func (p *pacing) keepsHold() {
+	if p.heldFrom.After(p.from) {
+		p.from, p.until, p.named = p.heldFrom, latest(p.until, p.heldUntil), true
+	}
 }
 
 func (p *pacing) answered() {
@@ -121,11 +135,17 @@ func (w *world) judgeCall(c call) {
 		w.fail("rights", "%s states the rights %q, and the session has %q", c, c.rights, w.rights)
 	}
 	isEnd := c.heartbeat != nil && c.heartbeat.End != "" || c.list != nil && c.list.End != ""
+	if !isEnd && w.ending && w.endSent {
+		w.fail("end for good", "%s goes out after the end of the session", c)
+	}
+	if !isEnd && w.stopping && w.goodbye {
+		w.fail("stop", "%s goes out after the end of the presence", c)
+	}
 	switch {
 	case isEnd:
 	case p.waits() && c.verb != callHeartbeat:
 		w.fail("one at a time", "%s goes out while %s has no answer", c, p.open)
-	case now.Before(p.from) && !p.free && !w.stepsForward(c):
+	case now.Before(p.from) && !p.free && (p.named || !w.stepsForward(c)):
 		w.fail("waits", "%s goes out %s before its time", c, p.from.Sub(now))
 	case p.unfit:
 		w.fail("waits", "%s goes out again before the next heartbeat, and the service called it malformed", c)
@@ -161,6 +181,12 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		return
 	}
 	latest := p.open != nil && p.open.requestID == c.requestID
+	if first {
+		w.startHeard(c, a)
+	}
+	if w.ending && w.endSent && (c.list == nil || c.list.End == "") {
+		return
+	}
 	if !first || !latest && !w.tryOfThisList(c) {
 		return
 	}
@@ -171,12 +197,15 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		}
 		return
 	case a.refusal != nil && a.refusal.Code == native.SessionCallRefusalUnavailable:
-		if latest {
-			p.mustWait(now, time.Duration(a.refusal.RetryAfterMs)*time.Millisecond)
+		if wait := time.Duration(a.refusal.RetryAfterMs) * time.Millisecond; latest {
+			p.mustWait(now, wait)
+		} else {
+			p.holds(now, wait)
 		}
 		return
 	case a.heartbeat != nil && a.heartbeat.Refusal != nil && a.heartbeat.Refusal.Code != native.HeartbeatRefusalUnavailable:
 		p.open = nil
+		w.unfit[callHeartbeat] = true
 		return
 	case a.heartbeat != nil && a.heartbeat.Refusal != nil:
 		p.mustWait(now, time.Duration(a.heartbeat.Refusal.RetryAfterMs)*time.Millisecond)
@@ -185,6 +214,9 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		w.hearsUnfit(c)
 		return
 	case a.refusal != nil && c.verb == native.SessionCallVerbMail && a.refusal.Code == native.SessionCallRefusalNoList:
+		lists := w.paceOf(native.SessionCallVerbList)
+		lists.tries = p.tries
+		lists.fails(now)
 		p.fails(now)
 		w.hearsOtherList()
 		return
@@ -227,6 +259,7 @@ func (w *world) judgeUp() {
 }
 
 func (w *world) judgeDown() {
+	clear(w.starts)
 	for _, p := range w.pace {
 		p.open = nil
 	}

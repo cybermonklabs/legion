@@ -70,24 +70,26 @@ func (s *stores) changeList(rights string, r native.SessionListRequest) (*native
 			s.noteOnce(time.Now().Add(-keptFor))
 		}
 		s.wantsWhole = s.list != nil
-		return &native.SessionListResult{Status: native.SessionListStatusNoList}, nil
+		return &native.SessionListResult{Status: native.SessionListStatusNoList, Lacks: s.lacks(rights, base)}, nil
 	case !none && (r.Whole || base == nil || base.ListSeq != s.list.ListSeq):
-		return &native.SessionListResult{Status: native.SessionListStatusChanged, List: s.answered(), ContextID: s.contextOf(s.list.rights), Lacks: s.lacks(rights)}, nil
+		return &native.SessionListResult{Status: native.SessionListStatusChanged, List: s.answered(), ContextID: s.contextOf(s.list.rights), Lacks: s.lacks(rights, base)}, nil
 	}
 	return s.store(rights, r)
 }
 
-func (s *stores) lacks(rights string) *native.SessionListLacks {
+func (s *stores) lacks(rights string, base *native.SessionListBase) *native.SessionListLacks {
 	var out []string
 	for _, project := range s.world.World.Rights[rights] {
-		if !s.sees(s.list.rights, project) {
+		seq := s.lacked[project]
+		if s.list != nil && !s.sees(s.list.rights, project) || base != nil && seq > base.ListSeq {
 			out = append(out, project)
 		}
 	}
-	if len(out) == 0 {
+	others := s.list != nil && s.list.others || base != nil && s.lacked[""] > base.ListSeq
+	if len(out) == 0 && !others {
 		return nil
 	}
-	return &native.SessionListLacks{Projects: out}
+	return &native.SessionListLacks{Projects: out, Others: others}
 }
 
 func (s *stores) noteOnce(since time.Time) {
@@ -111,6 +113,10 @@ func (s *stores) store(rights string, r native.SessionListRequest) (*native.Sess
 		}
 	}
 	topics = slices.DeleteFunc(topics, func(topic string) bool { return slices.Contains(r.Remove, topic) })
+	for _, topic := range r.Remove {
+		delete(takenOff, topic)
+		delete(s.deferred, topic)
+	}
 	size := s.sizeOf(topics)
 	for _, topic := range r.Add {
 		how := s.world.how(topic)
@@ -122,12 +128,21 @@ func (s *stores) store(rights string, r native.SessionListRequest) (*native.Sess
 				result.Later = &native.SessionTopicsLater{RetryAfterMs: ms(s.world.World.LaterWait.d())}
 			}
 			result.Later.Topics = append(result.Later.Topics, topic)
+			if r.Whole && !r.NewSession {
+				s.deferred[topic] = time.Now()
+			}
+		case slices.Contains(topics, topic):
+			delete(takenOff, topic)
 		case size+how.Size > s.world.World.ListSize && !r.Whole:
 			return nil, &refusal{Code: native.SessionCallRefusalListTooLarge}
 		case size+how.Size > s.world.World.ListSize:
 			result.Refused = append(result.Refused, native.SessionTopicRefusal{Topic: topic, Reason: native.SessionTopicReasonListFull})
-		case !slices.Contains(topics, topic):
+		default:
 			delete(takenOff, topic)
+			if since, ok := s.deferred[topic]; ok {
+				s.noteGap(since, 0, false)
+				delete(s.deferred, topic)
+			}
 			topics, size = append(topics, topic), size+how.Size
 		}
 	}
@@ -212,7 +227,7 @@ func (s *stores) page(rights string, r native.SessionMailRequest, limit int) (*n
 	if ended != 0 {
 		s.noteGap(time.Now().Add(-keptFor), ended, true)
 	}
-	if r.Reach > through.Seq && s.view == 0 && !p.More && p.RetryAfterMs == 0 {
+	if r.Reach > through.Seq && !p.More && p.RetryAfterMs == 0 {
 		p.RetryAfterMs = 1000
 	}
 	p.Through = map[string]native.SessionPlace{s.session: through}

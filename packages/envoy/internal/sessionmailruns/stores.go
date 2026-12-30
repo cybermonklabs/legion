@@ -3,6 +3,7 @@ package sessionmailruns
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -28,6 +29,7 @@ type message struct {
 type stored struct {
 	message     *message
 	seq, before uint64
+	rights      string
 	logID       string
 	logSeq      uint64
 	listSeq     uint64
@@ -60,6 +62,7 @@ type list struct {
 	id        string
 	topics    []string
 	rights    string
+	others    bool
 	takenOff  map[string]string
 	leavesOut map[string][]string
 }
@@ -90,11 +93,13 @@ type stores struct {
 	losses      map[string]time.Time
 	moments     map[string]stores
 	laterUntil  time.Time
+	lacked      map[string]uint64
+	deferred    map[string]time.Time
 	kept        time.Duration
 }
 
 func newStores(world *Runs, session string) *stores {
-	s := &stores{world: world, session: session, kept: keptFor, ids: map[string]int{}, losses: map[string]time.Time{}, moments: map[string]stores{}}
+	s := &stores{world: world, session: session, kept: keptFor, ids: map[string]int{}, losses: map[string]time.Time{}, moments: map[string]stores{}, lacked: map[string]uint64{}, deferred: map[string]time.Time{}}
 	s.log = logStore{id: s.newID("l"), last: firstLog}
 	s.box = mailbox{id: s.newID("m"), last: firstNumber}
 	s.record = record{mailboxID: s.box.id, logID: s.log.id, place: native.SessionPlace{Seq: firstNumber, LogID: s.log.id, LogSeq: firstLog}}
@@ -126,7 +131,10 @@ func (s *stores) publish(m *message) *stored {
 }
 
 func (s *stores) copyInto(m *message, logSeq uint64) *stored {
-	c := stored{message: m, before: s.box.last, seq: s.box.last + 1, logID: s.log.id, logSeq: logSeq, listSeq: s.fanOutList, at: time.Now()}
+	c := stored{message: m, before: s.box.last, seq: s.box.last + 1, logID: s.log.id, logSeq: logSeq, listSeq: s.fanOutList, at: time.Now(), rights: "full"}
+	if s.list != nil {
+		c.rights = s.list.rights
+	}
 	if m.kind == kindGap {
 		c.gap = true
 	}
@@ -199,7 +207,7 @@ func (s *stores) noteLosses() {
 func (s *stores) take(rights string, topics []string, start bool) {
 	l := &list{SessionListBase: native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}, topics: topics, rights: rights, takenOff: map[string]string{}, leavesOut: map[string][]string{}}
 	if s.list != nil {
-		l.id, l.takenOff = s.list.id, s.list.takenOff
+		l.id, l.takenOff = s.list.id, maps.Clone(s.list.takenOff)
 	}
 	if start || l.id == "" {
 		l.id = s.newID("s")
@@ -210,6 +218,11 @@ func (s *stores) take(rights string, topics []string, start bool) {
 		}
 	}
 	s.list, s.ownEnd, s.wantsWhole = l, false, false
+	for _, project := range s.world.World.Rights["full"] {
+		if !s.sees(rights, project) {
+			s.lacked[project] = l.ListSeq
+		}
+	}
 	s.highestList = max(s.highestList, l.ListSeq)
 	s.fanOutAt = time.Now().Add(s.world.World.ListReadAfter.d())
 }
@@ -224,6 +237,7 @@ func (s stores) snapshot() stores {
 	s.log.kept = slices.Clone(s.log.kept)
 	s.box.copies = slices.Clone(s.box.copies)
 	s.record.gaps, s.record.refused = slices.Clone(s.record.gaps), slices.Clone(s.record.refused)
+	s.lacked, s.deferred = maps.Clone(s.lacked), maps.Clone(s.deferred)
 	s.moments = nil
 	return s
 }
@@ -241,7 +255,6 @@ func (s *stores) restore(store, moment string, fresh bool) {
 		}
 		s.log = then.log
 		if s.list != nil && fresh {
-			s.highestList = 0
 			l := *s.list
 			l.SessionListBase = native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}
 			s.list = &l
@@ -252,7 +265,8 @@ func (s *stores) restore(store, moment string, fresh bool) {
 		s.record.asksReplaces = true
 		s.noteGap(time.Now().Add(-keptFor), 0, true)
 	case "lists":
-		s.list, s.ownEnd = then.list, then.ownEnd
+		s.list, s.ownEnd, s.lacked = then.list, then.ownEnd, map[string]uint64{}
+		maps.Copy(s.lacked, then.lacked)
 		if s.list != nil {
 			s.fanOutList = s.list.ListSeq
 		}

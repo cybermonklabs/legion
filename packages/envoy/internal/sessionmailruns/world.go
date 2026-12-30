@@ -35,6 +35,20 @@ type Client interface {
 type Status struct {
 	ListConfirmedAt  time.Time
 	NothingMissingAt time.Time
+	Mail             MailStatus
+	DroppedLive      uint64
+}
+
+// MailStatus says how the mail stands and how it arrives: the library's own number, the place that the service has
+// answered, since when the oldest call is open, how many handled copies lie above the place, how many copies came live
+// and how many by a page, and how many reads went out for each reason: first page, higher number, more, gap, put off
+// and again.
+type MailStatus struct {
+	Number, Answered     uint64
+	OldestOpenSince      time.Time
+	HandledAbove         uint64
+	CameLive, CameByPage uint64
+	Reads                map[string]uint64
 }
 
 // Env is what one client is started with: its session, its process, the rights of the first connection, and what
@@ -85,17 +99,17 @@ type world struct {
 	busyUntil time.Time
 	requests  map[string]string
 
-	out                                  *Outside
-	processes                            int
-	stopping                             bool
-	ending                               bool
-	up                                   bool
-	conn                                 int
-	rights                               string
-	connRights                           string
-	liveWorks                            bool
-	awayUntil, unknownUntil, noListUntil time.Time
-	longWait                             bool
+	out                                                                  *Outside
+	processes                                                            int
+	stopping                                                             bool
+	ending                                                               bool
+	up                                                                   bool
+	conn                                                                 int
+	rights                                                               string
+	connRights                                                           string
+	liveWorks                                                            bool
+	awayUntil, unknownUntil, noListUntil, mailWaitsUntil, listWaitsUntil time.Time
+	longWait                                                             bool
 
 	running
 	judge
@@ -127,8 +141,24 @@ func (w *world) locked(d time.Duration, f func()) {
 }
 
 type at struct {
-	call string
-	due  string
+	call          string
+	due           string
+	deaf, waitsNo bool
+	written       bool
+}
+
+func (a *at) can(fault string) bool {
+	switch {
+	case a.deaf:
+		return false
+	case kindOf(a.call) != callGive:
+		return true
+	case fault == "host_waits":
+		return !a.waitsNo
+	case fault == "host_not_now", fault == "crash_before_save", fault == "crash_after_save":
+		return a.written
+	}
+	return true
 }
 
 func (w *world) fault(kind string) *at {
@@ -137,12 +167,18 @@ func (w *world) fault(kind string) *at {
 	w.went = append(w.went, a)
 	for _, f := range w.run.Faults {
 		if f.Call == a.call {
-			a.due, w.missed = f.Fault.Name, false
-			w.say("     fault: %s", f.Fault.Name)
-			w.faultAt(time.Now())
+			a.due = f.Fault.Name
 		}
 	}
 	return a
+}
+
+func (w *world) takes(a *at) {
+	if a.due != "" {
+		w.missed = false
+		w.say("     fault: %s", a.due)
+		w.faultAt(time.Now())
+	}
 }
 
 func (w *world) faultAt(t time.Time) {
@@ -213,15 +249,24 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	w.judgeCall(c)
 	half := w.data.World.AnswerAfter.d() / 2
 	stands := func() bool { return o == w.out && conn == w.conn && w.up }
-	if !stands() {
+	if !stands() || time.Now().Before(w.awayUntil) {
+		f.deaf = true
 		return
 	}
+	w.takes(f)
 	first := true
 	reply := func(raw []byte, after time.Duration) {
 		w.later(after, func() {
 			w.mu.Lock()
 			if !stands() {
+				comes := o == w.out && (verb == native.SessionCallVerbMail || verb == native.SessionCallVerbList && w.rights != c.rights)
+				if comes {
+					w.say("     %s, on the connection before: %s", c.name, w.answerText(c, raw))
+				}
 				w.mu.Unlock()
+				if comes {
+					answer(raw)
+				}
 				return
 			}
 			w.say("     %s: %s", c.name, w.answerText(c, raw))
@@ -246,9 +291,6 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	}
 	nothing, answered := func([]byte) {}, func(raw []byte) { reply(raw, half) }
 	late, twice := w.data.World.Late.d(), w.data.World.TwiceAfter.d()
-	if time.Now().Before(w.awayUntil) {
-		return
-	}
 	switch f.due {
 	case "request_lost":
 	case "request_late":
@@ -306,17 +348,25 @@ func (w *world) sendLive(c *stored, old bool) {
 		copied.listSeq = firstLog
 	}
 	f := w.fault(callLive)
+	w.takes(f)
 	headers, body := w.stores.liveForm(&copied, w.sessionOf(m))
 	box, client := w.stores.box.id, w.client
 	send := func(after time.Duration) {
 		w.later(after, func() {
 			w.mu.Lock()
-			if o != w.out || conn != w.conn || !w.up {
+			if o != w.out {
 				w.mu.Unlock()
 				return
 			}
-			w.say("live %s as %d behind %d", m.name, copied.seq, copied.before)
-			w.judgeLive(&copied, box)
+			if conn == w.conn && w.up {
+				w.say("live %s as %d behind %d", m.name, copied.seq, copied.before)
+				w.judgeLive(&copied, box)
+			} else {
+				w.say("live %s as %d behind %d, on the connection before", m.name, copied.seq, copied.before)
+				if box == w.box {
+					w.mayReach = max(w.mayReach, copied.seq)
+				}
+			}
 			w.mu.Unlock()
 			client.Live(conn, headers, body)
 		})

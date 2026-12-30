@@ -94,6 +94,22 @@ type Step struct {
 	NotKnown   bool     `json:"not_known"`
 	Bad        string   `json:"bad"`
 	FollowedBy []string `json:"followed_before"`
+	ListSeq    uint64   `json:"list_seq"`
+	Others     bool     `json:"others"`
+	Says       *Said    `json:"says"`
+}
+
+// Said is what a library has to answer when the host asks how the mail stands. OpenFor is how long the oldest call is
+// open.
+type Said struct {
+	Number       uint64            `json:"number"`
+	Answered     uint64            `json:"answered"`
+	HandledAbove uint64            `json:"handled_above"`
+	OpenFor      seconds           `json:"open_for"`
+	CameLive     uint64            `json:"came_live"`
+	CameByPage   uint64            `json:"came_by_page"`
+	DroppedLive  uint64            `json:"dropped_live"`
+	Reads        map[string]uint64 `json:"reads"`
 }
 
 // Fault is one thing that goes wrong at one call, one save or one live copy.
@@ -142,11 +158,18 @@ const (
 	kindNever       = "never"
 	kindNeverReady  = "never_ready"
 	kindNewer       = "newer"
+	kindNewerLast   = "newer_by_the_largest_number"
+	kindNewerPast   = "newer_past_the_largest_number"
+	kindNewerHuge   = "newer_by_a_huge_number"
+	kindNewerPart   = "newer_by_a_fraction"
 	kindBroken      = "broken"
 	kindUnknown     = "unknown_kind"
 	kindTooLarge    = "too_large"
 	kindOwnOrder    = "own_order"
 	kindForeign     = "foreign_order"
+	kindElsewhere   = "order_of_another_project"
+	kindMisshapen   = "malformed_order"
+	kindLaterOrder  = "order_of_a_later_kind"
 	kindModeOther   = "mode_not_taken"
 	kindModeNumber  = "mode_is_a_number"
 	kindModeTaken   = "mode_taken"
@@ -170,7 +193,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "long_wait", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "list_waits", "ask", "long_wait", "note_gap", "host_forgets",
 	}
 )
 
@@ -245,10 +268,10 @@ const mostBeats = 4
 
 func kindOf(call string) string { return call[:strings.LastIndex(call, " ")] }
 
-func (r *Runs) faultsAt(call string) []Fault {
+func (r *Runs) faultsAt(a *at) []Fault {
 	var out []Fault
 	for _, f := range r.Faults {
-		if slices.Contains(f.On, kindOf(call)) {
+		if slices.Contains(f.On, kindOf(a.call)) && a.can(f.Name) {
 			out = append(out, f)
 		}
 	}
@@ -260,16 +283,15 @@ func (r *Runs) faultsAt(call string) []Fault {
 func (r *Runs) Single(base func(Script) Outcome) []Run {
 	var out []Run
 	for _, s := range r.Scripts {
-		out = append(out, Run{Script: s})
 		beats := 0
-		for _, call := range base(s).Calls {
-			if kindOf(call) == callHeartbeat {
+		for _, call := range base(s).calls {
+			if kindOf(call.call) == callHeartbeat {
 				if beats++; beats > mostBeats {
 					continue
 				}
 			}
 			for _, f := range r.faultsAt(call) {
-				out = append(out, Run{Script: s, Faults: []At{{call, f}}})
+				out = append(out, Run{Script: s, Faults: []At{{call.call, f}}})
 			}
 		}
 	}
