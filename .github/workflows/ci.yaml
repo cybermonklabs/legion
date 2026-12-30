@@ -16,12 +16,13 @@ on:
 permissions:
   contents: read
 
-# A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
-# old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
-# cancellation of an in-progress run is disabled.
+# Each ready head has a group: ci-replaced-head.yaml cancels it when a push replaces the head, even
+# if the new head conflicts and gets no run. Reruns use a separate group so an old rerun cannot
+# replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
+# of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
