@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -200,10 +201,37 @@ func directiveValueNamesIDs(attribute pmdoc.BlockAttributeSchema) bool {
 	return false
 }
 
+func authorIssueWhere(key string) string {
+	return "exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = " + key + " and gn.visibility = 'author')"
+}
+
+func hiddenPartiesWhere(parties string) string {
+	return `(cardinality($1::text[]) > 0 and exists (
+		with outsider as materialized (
+			select jsonb_build_object('open', true, 'private', true, 'sees', coalesce(jsonb_agg(p.key), '[]')) as viewer
+			from projects p where p.key <> all($1::text[]))
+		select 1 from outsider where not ` + access.PartyClause(parties, "outsider.viewer") + ` offset 0))`
+}
+
+func hiddenFileWhere(alias string) string {
+	return "(" + alias + ".session_id is not null and " + hiddenPartiesWhere("array['session:' || "+alias+".session_id]") + ")"
+}
+
+func hiddenMessageWhere(alias string) string {
+	return "(" + alias + ".issue_key is null and " + hiddenPartiesWhere(access.MessagePartiesSQL(alias+".id::text")) + ")"
+}
+
+func hiddenNodeWhere(alias string) string {
+	return "(" + alias + ".project_key is null and cardinality(" + alias + ".parties) > 0 and " + hiddenPartiesWhere(alias+".parties") + ")"
+}
+
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
 	clauses := []string{`n.visibility = 'author'`}
 	if hasProjectKey {
 		clauses = append(clauses, `n.project_key = any($1::text[])`)
+	}
+	if tuples == "graph_tuples" {
+		clauses = append(clauses, hiddenNodeWhere("n"))
 	}
 	clauses = append(clauses, fmt.Sprintf(`exists (
 			select 1 from %s p join issues i on i.key = p.to_id
