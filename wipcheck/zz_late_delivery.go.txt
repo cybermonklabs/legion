@@ -1,0 +1,113 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+// lateDeliveries relays to a NATS server and keeps back each plain delivery of a GitHub envelope, as a server does
+// whose publisher's loop has not reached the subscriber yet. Everything else passes, the answer to a flush too.
+func lateDeliveries(t *testing.T, natsURL string) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", strings.TrimPrefix(natsURL, "nats://"))
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			go func() { _, _ = io.Copy(server, client); _ = server.Close() }()
+			go func() {
+				defer client.Close()
+				in := bufio.NewReaderSize(server, 1<<20)
+				for {
+					line, err := in.ReadString('\n')
+					if err != nil {
+						return
+					}
+					fields := strings.Fields(line)
+					var body []byte
+					if len(fields) > 0 && (fields[0] == "MSG" || fields[0] == "HMSG") {
+						var size int
+						_, _ = fmt.Sscan(fields[len(fields)-1], &size)
+						body = make([]byte, size+2)
+						if _, err := io.ReadFull(in, body); err != nil {
+							return
+						}
+						if strings.HasPrefix(fields[1], "notifications.github.") && !strings.Contains(line, " $JS.ACK.") {
+							continue
+						}
+					}
+					if _, err := client.Write(append([]byte(line), body...)); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return "nats://" + listener.Addr().String()
+}
+
+func TestZZLateDelivery(t *testing.T) {
+	_, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	late := lateDeliveries(t, natsURL)
+	watcher := testnats.Connect(t, late)
+	t.Cleanup(watcher.Close)
+	plain, err := watcher.SubscribeSync(contracts.GithubSubject(rulesOwner, rulesName, ">"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	publisher := testnats.Connect(t, natsURL)
+	t.Cleanup(publisher.Close)
+	js, err := publisher.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(contracts.Envelope{Topic: "the-one", Source: "github"})
+	if _, err := js.Publish(contracts.GithubWorkflowSubject(rulesOwner, rulesName, "main.yaml", "completed"), body); err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := plain.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := attemptsPublished(t, late)
+	fmt.Printf("LATE: the old count is %d, the new one %d: %+v\n", old, len(published), published)
+	if old != 0 || len(published) != 1 || published[0].Topic != "the-one" {
+		t.Fatal("the late delivery does not tell the two apart")
+	}
+	other, _ := json.Marshal(contracts.Envelope{Topic: "another", Source: "github"})
+	if _, err := js.Publish(contracts.GithubSubject(rulesOwner, rulesName, "pr.7"), other); err != nil {
+		t.Fatal(err)
+	}
+	if both := attemptsPublished(t, late); len(both) != 2 || both[0].Topic != "the-one" || both[1].Topic != "another" {
+		t.Fatalf("with an envelope on another topic the stream's list is %+v", both)
+	} else {
+		fmt.Printf("OTHER TOPIC: the list is %+v\n", both)
+	}
+}
