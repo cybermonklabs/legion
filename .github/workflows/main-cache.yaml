@@ -722,10 +722,10 @@ jobs:
             exit 0
           fi
           # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
-          # runs no action on this runner: --config=remote has no local fallback and downloads test reports
-          # alone. What Bazel keeps here then fits the disk the runner starts with.
+          # sends its actions there; only those that need this runner run here (bazel/remote/README.md), and
+          # Bazel downloads only test reports. The disk the runner starts with holds that.
           if [[ ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
-            echo 'Build service: Build and test runs its actions on the build service, so this step deletes nothing.'
+            echo 'Build service: Build and test sends its actions to the build service, so this step deletes nothing.'
           else
             # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
             # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.

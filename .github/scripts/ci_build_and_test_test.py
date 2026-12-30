@@ -252,7 +252,7 @@ class PackagePartsStepTest(BuildAndTestStep):
         setup = 'PATH=/dev/null; df() { :; }; sudo() { echo "sudo $1"; }; fallocate() { echo "reserve $2"; }\n'
         oidc = dict(ACTIONS_ID_TOKEN_REQUEST_URL="https://token.invalid")
         deletes = "sudo rm\nsudo docker\n"
-        keeps = "Build service: Build and test runs its actions on the build service, so this step deletes nothing.\n"
+        keeps = "Build service: Build and test sends its actions to the build service, so this step deletes nothing.\n"
         # build-service.sh signs in only with both the secret and an OIDC token; with either missing,
         # Build and test runs its actions on this runner, which needs the room.
         for given, deleted in [({}, deletes), (oidc, deletes), (dict(LEGION_BUILD_SERVICE="false", **oidc), deletes),
@@ -484,7 +484,10 @@ class PackageResultsTest(LocalBuildStep):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         refusing = self.temp / "tested checker refuses"
         shutil.copytree(ROOT / ".github/scripts", refusing / ".github/scripts")
-        (refusing / ".github/scripts/ci-package-results.py").write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
+        tested_copy = refusing / ".github/scripts/ci-package-results.py"
+        # A remote executor's runfiles are read-only, and copytree keeps their mode.
+        tested_copy.chmod(0o644)
+        tested_copy.write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
         _, ran = self.build_and_test(refusing.name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required", BAZEL_TEST_STREAM=stream)
         self.assertEqual(ran.returncode, 1, ran.stderr)
         self.assertIn("::error::the tested copy ran", ran.stderr)
