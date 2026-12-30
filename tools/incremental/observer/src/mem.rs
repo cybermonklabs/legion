@@ -406,14 +406,14 @@ pub fn sockaddr(tid: i32, at: u64, len: usize) -> Result<Vec<u8>, i32> {
     Ok(b)
 }
 
-/// Whether a process has the network that the recorder has.
+/// Whether a thread has the network that this one has.
 pub fn has_our_network(tid: i32) -> bool {
     shares_our_network(tid) == Ok(true)
 }
 
 /// The same, with the error where nobody can tell.
 pub fn shares_our_network(tid: i32) -> Result<bool, i32> {
-    Ok(link("/proc/self/ns/net")? == link(&format!("/proc/{tid}/ns/net"))?)
+    Ok(link("/proc/thread-self/ns/net")? == link(&format!("/proc/{tid}/ns/net"))?)
 }
 
 /// The kernel's number for a socket, the same for every process that holds it.
