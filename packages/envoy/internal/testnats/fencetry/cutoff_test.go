@@ -3,10 +3,13 @@
 package fencetry
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -172,116 +175,304 @@ func (h *hub) sameID(t *testing.T, name, subject string, first uint64) {
 	want(t, name+" same id: Y, refused before, with the new cutoff", y, 0)
 }
 
+type pairs struct {
+	first, last, other     map[string]int
+	busy, unanswered       int
+	twoStored, noneStored  int
+	before, refused, after int
+}
+
+func newPairs() *pairs {
+	return &pairs{first: map[string]int{}, last: map[string]int{}, other: map[string]int{}}
+}
+
+func (p *pairs) add(got pushed) {
+	p.first[strconv.Itoa(got.first.code)]++
+	p.last[strconv.Itoa(got.last.code)]++
+	p.busy += got.busy
+	p.unanswered += got.unanswered
+	for what, n := range got.other {
+		p.other[what] += n
+	}
+}
+
+func (p *pairs) String() string {
+	return fmt.Sprintf("first answers by code (0 is stored, -1 none) %v, last answers by code %v, answers 10164=%d, tries with no answer=%d, other %v", p.first, p.last, p.busy, p.unanswered, p.other)
+}
+
+func (h *hub) together(t *testing.T, moving bool, each ...func()) {
+	t.Helper()
+	if moving {
+		h.settled(t)
+		each = append(each, func() {
+			time.Sleep(rand.N(1500 * time.Microsecond))
+			_, _ = h.conns[2].Request("$JS.API.STREAM.LEADER.STEPDOWN."+h.stream, nil, tryTimeout)
+		})
+	}
+	start := make(chan struct{})
+	var all sync.WaitGroup
+	for i, do := range each {
+		all.Go(func() {
+			<-start
+			if moving && i < 2 {
+				time.Sleep(rand.N(1500 * time.Microsecond))
+			}
+			do()
+		})
+	}
+	close(start)
+	all.Wait()
+}
+
+func (h *hub) copySubject(id string) string {
+	subject, _ := h.address(1, id)
+	return subject
+}
+
+func (h *hub) mailboxPairs(t *testing.T, f *cutoff, moving bool) {
+	t.Helper()
+	label := fmt.Sprintf("mailbox pairs, leader steps down in each round: %t", moving)
+	rounds := scaled(200, 15)
+
+	race := newPairs()
+	for i := range rounds {
+		old := f.seq.Load()
+		var copied pushed
+		var wrote *outcome
+		h.together(t, moving,
+			func() {
+				copied = h.push(h.conns[i%3], message(h.copySubject(fmt.Sprintf("race-%t-%d", moving, i)), "", f.on(), old))
+			},
+			func() { wrote = h.writeCutoff(t, h.conns[(i+1)%3], f) })
+		race.add(copied)
+		switch {
+		case copied.last.code == codeStale:
+			race.refused++
+		case copied.last.code == 0 && copied.last.seq < wrote.seq:
+			race.before++
+		case copied.last.code == 0:
+			race.after++
+			t.Errorf("LANDED LATE %s: a copy that names %d is at %d, the new cutoff at %d", label, old, copied.last.seq, wrote.seq)
+		}
+	}
+	row("%s (1) %d rounds of a copy and a new cutoff at the same moment through two servers: stored before the cutoff=%d, refused=%d, STORED AFTER THE NEW CUTOFF=%d | the copy's %s", label, rounds, race.before, race.refused, race.after, race)
+
+	twins := newPairs()
+	on := f.seq.Load()
+	for i := range rounds {
+		subject := h.copySubject(fmt.Sprintf("twin-%t-%d", moving, i))
+		got := make([]pushed, 2)
+		h.together(t, moving,
+			func() { got[0] = h.push(h.conns[i%3], message(subject, "", f.on(), on)) },
+			func() { got[1] = h.push(h.conns[(i+1)%3], message(subject, "", f.on(), on)) })
+		stored := 0
+		for _, one := range got {
+			twins.add(one)
+			if one.last.code == 0 {
+				stored++
+			}
+		}
+		if stored > 1 {
+			twins.twoStored++
+			t.Errorf("STORED TWICE %s: %s at %d and %d", label, subject, got[0].last.seq, got[1].last.seq)
+		}
+		if stored == 0 {
+			twins.noneStored++
+		}
+	}
+	row("%s (2) %d rounds of two writes of one copy subject at the same moment through two servers: both answered as stored=%d, neither answered as stored=%d | %s", label, rounds, twins.twoStored, twins.noneStored, twins)
+	h.audit(t, label, nil, []*cutoff{f}, true)
+}
+
 func TestMailbox(t *testing.T) {
 	h := startHub(t, 0)
 	h.fresh(t, mailConfig())
 	f := h.cutoffs(t, 1)[0]
 	first := f.seq.Load()
-	copySubject := func(id string) string {
-		subject, _ := h.address(1, id)
-		return subject
+	row("mailbox: cutoff 1 on %s at %d, every condition names %s", f.at(1), first, f.on())
+	copyTo := func(i int, id string, on uint64) answer {
+		return h.settledOnce(t, h.conns[i], message(h.copySubject(id), "", f.on(), on))
 	}
-	want(t, "mailbox: a copy on the current cutoff", h.settledOnce(t, h.conns[0], message(copySubject("one"), "", f.on(), first)), 0)
+	want(t, "mailbox: a copy on the current cutoff", copyTo(0, "one", first), 0)
 	for i := range h.members {
-		want(t, "mailbox (a): the same copy subject again through "+h.members[i].name, h.settledOnce(t, h.conns[i], message(copySubject("one"), "", f.on(), first)), codeStoreFull)
+		want(t, "mailbox: the same copy subject again through "+h.members[i].name, copyTo(i, "one", first), codeStoreFull)
 	}
+	second := h.settledOnce(t, h.conns[1], message(f.at(2), "", f.on(), first))
+	want(t, "mailbox: cutoff 2 on "+f.at(2), second, 0)
+	f.wrote(second.seq)
+	both := func(when string) {
+		for i := range h.members {
+			through := " through " + h.members[i].name
+			want(t, "mailbox "+when+": a new copy names cutoff 2"+through, copyTo(i, fmt.Sprintf("%s-new-%d", when[:3], i), second.seq), 0)
+			want(t, "mailbox "+when+": a new copy names cutoff 1"+through, copyTo(i, fmt.Sprintf("%s-old-%d", when[:3], i), first), codeStale)
+			want(t, "mailbox "+when+": a new copy says none"+through, copyTo(i, fmt.Sprintf("%s-none-%d", when[:3], i), 0), codeStale)
+		}
+		want(t, "mailbox "+when+": a copy that is there, names cutoff 2", copyTo(0, "one", second.seq), codeStoreFull)
+		want(t, "mailbox "+when+": a copy that is there, names cutoff 1", copyTo(0, "one", first), codeStale)
+	}
+	both("while cutoff 1 and 2 are there")
+	deleted := &outcome{}
+	h.deleteCutoff(h.conns[2], f.at(1), first, deleted)
+	row("mailbox (5): cutoff 1 deleted by its subject and sequence, notes %v", deleted.other)
+	both("after cutoff 1 was deleted")
 
-	raw := map[string]int{}
-	final := map[string]int{}
-	var twice, never int
-	rounds := scaled(200, 20)
-	for i := range rounds {
-		subject := copySubject(fmt.Sprintf("pair-%d", i))
-		answers := make([]answer, 2)
-		ends := make([]answer, 2)
-		start := make(chan struct{})
-		var both sync.WaitGroup
-		for j := range 2 {
-			both.Go(func() {
-				<-start
-				conn := h.conns[(i+j)%3]
-				answers[j] = once(t, conn, message(subject, "", f.on(), first))
-				ends[j] = answers[j]
-				if ends[j].code == codeBusy {
-					ends[j] = h.settledOnce(t, conn, message(subject, "", f.on(), first))
-				}
-			})
-		}
-		close(start)
-		both.Wait()
-		kept := 0
-		for j := range 2 {
-			raw[strconv.Itoa(answers[j].code)]++
-			final[strconv.Itoa(ends[j].code)]++
-			if ends[j].code == 0 {
-				kept++
-			}
-		}
-		if kept > 1 {
-			twice++
-		}
-		if kept == 0 {
-			never++
-		}
-	}
-	row("mailbox (a): %d pairs of one copy subject at the same moment through two servers: first answers by code %v, answers after 10164 was sent again %v, pairs with two stored=%d, pairs with none stored=%d", rounds, raw, final, twice, never)
-	if twice+never > 0 {
-		t.Errorf("UNEXPECTED pairs: two stored %d times, none stored %d times", twice, never)
-	}
-	bare := map[string]int{}
-	twice = 0
-	for i := range rounds {
-		subject := copySubject(fmt.Sprintf("bare-%d", i))
-		answers := make([]answer, 2)
-		start := make(chan struct{})
-		var both sync.WaitGroup
-		for j := range 2 {
-			both.Go(func() {
-				<-start
-				answers[j] = once(t, h.conns[(i+j)%3], message(subject, "", "", 0))
-			})
-		}
-		close(start)
-		both.Wait()
-		for _, a := range answers {
-			bare[strconv.Itoa(a.code)]++
-		}
-		if answers[0].code == 0 && answers[1].code == 0 {
-			twice++
-		}
-	}
-	row("mailbox (a): %d pairs with no condition at all: answers by code %v, pairs with two stored=%d", rounds, bare, twice)
-	if twice > 0 {
-		t.Errorf("UNEXPECTED two stored copies of one subject %d times", twice)
-	}
-
-	h.writeCutoff(t, h.conns[1], f)
-	second := f.seq.Load()
-	row("mailbox: cutoff 2 written on a subject of its own (%s.2) with the condition on %s: stored at %d", f.subject, f.on(), second)
-	for i := range h.members {
-		want(t, "mailbox (b): a new copy names the old cutoff through "+h.members[i].name, h.settledOnce(t, h.conns[i], message(copySubject(fmt.Sprintf("old-%d", i)), "", f.on(), first)), codeStale)
-	}
-	want(t, "mailbox (c): a copy that is there already, names the current cutoff", h.settledOnce(t, h.conns[0], message(copySubject("one"), "", f.on(), second)), codeStoreFull)
-	want(t, "mailbox (c): a copy that is there already, names the old cutoff", h.settledOnce(t, h.conns[0], message(copySubject("one"), "", f.on(), first)), codeStale)
+	h.mailboxPairs(t, f, false)
+	h.mailboxPairs(t, f, true)
 
 	l := load{label: "mail", cutoffs: []*cutoff{f}, again: random}
 	stop := h.keepWriting(t, f, 250*time.Millisecond)
 	sent, span := h.steady(50, time.Duration(scaled(20, 3))*time.Second, l)
 	cutoffs := stop()
-	row("mailbox steady 50/s, a new cutoff each 250 ms: %s in %.1f s", sent, span.Seconds())
+	row("mailbox steady 50/s, a new cutoff each 250 ms, the older one deleted: %s in %.1f s", sent, span.Seconds())
 	row("mailbox the cutoffs' own writes: %s", cutoffs)
-	h.audit(t, "mailbox", sent, []*cutoff{f}, true)
+	h.audit(t, "mailbox steady", sent, []*cutoff{f}, true)
 
 	full := mailConfig()
 	full.MaxBytes = 20_000
 	h.fresh(t, full)
 	var got answer
 	for i := range 20 {
-		if got = once(t, h.conns[0], message(copySubject(fmt.Sprintf("full-%d", i)), "", "", 0)); got.code != 0 {
+		if got = once(t, h.conns[0], message(h.copySubject(fmt.Sprintf("full-%d", i)), "", "", 0)); got.code != 0 {
 			break
 		}
 	}
-	want(t, "mailbox (c): a stream at its max_bytes", got, codeStoreFull)
+	want(t, "mailbox: a stream at its max_bytes, the same code as for a copy that is there", got, codeStoreFull)
+}
+
+func (h *hub) fill(t *testing.T, n int, name string) {
+	t.Helper()
+	from := time.Now()
+	var all sync.WaitGroup
+	for w := range 30 {
+		all.Go(func() {
+			for i := w; i < n; i += 30 {
+				to, id := h.address(i%roles, fmt.Sprintf("%s-%d", name, i))
+				if got := h.push(h.conns[i%3], message(to, id, "", 0)); got.last.code != 0 {
+					t.Errorf("fill %d: %s", i, got.last)
+				}
+			}
+		})
+	}
+	all.Wait()
+	row("%s: %d messages stored in %.1f s", name, n, time.Since(from).Seconds())
+}
+
+func TestDepth(t *testing.T) {
+	h := startHub(t, 0)
+	deep := scaled(60_000, 1500)
+	idle := time.Duration(scaled(150, 1)) * time.Second
+	for _, config := range []*nats.StreamConfig{mailConfig(), logConfig()} {
+		for _, where := range []string{"no other messages", "after the cutoff", "before the cutoff"} {
+			h.fresh(t, config)
+			label := fmt.Sprintf("depth %s, %d messages %s", config.Name, deep, where)
+			if where == "no other messages" {
+				label = "depth " + config.Name + ", " + where
+			}
+			if where == "before the cutoff" {
+				h.fill(t, deep, "before")
+			}
+			f := h.cutoffs(t, 1)[0]
+			h.writeCutoff(t, h.conns[0], f)
+			if where == "after the cutoff" {
+				h.fill(t, deep, "after")
+			}
+			h.settled(t)
+			one := func(id string, l load) outcomes {
+				var out outcomes
+				for i := range scaled(300, 20) {
+					out = append(out, h.send(i%3, i%roles, fmt.Sprintf("%s-%d", id, i), l, time.Now()))
+				}
+				return out
+			}
+			with := load{cutoffs: []*cutoff{f}, again: random}
+			row("%s | no condition, one after another | %s", label, one("bare", load{again: random}))
+			row("%s | with the condition, one after another | %s", label, one("with", with))
+			if where == "no other messages" {
+				h.audit(t, label, nil, []*cutoff{f}, false)
+				continue
+			}
+			time.Sleep(idle)
+			row("%s | with the condition, the FIRST after %s with no write | %s", label, idle, outcomes{h.send(0, 0, "cold", with, time.Now())})
+			row("%s | with the condition, the ones after it | %s", label, one("warm", with))
+			time.Sleep(idle)
+			row("%s | no condition, the FIRST after %s with no write | %s", label, idle, outcomes{h.send(0, 0, "cold-bare", load{again: random}, time.Now())})
+			h.audit(t, label, nil, []*cutoff{f}, false)
+		}
+	}
+}
+
+func (h *hub) blockWith(t *testing.T, i int, subject string) string {
+	t.Helper()
+	blocks, err := filepath.Glob(filepath.Join(h.members[i].dir, "jetstream", "$G", "streams", h.stream, "msgs", "*.blk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range blocks {
+		data, err := os.ReadFile(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(subject)) {
+			row("unopenable: %s of %s holds %s, %d blocks in all", filepath.Base(block), h.members[i].name, subject, len(blocks))
+			return block
+		}
+	}
+	t.Fatalf("no block of %q holds %s", blocks, subject)
+	return ""
+}
+
+func TestUnopenableBlock(t *testing.T) {
+	h := startHub(t, 0)
+	for _, config := range []*nats.StreamConfig{logConfig(), mailConfig()} {
+		config.MaxBytes = 100_000
+		h.fresh(t, config)
+		f := h.cutoffs(t, 1)[0]
+		for i := range 20 {
+			to, id := h.address(i, fmt.Sprintf("filler-%d", i))
+			if got := h.push(h.conns[0], message(to, id, "", 0)); got.last.code != 0 {
+				t.Fatalf("filler %d: %s", i, got.last)
+			}
+		}
+		down := h.victim(t, false, 0)
+		block := h.blockWith(t, down, f.at(1))
+		h.members[down].restart(t, func() {
+			if os.Geteuid() == 0 {
+				return
+			}
+			if err := os.Chmod(block, 0); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if os.Geteuid() == 0 {
+			if err := os.Rename(block, block+".away"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := os.ReadFile(block)
+		row("unopenable: %s restarted, a read of its block says: %v", h.members[down].name, err)
+		h.lead(t, down)
+		name := fmt.Sprintf("unopenable %s, the leader %s cannot open the cutoff's block", config.Name, h.members[down].name)
+		send := func(id string, on uint64) answer {
+			to, msgID := h.address(1, id)
+			return h.settledOnce(t, h.conns[(down+1)%3], message(to, msgID, f.on(), on))
+		}
+		row("%s: names the cutoff %d: %s", name, f.seq.Load(), send("named", f.seq.Load()))
+		none := send("none", 0)
+		row("%s: says none (condition 0): %s", name, none)
+		if none.code == 0 {
+			row("%s: A WRITE THAT SAYS NONE IS STORED at %d, after the cutoff at %d", name, none.seq, f.seq.Load())
+		}
+		next := h.settledOnce(t, h.conns[(down+1)%3], message(f.at(2), "", f.on(), 0))
+		row("%s: a second cutoff that says none is there: %s", name, next)
+		h.lead(t, (down+1)%3)
+		row("unopenable %s, a leader that can open it, %s: names the cutoff: %s", config.Name, h.members[(down+1)%3].name, send("healthy", f.seq.Load()))
+		row("unopenable %s, a leader that can open it, %s: says none: %s", config.Name, h.members[(down+1)%3].name, send("healthy-none", 0))
+		if os.Geteuid() == 0 {
+			_ = os.Rename(block+".away", block)
+		} else {
+			_ = os.Chmod(block, 0o640)
+		}
+	}
 }
 
 func (h *hub) keepWriting(t *testing.T, f *cutoff, every time.Duration) func() outcomes {

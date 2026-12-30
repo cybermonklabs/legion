@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -71,6 +72,12 @@ func serve(config string) error {
 		return err
 	}
 	srv.ConfigureLogger()
+	ends := make(chan os.Signal, 1)
+	signal.Notify(ends, syscall.SIGTERM)
+	go func() {
+		<-ends
+		srv.Shutdown()
+	}()
 	srv.Start()
 	srv.WaitForShutdown()
 	return nil
@@ -91,7 +98,28 @@ func row(format string, args ...any) {
 
 type member struct {
 	name, url, monitor string
+	dir, config        string
 	cmd                *exec.Cmd
+}
+
+func (m *member) start(t *testing.T) {
+	t.Helper()
+	m.cmd = exec.Command(os.Args[0])
+	m.cmd.Env = append(os.Environ(), serverEnv+"="+m.config)
+	m.cmd.Stdout, m.cmd.Stderr = os.Stdout, os.Stderr
+	if err := m.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *member) restart(t *testing.T, between func()) {
+	t.Helper()
+	if err := m.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.cmd.Wait()
+	between()
+	m.start(t)
 }
 
 func (m *member) signal(t *testing.T, sig syscall.Signal, state string) {
@@ -242,16 +270,11 @@ cluster { name: "fencetry", listen: %q, advertise: %q, no_advertise: true, route
 		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command(os.Args[0])
-		cmd.Env = append(os.Environ(), serverEnv+"="+path)
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		m := &member{name: name, url: "nats://" + client, monitor: "http://" + monitor, cmd: cmd}
+		m := &member{name: name, url: "nats://" + client, monitor: "http://" + monitor, dir: filepath.Join(dir, name), config: path}
+		m.start(t)
 		t.Cleanup(func() {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			_ = m.cmd.Process.Kill()
+			_ = m.cmd.Wait()
 			if t.Failed() {
 				log, _ := os.ReadFile(filepath.Join(dir, name+".log"))
 				lines := strings.Split(string(log), "\n")
@@ -469,7 +492,14 @@ func (f *cutoff) wrote(seq uint64) {
 
 func (f *cutoff) on() string {
 	if f.each {
-		return f.subject + ".*"
+		return f.subject + ".n.*"
+	}
+	return f.subject
+}
+
+func (f *cutoff) at(number int) string {
+	if f.each {
+		return fmt.Sprintf("%s.n.%d", f.subject, number)
 	}
 	return f.subject
 }
@@ -694,10 +724,8 @@ func (h *hub) send(via, role int, id string, l load, from time.Time) *outcome {
 func (h *hub) writeCutoff(t *testing.T, conn *nats.Conn, f *cutoff) *outcome {
 	t.Helper()
 	old := f.seq.Load()
-	subject := f.subject
-	if f.each {
-		subject = fmt.Sprintf("%s.%d", f.subject, len(f.written)+1)
-	}
+	number := len(f.written) + 1
+	subject := f.at(number)
 	id := fmt.Sprintf("cutoff-%s-after-%d", f.subject, old)
 	from := time.Now()
 	o := &outcome{id: id}
@@ -721,6 +749,9 @@ func (h *hub) writeCutoff(t *testing.T, conn *nats.Conn, f *cutoff) *outcome {
 		case 0:
 			o.took, o.seq, o.duplicate = time.Since(from), got.seq, got.duplicate
 			f.wrote(got.seq)
+			if f.each && old > 0 {
+				h.deleteCutoff(conn, f.at(number-1), old, o)
+			}
 			return o
 		case codeBusy:
 			o.busy++
@@ -734,6 +765,71 @@ func (h *hub) writeCutoff(t *testing.T, conn *nats.Conn, f *cutoff) *outcome {
 	}
 	t.Fatalf("no new cutoff on %s within %s: %+v", f.subject, giveUp, o)
 	return nil
+}
+
+func (h *hub) deleteCutoff(conn *nats.Conn, subject string, seq uint64, o *outcome) {
+	for range 5 {
+		reply, err := conn.Request("$JS.API.STREAM.PURGE."+h.stream, fmt.Appendf(nil, `{"filter":%q,"seq":%d}`, subject, seq+1), tryTimeout)
+		if err != nil {
+			o.note("delete: " + err.Error())
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		var got struct {
+			Success bool `json:"success"`
+		}
+		if json.Unmarshal(reply.Data, &got) == nil && got.Success {
+			return
+		}
+		o.note(fmt.Sprintf("delete: %s", reply.Data))
+	}
+}
+
+type pushed struct {
+	first, last answer
+	busy        int
+	unanswered  int
+	other       map[string]int
+}
+
+func (h *hub) push(conn *nats.Conn, msg *nats.Msg) pushed {
+	out := pushed{other: map[string]int{}}
+	for from, tries := time.Now(), 0; time.Since(from) < giveUp; tries++ {
+		reply, err := conn.RequestMsg(msg, tryTimeout)
+		if err != nil {
+			if errors.Is(err, nats.ErrTimeout) {
+				out.unanswered++
+			} else {
+				out.other[err.Error()]++
+				time.Sleep(10 * time.Millisecond)
+			}
+			if tries == 0 {
+				out.first = answer{code: -1, description: err.Error()}
+			}
+			continue
+		}
+		got, err := decode(reply.Data)
+		if err != nil {
+			out.last = answer{code: -1, description: err.Error()}
+			return out
+		}
+		if tries == 0 {
+			out.first = got
+		}
+		switch got.code {
+		case 0, codeStale, codeStoreFull:
+			out.last = got
+			return out
+		case codeBusy:
+			out.busy++
+			time.Sleep(random.wait() / 4)
+		default:
+			out.other[strconv.Itoa(got.code)+" "+got.description]++
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	out.last = answer{code: -1, description: "gave up"}
+	return out
 }
 
 func (h *hub) cutoffs(t *testing.T, n int) []*cutoff {
