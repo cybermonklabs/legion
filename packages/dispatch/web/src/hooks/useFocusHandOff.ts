@@ -102,7 +102,7 @@ function useHandOn(
     if (element === null) return;
     left.current = null;
     const target = to(element);
-    if (target) focusNoScroll(target);
+    if (target != null) focusNoScroll(target);
   });
   return useCallback((element: HTMLElement) => {
     left.current = element;
