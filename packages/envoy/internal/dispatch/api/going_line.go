@@ -159,7 +159,7 @@ func operationSays(operation goingapi.Operation) string {
 	said = strings.TrimSpace(said)
 	for _, member := range slices.Sorted(maps.Keys(operation.Picks)) {
 		value, _ := json.Marshal(operation.Picks[member])
-		_ = value
+		said += ", " + member + " " + strings.Trim(string(value), `"`)
 	}
 	return said
 }
