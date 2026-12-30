@@ -53,14 +53,12 @@ func newRelayDeps(t *testing.T, database *store.Store) RelayDeps {
 		Pool:    database.Pool,
 		Horizon: func() *Horizon { return horizon },
 		Marks:   &EventMarks{},
-		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, throughAt time.Time, limit int) (page, stored []model.Event, err error) {
+		ReadLog: func(ctx context.Context, after, through int64, limit int) (page, stored []model.Event, err error) {
 			rows, err := database.Pool.Query(ctx, `
 				select e.id, e.type, e.created_at from events e
 				where e.id > $1 and e.id <= $2
-					and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
-					and exists (select 1 from events h where h.id = $2 and h.created_at = $5)
 				order by e.id asc limit $3
-			`, after, through, limit, afterAt, throughAt)
+			`, after, through, limit)
 			if err != nil {
 				return nil, nil, err
 			}

@@ -5,15 +5,12 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -331,20 +328,11 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 				})
 			}
 			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
-				_, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, eventMoment(t, rig.Database, head), core.MaxEventReplay)
+				_, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, head, core.MaxEventReplay)
 				return err
 			})
 		}
 	}
-}
-
-func eventMoment(t *testing.T, database *store.Store, id int64) time.Time {
-	t.Helper()
-	var at time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, id).Scan(&at); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read when event %d was written: %v", id, err)
-	}
-	return at
 }
 
 func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
@@ -463,20 +451,9 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 	pages(func(after, through int64, limit int) {
-		at, end := eventMoment(t, rig.Database, after), eventMoment(t, rig.Database, through)
-		for _, moments := range [][2]time.Time{{at, end}, {at.Add(time.Second), end}, {at, end.Add(time.Second)}} {
-			afterAt, throughAt := moments[0], moments[1]
-			page, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, afterAt, through, throughAt, limit)
-			got := encode(page, err)
-			want := joined(t.Context(), model.Actor{}, "", `
-				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
-				and exists (select 1 from events h where h.id = $2 and h.created_at = $5)`, after, through, limit, afterAt, throughAt)
-			if got != want {
-				t.Errorf("the relay after %d of %s through %d of %s limit %d reads %s, want %s", after, afterAt, through, throughAt, limit, got, want)
-			}
-			if !throughAt.Equal(end) && got != "[]" {
-				t.Errorf("the relay reads %s through %d of a log that gave the id to another event, want nothing", got, through)
-			}
+		page, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, through, limit)
+		if got, want := encode(page, err), joined(t.Context(), model.Actor{}, "", "", after, through, limit); got != want {
+			t.Errorf("the relay after %d through %d limit %d reads %s, want %s", after, through, limit, got, want)
 		}
 	})
 }
@@ -504,7 +481,7 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 	`)
 	testserver.SettleServed(t, served)
 	head := apitest.EventHead(t, database)
-	page, relayed, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, time.Time{}, head, eventMoment(t, database, head), core.MaxEventReplay)
+	page, relayed, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, head, core.MaxEventReplay)
 	if err != nil {
 		t.Fatalf("read the relay's page: %v", err)
 	}

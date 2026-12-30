@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -204,11 +203,8 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
-func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, throughAt time.Time, limit int) (page, stored []model.Event, err error) {
-	stored, err = s.readStoredEvents(ctx, false, EventsAfterIDSQL("", `
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
-		  and exists (select 1 from events h where h.id = $2 and h.created_at = $5)`),
-		after, through, limit, afterAt, throughAt)
+func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int) (page, stored []model.Event, err error) {
+	stored, err = s.readStoredEvents(ctx, false, EventsAfterIDSQL("", ""), after, through, limit)
 	if err != nil {
 		return nil, nil, err
 	}

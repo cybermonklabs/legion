@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,8 +25,8 @@ func NewEventStreamRelay(s *Server, lifetime context.Context) *events.EventStrea
 		Horizon:  s.Horizon,
 		Marks:    &s.EventMarks,
 		BootMark: s.BootMark,
-		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, throughAt time.Time, limit int) (page, stored []model.Event, err error) {
-			return s.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, throughAt, limit)
+		ReadLog: func(ctx context.Context, after, through int64, limit int) (page, stored []model.Event, err error) {
+			return s.readEventsAfterIDOnLog(ctx, model.Actor{}, after, through, limit)
 		},
 		ReadAhead:    s.readEventsAhead,
 		Encode:       EncodeLiveEvent,

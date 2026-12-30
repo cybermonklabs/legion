@@ -444,14 +444,20 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
   Only while such a reader subscribes, the relay reads above the horizon after a notification, one bounded statement at a time.
-  These statements run beside the ordered feed's own, which waits for none of them, and none starts while it would take the shared pool's last free connection.
+  These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
+  A request that takes that connection in the same moment can make the ordered feed wait for the read ahead, for at most 500 ms.
   One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
   The ordered feed later hands on what the read ahead did not, so each event comes at most once.
   Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
   The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
-  Each of the two readers knows the log it reads by an event of its own, and the ordered one also by the horizon's event.
-  When either finds another log under it, or the two find different ones, the relay ends both feeds and forgets the horizon.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
+
+- An event ID names two events once a reset of the log has restarted the IDs, so the relay and the safe horizon know the log by an identity: a hash of the file numbers of `public.events` and `public.events_id_seq` (`store.StorageIdentity`).
+  Each supported reset, a truncate that restarts the IDs or a delete with `alter sequence ... restart`, gives the sequence a new file; `RaiseIDs` keeps both files.
+  An identity never comes back, so a reader that reads events first and the identity after them knows which log the events are of.
+  An observation of the horizon reads the identity in the statement that reads the newest event, and one of a new log forgets what the horizon held.
+  A relay belongs to the log it began on: it checks the identity after each read of events, before it hands any on, and ends both feeds when it finds another.
+  A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.

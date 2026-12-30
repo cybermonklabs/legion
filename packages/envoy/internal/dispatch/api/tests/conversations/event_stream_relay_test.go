@@ -187,16 +187,16 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 
 // TestEventLogResetClearsTheRelaysHorizon: a reset log hands out ids from 1 again, far below the
 // horizon the relay read the old log through (this test truncates the log with `restart identity`;
-// e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
-// that horizon (Horizon.Reset) and takes its new
-// cursor under one proven afresh, ends every subscription open across the reset as it always has,
-// and serves the new log to the subscriptions made after it.
+// e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The horizon is
+// forgotten at its first observation of the new log. The relay takes its new cursor under one proven
+// afresh, ends every subscription open across the reset as it always has, and serves the new log to
+// the subscriptions made after it.
 //
 // The refill here commits out of id order on process A -- id a still open, id b > a committed --
-// and the page's socket is on process B. Without Horizon.Reset, B's horizon stands at the old log's
-// head, above every new id, so its relay takes the new log's b for its cursor at once while a is
-// open, and a subscription made after that reset is never sent a when it commits, though it is sent
-// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
+// and the page's socket is on process B. Were it not forgotten, B's horizon would stand at the old
+// log's head, above every new id, so its relay would take the new log's b for its cursor at once
+// while a is open, and a subscription made after that reset would never be sent a when it commits,
+// only the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
 // subscription made meanwhile finds the relay still on the old cursor, so it hands over only once
 // the relay has reset, and is sent a, which committed after it subscribed, below that new cursor.
 func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {

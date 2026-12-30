@@ -57,8 +57,9 @@ type CommittedSubscription struct {
 // from other rows, such as the deletion of a post whose body the event still holds, from those rows.
 // The feed checks no reader. Before a person sees anything of an event, the consumer checks that this
 // person may see the event and each project that its references name.
-// A reset of the log ends the subscription at the relay's next look at the log. A reset that leaves
-// the log empty brings about no look, so the subscription then stands until the next commit.
+// A reset of the log, or a statement that rewrites its table into a new file, ends the subscription
+// at the relay's next look at the log. A reset that leaves the log empty brings about no look, so
+// the subscription then stands until the next commit.
 func (r *EventStreamRelay) SubscribeCommitted(ctx context.Context, buffer int) (CommittedSubscription, error) {
 	var subscription CommittedSubscription
 	err := r.join(ctx, func(g *relayGeneration) {
@@ -72,19 +73,16 @@ func (r *EventStreamRelay) SubscribeCommitted(ctx context.Context, buffer int) (
 }
 
 type readAheadState struct {
-	anchor   int64
-	anchorAt time.Time
-	through  int64
-	gaps     []int64
-	kept     []int64
-	owed     bool
+	through int64
+	gaps    []int64
+	kept    []int64
+	owed    bool
+
+	readAt   int64
+	deferred bool
 }
 
-func (a *readAheadState) anchorAtEvent(id int64, at time.Time) { a.anchor, a.anchorAt = id, at }
-
-func (a *readAheadState) contradicts(event model.Event) bool {
-	return event.ID == a.anchor && !event.CreatedAt.Equal(a.anchorAt)
-}
+func (a *readAheadState) hasNewRoom(cursor int64) bool { return a.deferred && cursor > a.readAt }
 
 func (a *readAheadState) pass(through int64) {
 	a.through = max(a.through, through)
@@ -152,7 +150,7 @@ func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, wo
 		return
 	}
 	g.ahead.pass(g.cursor)
-	g.ahead.owed = g.ahead.owed || woken
+	g.ahead.owed = g.ahead.owed || woken || g.ahead.hasNewRoom(g.cursor)
 	if g.ahead.owed && !g.readingAhead {
 		g.readingAhead = r.running.Go(func() { r.readAheadWhileOwed(ctx, g) })
 	}
@@ -183,23 +181,25 @@ func leavesAConnection(pool *store.Pool) bool {
 
 func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGeneration, timers clock.Clock) (answered bool) {
 	ahead, keptLimit := g.ahead, cmp.Or(r.keptLimit, readAheadKeptLimit)
-	ahead.owed = false
+	ahead.owed, ahead.deferred, ahead.readAt = false, false, g.cursor
 	ahead.pass(g.cursor)
 	r.counts.turns.Inc()
 	room := max(0, min(r.deps.PageLimit, keptLimit-len(ahead.kept)-len(ahead.gaps)))
 	if room == 0 && len(ahead.gaps) == 0 {
+		ahead.deferred = true
 		r.counts.held.Inc()
 		return true
 	}
 	r.counts.statements.Inc()
-	if ahead.anchor == 0 {
-		ahead.anchorAtEvent(g.cursor, g.cursorAt)
-	}
-	anchor, after, ids := ahead.anchor, ahead.through, append([]int64{ahead.anchor}, ahead.gaps...)
+	after, gaps := ahead.through, slices.Clone(ahead.gaps)
 
 	r.mu.Unlock()
 	readCtx, cancel := timers.WithTimeout(poolguard.WithTransactionTracking(ctx), readAheadTimeout)
-	found, err := r.deps.ReadAhead(readCtx, after, ids, room)
+	found, err := r.deps.ReadAhead(readCtx, after, gaps, room)
+	var log string
+	if err == nil {
+		log, err = eventLogIdentity(readCtx, r.deps.Pool)
+	}
 	late := errors.Is(readCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	if err != nil && !late && ctx.Err() == nil {
@@ -214,32 +214,22 @@ func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGene
 		ahead.owed = true
 		return false
 	}
-	if g.ahead != ahead {
+	if log != g.log {
+		r.endResetLocked(g)
 		return true
 	}
-	if anchor != 0 {
-		at := slices.IndexFunc(found, func(event model.Event) bool { return event.ID == anchor })
-		if at < 0 || ahead.contradicts(found[at]) {
-			r.endResetLocked(g)
-			return true
-		}
-		found = slices.Delete(found, at, at+1)
-	} else if g.cursor != 0 {
-		ahead.owed = true
+	if g.ahead != ahead {
 		return true
 	}
 	r.counts.rows.Add(int64(len(found)))
 	ahead.pass(g.cursor)
 	taken, dropped := ahead.take(found, cmp.Or(r.gapLimit, readAheadGapLimit), keptLimit)
-	if anchor == 0 && len(taken) > 0 {
-		ahead.anchorAtEvent(taken[0].ID, taken[0].CreatedAt)
-	}
 	switch above := rowsAbove(found, after); {
-	case above > 0 && found[len(found)-1].ID > ahead.through:
-		r.counts.held.Inc()
-	case above == r.deps.PageLimit:
+	case above == r.deps.PageLimit && found[len(found)-1].ID <= ahead.through:
 		ahead.owed = true
-	case above == room:
+	case above == room, above > 0 && found[len(found)-1].ID > ahead.through:
+		ahead.deferred = true
+		ahead.owed = ahead.owed || ahead.hasNewRoom(g.cursor)
 		r.counts.held.Inc()
 	}
 	r.counts.gapsDropped.Add(dropped)

@@ -196,16 +196,29 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 		fmt.Sprintf("the reset that overtook the relay's held read, after the events it published through %d", committed))
 }
 
-// A relay that began on an empty log has no event to know that log by. A page of the new log, read
+// A relay that began on an empty log has no cursor that shows the reset. A page of the new log, read
 // up to the horizon of the old one, would hand on an event above a lower one still open, and the
 // cursor would then stand above that lower event for good.
 func TestARelayThatBeganOnAnEmptyLogReadsNoPageUpToTheHorizonOfAResetLog(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct{ name, sql string }{
+		{"truncated", `truncate events restart identity cascade`},
+		{"deleted with its ids restarted", `delete from events; alter sequence public.events_id_seq restart`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireNoPageUpToTheHorizonOfAResetLog(t, row.sql)
+		})
+	}
+}
+
+func requireNoPageUpToTheHorizonOfAResetLog(t *testing.T, resetSQL string) {
+	t.Helper()
 	database := storetest.Open(t)
 	deps := core.Deps{Store: database}
 	reset := func() {
 		t.Helper()
-		apitest.SeedExec(t, database, "a reset of the event log", `truncate events restart identity cascade`)
+		apitest.SeedExec(t, database, "a reset of the event log", resetSQL)
 	}
 	commit := func(count int) (newest int64) {
 		t.Helper()
