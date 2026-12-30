@@ -1,20 +1,40 @@
-// Package testreportwire holds the JSON contract between the CI publisher and Dispatch.
+// Package testreportwire defines the payload a CI publisher sends to Dispatch.
 package testreportwire
 
-// TestReportInput describes one verified run attempt's test outcomes and declarations.
 type TestReportInput struct {
-	Repository string           `json:"repository" required:"true"`
-	Commit     string           `json:"commit" required:"true"`
-	RunID      int64            `json:"run_id" required:"true"`
-	RunAttempt int              `json:"run_attempt" required:"true"`
-	RunKind    string           `json:"run_kind" required:"true" enum:"pull_request,group,main"`
-	Tests      []TestReportTest `json:"tests" required:"true" nullable:"false"`
+	Repository string                `json:"repository" required:"true"`
+	Commit     string                `json:"commit" required:"true"`
+	Parents    []string              `json:"parents,omitempty"`
+	RunID      int64                 `json:"run_id" required:"true"`
+	RunAttempt int                   `json:"run_attempt" required:"true"`
+	RunKind    string                `json:"run_kind" required:"true" enum:"pull_request,group,main"`
+	Event      string                `json:"event" required:"true"`
+	Inventory  *DeclarationInventory `json:"inventory" required:"true" nullable:"false"`
+	Outcomes   []TestOutcome         `json:"outcomes" required:"true" nullable:"false"`
 }
 
-type TestReportTest struct {
-	TestID  string            `json:"test_id" required:"true"`
-	Checks  []TestReportCheck `json:"checks" required:"true" nullable:"false"`
-	Outcome string            `json:"outcome" required:"true" enum:"pass,fail,not_run"`
+type DeclarationInventory struct {
+	Tree             string            `json:"tree" required:"true"`
+	FileCount        *int              `json:"file_count" required:"true" nullable:"false"`
+	DeclarationCount *int              `json:"declaration_count" required:"true" nullable:"false"`
+	Files            []DeclarationFile `json:"files" required:"true" nullable:"false"`
+	Declarations     []TestDeclaration `json:"declarations" required:"true" nullable:"false"`
+}
+
+type DeclarationFile struct {
+	Path string `json:"path" required:"true"`
+	Blob string `json:"blob" required:"true"`
+}
+
+type TestDeclaration struct {
+	TestID string            `json:"test_id" required:"true"`
+	File   string            `json:"file" required:"true"`
+	Checks []TestReportCheck `json:"checks" required:"true" nullable:"false"`
+}
+
+type TestOutcome struct {
+	TestID  string `json:"test_id" required:"true"`
+	Outcome string `json:"outcome" required:"true" enum:"pass,fail,not_run"`
 }
 
 type TestReportCheck struct {
@@ -23,7 +43,7 @@ type TestReportCheck struct {
 	Revision int    `json:"revision" required:"true"`
 }
 
-// TestReportReceipt identifies the stored attempt and its rejected or stale bindings.
+// TestReportReceipt names the immutable report and any refused or stale bindings.
 type TestReportReceipt struct {
 	ReportID int64               `json:"report_id"`
 	Refused  []TestReportRefusal `json:"refused" nullable:"false"`
@@ -42,16 +62,4 @@ type TestReportStale struct {
 	TestID          string `json:"test_id"`
 	Revision        int    `json:"revision"`
 	CurrentRevision int    `json:"current_revision"`
-}
-
-// ManualEventFields is the event-fields.json file from an exact workflow-dispatch attempt.
-// Commit is the requested commit, distinct from the workflow run's SHA.
-type ManualEventFields struct {
-	RunID      int64  `json:"run_id"`
-	RunAttempt int64  `json:"run_attempt"`
-	Name       string `json:"event"`
-	Ref        string `json:"ref"`
-	SHA        string `json:"sha"`
-	Commit     string `json:"commit"`
-	Mode       string `json:"mode"`
 }

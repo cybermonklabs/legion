@@ -85,44 +85,6 @@ func (c v2CreateCall) sendAs(t *testing.T, rig *testserver.StoreWriterRig, fixtu
 	return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")
 }
 
-func (r *storeWriterRig) asTestReportPublisher(t *testing.T, project, path string, run testReportRunFixture) *httptest.ResponseRecorder {
-	t.Helper()
-	const repository = "acme/widgets"
-	setDefaultRepository(t, r.handler, project, repository)
-	caller := newBrokerCaller(t)
-	token := r.fresh("a-store-writer-test-report-token")
-	r.broker.Says(token, run.token(caller.jkt, project))
-	input := testReportInput{Repository: repository, Commit: run.Commit, RunID: run.RunID,
-		RunAttempt: run.RunAttempt, RunKind: run.RunKind, Tests: []testReportTest{}}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, caller.presenting(t, http.MethodPost, path, token, input))
-	if response.Code != http.StatusCreated {
-		t.Fatalf("POST %s answered %d %s, want 201", path, response.Code, response.Body.String())
-	}
-	receipt := decodeBody[testReportReceipt](t, response)
-	if receipt.ReportID <= 0 || receipt.Refused == nil || len(receipt.Refused) != 0 {
-		t.Fatalf("receipt = %+v, want a stored report ID and an empty refusal list", receipt)
-	}
-	var storedProject, storedRepository, commit, kind string
-	var repoID, ownerID, runID int64
-	var attempt int
-	err := r.database.Pool.QueryRow(t.Context(), `
-		select project, repository, repository_id, repository_owner_id, commit_sha, run_id, run_attempt, run_kind
-		from test_reports where id = $1`, receipt.ReportID).
-		Scan(&storedProject, &storedRepository, &repoID, &ownerID, &commit, &runID, &attempt, &kind)
-	if err != nil {
-		t.Fatalf("read report %d named in receipt: %v", receipt.ReportID, err)
-	}
-	if storedProject != project || storedRepository != repository || repoID != 44 || ownerID != 11 ||
-		commit != run.Commit || runID != run.RunID || attempt != run.RunAttempt || kind != run.RunKind {
-		t.Fatalf("report %d stored %s %s (%d/%d) at %s, run %d attempt %d of %s",
-			receipt.ReportID, storedProject, storedRepository, repoID, ownerID, commit, runID, attempt, kind)
-	}
-	return response
-}
-
-const testReportCreateCall = "POST /api/v2" + testReportPattern
-
 var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
@@ -179,10 +141,6 @@ var v2CreateCalls = map[string]v2CreateCall{
 			"subject": "LOCK-1/a/1/tester/1", "episode": 1, "last_error": "launch refused",
 		}},
 		daemon: true,
-	},
-	testReportCreateCall: {
-		postCall: postCall{succeeds: true},
-		report:   &testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic", checkRunID: 97},
 	},
 	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
 		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},

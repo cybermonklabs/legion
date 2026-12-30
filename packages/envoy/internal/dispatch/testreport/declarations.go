@@ -7,7 +7,7 @@ import (
 
 const declarationInventory = `
 with held as (
-    select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt
+    select r.id, r.repository_id, r.repository_owner_id, r.workflow, r.run_id, r.run_attempt
     from test_reports r
     left join project_default_repo_ids pin on pin.project = r.project and pin.repo = lower(r.repository)
         and ($8::bigint, $9::bigint) = (0, 0)
@@ -18,11 +18,11 @@ with held as (
       and (($8, $9) = (0, 0) or (r.repository_id, r.repository_owner_id) = ($8, $9))
       and (pin.repo_id is null or (r.repository_id, r.repository_owner_id) = (pin.repo_id, pin.owner_id))
 ), newest as (
-    select repository_id, repository_owner_id, run_id, run_attempt
+    select repository_id, repository_owner_id, workflow, run_id, run_attempt
     from held order by run_id desc, run_attempt desc, id desc limit 1
 )
 select b.block_id, b.test_id, b.branch
-from held join newest using (repository_id, repository_owner_id, run_id, run_attempt)
+from held join newest using (repository_id, repository_owner_id, workflow, run_id, run_attempt)
 left join test_report_bindings b on b.report_id = held.id and b.issue_key = $6
 order by b.block_id, b.test_id, b.branch`
 

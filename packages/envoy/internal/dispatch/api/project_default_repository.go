@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,7 +52,7 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer tx.Rollback(r.Context())
-	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo, ids)
+	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -84,21 +83,7 @@ func (s *server) recordProjectRepository(ctx context.Context, repo *string) {
 	}
 }
 
-func (s *server) readDefaultRepositoryIDs(ctx context.Context, repo *string) *specresults.RepositoryIDs {
-	if repo == nil || s.deps.GitHub == nil {
-		return nil
-	}
-	ids, err := specresults.FetchRepositoryIDs(ctx, s.deps.GitHub, *repo)
-	if err == nil {
-		return &ids
-	}
-	if !errors.Is(err, githubapp.ErrNoAppKey) {
-		s.log().Warn("dispatch: default repository IDs could not be confirmed", "repository", *repo, "error", err)
-	}
-	return nil
-}
-
-func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string, ids *specresults.RepositoryIDs) (model.Project, *model.Event, error) {
+func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
 		return model.Project{}, nil, err
 	}
@@ -112,11 +97,6 @@ func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	project, err := s.LoadProject(ctx, tx, key)
 	if err != nil {
 		return model.Project{}, nil, err
-	}
-	if ids != nil {
-		if err := specresults.RecordDefaultRepositoryIDs(ctx, tx, key, *repo, *ids, written.RowsAffected() == 0); err != nil {
-			return model.Project{}, nil, err
-		}
 	}
 	if written.RowsAffected() == 0 {
 		return project, nil, nil

@@ -164,7 +164,7 @@ func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
 		return held
 	}
 	rows, err := c.pool.Query(ctx, `
-		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case, awaiting_test_report
+		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case
 		from check_states where event_seq = 0`)
 	if err != nil {
 		return fmt.Errorf("read the check states no event carried: %w", err)
@@ -173,8 +173,7 @@ func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
 		var issue string
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase,
-			&row.awaitingTestReport); err != nil {
+		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the check states no event carried: %w", err)
 		}
@@ -218,7 +217,7 @@ func (b *checkStatesBacklog) heldState(issue string, key checkStateKey, row publ
 	}
 	stored, ok := held.states[key]
 	return ok && stored.state == row.state && stored.reason == row.reason && stored.ciCase == row.ciCase &&
-		stored.awaitingTestReport == row.awaitingTestReport && sameStringSet(stored.roles, row.roles)
+		sameStringSet(stored.roles, row.roles)
 }
 
 func (b *checkStatesBacklog) heldSet(issue string, key checkSetKey, checks []string) bool {
@@ -1039,7 +1038,8 @@ func (p publishedCheckSet) samePullChecks(head headStates) bool {
 
 func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
-		(state.awaitingTestReport || !cicase.Ended(state.ciCase) && state.ciCase != cichecks.CaseAmbiguous)
+		!cicase.Ended(state.ciCase) &&
+		state.ciCase != cichecks.CaseAmbiguous
 }
 
 func removalWakesFollowers(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {

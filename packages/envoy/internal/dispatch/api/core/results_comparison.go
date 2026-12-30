@@ -195,15 +195,6 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
-	if len(reports.candidates) != 0 {
-		var repo string
-		if own, _ := c.repositoryOf(ctx, check.IssueKey); own != nil {
-			repo = *own
-		}
-		if err := reports.compare(ctx, c.server.deps.Store.Pool, check, &compared, repo); err != nil {
-			return err
-		}
-	}
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
 	return nil

@@ -230,7 +230,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo, ids)
+		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

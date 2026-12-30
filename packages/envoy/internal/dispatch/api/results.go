@@ -96,11 +96,6 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	reportNotice, err := s.resultTestReportNotice(r.Context(), request)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	written, err := s.recordResultWithFreshWords(r.Context(), &request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

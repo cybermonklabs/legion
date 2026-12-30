@@ -67,6 +67,9 @@ type Answer struct {
 	RunAttempt   int
 	RunKind      string
 	Repository   string
+	TestedCommit string
+	Workflow     string
+	Publisher    string
 	Tests        []Test
 	MissingTests []string
 	Reason       string
@@ -83,6 +86,9 @@ type Observation struct {
 	RunAttempt        int
 	RunKind           string
 	DispatchMode      string
+	TestedCommit      string
+	Workflow          string
+	Publisher         string
 	Branch            string
 	State             string
 	Tests             []Test
@@ -91,11 +97,12 @@ type Observation struct {
 }
 
 const observationsAt = `
-select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, r.repository,
+select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.run_kind,
+       coalesce(r.dispatch_mode, ''), r.tested_sha, r.workflow, r.publisher, r.branch, r.project, r.repository,
        scope.compatible, scope.compatible and exists (select 1 from test_reports other
                where other.project = r.project and lower(other.repository) = lower(r.repository)
                  and (other.repository_id, other.repository_owner_id) = (r.repository_id, r.repository_owner_id)
-                 and other.run_id = r.run_id and other.run_attempt = r.run_attempt
+                 and other.workflow = r.workflow and other.run_id = r.run_id and other.run_attempt = r.run_attempt
                  and other.payload_sha256 <> r.payload_sha256),
        b.test_id, b.outcome, b.revision, b.branch
 from test_reports r
@@ -114,6 +121,7 @@ type attemptKey struct {
 	project           string
 	repositoryID      int64
 	repositoryOwnerID int64
+	workflow          string
 	runID             int64
 	attempt           int
 }
@@ -142,13 +150,14 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 		var taggedRevision *int
 		var compatible bool
 		if err := rows.Scan(&header.ReportID, &header.RepositoryID, &header.RepositoryOwnerID, &header.RunID, &header.RunAttempt, &header.RunKind,
-			&header.DispatchMode, &header.Branch, &project, &repository, &compatible, &header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
+			&header.DispatchMode, &header.TestedCommit, &header.Workflow, &header.Publisher,
+			&header.Branch, &project, &repository, &compatible, &header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
 			return nil, err
 		}
 		if current == nil || current.ReportID != header.ReportID {
 			reports = append(reports, observedReport{
 				Observation: header,
-				key:         attemptKey{project, header.RepositoryID, header.RepositoryOwnerID, header.RunID, header.RunAttempt},
+				key:         attemptKey{project, header.RepositoryID, header.RepositoryOwnerID, header.Workflow, header.RunID, header.RunAttempt},
 				compatible:  compatible,
 				repository:  repository,
 			})
@@ -231,6 +240,7 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 			answer.State, answer.Reason = state, reason
 			answer.RunID, answer.RunAttempt, answer.RunKind = r.RunID, r.RunAttempt, r.RunKind
 			answer.Repository = r.repository
+			answer.TestedCommit, answer.Workflow, answer.Publisher = r.TestedCommit, r.Workflow, r.Publisher
 			answer.Tests = r.scoped
 		}
 	}

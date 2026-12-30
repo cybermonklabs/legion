@@ -21,12 +21,19 @@ type Report struct {
 	RepositoryID      int64
 	RepositoryOwnerID int64
 	Commit            string
+	TestedCommit      string
+	Workflow          string
+	Publisher         string
+	Event             string
+	Ref               string
+	CheckRunID        int64
 	RunID             int64
 	RunAttempt        int
 	RunKind           string
 	DispatchMode      string
 	Branch            string
 	PayloadSHA256     string
+	Payload           []byte
 	Receipt           []byte
 }
 
@@ -42,14 +49,20 @@ type Binding struct {
 
 const insertReport = `
 with added as (
-    insert into test_reports (project, repository, repository_id, repository_owner_id, commit_sha, run_id, run_attempt, run_kind, branch, payload_sha256, receipt, dispatch_mode)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, coalesce($11::jsonb, '{}'::jsonb), nullif($12::text, ''))
-    on conflict (project, lower(repository), repository_id, repository_owner_id, run_id, run_attempt, payload_sha256) do nothing
+    insert into test_reports (
+        project, repository, repository_id, repository_owner_id, commit_sha, tested_sha,
+        workflow, publisher, event, ref, check_run_id, run_id, run_attempt, run_kind,
+        branch, payload_sha256, payload, receipt, dispatch_mode
+    )
+    values (@project, @repository, @repo_id, @owner_id, @commit, @tested_commit,
+        @workflow, @publisher, @event, @ref, @check_run_id, @run, @attempt, @kind,
+        @branch, @digest, @payload::jsonb, coalesce(@receipt::jsonb, '{}'::jsonb), nullif(@dispatch_mode::text, ''))
+    on conflict (project, lower(repository), repository_id, repository_owner_id, workflow, run_id, run_attempt, payload_sha256) do nothing
     returning id
 ), bindings as (
     insert into test_report_bindings (report_id, issue_key, block_id, revision, test_id, outcome, branch)
     select added.id, binding.*
-    from added cross join unnest($13::text[], $14::text[], $15::integer[], $16::text[], $17::text[], $18::text[]) as binding
+    from added cross join unnest(@issues::text[], @blocks::text[], @revisions::bigint[], @tests::text[], @outcomes::text[], @branches::text[]) as binding
 )
 select id from added`
 
@@ -62,9 +75,14 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 		issues[i], blocks[i], revisions[i] = binding.Issue, binding.Block, binding.Revision
 		tests[i], outcomes[i], branches[i] = binding.TestID, binding.Outcome, binding.Branch
 	}
-	err = q.QueryRow(ctx, insertReport, report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.Commit,
-		report.RunID, report.RunAttempt, report.RunKind, report.Branch, report.PayloadSHA256, report.Receipt, report.DispatchMode,
-		issues, blocks, revisions, tests, outcomes, branches).Scan(&id)
+	err = q.QueryRow(ctx, insertReport, pgx.StrictNamedArgs{
+		"project": report.Project, "repository": report.Repository, "repo_id": report.RepositoryID, "owner_id": report.RepositoryOwnerID,
+		"commit": report.Commit, "tested_commit": report.TestedCommit, "workflow": report.Workflow, "publisher": report.Publisher,
+		"event": report.Event, "ref": report.Ref, "check_run_id": report.CheckRunID,
+		"run": report.RunID, "attempt": report.RunAttempt, "kind": report.RunKind, "branch": report.Branch,
+		"digest": report.PayloadSHA256, "payload": report.Payload, "receipt": report.Receipt, "dispatch_mode": report.DispatchMode,
+		"issues": issues, "blocks": blocks, "revisions": revisions, "tests": tests, "outcomes": outcomes, "branches": branches,
+	}).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -72,7 +90,7 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 		return 0, false, fmt.Errorf("insert test report: %w", err)
 	}
 	err = q.QueryRow(ctx, `select id`+replayMatch,
-		report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.RunID, report.RunAttempt, report.PayloadSHA256).Scan(&id)
+		report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.Workflow, report.RunID, report.RunAttempt, report.PayloadSHA256).Scan(&id)
 	if err != nil {
 		return 0, false, fmt.Errorf("read replayed test report: %w", err)
 	}
@@ -81,12 +99,12 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 
 const replayMatch = ` from test_reports
 where project = $1 and lower(repository) = lower($2) and repository_id = $3 and repository_owner_id = $4
-  and run_id = $5 and run_attempt = $6 and payload_sha256 = $7`
+  and workflow = $5 and run_id = $6 and run_attempt = $7 and payload_sha256 = $8`
 
 // ReplayReceipt returns the receipt taken with the original payload, or a zero ID if it is new.
 func ReplayReceipt(ctx context.Context, q Querier, report Report) (id int64, receipt []byte, err error) {
 	err = q.QueryRow(ctx, `select id, receipt`+replayMatch,
-		report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.RunID, report.RunAttempt, report.PayloadSHA256).Scan(&id, &receipt)
+		report.Project, report.Repository, report.RepositoryID, report.RepositoryOwnerID, report.Workflow, report.RunID, report.RunAttempt, report.PayloadSHA256).Scan(&id, &receipt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil, nil
 	}

@@ -4,7 +4,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
-# gazelle:build_tags e2e
 
 go_library(
     name = "cipherd_lib",
@@ -339,7 +338,6 @@ go_test(
         "approve_capability_test.go",
         "broker_moved_test.go",
         "carried_websocket_live_test.go",
-        "check_states_result_grant_test.go",
         "configuration_test.go",
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",

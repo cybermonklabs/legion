@@ -24,8 +24,13 @@ const (
 )
 
 func report(commit, kind string, run int64, attempt int) Report {
-	return Report{Project: "ACME", Repository: repo, RepositoryID: 1, RepositoryOwnerID: 10, Commit: commit, RunKind: kind,
-		RunID: run, RunAttempt: attempt, PayloadSHA256: fmt.Sprintf("%064x", run*100+int64(attempt)), Branch: "main"}
+	return Report{
+		Project: "ACME", Repository: repo, RepositoryID: 1, RepositoryOwnerID: 10,
+		Commit: commit, TestedCommit: commit, RunKind: kind, RunID: run, RunAttempt: attempt,
+		Workflow: ".github/workflows/verify.yml", Publisher: "acme/widgets/.github/workflows/publisher.yml@refs/heads/main",
+		Event: "push", Ref: "refs/heads/main", CheckRunID: run*100 + int64(attempt),
+		PayloadSHA256: fmt.Sprintf("%064x", run*100+int64(attempt)), Payload: []byte(`{}`), Branch: "main",
+	}
 }
 
 func binding(testID, outcome string, rev int) Binding {
@@ -127,6 +132,29 @@ func TestConflictingPayloadsOfOneAttemptGiveNoPass(t *testing.T) {
 	insert(t, db, report(head, "pull_request", 10, 2), binding(testA, "pass", revision))
 	if answer := wantState(t, db, PullRequestHead(repo, head), "pass"); answer.RunAttempt != 2 {
 		t.Fatalf("answer = %+v; want the independent second attempt", answer)
+	}
+}
+
+func TestTwoCallingWorkflowsKeepTheirAttemptsSeparate(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const publisher = "acme/widgets/.github/workflows/publisher.yml@refs/heads/main"
+	const workflow = ".github/workflows/verify.yml"
+	const testMerge = "5555555555555555555555555555555555555555"
+	first := report(head, "pull_request", 10, 1)
+	first.TestedCommit, first.Workflow, first.Publisher = testMerge, workflow, publisher
+	insert(t, db, first, binding(testA, "pass", revision))
+	second := first
+	second.Workflow = ".github/workflows/nightly.yml"
+	second.PayloadSHA256 = strings.Repeat("e", 64)
+	insert(t, db, second, binding(testA, "not_run", revision))
+
+	answer := wantState(t, db, PullRequestHead(repo, head), "pass")
+	if answer.TestedCommit != testMerge || answer.Workflow != workflow || answer.Publisher != publisher {
+		t.Fatalf("decision provenance = %+v, want %s tested by %s and reported by %s", answer, testMerge, workflow, publisher)
+	}
+	if len(answer.Observations) != 2 || answer.Observations[0].AttemptConflict || answer.Observations[1].AttemptConflict {
+		t.Fatalf("observations = %+v, want independent observations", answer.Observations)
 	}
 }
 
