@@ -26,7 +26,8 @@ of a --test_timeout value as written in .bazelrc or a workflow; a new or changed
 _shard_<n> part; and a raise of a row's seconds. The one row a change may add is a move: it names,
 in its note, the row or target it replaces, which the same change removes, and each removed row has
 one destination, with no more seconds than the row it replaces. The row of a new target covers its
-_shard_<n> parts too, one for each further target above 60 s that the same change removes or cuts.
+_shard_<n> parts too, one for each further target above 60 s that the same change removes or cuts;
+so does the limit of a target the change base has, for a new _shard_<n> part of it with that limit.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 """
@@ -757,7 +758,7 @@ def check(graph, base_graph, head=None, base=None):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
-        if whole in added and now.get(whole) == now[label] and freed > 0:
+        if (whole in added or whole in before) and now.get(whole) == now[label] and freed > 0:
             freed -= 1
         else:
             size, timeout, limit = now[label]

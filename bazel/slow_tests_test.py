@@ -720,6 +720,24 @@ class Limits(unittest.TestCase):
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("//pkg:new_test_shard_3: a new test above 60 s", problems[0])
 
+    def test_a_new_shard_of_a_kept_target_takes_the_limit_of_a_target_the_change_cuts(self):
+        rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+        kept = [rule("//pkg:go_test"), rule("//pkg:go_test_shard_2")]
+        third, fourth = rule("//pkg:go_test_shard_3"), rule("//pkg:go_test_shard_4")
+        donor, other = rule("//pkg:donor_test"), rule("//pkg:other_test")
+        for name, head, refused in (
+                ("a cut target pays for it", [*kept, third, rule("//pkg:donor_test", "small"), other], []),
+                ("a removed target pays for it", [*kept, third, other], []),
+                ("no target pays for it", [*kept, third, donor, other], ["//pkg:go_test_shard_3"]),
+                ("one target pays for one shard", [*kept, third, fourth, other], ["//pkg:go_test_shard_4"]),
+                ("a shard above its target", [*kept, rule("//pkg:go_test_shard_3", "medium", "long"), other],
+                 ["//pkg:go_test_shard_3"])):
+            with self.subTest(name=name):
+                problems = self.check(head, [*kept, donor, other], rc, rc)
+                self.assertEqual(len(problems), len(refused), problems)
+                for label, problem in zip(refused, problems):
+                    self.assertIn(f"{label}: a new test above 60 s", problem)
+
     def test_a_test_timeout_raise_under_bazels_own_value_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
                               {".bazelrc": "test:ci --test_timeout=45,310,910,4300\n"},
