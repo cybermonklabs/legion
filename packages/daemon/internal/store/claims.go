@@ -205,15 +205,20 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 }
 
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+	over, _, err := s.putClaimRow(ctx, tx, c)
+	return over, err
+}
+
+func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (over, stale bool, err error) {
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
-		return false, err
+		return false, false, err
 	}
 	save := upsertClaimAndWork
 	if c.Issue != "" {
 		var taskClaim bool
 		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if taskClaim {
 			save = saveTaskClaimProcess
@@ -222,23 +227,24 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
 	if !holders && !left && worker == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
-		return save(ctx, tx, c)
+		over, err := save(ctx, tx, c)
+		return over, false, err
 	}
 	stored, err := lockedClaim(ctx, tx, c)
 	if err != nil {
-		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+		return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
 	if staleProcessEnd(c, stored) {
-		return stored.over, nil
+		return stored.over, true, nil
 	}
-	over, err := save(ctx, tx, c)
+	over, err = save(ctx, tx, c)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
 		if err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+			return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		if queued {
 			pg.OnCommit(ctx, func() { s.wakeRoleHolders(c.Issue) })
@@ -246,16 +252,16 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	}
 	if worker != nil {
 		if err := queueClaimWorker(ctx, tx, worker, c, stored); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
-			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+			return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
-	return over, nil
+	return over, false, nil
 }
 
 type storedClaim struct {
@@ -291,8 +297,7 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim
 }
 
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	if c.State == supervise.StateQueued && c.Locator == nil && !c.ProjectReleaseStopped &&
-		ctx.Value(pauseStopReplay{c.Token, c.Generation}) != nil {
+	if replaysPauseStop(ctx, c) {
 		c.BootRelaunchOwed, c.BootRelaunchCancelled = false, false
 	}
 	for _, fit := range []struct {
@@ -1258,9 +1263,12 @@ func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d su
 }
 
 func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	over, err := s.putClaim(ctx, tx, c)
+	over, stale, err := s.putClaimRow(ctx, tx, c)
 	if err != nil {
 		return false, err
+	}
+	if stale && replaysPauseStop(ctx, c) {
+		return over, nil
 	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
 		return false, err

@@ -819,6 +819,38 @@ func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 	}
 }
 
+func TestAnOwedRelaunchLogsItsWriteHoldBelowAnAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.Generation, c.BootRelaunchOwed = 1, true
+	h := newHarnessOf(t, c)
+	launch := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
+	refusal := checkRefusal()
+	h.store.fail("PutClaim", refusal)
+	if err := h.handle(launch); !errors.Is(err, refusal) {
+		t.Fatalf("the first admission returned %v, want the refusal that opens the write hold", err)
+	}
+
+	admission := brokenConnection()
+	h.store.fail("PutClaim", admission)
+	held := h.handle(launch)
+	if !errors.Is(held, ErrRetryOwedRelaunch) || !errors.Is(held, wait.ErrWaiting) || errors.Is(held, admission) {
+		t.Fatalf("the held admission returned %v, want a retryable wait before it can reach the store", held)
+	}
+	if level := DecisionErrorLevel(held); level >= slog.LevelError {
+		t.Errorf("the planned write hold logs at %s, want a level below Error", level)
+	}
+
+	h.advance(testProbe)
+	failed := h.handle(launch)
+	if !errors.Is(failed, ErrRetryOwedRelaunch) || !errors.Is(failed, admission) {
+		t.Fatalf("after the hold, the admission returned %v, want the retryable store failure", failed)
+	}
+	if level := DecisionErrorLevel(failed); level != slog.LevelError {
+		t.Errorf("the failed admission logs at %s, want Error", level)
+	}
+}
+
 func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

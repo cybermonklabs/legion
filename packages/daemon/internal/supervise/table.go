@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -1980,6 +1981,11 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.Launched() {
 		if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
 			return err
+		}
+	}
+	if spawn.Unfinished && spawn.UnfinishedGeneration != nil {
+		if until, waits := m.writesWait(); waits {
+			return wait.Routine(fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, writesHeldUntil(until)))
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()

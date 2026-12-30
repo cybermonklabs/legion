@@ -173,6 +173,47 @@ func checkLatePauseStopReplay(t *testing.T, changeClaim func(*supervise.Claim)) 
 	}
 }
 
+func TestALatePauseStopReplayKeepsTheNewerClaimDelivery(t *testing.T) {
+	t.Parallel()
+	w := newParkedPauseWake(t)
+	r := w.rig
+	w.sup.halt()
+	r.resume()
+	w.releaseStopWrite()
+	if err := testwait.ReceiveWithin(t, pauseWakeWait, "the late pause stop to commit", pauseWakeWaitWhy, w.writeResult); err != nil {
+		t.Fatalf("commit the late stop: %v", err)
+	}
+	testwait.ReceiveWithin(t, pauseWakeWait, "the pause timer to finish", pauseWakeWaitWhy, w.timerDone)
+
+	stopped := w.claimIn(r.st)
+	if !stopped.BootRelaunchOwed {
+		t.Fatal("the committed late stop left no wake to replay")
+	}
+	newer := stopped
+	newer.Generation++
+	newWork := supervise.Delivery{ID: "new-delivery", Task: "finish the new work", QueuedAt: w.sup.deps.Clock.Now()}
+	if _, err := r.st.PutClaimAndDelivery(r.ctx, newer, newWork); err != nil {
+		t.Fatalf("write the newer generation's delivery: %v", err)
+	}
+	if current := w.claimIn(r.st); current.Generation != newer.Generation || current.Pending == nil || current.Pending.ID != newWork.ID {
+		t.Fatalf("before replay, stored generation is %d with delivery %+v, want generation %d with delivery %s",
+			current.Generation, current.Pending, newer.Generation, newWork.ID)
+	}
+	stopped.BootRelaunchOwed, stopped.BootRelaunchCancelled = false, true
+	oldWork := supervise.Delivery{ID: "old-delivery", Task: "finish the old work", QueuedAt: newWork.QueuedAt}
+	if err := r.pauses.launchOwed(r.ctx, stopped, w.held.ID, func(ctx context.Context) error {
+		_, err := r.st.PutClaimAndDelivery(ctx, stopped, oldWork)
+		return err
+	}); err != nil {
+		t.Fatalf("replay the committed late stop with its older delivery: %v", err)
+	}
+	got := w.claimIn(r.st)
+	if got.Generation != newer.Generation || got.BootRelaunchOwed || got.Pending == nil || got.Pending.ID != newWork.ID {
+		t.Fatalf("after replay, generation %d owes a wake %t and holds delivery %+v, want generation %d with no wake and delivery %s",
+			got.Generation, got.BootRelaunchOwed, got.Pending, newer.Generation, newWork.ID)
+	}
+}
+
 func TestPauseResumeRecoversParkedWakeAcrossRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range pauseWakeCommitOrders {
@@ -374,6 +415,10 @@ func TestPauseResumeRetriesLiveWakeAfterClaimAdmissionFailure(t *testing.T) {
 	t.Run("a duplicate fulfills the wake before the retry", func(t *testing.T) {
 		checkPauseWakeRetry(t, &pauseWakeFailure{admit: true}, true)
 	})
+	t.Run("failed admission after a write refusal is retried", func(t *testing.T) {
+		refusal := &pgconn.PgError{Code: "23514", Message: "the preceding claim write was refused"}
+		checkPauseWakeRetry(t, &pauseWakeFailure{admit: true, refusal: refusal}, false)
+	})
 }
 
 func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) {
@@ -388,6 +433,14 @@ func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) 
 		t.Fatalf("commit the pause's stop: %v", err)
 	}
 	testwait.ReceiveWithin(t, pauseWakeWait, "the pause timer to finish", pauseWakeWaitWhy, w.timerDone)
+	if fault.refusal != nil {
+		fault.refuse.Store(true)
+		err := w.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: w.worker.Token})
+		if !errors.Is(err, fault.refusal) || w.machine.Published().State != supervise.StateQueued {
+			t.Fatalf("the preceding spawn answered %v and left state %s, want the write refusal and the queued claim",
+				err, w.machine.Published().State)
+		}
+	}
 
 	first := make(chan supervise.RequestSpawn, 1)
 	var attempts atomic.Int32
@@ -403,14 +456,23 @@ func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) 
 	if held, err := r.st.PauseByID(r.ctx, w.held.ID); err != nil || !held.Ended() {
 		t.Fatalf("stored pause %d ended = %t (error %v), want a committed resume", w.held.ID, held.Ended(), err)
 	}
-	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the live wake's first attempt to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
-		t.Fatalf("injected the wake failure for %s, want %s", token, w.worker.Token)
-	}
+	clock := w.sup.deps.Clock.(*waveClock)
+	probe := w.sup.deps.Timeouts.Probe
 	drain := func(what string) {
 		t.Helper()
 		drained := make(chan struct{})
 		w.sup.drained(w.worker.Token, drained)
 		testwait.ReceiveWithin(t, pauseWakeWait, what, pauseWakeWaitWhy, drained)
+	}
+	if fault.refusal != nil {
+		drain("the live wake to wait out the write refusal")
+		if !fault.armed.Load() {
+			t.Fatal("the live wake attempted admission before the write refusal window ended")
+		}
+		clock.advance(probe)
+	}
+	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the live wake's first attempt to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
+		t.Fatalf("injected the wake failure for %s, want %s", token, w.worker.Token)
 	}
 	drain("the supervisor to finish handling the failed wake")
 	if parked := w.claimIn(r.st); parked.State != supervise.StateQueued || parked.Generation != w.worker.Generation ||
@@ -418,8 +480,6 @@ func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) 
 		t.Fatalf("after the failed wake, stored claim is %s at generation %d with process %+v and wake owed %t, want its queued wake",
 			parked.State, parked.Generation, parked.Locator, parked.BootRelaunchOwed)
 	}
-	clock := w.sup.deps.Clock.(*waveClock)
-	probe := w.sup.deps.Timeouts.Probe
 	if duplicate {
 		spawn := testwait.ReceiveWithin(t, pauseWakeWait, "the first generation-bound spawn", pauseWakeWaitWhy, first)
 		if !w.sup.post(w.worker.Token, spawn) {
@@ -470,9 +530,11 @@ func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) 
 
 type pauseWakeFailure struct {
 	supervise.Store
-	admit  bool
-	armed  atomic.Bool
-	failed chan claim.Token
+	admit   bool
+	refusal *pgconn.PgError
+	refuse  atomic.Bool
+	armed   atomic.Bool
+	failed  chan claim.Token
 }
 
 func (s *pauseWakeFailure) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -484,6 +546,9 @@ func (s *pauseWakeFailure) ReadClaim(ctx context.Context, token claim.Token) (su
 }
 
 func (s *pauseWakeFailure) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if s.refuse.CompareAndSwap(true, false) {
+		return supervise.Claim{}, s.refusal
+	}
 	if s.admit && s.armed.CompareAndSwap(true, false) {
 		s.failed <- c.Token
 		return supervise.Claim{}, &pgconn.PgError{Code: "40001", Message: "the live pause wake's admission could not serialize"}

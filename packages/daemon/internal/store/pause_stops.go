@@ -141,6 +141,11 @@ func ReplayPauseStopWrite(ctx context.Context, stop PauseStopClaim, write func(c
 	return write(context.WithValue(ctx, pauseStopReplay{stop.Claim, stop.Generation}, true))
 }
 
+func replaysPauseStop(ctx context.Context, c supervise.Claim) bool {
+	return c.State == supervise.StateQueued && c.Locator == nil && !c.ProjectReleaseStopped &&
+		ctx.Value(pauseStopReplay{c.Token, c.Generation}) != nil
+}
+
 // PauseLaunch names a start owed by an ended pause. Recorded launches use the issue's outbox.
 // An unrecorded launch owes a wake on the claim at ClaimGeneration.
 type PauseLaunch struct {
