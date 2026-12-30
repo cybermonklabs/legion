@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -288,6 +288,7 @@
+ 		msg := &nats.Msg{Subject: subject, Header: nats.Header(lines), Data: req.copy.Body}
+ 		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(known, 10))
+ 		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, pattern)
++		msg.Header.Set(jetstream.MsgIDHeader, req.copy.MessageID)
+ 		r.At = time.Now().UnixNano()
+ 		ctx, cancel := context.WithTimeout(w.ctx, w.cfg.RequestTimeout)
+ 		ack, err := w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))

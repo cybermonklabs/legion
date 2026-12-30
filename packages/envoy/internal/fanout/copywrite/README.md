@@ -13,6 +13,7 @@ Callbacks must not call `Close` or wait for a later copy of the same session.
 
 Every write conditions on the last sequence under `notifications.envoy.mailbox.session.<session>.*`, across every context.
 Only fan-out's copy headers and the two condition headers are published; sender headers are not forwarded.
+No copy, gap or word carries a `Nats-Msg-Id`: the stream would drop, as a duplicate, a message that a second stay owes shortly after the first stay got it.
 An ordinary success's `Result.At` is the writer's publish-start time, a conservative lower bound used by the quiet-session brake.
 When settlement finds an already stored copy, `At` is that copy's server metadata time.
 
@@ -56,6 +57,9 @@ The helper's file stores use shared memory in the pod, so these rates are not di
 `faults/one-copy-in-flight.patch` adds a writer-wide mutex around each copy's write and settlement.
 The short multi-session control applies this patch to a private build; no full-day fault run is required.
 The patch also applies with `patch --batch --forward --fuzz=0 -p1`.
+
+`faults/copy-with-message-id.patch` publishes each copy under its message id as `Nats-Msg-Id`.
+`TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay` must fail: the second stay's copy is not stored.
 
 `faults/refusal-floor-not-kept.patch` clears the floors when a session's queue empties, leaving only the protection for copies already waiting.
 Apply it to a private repository copy with `patch --batch --forward --fuzz=0 -p1`, then run `TestRefusalFloorCoversCopiesQueuedLater` with `-tags natslive`.

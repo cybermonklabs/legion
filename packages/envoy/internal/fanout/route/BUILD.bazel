@@ -71,6 +71,7 @@ _CONTROLS = [(
 ) for fault, vector, got, want in _ID_CONTROLS] + [
     ("short-id", "TestMessageIDs", "message id vector \"a gap\": id is not 64 lowercase hex characters"),
     ("size-before-cut", "TestRecipientCutPrecedesTheSizeDecision", "recipient cut became too_large:"),
+    ("github-body-kept", "TestGitHubsBodyDoesNotCountInTheSize", "bytes alone became [too_large], want one message"),
     ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]"),
     ("dispatch-lane-by-interest", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [ses_b], want [ses_a]"),
     ("dispatch-lane-no-chain", "TestDispatchLaneFollowsTheChainAtTheLogPlace", "Dispatch lane did not follow handover:"),

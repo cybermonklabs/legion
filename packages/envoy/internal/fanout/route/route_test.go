@@ -937,6 +937,29 @@ func TestTheCopyBodyLeavesGitHubsBodyOut(t *testing.T) {
 	}
 }
 
+func kinds(v Verdict) []string {
+	var kinds []string
+	for _, c := range v.Copies {
+		kinds = append(kinds, c.Kind)
+	}
+	return kinds
+}
+
+func TestGitHubsBodyDoesNotCountInTheSize(t *testing.T) {
+	t.Parallel()
+	subject := "notifications.github.acme.widgets.pull_request"
+	w := newWorld(t)
+	w.list("ses_a", subject)
+	alone := `{"text":"` + strings.Repeat("x", 1_000_000) + `"}`
+	v := w.apply(w.message(subject, envelope(subject, "github_body", alone, "github_event", "pull_request")))
+	if len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
+		t.Fatalf("a github_body of %d bytes alone became %v, want one message", len(alone), kinds(v))
+	}
+	if got, want := bodyOf(t, v.Copies[0]).Body, string(envelope(subject, "github_event", "pull_request")); got != want {
+		t.Errorf("body holds %d bytes, want the %d of the event without github_body", len(got), len(want))
+	}
+}
+
 func TestMentionKeysPastTheirBoundLeaveTheObjectEmpty(t *testing.T) {
 	t.Parallel()
 	mentions := map[string]string{}

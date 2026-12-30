@@ -37,6 +37,9 @@ Each row with such a hash fails, `a gap` among them, since its id is not 64 lowe
 `size-before-cut.patch` measures the original envelope instead of the recipient's cut.
 `TestRecipientCutPrecedesTheSizeDecision` must fail.
 
+`github-body-kept.patch` keeps `github_body` in the copy and in its size.
+`TestGitHubsBodyDoesNotCountInTheSize` must fail: a pull-request event whose `github_body` alone passes 1,000,000 bytes becomes a too_large word.
+
 `dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest.
 `TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
 

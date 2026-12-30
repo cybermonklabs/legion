@@ -58,6 +58,7 @@ _CONTROLS = [
     ("floor-from-earlier-stay", "TestRefusalFloorDoesNotCoverAnEarlierStay", "earlier-stay floor suppressed source 51:"),
     ("gap-loses-copy-floor", "TestNoNumberGapKeepsTheQualifyingCopyFloor", "no-number gap lost or invented a copy floor:"),
     ("gap-floor-ignored", "TestRefusalGapFloorCoversWaitingCopies", "gap floor did not cover source 40 with the standing gap:"),
+    ("copy-with-message-id", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
     ("same-source-from-earlier-stay", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
 ]
 

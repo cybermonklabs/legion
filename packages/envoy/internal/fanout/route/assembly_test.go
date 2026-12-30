@@ -69,7 +69,10 @@ func TestDispatchLaneGoesByTheRightsAtTheEndOfTheChain(t *testing.T) {
 	w.entry(entryText{Session: "ses_b", Kind: EntryList, Context: "ctx-end", Projects: []string{"OTHER"}})
 	w.dispatchLane("project form before the handover", dispatchA, "ses_a in ctx-replaced")
 	w.dispatchLane("no-project form before the handover", dispatchNoProjectA, "ses_a in ctx-replaced")
-	w.entry(entryText{Session: "ses_a", Kind: EntryHandover, Successor: "ses_b", Context: "ctx-replaced", Projects: []string{"ACME"}})
+	handover := w.entry(entryText{Session: "ses_a", Kind: EntryHandover, Successor: "ses_b", Context: "ctx-replaced", Projects: []string{"ACME"}})
+	if len(handover.Copies) != 0 {
+		t.Fatalf("handover to fewer rights wrote %+v, want no word: the handover repeats ses_a's rights and ses_b never held ACME", handover.Copies)
+	}
 	w.dispatchLane("no-project form after the handover", dispatchNoProjectA, "ses_b in ctx-end")
 	w.dispatchLane("project form after the handover", dispatchA, "ses_b withheld")
 }
