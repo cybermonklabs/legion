@@ -35,18 +35,6 @@ input:
             password: "${LEGION_READER_NATS_PASSWORD}"
         processors:
           - mapping: 'meta legion_stream = "ENVOY_NOTIFICATIONS"'
-      - label: clickhouse_ci
-        nats_jetstream:
-          urls: [ "${LEGION_READER_NATS_URLS}" ]
-          max_reconnects: -1
-          stream: ENVOY_CI_EVENTS
-          durable: clickhouse-ci
-          bind: true
-          auth:
-            user: "${LEGION_READER_NATS_USER}"
-            password: "${LEGION_READER_NATS_PASSWORD}"
-        processors:
-          - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
 
 pipeline:
   processors:
