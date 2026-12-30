@@ -169,7 +169,7 @@ func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
 	var logs logtest.Buffer
-	logger := WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
+	logger := withLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	clients := []*Client{New(listener.URL, WithAccountTokenFile(path), logger), New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)}
 	for i, client := range clients {
@@ -291,7 +291,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 	defer listener.Close()
 	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
 	client := func(logs *logtest.Buffer, options ...Option) *Client {
-		return New(listener.URL, append(options, WithAccountTokenFile(path), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))...)
+		return New(listener.URL, append(options, WithAccountTokenFile(path), withLogger(slog.New(slog.NewJSONHandler(logs, nil))))...)
 	}
 
 	t.Run("a token rotated after a 401 is taken on the second try, with its role mark", func(t *testing.T) {
@@ -394,7 +394,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
 	unmarked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
-	loggingTo := func(logs *logtest.Buffer) Option { return WithLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
+	loggingTo := func(logs *logtest.Buffer) Option { return withLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
 
 	t.Run("a client that presents no identity refuses a send with no role before any call", func(t *testing.T) {
 		var logs logtest.Buffer
@@ -494,7 +494,7 @@ func TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout(t *testing.T) {
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
 	input := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
 
-	client := New("http://listener.invalid", WithToken("shared"), WithAccountTokenFile(path), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	client := New("http://listener.invalid", WithToken("shared"), WithAccountTokenFile(path), withLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	transport := &writeFailingTransport{}
 	client.httpClient.Transport = transport
 	_, err := client.Send(context.Background(), input)

@@ -23,7 +23,7 @@ func listenerClients(t *testing.T, listener http.Handler) (*listenerclient.Clien
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	return &listenerclient.Client{URL: server.URL, HTTP: server.Client()},
-		dispatchenvoy.New(server.URL, dispatchenvoy.WithHTTPClient(server.Client()), dispatchenvoy.WithClock(clocktest.Held()))
+		dispatchenvoy.New(server.URL, dispatchenvoy.WithClock(clocktest.Held()))
 }
 
 func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {

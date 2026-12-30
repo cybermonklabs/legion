@@ -436,13 +436,6 @@ func WithToken(token string) Option {
 	return func(c *Client) { c.apiToken = token }
 }
 
-// WithHTTPClient sets the HTTP client every listener call is sent through, in place of the one New
-// builds on its own transport (listenerTransport), which is what a deployment runs; given it, New
-// builds no transport. A test passes one whose transport sees each request's context.
-func WithHTTPClient(httpClient *http.Client) Option {
-	return func(c *Client) { c.httpClient = httpClient }
-}
-
 // WithAccountTokenFile makes every listener call present Dispatch's own identity (cmd/dispatch:
 // ENVOY_ACCOUNT_TOKEN_FILE): the projected Kubernetes service-account token the kubelet writes into
 // the file at path for the listener's audience and rewrites before it expires. The client holds the
@@ -470,20 +463,15 @@ func WithGoogleIdentity(audience string) Option {
 	return func(c *Client) { c.identity = newGoogleIdentity(audience) }
 }
 
-// WithLogger names the logger the client writes its lines to, slog.Default() when none is named.
-func WithLogger(logger *slog.Logger) Option {
-	return func(c *Client) { c.logger = logger }
-}
-
 // WithSessionCopyForm configures whether Send names a project on each send so the listener stores
 // the copy on Dispatch's own per-session form (subjectnames.SessionCopyForm.SendProject).
 func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 	return func(c *Client) { c.sessionCopyForm = form }
 }
 
-// New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
-// HTTP client, it builds its own, on a transport of its own (listenerTransport) that keeps
-// listenerIdleConnections idle connections to the listener, each for listenerconn.ClientIdleLimit.
+// New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on
+// a transport of its own (listenerTransport) that keeps listenerIdleConnections idle connections to
+// the listener, each for listenerconn.ClientIdleLimit.
 // That transport is built once every option has run, so its timeouts read the final window, clock and
 // call deadline.
 func New(baseURL string, options ...Option) *Client {
