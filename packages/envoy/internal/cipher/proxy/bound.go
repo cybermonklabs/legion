@@ -1256,7 +1256,7 @@ func sameShape(before, after requests.AirlockSecret) bool {
 	return before.Type == after.Type &&
 		before.GitHubValue == after.GitHubValue &&
 		(before.Limited || !after.Limited) &&
-		(before.ChannelsOnly || !after.ChannelsOnly)
+		true /* MUTANT: the Legion Slack bot token gained is not read */
 }
 
 // credentialChanged is the words a request is refused with, 503 GRANT_UNREADABLE, when the values
