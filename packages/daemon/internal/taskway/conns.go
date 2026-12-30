@@ -115,6 +115,14 @@ func (c agentConn) AgentSecretsToken(ctx context.Context) (string, error) {
 	return c.launcher.AgentPodToken(ctx, c.token, c.run.PodUID, c.run.Generation)
 }
 
+// SupportsGitHubRoleStep is false: the launcher answers for this run, so the daemon sends it no
+// GitHub role step, and the agent's gh keeps the owner credential route the launch provisioned.
+func (c agentConn) SupportsGitHubRoleStep() bool { return false }
+
+func (c agentConn) GitHubSessionStep(context.Context, string, string, string, bool) error {
+	return c.refusal("start a Cipher GitHub session")
+}
+
 func (c agentConn) Sequence() uint64 { return c.sequence }
 
 var _ runtime.Conn = agentConn{}
