@@ -5,10 +5,13 @@ _CONVERSATION_SCALE = [
     "TestConversationReadsAnIssueOfAgentThreadsInTime",
 ]
 
+_FIXTURE_BOUNDS = ["TestTreeProductionFixtureBounds"]
+
 go_library(
     name = "issuetree",
     srcs = [
         "conversation.go",
+        "encode.go",
         "page.go",
         "plan.go",
         "source.go",
@@ -37,18 +40,22 @@ go_test(
     srcs = [
         "block_text_reads_test.go",
         "conversation_test.go",
+        "encode_test.go",
         "fixtures_test.go",
+        "page_prepare_test.go",
         "page_test.go",
         "source_plan_test.go",
+        "source_selection_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_CONVERSATION_SCALE),
+        anchored(_CONVERSATION_SCALE + _FIXTURE_BOUNDS),
     ],  # keep
     data = [
         "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 55,  # keep
     embed = [":issuetree"],
     services = ["postgres_dispatch"],
     shared_inner = True,  # keep
@@ -59,11 +66,33 @@ go_test(
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issuetree_fixture_bounds_test",
+    size = "small",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_FIXTURE_BOUNDS),
+    ],
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
     ],
 )
 

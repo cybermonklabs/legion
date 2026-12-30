@@ -46,6 +46,7 @@ Change the source and regenerate; never edit these by hand.
   `src/launcher.generated.ts`.
   `listenerwire/native/role_service_generated.go`, `session_mail_generated.go`, `token_generated.go` and
   `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
+  It also writes `internal/contracts/keyshape/keyshape_generated.go` in `packages/envoy`, the import-free project and issue key grammar shared by webhook attribution and Dispatch text.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
