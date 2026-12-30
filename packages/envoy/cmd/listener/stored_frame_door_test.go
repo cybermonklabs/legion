@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +32,30 @@ func doorForgedFrames(reader string) []struct{ name, subject, data string } {
 	return []struct{ name, subject, data string }{
 		{"agent_names_role", contracts.AgentSubject("INFRA", reader), `{"topic":"notifications.role.INFRA.reviewer","event_id":"door-agent","source":"agent","dedupe_key":"door-agent","payload":"text"}`},
 		{"team_unreadable_role", "notifications.team.a", `{"topic":"notifications.team.b","role":7,"event_id":"door-team","source":"agent","dedupe_key":"door-team","payload":"text"}`},
+		{"team_doubled_topic", "notifications.team.a", `{"topic":"notifications.team.a","Topic":"notifications.role.INFRA.reviewer","event_id":"door-doubled-topic","source":"agent","dedupe_key":"door-doubled-topic","payload":"text"}`},
+		{"agent_doubled_role", contracts.AgentSubject("INFRA", reader), `{"topic":"` + contracts.AgentSubject("INFRA", reader) + `","Role":"INFRA.reviewer","event_id":"door-doubled-role","source":"agent","dedupe_key":"door-doubled-role","payload":"text"}`},
 	}
+}
+
+func withKeyAfter(t *testing.T, item contracts.Envelope, key, value string) []byte {
+	t.Helper()
+	return fmt.Appendf(bytes.TrimSuffix(marshalListenerEnvelope(t, item), []byte("}")), `,%q:%q}`, key, value)
+}
+
+func followStopped(t *testing.T, h listenerDeliveryHarness, sessionID, topic string) {
+	t.Helper()
+	interests, err := h.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interests.Put(sessionID, fmt.Appendf(nil, `{"session_id":%q,"machine_id":"","topics":[%q],"updated_at":%d,"stopped":true}`, sessionID, topic, time.Now().UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the listener to hold the interests of "+sessionID, func() bool { _, held := h.registry.Cached(sessionID); return held })
+}
+
+func forgedRefusals(h listenerDeliveryHarness, subject string) int {
+	return len(linesIn(h.logs.String(), forgedTopicRefusedLine, map[string]any{"subject": subject, "reason": copyrules.ForgedTopic}))
 }
 
 func TestStoredFrameDoorPaths(t *testing.T) {
@@ -53,6 +78,7 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 					switch path {
 					case "core", "durable":
 						before, _ := bodySeriesValue(metricsBody(t, h), `test_messages_delivered{delivery_status="skipped"}`)
+						logged := forgedRefusals(h, msg.Subject)
 						raw := &natsgo.Msg{Subject: msg.Subject, Data: msg.Data}
 						if path == "core" {
 							coreNATSDeliveryHandler(cfg)(raw)
@@ -61,9 +87,8 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 						}
 						cfg.roleForwards.settled(t)
 						after, _ := bodySeriesValue(metricsBody(t, h), `test_messages_delivered{delivery_status="skipped"}`)
-						lines := linesIn(h.logs.String(), forgedTopicRefusedLine, map[string]any{"subject": msg.Subject, "reason": copyrules.ForgedTopic})
-						if after-max(before, 0) != 1 || len(lines) != 1 {
-							t.Fatalf("%s stored-frame door: counted %g and logged %d refusals of the frame on %s, want one of each", path, after-max(before, 0), len(lines), msg.Subject)
+						if lines := forgedRefusals(h, msg.Subject) - logged; after-max(before, 0) != 1 || lines != 1 {
+							t.Fatalf("%s stored-frame door: counted %g and logged %d refusals of the frame on %s, want one of each", path, after-max(before, 0), lines, msg.Subject)
 						}
 					case "edge_relay":
 						frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
@@ -92,6 +117,9 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 							t.Fatal(err)
 						}
 						assertDrop(verdict)
+						if verdict.storedSubject != msg.Subject {
+							t.Fatalf("notice-original stored-frame door: the refusal names the stored subject %q, want %q", verdict.storedSubject, msg.Subject)
+						}
 					case "taken_message":
 						_, kind := takenMessage(bus.StoredMessage{Subject: msg.Subject, Data: msg.Data}, bus.TakeoverRecord{Role: "INFRA.reviewer", Previous: reader}, true, time.Now())
 						if kind != takenForged {
@@ -124,15 +152,155 @@ func TestStoredFrameDoorKeptReaders(t *testing.T) {
 	}
 	for _, forged := range doorForgedFrames("ses_door_kept") {
 		t.Run(forged.name, func(t *testing.T) {
+			logged := forgedRefusals(h, forged.subject)
 			judged := judge(forged.subject, []byte(forged.data))
 			if judged.step != keptCopyEnd || judged.item.EventID != "" || judged.report == nil {
 				t.Fatalf("kept-reader stored-frame door: step %d, event %q; want the frame ended unread", judged.step, judged.item.EventID)
 			}
 			judged.report()
-			if lines := linesIn(h.logs.String(), forgedTopicRefusedLine, map[string]any{"subject": forged.subject, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
-				t.Fatalf("kept-reader stored-frame door: logged %d refusals of the frame on %s, want one", len(lines), forged.subject)
+			if lines := forgedRefusals(h, forged.subject) - logged; lines != 1 {
+				t.Fatalf("kept-reader stored-frame door: logged %d refusals of the frame on %s, want one", lines, forged.subject)
 			}
 		})
+	}
+}
+
+func TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress(t *testing.T) {
+	t.Parallel()
+	const addressed, other = "ses_doubled_addressed", "ses_doubled_other"
+	const team, otherTeam, push = "notifications.team.doubled-a", "notifications.team.doubled-b", "notifications.github.acme.private.push"
+	otherAgent := contracts.AgentSubject(contracts.NoProject, other)
+	for _, row := range []struct {
+		name, subject, doubled, wake string
+		refusals, wakes              int
+	}{
+		{"team_names_team", team, otherTeam, wakeKindFollowed, 1, 0},
+		{"team_names_session", team, otherAgent, wakeKindAgent, 1, 0},
+		{"publisher_names_team", push, otherTeam, wakeKindFollowed, 0, 1},
+		{"publisher_names_session", push, otherAgent, wakeKindAgent, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newListenerDeliveryHarness(t)
+			followStopped(t, h, addressed, row.subject)
+			followStopped(t, h, other, otherTeam)
+			handler := durableTestHandler(t, wireTestRoleForwarder(t, h.config))
+			hand := func(subject string, data []byte) {
+				t.Helper()
+				ack, err := h.client.JS().Publish(subject, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handFollowedMessage(t, h.client, handler, ack.Sequence)
+			}
+			hand(row.subject, withKeyAfter(t, listenerTestEnvelope(row.subject, "doubled-topic"), "Topic", row.doubled))
+			if woken := len(storedWakeCopies(t, h.client, row.wake, other)); woken != 0 {
+				t.Fatalf("doubled topic: a message stored on %s woke %s, which its second topic key names", row.subject, other)
+			}
+			if woken, refused := len(storedWakeCopies(t, h.client, wakeKindFollowed, addressed)), forgedRefusals(h, row.subject); woken != row.wakes || refused != row.refusals {
+				t.Errorf("a message stored on %s with a doubled topic woke its follower %d times and was refused %d times, want %d and %d", row.subject, woken, refused, row.wakes, row.refusals)
+			}
+			hand(row.doubled, marshalListenerEnvelope(t, listenerTestEnvelope(row.doubled, "genuine-topic")))
+			if len(storedWakeCopies(t, h.client, row.wake, other)) == 0 {
+				t.Fatalf("UNKNOWN: a genuine message on %s did not wake %s either", row.doubled, other)
+			}
+		})
+	}
+}
+
+func TestADoubledFieldOnARolesSubjectReachesNoRole(t *testing.T) {
+	t.Parallel()
+	const own, other, holder = "doubled-own", "doubled-other", "ses_doubled_holder"
+	for _, row := range []struct{ name, key, value string }{
+		{"topic", "Topic", contracts.RoleTopicPrefix + other},
+		{"role", "Role", other},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newListenerDeliveryHarness(t)
+			cfg := wireTestRoleForwarder(t, h.config)
+			claimRoleWith(t, h, holder, own, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+own, "doubled-role")
+			hand := func(data []byte) int {
+				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: data})
+				cfg.roleForwards.settled(t)
+				return len(storedEnvelopes(t, h.client, contracts.LegacyAgentSubject(holder)))
+			}
+			if copies, refused := hand(withKeyAfter(t, item, row.key, row.value)), forgedRefusals(h, item.Topic); copies != 0 || refused != 1 {
+				t.Fatalf("a role message with a doubled %s was forwarded %d times and refused %d times, want 0 and 1", row.name, copies, refused)
+			}
+			assertNothingKept(t, h.client, own)
+			assertNothingKept(t, h.client, other)
+			if copies := hand(marshalListenerEnvelope(t, item)); copies != 1 {
+				t.Fatalf("UNKNOWN: the genuine message was forwarded %d times, want 1", copies)
+			}
+		})
+	}
+}
+
+func TestTheReadersBehindTheDoorTakeExactKeys(t *testing.T) {
+	t.Parallel()
+	own, push := contracts.LegacyAgentSubject("ses_exact"), "notifications.github.acme.private.push"
+	item := listenerTestEnvelope(own, "exact")
+	item.SourceSession = "ses_exact_sender"
+	t.Run("the stored copy of a duplicate send", func(t *testing.T) {
+		reader := &standInReader{stored: &bus.StoredMessage{Subject: own, Sequence: 7, Data: withKeyAfter(t, item, "Dedupe_Key", "another")}}
+		if held, _, err := storedCopy(t.Context(), reader, own, item, 7); err != nil || held.DedupeKey != item.DedupeKey {
+			t.Errorf("the stored copy reads as key %q, %v; want %q", held.DedupeKey, err, item.DedupeKey)
+		}
+	})
+	t.Run("the notice of a message too large", func(t *testing.T) {
+		notice := newTooLargeMessage(bus.SessionMessage{Subject: own, Data: withKeyAfter(t, item, "Source_Session", "ses_exact_other")}, "stream", 0, 0, 0)
+		if notice.held.sourceSession != item.SourceSession {
+			t.Errorf("the notice names the sender %q, want %q", notice.held.sourceSession, item.SourceSession)
+		}
+	})
+	t.Run("the scope of a relayed copy", func(t *testing.T) {
+		copied := item
+		copied.Topic = push
+		if scopeDecides(bus.SessionMessage{Subject: own, Data: marshalListenerEnvelope(t, copied)}, push) {
+			t.Fatal("UNKNOWN: the scope decides for a copy whose topic names the scope's repository, so a doubled topic changes nothing")
+		}
+		if scopeDecides(bus.SessionMessage{Subject: own, Data: withKeyAfter(t, copied, "Topic", own)}, push) {
+			t.Errorf("a copy with the topic %s and a second topic key is judged as one that names no repository", push)
+		}
+	})
+}
+
+func TestAHeldHandoverFindsNoMailInAForgedStoredFrame(t *testing.T) {
+	t.Parallel()
+	const role, previous, successor = "INFRA.reviewer", "ses_door_handover", "ses_door_successor"
+	h := newListenerDeliveryHarness(t)
+	countHandoversPending(&h.config, h.metrics)
+	stored := 0
+	for _, forged := range doorForgedFrames(previous) {
+		if forged.subject != contracts.AgentSubject("INFRA", previous) {
+			continue
+		}
+		stored++
+		if _, err := h.client.JS().Publish(forged.subject, []byte(forged.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: now.UnixMilli()}
+	check := func() int {
+		t.Helper()
+		if err := handoverPending(testwait.Context(t), h.config, record, successor, now, now.Add(time.Hour)); err != nil {
+			t.Fatalf("hold the handover: %v", err)
+		}
+		return len(handoverPendingRecords(t, h.logs.String()))
+	}
+	if found := check(); stored == 0 || found != 0 || handoversPendingOn(t, h) != 0 {
+		t.Fatalf("held-handover stored-frame door: %d forged frames raised %d alerts for mail and counted %d, want none", stored, found, handoversPendingOn(t, h))
+	}
+	assertNothingKept(t, h.client, role)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "door-handover-control")
+	if _, err := h.client.JS().Publish(contracts.LegacyAgentSubject(previous), marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatal(err)
+	}
+	if found := check(); found != 1 {
+		t.Fatalf("UNKNOWN: the genuine role message raised %d alerts for mail, want 1", found)
 	}
 }
 
@@ -190,24 +358,25 @@ func TestTheReservedRoleForwardKeyCountsItsRefusal(t *testing.T) {
 	}
 }
 
-func TestOnlyAFrameOnARoleTopicMarksItsRoleRead(t *testing.T) {
+func TestARoleMessageNamingTheOldFormIsCountedOnEverySubject(t *testing.T) {
 	t.Parallel()
 	const oldForm, currentForm = "legion-infra-infra-8633-reviewer", "INFRA.legion-infra-infra-8633-reviewer"
 	for _, row := range []struct {
-		name, subject string
-		want          float64
+		name, subject, named string
+		want                 float64
 	}{
-		{"role_topic_old_form", contracts.RoleTopicPrefix + oldForm, 1},
-		{"role_topic_current_form", contracts.RoleTopicPrefix + currentForm, 0},
-		{"publisher_copy", "notifications.github.acme.private.push", 0},
-		{"listener_forward", contracts.LegacyAgentSubject("ses_role_read"), 0},
+		{"role_topic_old_form", contracts.RoleTopicPrefix + oldForm, oldForm, 1},
+		{"role_topic_current_form", contracts.RoleTopicPrefix + currentForm, currentForm, 0},
+		{"role_topic_current_form_naming_the_old", contracts.RoleTopicPrefix + currentForm, oldForm, 1},
+		{"publisher_copy", "notifications.github.acme.private.push", oldForm, 1},
+		{"listener_forward", contracts.LegacyAgentSubject("ses_role_read"), oldForm, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			met := metrics.New()
 			reads := met.NewCounter("test_legacy_subjects", "test")
 			h := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), []store.OpenOption{store.WithLegacySubjectCounter(reads)})
-			item := listenerTestEnvelope(contracts.RoleTopicPrefix+oldForm, "role-read-"+row.name)
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+row.named, "role-read-"+row.name)
 			coreNATSDeliveryHandler(h.config)(&natsgo.Msg{Subject: row.subject, Data: marshalListenerEnvelope(t, item)})
 			h.config.roleForwards.settled(t)
 			if kept := storedEnvelopes(t, h.client, bus.KeptRoleSubject(oldForm)); copiesOf(kept, item.EventID) != 1 {
@@ -215,7 +384,7 @@ func TestOnlyAFrameOnARoleTopicMarksItsRoleRead(t *testing.T) {
 			}
 			count, _ := bodySeriesValue(string(met.Text("test_legacy_subjects")), `test_legacy_subjects{kind="role_read"}`)
 			if count != row.want {
-				t.Fatalf("a role message on %s marked its role read %g times, want %g", row.subject, count, row.want)
+				t.Fatalf("a role message on %s naming %s counted %g reads of an old form, want %g", row.subject, row.named, count, row.want)
 			}
 		})
 	}
