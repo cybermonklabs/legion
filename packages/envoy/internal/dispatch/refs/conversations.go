@@ -161,19 +161,22 @@ func conversationSQL(seed, id, session string) (threads, columns string) {
 }
 
 func conversationSQLWithLimits(seed, id, session string, ancestorLimit, replyLimit int) (threads, columns, exhausted string) {
+	seedAuthor, nextAuthor, innerAuthor := "", "", ""
+	if replyLimit > 0 {
+		seedAuthor, nextAuthor, innerAuthor = ", d.author", ", m.author", ", author"
+	}
 	// Each parent lookup uses the message key. The scalar projection below builds
 	// one map for the statement so that returning a row never scans the walk again.
 	threads = `conversation_up as (
-			select d.id as candidate, d.id as node, d.issue_key, d.target, d.in_reply_to from (` + seed + `) d
+			select d.id as candidate, d.id as node, d.issue_key, d.target, d.in_reply_to` + seedAuthor + ` from (` + seed + `) d
 			union
-			select u.candidate, m.id, m.issue_key, m.target, m.in_reply_to
+			select u.candidate, m.id, m.issue_key, m.target, m.in_reply_to` + nextAuthor + `
 			from conversation_up u
 			cross join lateral (
-				select id, issue_key, target, in_reply_to from messages where id = u.in_reply_to limit 1
+				select id, issue_key, target, in_reply_to` + innerAuthor + ` from messages where id = u.in_reply_to limit 1
 			) m
 		)`
 	ancestors, ancestorScan, ancestorExhausted := conversationWalkLimit("conversation_up", ancestorLimit)
-	exhausted = ancestorExhausted
 	threads += ancestorScan + `,
 		conversation_root as (select candidate, node, issue_key, target from ` + ancestors + ` where in_reply_to is null),
 		conversation_evidence as (
@@ -181,18 +184,25 @@ func conversationSQLWithLimits(seed, id, session string, ancestorLimit, replyLim
 			from conversation_root
 		)`
 	root := `((select by_id from conversation_evidence) -> (` + id + `)::text)`
+	exhausted = `(` + ancestorExhausted + ` and (` + root + `->>'root') is null)`
 	columns = `, ` + root + `->>'issue'`
 	if session == "" {
 		return threads, columns + `, null::text, false`, exhausted
 	}
 	// Candidates in the same direct thread share the same participation evidence.
 	// Start with each distinct root and visit its replies using the reply index.
-	replyRoots := `where issue_key is null`
+	replyRoots, knownParticipants := `r.issue_key is null`, ""
 	if replyLimit > 0 {
-		replyRoots += ` and target is distinct from ('session:' || ` + session + `)`
+		threads += `, known_participants as (
+				select distinct r.node as root from ` + ancestors + ` u join conversation_root r using (candidate)
+				where u.in_reply_to is not null and u.author->>'kind' = 'session' and u.author->>'id' = ` + session + `
+			)`
+		replyRoots += ` and r.target is distinct from ('session:' || ` + session + `)
+			and not exists (select 1 from known_participants k where k.root = r.node)`
+		knownParticipants = ` union select root from known_participants`
 	}
 	threads += `, conversation_replies as (
-			select distinct node as root, node, null::jsonb as author from conversation_root ` + replyRoots + `
+			select distinct r.node as root, r.node, null::jsonb as author from conversation_root r where ` + replyRoots + `
 			union all
 			select t.root, reply.id, reply.author
 			from conversation_replies t
@@ -201,17 +211,21 @@ func conversationSQLWithLimits(seed, id, session string, ancestorLimit, replyLim
 			) reply
 		)`
 	replies, replyScan, replyExhausted := conversationWalkLimit("conversation_replies", replyLimit)
-	exhausted += ` or ` + replyExhausted
 	threads += replyScan + `,
 		conversation_participation as (
 			select jsonb_object_agg(root::text, true) as by_root
 			from (
 				select distinct root from ` + replies + `
-				where author->>'kind' = 'session' and author->>'id' = ` + session + `
+				where author->>'kind' = 'session' and author->>'id' = ` + session + knownParticipants + `
 			) replied
 		)`
-	return threads, columns + `, ` + root + `->>'target',
-			coalesce((select by_root from conversation_participation) ? (` + root + `->>'root'), false)`, exhausted
+	replied := `coalesce((select by_root from conversation_participation) ? (` + root + `->>'root'), false)`
+	if replyLimit > 0 {
+		exhausted += ` or (` + replyExhausted + ` and (` + root + `->>'root') is not null
+			and (` + root + `->>'issue') is null and (` + root + `->>'target') is distinct from ('session:' || ` + session + `)
+			and not ` + replied + `)`
+	}
+	return threads, columns + `, ` + root + `->>'target', ` + replied, exhausted
 }
 
 func conversationWalkLimit(walk string, limit int) (read, cte, exhausted string) {

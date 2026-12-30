@@ -745,42 +745,81 @@ func TestMessagePrefixBoundsWorkAcrossUnreadableSuccessorCandidates(t *testing.T
 		t.Fatalf("analyze messages: %v", err)
 	}
 	short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: "bc100000"}
-	for _, batch := range []bool{false, true} {
-		trace := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}, stopAfter: 10}
-		viewer := Viewer{Projects: everyProject, Conversations: Conversations{
-			Session: "reader",
-			Replaced: func(context.Context, string) (bool, error) {
-				return false, nil
-			},
-		}}
-		var err error
-		if batch {
-			_, _, err = ResolvePrefixes(ctx, trace, &prefixReader, viewer, []ShortID{short})
-		} else {
-			_, err = ResolvePrefix(ctx, trace, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+	for _, session := range []string{"", "reader"} {
+		viewer := Viewer{Projects: everyProject, Conversations: Conversations{Session: session}}
+		if session != "" {
+			viewer.Conversations.Replaced = func(context.Context, string) (bool, error) { return false, nil }
 		}
-		if !errors.Is(err, ErrMessagePrefixTooBroad) {
-			t.Errorf("batch=%t: lookup returned %v, want the short-prefix refusal", batch, err)
-		}
-		t.Logf("batch=%t: %d attempted statements, %d candidate rows, returned %v", batch, len(trace.statements), trace.rowsRead, err)
-		if len(trace.statements) != 1 || trace.rowsRead == 0 || trace.rowsRead > 101 {
-			t.Errorf("batch=%t: prefix read %d statements and %d candidate rows, want one statement and at most 101 rows", batch, len(trace.statements), trace.rowsRead)
-			continue
-		}
-		statement := explaintest.Statement{SQL: trace.statements[0].sql, Args: trace.statements[0].args}
-		for _, mode := range explaintest.PlanCacheModes {
-			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-			var messageRows float64
-			for _, scan := range explaintest.ScanReads(t, plan) {
-				if scan.Relation == "messages" {
-					messageRows += scan.RowsRead
+		for _, batch := range []bool{false, true} {
+			trace := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}, stopAfter: 10}
+			var err error
+			if batch {
+				_, _, err = ResolvePrefixes(ctx, trace, &prefixReader, viewer, []ShortID{short})
+			} else {
+				_, err = ResolvePrefix(ctx, trace, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+			}
+			if !errors.Is(err, ErrMessagePrefixTooBroad) {
+				t.Errorf("batch=%t: lookup returned %v, want the short-prefix refusal", batch, err)
+			}
+			t.Logf("batch=%t: %d attempted statements, %d candidate rows, returned %v", batch, len(trace.statements), trace.rowsRead, err)
+			if len(trace.statements) != 1 || trace.rowsRead == 0 || trace.rowsRead > 101 {
+				t.Errorf("batch=%t: prefix read %d statements and %d candidate rows, want one statement and at most 101 rows", batch, len(trace.statements), trace.rowsRead)
+				continue
+			}
+			statement := explaintest.Statement{SQL: trace.statements[0].sql, Args: trace.statements[0].args}
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+				var messageRows float64
+				for _, scan := range explaintest.ScanReads(t, plan) {
+					if scan.Relation == "messages" {
+						messageRows += scan.RowsRead
+					}
 				}
+				if messageRows == 0 || messageRows > 5000 {
+					t.Errorf("batch=%t %s: PostgreSQL scanned %.0f message rows, want between 1 and 5,000", batch, mode, messageRows)
+				}
+				t.Logf("batch=%t %s: PostgreSQL scanned %.0f message rows", batch, mode, messageRows)
 			}
-			if messageRows == 0 || messageRows > 5000 {
-				t.Errorf("batch=%t %s: PostgreSQL scanned %.0f message rows, want between 1 and 5,000", batch, mode, messageRows)
-			}
-			t.Logf("batch=%t %s: PostgreSQL scanned %.0f message rows", batch, mode, messageRows)
 		}
+	}
+}
+
+func TestMessagePrefixKeepsProvenParticipationWithManyOffPrefixReplies(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const issue = "CORE-1"
+	const root = "be000000-0000-4000-8000-000000000001"
+	const match = "be100000-0000-4000-8000-000000000001"
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		insertPrefixMessage(t, tx, root, nil, prefixMessageAuthor, "Direct root", new("session:older-reader"), nil)
+		insertPrefixMessage(t, tx, match, new(issue), `{"kind":"session","id":"reader"}`, "The reader's reply", nil, new(root))
+		if _, err := tx.Exec(ctx, `
+			insert into messages (id, issue_key, author, body, in_reply_to)
+			select ('be200000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+			       $1, $2::jsonb, 'Unrelated reply', $3
+			from generate_series(1, 1024) n
+		`, issue, prefixMessageAuthor, root); err != nil {
+			t.Fatalf("write the off-prefix replies: %v", err)
+		}
+	})
+	viewer := Viewer{Projects: everyProject, Conversations: Conversations{
+		Session: "reader",
+		Replaced: func(context.Context, string) (bool, error) {
+			t.Error("the reader already participated in the conversation")
+			return false, nil
+		},
+	}}
+	short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: "be100000"}
+	candidate, err := ResolvePrefix(ctx, database.Pool, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+	if err != nil || candidate.ID != match {
+		t.Errorf("single prefix resolved %q with %v, want %s", candidate.ID, err, match)
+	}
+	candidates, ambiguous, err := ResolvePrefixes(ctx, database.Pool, &prefixReader, viewer, []ShortID{short})
+	if err != nil || ambiguous[short] || candidates[short].ID != match {
+		t.Errorf("batch prefix resolved %q, ambiguous=%t with %v, want %s", candidates[short].ID, ambiguous[short], err, match)
 	}
 }
 
