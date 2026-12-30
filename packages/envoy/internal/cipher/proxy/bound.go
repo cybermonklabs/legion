@@ -541,6 +541,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			if body, whole := readBoundedBody(r); whole {
 				parsed = parseGitHubGraphQL(body)
 			}
+			r.Body, r.ContentLength = http.NoBody, 0
 		}
 		if why := graphQLOperationRefusal(parsed, operation); why != "" {
 			refuseRead(http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
