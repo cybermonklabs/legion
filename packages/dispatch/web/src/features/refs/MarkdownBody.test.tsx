@@ -564,6 +564,91 @@ describe("Dispatch pictures", () => {
     }
   });
 
+  test("a rendered Plan link keeps its task address when the reference status arrives", async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+    const view = render(
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="Read [*Review task*](/issues/CORE-1/plan?task=t2)."
+        />
+      )
+    );
+
+    try {
+      const link = await within(view.container).findByRole("link", { name: /Review task/ });
+      await waitFor(() => expect(link.querySelector("[data-status-glyph]")).toBeInTheDocument());
+      expect(link).toHaveAttribute("href", "/issues/CORE-1/plan?task=t2");
+      expect(link).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+      expect(link.querySelector("em")).toHaveTextContent("Review task");
+    } finally {
+      getIssueSummary.mockRestore();
+      view.unmount();
+    }
+  });
+
+  test.each(["/issues/CORE-1/plan?task=t2", "dispatch://CORE-1/plan"])(
+    "an absent Plan target stays unlinked when retained Markdown changes the task from %s",
+    async (initialHref) => {
+      const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
+        new ApiError(404, { code: "NOT_FOUND", error: "no issue" })
+      );
+      const view = render(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`Read [*Review task*](${initialHref}).`}
+          preservePaintedNodes
+        />
+      );
+
+      try {
+        await waitFor(() => {
+          const link = view.container.querySelector("[data-dispatch-missing]");
+          expect(link).toHaveTextContent("Review task");
+        });
+        const anchor = view.container.querySelector("a[data-dispatch-missing]");
+        expect(within(view.container).queryByRole("link")).toBeNull();
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={"Read [*Review task*](/issues/CORE-1/plan?task=t3).\n\nUpdated address."}
+            preservePaintedNodes
+          />
+        );
+        await within(view.container).findByText("Updated address.");
+        expect(within(view.container).queryByRole("link")).toBeNull();
+        const repainted = view.container.querySelector("a[data-dispatch-missing]");
+        expect(repainted).toHaveTextContent("Review task");
+        expect(repainted === anchor).toBe(true);
+
+        getIssueSummary.mockResolvedValue(issueSummary([]));
+        await act(() => view.client.invalidateQueries({ queryKey: ["issue-summary", "CORE-1"] }));
+        const restored = await within(view.container).findByRole("link", { name: /Review task/ });
+        expect(restored === anchor).toBe(true);
+        expect(restored).toHaveAttribute("href", "/issues/CORE-1/plan?task=t3");
+        expect(restored).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1");
+        expect(restored).toHaveAttribute(
+          "data-dispatch-authored-link",
+          "https://dispatch.test/issues/CORE-1/plan?task=t3"
+        );
+        const words = restored.querySelector("em")?.lastChild;
+        if (!(words instanceof Text)) {
+          throw new Error("The restored Plan link has no emphasized words.");
+        }
+        const selected = document.createRange();
+        selected.setStart(words, 7);
+        selected.setEnd(words, 11);
+        expect(selectionMarkdown(selected, view.container)).toEqual([
+          "[*task*](https://dispatch.test/issues/CORE-1/plan?task=t3)",
+        ]);
+        expect(restored).not.toHaveAttribute("data-dispatch-href");
+      } finally {
+        getIssueSummary.mockRestore();
+        view.unmount();
+      }
+    }
+  );
+
   test("a dispatch:// URL left as text past the bounds stays plain; an author's dispatch:// link with its own words still opens", async () => {
     const slug = "a".repeat(2683);
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(

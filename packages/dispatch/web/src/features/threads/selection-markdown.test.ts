@@ -223,12 +223,32 @@ test.each(["plan", "conversation"])("a quoted authored link still opens its %s t
 test("quoting an authored Plan link keeps the selected task query", () => {
   const quote = atReader("/issues/PANE-5/plan", () =>
     markdownOf('<p>Open the <a href="?task=t2"><em>Review task</em></a>.</p>', (root) => {
-      collectReferenceAnchors(root);
-      expect(root.querySelector("a")?.href).toBe("http://dispatch.test/issues/PANE-5/plan?task=t2");
+      const [link] = collectReferenceAnchors(root);
+      const anchor = root.querySelector("a");
+      expect(anchor?.getAttribute("data-dispatch-ref")).toBe("dispatch://PANE-5");
+      expect(link?.anchor === anchor).toBe(true);
+      expect(anchor?.href).toBe("http://dispatch.test/issues/PANE-5/plan?task=t2");
       return between(root, "task", "task");
     })
   );
   expect(quote).toEqual(["[*task*](http://dispatch.test/issues/PANE-5/plan?task=t2)"]);
+});
+
+test("quoting an authored document comment keeps its preview and exact reader address", () => {
+  const id = "8d0ae364-5679-4f44-993a-c639950f5db4";
+  const path = `/issues/PANE-5/spec?v=2&comment=${id}#b-chart`;
+  const quote = markdownOf(
+    `<p>Read <a href="${path}"><em>the review comment</em></a>.</p>`,
+    (root) => {
+      const [link] = collectReferenceAnchors(root);
+      const anchor = root.querySelector("a");
+      expect(anchor?.getAttribute("data-dispatch-ref")).toBe(`dispatch://PANE-5/comment/${id}`);
+      expect(link?.anchor === anchor).toBe(true);
+      expect(anchor).toHaveAttribute("href", path);
+      return between(root, "review", "review");
+    }
+  );
+  expect(quote).toEqual([`[*review*](http://dispatch.test${path})`]);
 });
 
 test.each([

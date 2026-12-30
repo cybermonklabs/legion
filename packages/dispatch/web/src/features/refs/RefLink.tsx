@@ -54,6 +54,7 @@ export interface ReferenceAnchor {
   readonly reads: ReferenceReading;
   readonly address: boolean;
   readonly marked: readonly WordStretch[];
+  readonly nativeHref?: string;
   readonly holdsPicture: boolean;
   readonly wordsKept: boolean;
 }
@@ -65,11 +66,15 @@ export interface ReferenceLinking {
   readonly cited: ReadonlySet<string>;
 }
 
+type ReadAuthoredAttributes = (anchor: Element) => ReadonlyMap<string, string> | undefined;
+
 export function RefLink({
   address,
   anchor,
   holdsPicture = false,
   marked = NO_STRETCHES,
+  nativeHref,
+  readAuthoredAttributes,
   reads,
   route,
   text,
@@ -79,6 +84,8 @@ export function RefLink({
   anchor?: HTMLElement;
   holdsPicture?: boolean;
   marked?: readonly WordStretch[];
+  nativeHref?: string;
+  readAuthoredAttributes?: ReadAuthoredAttributes;
   reads: ReferenceReading;
   route: DispatchReferenceRoute;
   text: string;
@@ -93,18 +100,23 @@ export function RefLink({
     target,
     address
   );
-  const href = useReferenceHref(route);
+  const canonicalHref = useReferenceHref(route);
+  const href = nativeHref ?? canonicalHref;
+  const paintedAttributes =
+    missing && anchor !== undefined ? readAuthoredAttributes?.(anchor) : undefined;
   useLayoutEffect(() => {
-    if (anchor instanceof HTMLAnchorElement && href !== undefined && !missing) {
+    if (anchor === undefined) return;
+    if (missing) {
+      return unlinkMissingReference(
+        anchor,
+        readAuthoredAttributes,
+        paintedAttributes !== undefined
+      );
+    }
+    if (anchor instanceof HTMLAnchorElement && href !== undefined) {
       anchor.setAttribute("href", href);
     }
-  }, [anchor, href, missing]);
-  useLayoutEffect(() => {
-    if (anchor === undefined || !missing) {
-      return;
-    }
-    return unlinkMissingReference(anchor);
-  }, [anchor, missing]);
+  }, [anchor, href, missing, paintedAttributes, readAuthoredAttributes]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =
@@ -269,7 +281,11 @@ const LINK_ATTRIBUTES = [
   "data-markdown-link",
 ];
 
-function unlinkMissingReference(anchor: HTMLElement): () => void {
+function unlinkMissingReference(
+  anchor: HTMLElement,
+  readAuthoredAttributes: ReadAuthoredAttributes | undefined,
+  wasPainted: boolean
+): () => void {
   const saved = LINK_ATTRIBUTES.flatMap((name) => {
     const value = anchor.getAttribute(name);
     return value === null ? [] : [[name, value] as const];
@@ -282,8 +298,17 @@ function unlinkMissingReference(anchor: HTMLElement): () => void {
   anchor.setAttribute("data-dispatch-missing", reference);
   return () => {
     anchor.removeAttribute("data-dispatch-missing");
-    for (const [name, value] of saved) {
-      anchor.setAttribute(name, value);
+    const current = readAuthoredAttributes?.(anchor);
+    if (current === undefined && !wasPainted) {
+      for (const [name, value] of saved) {
+        if (!anchor.hasAttribute(name)) anchor.setAttribute(name, value);
+      }
+      return;
+    }
+    for (const name of LINK_ATTRIBUTES) {
+      const value = current?.get(name);
+      if (value === undefined) anchor.removeAttribute(name);
+      else anchor.setAttribute(name, value);
     }
   };
 }
@@ -590,29 +615,33 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
+    let authoredDestination: URL | undefined;
     if (path !== undefined && reads === "words" && !href.startsWith("dispatch://")) {
       const authored = new URL(href, anchor.baseURI);
       const rendered = new URL(path, anchor.baseURI);
       if (authored.search !== rendered.search || authored.hash !== rendered.hash) {
-        anchor.setAttribute("href", `${authored.pathname}${authored.search}${authored.hash}`);
-        anchor.setAttribute("data-dispatch-authored-link", authored.href);
-        continue;
+        authoredDestination = authored;
       }
     }
+    const nativeHref =
+      authoredDestination === undefined
+        ? undefined
+        : `${authoredDestination.pathname}${authoredDestination.search}${authoredDestination.hash}`;
     let link: HTMLElement = anchor;
     if (path === undefined) {
       link = document.createElement("span");
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);
     } else {
-      anchor.setAttribute("href", path);
+      anchor.setAttribute("href", nativeHref ?? path);
       anchor.setAttribute("data-dispatch-ref", reference);
       if (reads === "words") {
         const canonicalRoute = parseNodeReference(reference);
         const quoteHref =
-          canonicalRoute !== undefined && referenceHref(canonicalRoute) === path
+          authoredDestination?.href ??
+          (canonicalRoute !== undefined && referenceHref(canonicalRoute) === path
             ? reference
-            : new URL(href, anchor.baseURI).href;
+            : new URL(href, anchor.baseURI).href);
         anchor.setAttribute("data-dispatch-authored-link", quoteHref);
       } else {
         anchor.removeAttribute("data-dispatch-authored-link");
@@ -628,6 +657,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       holdsPicture,
       key: `${reference}:${targets.length}`,
       marked,
+      nativeHref,
       reads,
       route,
       text,

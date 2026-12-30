@@ -40,6 +40,7 @@ function fallbackLink(
 
 function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLSpanElement {
   const words = document.createElement("span");
+  words.style.userSelect = "text";
   words.textContent = shortForm(route);
   return words;
 }

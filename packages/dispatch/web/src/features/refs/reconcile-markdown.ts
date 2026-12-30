@@ -18,6 +18,10 @@ const MAX_SCORED_SHELLS = 8;
 
 const authoredAttributes = new WeakMap<Element, ReadonlyMap<string, string>>();
 
+export function readAuthoredAttributes(element: Element): ReadonlyMap<string, string> | undefined {
+  return authoredAttributes.get(element);
+}
+
 function rememberAttributes(node: Element): void {
   let attributes: Map<string, string> | undefined;
   for (const { name, value } of node.attributes) {

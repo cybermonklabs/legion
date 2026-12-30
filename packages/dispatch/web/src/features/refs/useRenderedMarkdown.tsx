@@ -50,6 +50,7 @@ import {
 import {
   type PaintOutlet,
   type PaintOutlets,
+  readAuthoredAttributes,
   reconcileMarkdown,
   type SliceYield,
 } from "./reconcile-markdown";
@@ -888,13 +889,27 @@ export function useRenderedMarkdown(
     isSource,
     portals: [
       ...portals.references.map(
-        ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
+        ({
+          address,
+          anchor,
+          host,
+          holdsPicture,
+          key,
+          marked,
+          nativeHref,
+          reads,
+          route,
+          text,
+          wordsKept,
+        }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
               holdsPicture={holdsPicture}
               marked={marked}
+              nativeHref={nativeHref}
+              readAuthoredAttributes={readAuthoredAttributes}
               reads={reads}
               route={route}
               text={text}
