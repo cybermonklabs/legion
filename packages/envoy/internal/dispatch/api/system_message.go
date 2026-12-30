@@ -35,14 +35,14 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 }
 
 func (s *server) writeSystemComment(ctx context.Context, actor model.Actor, message model.SystemMessage) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := s.LockIssue(ctx, tx, message.IssueKey)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := s.LockIssue(ctx, tx, message.IssueKey); err != nil {
-		return err
-	}
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	created, stored, err := s.QueueIssueCommentAs(ctx, tx, ledger, message.ID, core.IssueOwner(message.IssueKey), actor, message.Body)
