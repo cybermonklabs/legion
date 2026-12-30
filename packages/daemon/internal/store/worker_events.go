@@ -37,11 +37,28 @@ func queueClaimWorker(ctx context.Context, tx pgx.Tx, queue func(context.Context
 			return fmt.Errorf("queue the launch of %s: %w", c.Token, err)
 		}
 	}
-	if stored.hasProcess && c.Locator == nil && stored.session != "" && supervise.HoldsCapability(stored.state) {
-		event := workerevent.Event{Kind: workerevent.End, Issue: c.Issue, Role: string(c.Role), Session: stored.session}
+	if endsStoredProcess(c, stored) && stored.session != "" && supervise.HoldsCapability(stored.state) {
+		event := workerevent.Event{Kind: workerevent.End, Issue: c.Issue, Role: string(stored.role), Session: stored.session}
 		if err := queue(ctx, tx, event); err != nil {
 			return fmt.Errorf("queue the end of %s: %w", c.Token, err)
 		}
 	}
 	return nil
+}
+
+func endsStoredProcess(c supervise.Claim, stored storedClaim) bool {
+	if c.Locator == nil {
+		return stored.hasProcess
+	}
+	return supervise.RunsNothingState(c.State) && !c.ProcessEndedAt().IsZero() &&
+		c.Generation == stored.generation && c.Locator.Incarnation == stored.incarnation
+}
+
+func staleProcessEnd(c supervise.Claim, stored storedClaim) bool {
+	if c.Locator == nil {
+		return c.Generation < stored.generation
+	}
+	return !c.ProcessEndedAt().IsZero() &&
+		(c.Generation < stored.generation || c.Generation == stored.generation && stored.hasProcess &&
+			c.Locator.Incarnation != stored.incarnation)
 }

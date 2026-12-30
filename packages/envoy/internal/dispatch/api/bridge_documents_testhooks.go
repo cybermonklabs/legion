@@ -14,17 +14,11 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-var ApprovalAskOptionsForTest = approvalAskOptions
-
-var ApprovalQuestionForTest = approvalQuestion
-
 const ApprovedCheckIndexSQLForTest = approvedCheckIndexSQL
 
 type ArtifactBlockChangeForTest = artifactBlockChange
 
 type AskRepairHookAnswerForTest = askRepairHookAnswer
-
-type AskRewriteInputForTest = askRewriteInput
 
 const BodyDrainLimitForTest = bodyDrainLimit
 
@@ -53,9 +47,7 @@ var GoingItemTextQueryForTest = goingItemTextQuery
 
 func IndexedCheckApprovalCandidateForTest(v *indexedCheck) int { return v.approvalCandidate }
 
-const IssueAskRepairCandidatesForTest = issueAskRepairCandidates
-
-var JudgeSuggestionPageForTest = judgeSuggestionPage
+var IssueAskRepairCandidatesForTest = issueAskRepairCandidates
 
 var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 
@@ -67,13 +59,11 @@ func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.C
 	return &fileTextExtractor{database: database, commit: commit, clock: c}
 }
 
-var ParseAnswerPreconditionForTest = parseAnswerPrecondition
-
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
 var ReadCutVersionForTest = readCutVersion
 
-const ReadSuggestionPageForTest = readSuggestionPage
+var RefuseLongSummaryForTest = refuseLongSummary
 
 var RepeatedUploadActorForTest = repeatedUploadActor
 
@@ -90,8 +80,6 @@ var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
 var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact
 
 var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
-
-var ServerLoadAskAnchorArtifactForTest = (*server).LoadAskAnchorArtifact
 
 var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
 
