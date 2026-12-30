@@ -199,6 +199,10 @@ FAULTS = {
         "a module that ran in a build is decided once more in it by its record alone, as one that did not",
         [("engine/engine.rs", "let own = self.ran_already(&unit.unit, withdrawn);", 'let own = if crate::fault("all-again") { None } else { self.ran_already(&unit.unit, withdrawn) };')],
     ),
+    "answered": (
+        "a module that ran in a build does not start again in it for what the plug-in answers, whatever that rests on",
+        [("engine/engine.rs", "                    && below(unit, number).into_iter().any(&mut others_make)\n", '                    && !crate::fault("answered")\n                    && below(unit, number).into_iter().any(&mut others_make)\n')],
+    ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
         [("engine/engine.rs", "self.left.as_ref().and_then(|left| left.get(&unit))\n", 'self.left.as_ref().and_then(|left| left.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
@@ -329,7 +333,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
+OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "answered", "leftover", "unread", "settled"}
 
 # What is compared before anything that stays is done, and the order of the decisions. `gate.py` shows that a test finds each.
 OF_GATE = {name for name in FAULTS if name.startswith("guessed-")} | {"early", "late-tools"}
