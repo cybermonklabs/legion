@@ -30,18 +30,24 @@ func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, erro
 	return actor, true, nil
 }
 
-// ProjectTie is the one project that a credential is bound to. The zero value binds it to none.
-type ProjectTie struct{ project string }
+// ProjectTie is the one project that a credential is bound to. The zero value binds it to none. A
+// token that lost its project stays bound: every project is closed to it by the binding, and the
+// binding names none.
+type ProjectTie struct {
+	project string
+	gone    bool
+}
 
 // TiedTo binds a credential to project, and to none where project is empty.
 func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
 
 // Tied reports whether the credential is bound at all.
-func (tie ProjectTie) Tied() bool { return tie.project != "" }
+func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
 
 // Is reports whether the credential is bound to exactly this project. One that is bound to none
-// meets the empty project of a record that names none.
-func (tie ProjectTie) Is(project string) bool { return tie.project == project }
+// meets the empty project of a record that names none, and one that lost its project meets no
+// record at all.
+func (tie ProjectTie) Is(project string) bool { return !tie.gone && tie.project == project }
 
 // Allows reports whether the binding leaves this project open, as it does for a credential that is
 // bound to none.
@@ -50,13 +56,30 @@ func (tie ProjectTie) Allows(project string) bool { return !tie.Tied() || tie.Is
 // Key is the bound project's key, empty where there is none to name.
 func (tie ProjectTie) Key() string { return tie.project }
 
+// Named is how a refusal says what the credential is bound to. It never names a lost project.
+func (tie ProjectTie) Named() string {
+	if tie.gone {
+		return "no project any more"
+	}
+	return "project " + tie.project
+}
+
 // Credential is what the binding covers, for a caller who is or is not held to it alone.
 func (tie ProjectTie) Credential(restricted bool) access.Credential {
+	if tie.gone {
+		return access.Credential{Lost: true, Restricted: restricted}
+	}
 	return access.Credential{Listed: []string{tie.project}, Restricted: restricted}
 }
 
-// TieOf is the project that an admitted caller's credential is bound to.
-func TieOf(actor model.Actor) ProjectTie { return TiedTo(Deref(actor.Project)) }
+// TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
+// their projects only a named one is, since a person's token was never bound to its list.
+func TieOf(actor model.Actor) ProjectTie {
+	if token := actor.Credential; token != nil && token.LostProjects && token.ProjectScope == ciphertoken.ProjectScopeNamed {
+		return ProjectTie{gone: true}
+	}
+	return TiedTo(Deref(actor.Project))
+}
 
 // CallerProject is the project that the request's broker token is bound to. Every other
 // credential is bound to none.
@@ -138,7 +161,7 @@ func CheckIssueProject(ctx context.Context, q Queryer, caller ProjectTie, checkI
 	}
 	if project == "" {
 		return "", false, Errorf(apicode.ProjectScope,
-			"this request's credential names project %s, and the check's issue %s belongs to no project", caller.Key(), checkIssue)
+			"this request's credential names %s, and the check's issue %s belongs to no project", caller.Named(), checkIssue)
 	}
 	return project, private, nil
 }
@@ -176,7 +199,7 @@ func Unaddressed(err error) bool {
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names project %s, and this write resolves to no project", covers.Key())
+		"this request's credential names %s, and this write resolves to no project", covers.Named())
 }
 
 func AddressesOneSession(route ApiRoute) bool {

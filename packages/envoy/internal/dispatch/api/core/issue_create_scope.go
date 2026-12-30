@@ -36,8 +36,8 @@ func refuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, 
 	case !gated && !writer.Credential.Holds(model.ScopeIssueCreate):
 		return IssueCreateScopeRefusal(IssueCreateNeitherScopeText)
 	case !writer.CallerProject.Allows(project):
-		refusal := IssueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
-			writer.CallerProject.Key() + " and cannot create issues in another project")
+		refusal := IssueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to " +
+			writer.CallerProject.Named() + " and cannot create issues in another project")
 		refusal.Input = "project"
 		return refusal
 	}
