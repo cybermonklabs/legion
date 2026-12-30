@@ -20,6 +20,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -66,6 +67,7 @@ type listenerDeps struct {
 	confirmed                    *dedupe.Cache[bus.MsgKey]
 	sendsToUnresponsive          *metrics.Counter
 	registrationRefusals         *registrationRefusals
+	records                      *censusRecords
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
@@ -648,6 +650,25 @@ var ciSummaryTickBuild string
 
 var listenerCISummaryTick = listenerBuildDuration("ciSummaryTickBuild", ciSummaryTickBuild, ciSummaryTick)
 
+var eventMarkIntervalBuild string
+
+var eventQueueLengthBuild string
+
+func listenerEventLineOptions() []eventline.Option {
+	options := []eventline.Option{eventline.AwaitRolesHeld()}
+	if interval := listenerBuildDuration("eventMarkIntervalBuild", eventMarkIntervalBuild, 0); interval > 0 {
+		options = append(options, eventline.MarkEvery(interval))
+	}
+	if eventQueueLengthBuild != "" {
+		entries, err := strconv.Atoi(eventQueueLengthBuild)
+		if err != nil || entries <= 0 {
+			panic("main.eventQueueLengthBuild is " + strconv.Quote(eventQueueLengthBuild) + ", which is no positive count")
+		}
+		options = append(options, eventline.QueueLength(entries))
+	}
+	return options
+}
+
 func listenerBuildDuration(name, value string, fallback time.Duration) time.Duration {
 	if value == "" {
 		return fallback
@@ -715,25 +736,28 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
-		os.Exit(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
-	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
+	}
+	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
+	observeEventLogStart(os.LookupEnv)
+	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
+		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	dialOptions := slices.Clip(listenerDialOptions())
 
 	cfg, err := config.Load(9020)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
 	process := metrics.NewProcessIdentity()
+	records := newCensusRecords(logger, lines.LifetimeID(), lines.LifetimeStart(), instance, listenerCensusProcessRecordInterval())
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
 	streamsOperatorMade := slog.Any("streams_operator_made", nil)
@@ -742,31 +766,31 @@ func main() {
 	}
 	logger.Info("session consumer naming mode", slog.String("consumer_names", string(cfg.ConsumerNames)), streamsOperatorMade)
 	if err := startObservation(os.LookupEnv, logger); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	oidcAccounts, err := resolveListenerOIDCAccounts(os.Getenv, oidcIssuer)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	var apiVerifier *oidc.LazyVerifier
 	if oidcIssuer != "" {
@@ -781,10 +805,10 @@ func main() {
 	}
 	brokerConfig, err := resolveListenerBrokerConfig(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	if err := validateNoSessionConsumerGrant(cfg, brokerConfig); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
 	if brokerTokenAuth != nil {
@@ -792,7 +816,7 @@ func main() {
 	}
 	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
 	apiAuthConfig := listenerAPIAuth{
@@ -808,7 +832,7 @@ func main() {
 	}
 	apiAuthConfig.brokerRequired = listenerRequiresBrokerToken(cfg, apiAuthConfig, allowUnauthenticated)
 	if err := validateListenerAPIAuth(cfg, apiAuthConfig, allowUnauthenticated); err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
@@ -816,13 +840,13 @@ func main() {
 	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
 	senderMessageLimit, err := parseSenderLimit(os.Getenv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info(describeSenderLimit(senderMessageLimit))
 
 	webhookCfg, err := webhook.LoadWebhookConfig()
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	logger.Info(webhook.DescribeBodyBudget(webhookCfg.BodyBudget))
 	if github := webhookCfg.GitHub; github != nil && !github.RepositoryRenames.IsZero() {
@@ -837,18 +861,18 @@ func main() {
 		ln, err = net.Listen("tcp", cfg.ListenAddress())
 	}
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	var proxyListener net.Listener
 	if port, set := os.LookupEnv("ENVOY_PROXY_PORT"); set {
 		proxyListener, err = listenProxyHTTP(ln.(*net.TCPListener), port, logger)
 		if err != nil {
-			log.Fatal(err)
+			fatalListener(err)
 		}
 	}
 	profileServer, err := startProfileServer(cfg.ProfileAddress, logger)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 
 	var deps, v1Deps atomic.Pointer[listenerDeps]
@@ -859,7 +883,7 @@ func main() {
 		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
 		if err != nil {
 			logger.Error("edge listener grant refused", slog.String("error", err.Error()))
-			os.Exit(1)
+			exitListener(1)
 		}
 		edge = grant
 	}
@@ -878,10 +902,10 @@ func main() {
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic fan-outs skipped for a session past the live window; the message is stored for the session either way")
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
-	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit with the Envoy-Origin-Subject header it may not lose")
+	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Outcomes for Legion project take receipts after the holder's session answers done. Covers eligible forwards of role messages sent under the proved daemon's own session and the first live forward of its kept anonymous role message with a reserved outbox key. Results are stored, refused, or not_stored at the frame's twentieth delivery.")
-	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit with the Envoy-Origin-Subject header it may not lose; by result: stored, or refused for good and not sent again")
+	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
@@ -930,6 +954,7 @@ func main() {
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
+	observeV1Socket(ln)
 
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
@@ -954,7 +979,7 @@ func main() {
 	if _, err := listenerDurable(starting, client, consumer); errors.Is(err, errListenerDurableRefused) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 		client.Connection().Close()
-		os.Exit(1)
+		exitListener(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the receive loop retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
 	}
@@ -973,7 +998,7 @@ func main() {
 		return awaitCopiedBuckets(starting, logger, client.JS, copied, missing)
 	}
 	if err := awaitBuckets(); err != nil {
-		log.Fatalf("await the copied KV buckets: %v", err)
+		fatalListener(fmt.Sprintf("await the copied KV buckets: %v", err))
 	}
 	relayLog := newRelayLog(cfg.RelayLog, logger, process)
 	bindings := &bindEvidenceHolder{log: relayLog}
@@ -986,7 +1011,7 @@ func main() {
 	if webhookCfg.GitHub == nil {
 		configured, err := ghrename.Parse(os.Getenv("ENVOY_GITHUB_REPOSITORY_RENAMES"))
 		if err != nil {
-			log.Fatalf("ENVOY_GITHUB_REPOSITORY_RENAMES: %v", err)
+			fatalListener(fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err))
 		}
 		renames = configured
 	}
@@ -994,7 +1019,7 @@ func main() {
 		renames = webhookCfg.GitHub.RepositoryRenames
 		verify, verifyErr := ciVerifySetting(os.Getenv(ciVerifyEnv))
 		if verifyErr != nil {
-			log.Fatal(verifyErr)
+			fatalListener(verifyErr)
 		}
 		logger.Info("listener CI settlement guard on", slog.Bool("verify_via_dispatch", verify))
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
@@ -1021,12 +1046,12 @@ func main() {
 			if !declared {
 				logger.Error(webhook.CILaneEnvVar+"=on: the topology table declares no "+topology.CIEventsStream+" stream", slog.String("stream", topology.CIEventsStream))
 				client.Connection().Close()
-				os.Exit(1)
+				exitListener(1)
 			}
 			if err := openCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), row, logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
 				client.Connection().Close()
-				os.Exit(1)
+				exitListener(1)
 			}
 			ciLane = client
 			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
@@ -1089,6 +1114,7 @@ func main() {
 			slog.String("error", err.Error()))
 	}
 	cacheReadyCancel()
+	eventline.RegisterRolesHeld(registry.RolesHeld)
 	if copiesEnabled {
 		epoch := openCICopyEpoch(starting, client, logger, copyStaleAnswers)
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
@@ -1099,19 +1125,19 @@ func main() {
 
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	sessionReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_REAP_INTERVAL", defaultSessionReapInterval)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	roleClaimReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_ROLE_CLAIM_REAP_INTERVAL", defaultRoleClaimReapInterval)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	sessionConsumerSweepInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL", defaultSessionConsumerSweepInterval)
 	if err != nil {
-		log.Fatal(err)
+		fatalListener(err)
 	}
 	sessionOptions := []session.SessionRegistryOption{
 		session.WithSessionReplicas(cfg.NATSReplicas),
@@ -1293,13 +1319,13 @@ func main() {
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
-		os.Exit(1)
+		exitListener(1)
 	}
-	if err := startConsumerNaming(cfg, delivery.consumers, client, met, logger, converted); err != nil {
+	if err := startConsumerNaming(cfg, delivery.consumers, newFinishedDeletes(wakesCtx, delivery, sessions), client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
 		client.Connection().Close()
-		os.Exit(1)
+		exitListener(1)
 	}
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
 	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
@@ -1310,9 +1336,10 @@ func main() {
 	var sockets *relaySockets
 	if edge != nil {
 		socketsClient := openStartConnection(logger, start, "relay socket connection failed; retrying", "relay socket connection failed", relaySocketsRefusedLine, func() (*bus.Client, error) {
-			return connectRelaySockets(cfg, edge, start.options())
+			return connectRelaySockets(cfg, edge, start)
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
+		sockets.records = records
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
@@ -1361,6 +1388,7 @@ func main() {
 		caches:      caches,
 		known:       known,
 		stopWakes:   stopWakeReports,
+		records:     records,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
 		stopPrivate: stopPrivate,
@@ -1414,6 +1442,7 @@ func main() {
 
 		sendsToUnresponsive:  sendsToUnresponsive,
 		registrationRefusals: registrationRefusals,
+		records:              records,
 		wakesWithoutProject:  wakesWithoutProject,
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
@@ -1591,6 +1620,7 @@ type listenerParts struct {
 	caches      []listenerCache
 	known       *session.KnownSessions
 	stopWakes   func()
+	records     *censusRecords
 	rewrites    *sessionRewrites
 	handovers   *roleKeepGuards
 	stopPrivate func()
@@ -1606,9 +1636,31 @@ const (
 	listenerGraceMargin = 7 * time.Second
 )
 
+var stopHTTPGraceBuild string
+
+func listenerStopHTTPGrace() time.Duration {
+	return listenerBuildDuration("stopHTTPGraceBuild", stopHTTPGraceBuild, stopHTTPGrace)
+}
+
+func listenerStopBudget() time.Duration {
+	return listenerStopHTTPGrace() + stopLaneDrain + listenerLaneForwardTimeout + stopClientDrain
+}
+
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	deadline := time.Now().Add(listenerStopBudget())
 	stopListener(logger, parts, loops)
+	parts.records.testHooks().exiting()
+	eventline.StopBy(deadline)
 	os.Exit(1)
+}
+
+func exitListener(code int) {
+	os.Exit(code)
+}
+
+func fatalListener(v ...any) {
+	_ = log.Output(2, fmt.Sprint(v...))
+	exitListener(1)
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
@@ -1624,7 +1676,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	parts.handovers.end()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), stopHTTPGrace)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), listenerStopHTTPGrace())
 	defer cancel()
 	loops.receiver.Stop(shutdownCtx)
 
@@ -1633,8 +1685,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if parts.profile != nil {
 		_ = parts.profile.Close()
 	}
-	if err := parts.server.Shutdown(shutdownCtx); err != nil {
-		logger.Warn("http shutdown error", slog.String("error", err.Error()))
+	shutdownErr := parts.server.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		logger.Warn("http shutdown error", slog.String("error", shutdownErr.Error()))
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)
@@ -1648,7 +1701,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	for _, done := range loops.kvLoopsDone {
 		if !closedWithin(shutdownCtx, done) {
-			logger.Warn("a KV bucket pass still running at shutdown")
+			logger.Warn("a background loop still running at shutdown")
 		}
 	}
 	if parts.privateDone != nil && !closedWithin(shutdownCtx, parts.privateDone) {
@@ -1665,10 +1718,20 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	parts.known.StopWatch()
 	observeBeforeDrain()
+	drainCtx, drained := context.WithTimeout(context.Background(), stopClientDrain)
+	defer drained()
+	var leaseClosed <-chan struct{}
+	if l := loops.receiver.lease; l != nil {
+		leaseClosed = l.Disconnect()
+	}
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
+	if leaseClosed != nil && !closedWithin(drainCtx, leaseClosed) {
+		logger.Warn("the lease's connection still closing at shutdown")
+	}
 
+	parts.records.stopping(shutdownErr, parts.sockets)
 	logger.Info("envoy-listener shutdown complete")
 }
 
