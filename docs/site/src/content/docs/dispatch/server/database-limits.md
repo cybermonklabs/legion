@@ -207,7 +207,7 @@ A long index build or drop can also pass the limits of a `gcp:Dispatch` deployme
 - With the migrate step off, the startup probe stops a container that does not serve within 30 minutes of its start, so it can stop a server while it applies a migration.
   This probe stops no background index build.
   The build of an owed index starts only once the server serves, and a server that stops leaves each background build that it has already sent running in Postgres.
-  The server asks Postgres to cancel the statement as it stops, but it can exit before it sends that request.
+  The server asks Postgres to cancel the migration's statement as it stops, but it can exit before it sends that request.
   A cancelled build leaves its index `INVALID`.
   The next run records that build as owed, and the background job drops the index and builds it again.
   Where the release must wait for the build, the next run itself does both.
