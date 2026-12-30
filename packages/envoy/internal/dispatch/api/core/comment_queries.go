@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"maps"
 	"net/http"
 	"slices"
@@ -113,6 +114,13 @@ type CommentListBasis struct {
 	Sight     string    `json:"-" dispatch:"private"`
 }
 
+// HashInto writes all of the basis into an answer's ETag: two answers of one list whose bases
+// differ in anything, the reader's sight included, get different ETags.
+func (b CommentListBasis) HashInto(hash hash.Hash) {
+	_, _ = fmt.Fprintf(hash, "created=%d\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nsight=%q\n",
+		b.CreatedAt.UnixMicro(), b.Watermark, b.RaisedBy, b.Epoch, b.Storage, b.LastSeq, b.Owed, b.Sight)
+}
+
 func (b CommentListBasis) Keeps() bool {
 	return b.OwnerHeld && !b.unstored
 }
@@ -177,13 +185,9 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 
 func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\n",
-		Deref(owner.IssueKey), basis.CreatedAt.UnixMicro(), Deref(owner.ArtifactID), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch,
-		basis.Storage, basis.LastSeq, basis.Owed)
+	_, _ = fmt.Fprintf(hash, "issue=%s\nartifact=%s\nfilter=%s\n", Deref(owner.IssueKey), Deref(owner.ArtifactID), artifactFilter)
+	basis.HashInto(hash)
 	WriteReader(hash, who)
-	if basis.Sight != "" {
-		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
-	}
 	if page != nil {
 		before := ""
 		if page.Before != nil {

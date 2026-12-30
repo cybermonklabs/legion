@@ -266,6 +266,8 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGateDeliveryAnswerForTest = (*server).gateDeliveryAnswer
 
+var ServerGateDeliveryRetryForTest = (*server).gateDeliveryRetry
+
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
@@ -275,6 +277,8 @@ var ServerHoldToSightForTest = (*server).holdToSight
 var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
 var ServerJudgeDeliveryAnswerForTest = (*server).judgeDeliveryAnswer
+
+var ServerJudgeDeliveryRetryForTest = (*server).judgeDeliveryRetry
 
 var ServerJudgeSightForTest = (*server).judgeSight
 

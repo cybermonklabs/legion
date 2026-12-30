@@ -209,6 +209,8 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 
 const OwedIndexesReadWholeForTest = owedIndexesReadWhole
 
+var IssueCommentListBasisQueryForTest = issueCommentListBasisQuery
+
 const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
 
 var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong

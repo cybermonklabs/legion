@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -47,11 +48,12 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // 403. W, which wrote in the conversation, passes the gate and no more: it takes no attempt, by a
 // token of its session or of the person, is given S's stored answer, which it may read, and never
 // S's stored take; naming S it is 403 ACTOR_SESSION_MISMATCH. S's confirmed successor answers, and
-// takes nothing and reports no command's outcome. S's repeat is answered from its key, and at the
-// take that no key holds it is 409 ACCEPT_ALREADY_ACCEPTED. No refusal of what a session may do is
-// kept, so S is judged for itself under the key T, W or its successor was refused under. The shared
-// agent token answers and takes as the session its body names. While the listener does not answer,
-// the successor's request is 503 on every route.
+// takes nothing and reports no command's outcome, not even by repeating S's under its key. S's
+// repeat is answered from its key, and at the take that no key holds it is 409
+// ACCEPT_ALREADY_ACCEPTED. No refusal of what a session may do is kept, so S is judged for itself
+// under the key T, W or its successor was refused under. The shared agent token answers and takes
+// as the session its body names. While the listener does not answer, the successor's request is 503
+// on every route.
 //
 // (b) With a private project in S's conversation (privateConversations), whose tokens list another:
 // S's request is taken. To W, the successor, T and the shared agent token naming S the post, answered
@@ -152,6 +154,12 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 					return rig.SendGated(t, route, successor, command, 1, outcomeKey, ran)
 				}, http.StatusForbidden, "REPLY_FORBIDDEN", text, answer)
 				requireGatePassed(t, "S's outcome", rig.SendGated(t, route, s, command, 1, outcomeKey, ran))
+				for _, other := range []struct{ name, token string }{{"the successor", successor}, {"W", w}} {
+					rig.RequireStopped(t, other.name+"'s repeat of S's outcome", command, func() *httptest.ResponseRecorder {
+						return rig.SendGated(t, route, other.token, command, 1, outcomeKey, ran)
+					}, http.StatusForbidden, "REPLY_FORBIDDEN", text, answer)
+				}
+				requireGatePassed(t, "S's repeat of its outcome", rig.SendGated(t, route, s, command, 1, outcomeKey, ran))
 			} else {
 				taken := rig.Post(t, "v1", apitest.DirectSession, text)
 				takenKey := uuid.NewString()
@@ -550,14 +558,49 @@ func TestAnAnswerToADirectPostThatNamesMentionsStoresNothing(t *testing.T) {
 	}
 }
 
+type judgedGate struct {
+	gate  func(*api.ServerForTest, core.ApiRouteForTest, http.HandlerFunc) http.HandlerFunc
+	judge func(*api.ServerForTest, context.Context, core.Queryer, core.RuleCaller, *core.RuleStep, []byte) (api.LayerJudgementForTest, error)
+}
+
+func (layer judgedGate) requireRefusal(
+	t *testing.T, rig *testserver.DirectPostRig, route core.ApiRouteForTest, post, session string, body map[string]any, refused string,
+) {
+	t.Helper()
+	actor := model.Actor{Kind: "session"}
+	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Viewer: *model.ServerViewer})
+	sent, err := json.Marshal(withMember(body, "actor", apitest.SessionActorOf(session)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(route.Method, directPath(route.Pattern, post, rig.Issue), bytes.NewReader(sent))
+	request.Header.Set("Content-Type", "application/json")
+	request.SetPathValue("id", post)
+	request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor}))
+	request = testserver.VersionedRequest(route, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
+	gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc { return layer.gate(rig.Served, route, next) }, request)
+	if code := api.HandlerRefusalCodeForTest(&gate.Refusal); gate.Passed != (refused == "") || code != refused {
+		t.Errorf("the gate passes %t and refuses with %q, want the refusal %q", gate.Passed, code, refused)
+	}
+	judged, err := layer.judge(rig.Served, request.Context(), rig.Database.Pool, caller,
+		core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"id": post}}), sent)
+	judge := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
+	if atCall := api.LayerJudgementAtCallForTest(&judged); atCall != nil {
+		if gate.Passed || atCall.Code.Name() != api.HandlerRefusalCodeForTest(&gate.Refusal) {
+			t.Errorf("the judge leaves %s to the call, and the gate answers %+v", atCall.Code.Name(), gate)
+		}
+	} else if judge != gate {
+		t.Errorf("the gate answers %+v and its judge %+v, want one answer", gate, judge)
+	}
+}
+
 func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
+	layer := judgedGate{gate: api.ServerGateDeliveryAnswerForTest, judge: api.ServerJudgeDeliveryAnswerForTest}
 	post := rig.Post(t, "v1", apitest.DirectSession, "A direct post to S")
 	rig.WrittenIn(t, post)
 	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+rig.Issue+"/comments", map[string]any{"body": "A comment on the issue"}))
-	actor := model.Actor{Kind: "session"}
-	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Viewer: *model.ServerViewer})
 	mentions := []map[string]any{{"target": "session:" + apitest.StrangerSession}}
 
 	for _, route := range rig.GatedRoutes(t) {
@@ -581,32 +624,64 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 				refused: mentionsRefused},
 		} {
 			t.Run(route.Name()+"/"+row.name, func(t *testing.T) {
-				sent, err := json.Marshal(withMember(row.body, "actor", apitest.SessionActorOf(row.session)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				request := httptest.NewRequest(route.Method, route.Path(row.post, 1), bytes.NewReader(sent))
-				request.Header.Set("Content-Type", "application/json")
-				request.SetPathValue("id", row.post)
-				request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor}))
-				request = testserver.VersionedRequest(route.ApiRouteForTest, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
-				gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
-					return api.ServerGateDeliveryAnswerForTest(rig.Served, route.ApiRouteForTest, next)
-				}, request)
-				if code := api.HandlerRefusalCodeForTest(&gate.Refusal); gate.Passed != (row.refused == "") || code != row.refused {
-					t.Errorf("the gate passes %t and refuses with %q, want the refusal %q", gate.Passed, code, row.refused)
-				}
-				judged, err := api.ServerJudgeDeliveryAnswerForTest(rig.Served, request.Context(), rig.Database.Pool, caller,
-					core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": row.post}}), sent)
-				judge := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
-				if atCall := api.LayerJudgementAtCallForTest(&judged); atCall != nil {
-					if gate.Passed || atCall.Code.Name() != api.HandlerRefusalCodeForTest(&gate.Refusal) {
-						t.Errorf("the judge leaves %s to the call, and the gate answers %+v", atCall.Code.Name(), gate)
-					}
-				} else if judge != gate {
-					t.Errorf("the gate answers %+v and its judge %+v, want one answer", gate, judge)
-				}
+				layer.requireRefusal(t, rig, route.ApiRouteForTest, row.post, row.session, row.body, row.refused)
 			})
 		}
+	}
+}
+
+// TestARetryOfADirectPostIsJudgedBeforeItsRequestKeyIsRead: S and T, two sessions of one person,
+// send one Retry of a post to S under one key. T is refused before S made it and after, with no
+// attempt and nothing kept, and S gets its own attempt and then that attempt again. A session that
+// wrote in the conversation retries no more than T.
+func TestARetryOfADirectPostIsJudgedBeforeItsRequestKeyIsRead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	layer := judgedGate{gate: api.ServerGateDeliveryRetryForTest, judge: api.ServerJudgeDeliveryRetryForTest}
+	token := func(session string) string {
+		name, answer := "a-person-scoped-token-of-"+session, apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+		answer.Session = session
+		rig.Broker.Says(name, answer)
+		return name
+	}
+	s, stranger := token(apitest.DirectSession), token(apitest.StrangerSession)
+	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+rig.Issue+"/comments", map[string]any{"body": "A comment on the issue"}))
+	retried := 0
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		row := apitest.DirectPostRoutes[route.Method+" "+route.Pattern]
+		if row.Rule != apitest.RuleRetry {
+			continue
+		}
+		retried++
+		t.Run(route.Method+" "+strings.ReplaceAll(route.Pattern, "/", "."), func(t *testing.T) {
+			text, key := apitest.DirectText("A direct post to S"), uuid.NewString()
+			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			rig.WrittenIn(t, post)
+			send := func(token string) *httptest.ResponseRecorder {
+				return rig.SendUnderKey(t, token, route.Method, directPath(route.Pattern, post, rig.Issue), key, row.Body(""))
+			}
+			stop := func(what string) {
+				t.Helper()
+				rig.RequireStopped(t, what, post, func() *httptest.ResponseRecorder { return send(stranger) }, http.StatusForbidden, "THREAD_FORBIDDEN", text)
+			}
+			stop("T's Retry under the key S uses next")
+			own := send(s)
+			if attempt := rig.RequireRetried(t, "S's Retry", post, own).Attempt; attempt != 2 || apitest.Replayed(own) {
+				t.Errorf("S's Retry under the key T was refused under: attempt %d, replayed=%t, want a new attempt 2", attempt, apitest.Replayed(own))
+			}
+			stop("T's repeat of S's Retry")
+			again := send(s)
+			if attempt := rig.RequireRetried(t, "S's repeat", post, again).Attempt; attempt != 2 || !apitest.Replayed(again) {
+				t.Errorf("S's repeat: attempt %d, replayed=%t, want its attempt 2 again", attempt, apitest.Replayed(again))
+			}
+
+			layer.requireRefusal(t, rig, route, post, apitest.DirectSession, row.Body(""), "")
+			layer.requireRefusal(t, rig, route, post, apitest.StrangerSession, row.Body(""), "THREAD_FORBIDDEN")
+			layer.requireRefusal(t, rig, route, post, apitest.ConversationWriter, row.Body(""), "THREAD_FORBIDDEN")
+			layer.requireRefusal(t, rig, route, comment, apitest.StrangerSession, row.Body(""), "")
+		})
+	}
+	if retried == 0 {
+		t.Fatal("the route table holds no Retry of a post")
 	}
 }

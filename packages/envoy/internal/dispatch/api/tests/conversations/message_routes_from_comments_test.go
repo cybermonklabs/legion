@@ -1208,26 +1208,26 @@ func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *
 func TestAnEditThatNamesTheRecipientAgainLeavesTheMessageCallback(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
-	link := "[@S](dispatch://agent/" + directSession + ")"
+	link := "[@S](dispatch://agent/" + apitest.DirectSession + ")"
 	for name, input := range map[string]map[string]any{
-		"a post sent to one agent": {"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]any{{"target": "session:" + directSession}}},
+		"a post sent to one agent": {"body": "Can this ship?", "delivery": "steer", "mentions": []map[string]any{{"target": "session:" + apitest.DirectSession}}},
 		"a comment that names one": {"body": link + " can this ship?"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			created := sendAs(t, rig.handler, "/api/v1/issues/"+rig.issue+"/comments", input)
+			created := sendAs(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/comments", input)
 			if created.Code != http.StatusCreated {
 				t.Fatalf("the post: status=%d body=%s", created.Code, created.Body.String())
 			}
-			id := postID(t, created)
-			awaitIntentsSettled(t, rig.database, id)
+			id := testserver.PostID(t, created)
+			testserver.AwaitIntentsSettled(t, rig.Database, id)
 			for _, body := range []string{"Can this ship today?", link + ", can this ship today?"} {
-				edited := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
+				edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
 				if edited.Code != http.StatusOK {
 					t.Fatalf("the edit to %q: status=%d body=%s", body, edited.Code, edited.Body.String())
 				}
 			}
-			awaitIntentsSettled(t, rig.database, id)
-			answered := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", sessionAnswer(directSession, "It can."))
+			testserver.AwaitIntentsSettled(t, rig.Database, id)
+			answered := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", apitest.SessionAnswer(apitest.DirectSession, "It can."))
 			if answered.Code != http.StatusCreated {
 				t.Errorf("S's answer after the edits: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 			}

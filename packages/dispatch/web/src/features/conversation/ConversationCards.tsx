@@ -158,7 +158,7 @@ function replyToReplyTarget(
 
 function commentReplyTarget(
   { replies, root: comment }: Extract<Conversation, { kind: "comment" }>,
-  text: Pick<AgentText, "sessionText">,
+  text: Pick<AgentText, "sessionShown">,
   issueKey: string
 ): ReplyTarget {
   const author = comment.author;
@@ -181,7 +181,12 @@ function commentReplyTarget(
       title:
         sessionId === undefined
           ? target.slice("role:".length)
-          : text.sessionText(sessionId, undefined),
+          : text.sessionShown(
+              sessionId,
+              author.kind === "session" && author.id === sessionId
+                ? author.origin?.session_title
+                : undefined
+            ),
     };
   });
   return { ...base, mentions };

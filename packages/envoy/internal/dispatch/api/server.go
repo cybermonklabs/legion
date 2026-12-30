@@ -816,6 +816,7 @@ func routeLayerTable() []routeLayer {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
 		{applies: answersDelivery, wrap: (*server).gateDeliveryAnswer, judge: (*server).judgeDeliveryAnswer},
+		{applies: retriesDelivery, wrap: (*server).gateDeliveryRetry, judge: (*server).judgeDeliveryRetry},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		// After the decoder has read the body and outside the keyed layer, so a value the

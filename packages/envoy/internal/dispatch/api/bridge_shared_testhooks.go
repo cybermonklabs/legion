@@ -609,8 +609,6 @@ type RelaySettleFieldsForTest struct {
 
 func RelaySettleIntentStateForTest(v *relaySettle) *string { return &v.intentState }
 
-type RelayedAttemptForTest = relayedAttempt
-
 const RequestKeyAgentTokenForTest = requestKeyAgentToken
 
 var RequestKeyMalformedRefusalForTest = requestKeyMalformedRefusal

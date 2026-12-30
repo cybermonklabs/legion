@@ -15,7 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Retry delivering a targeted message: a new attempt in the mode delivery names, btw, aside or " +
 			"steer (400 MESSAGE_INPUT otherwise). It has a key of its own, also while an earlier attempt waits, which is " +
 			"settled failed once the new one delivered the message. A bearer names its session in actor. Answers 201 the " +
-			"attempt as the relay settled it within a second, or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+			"attempt as the relay settled it within a second, or pending. A post of a direct conversation is retried by a person " +
+			"or by its session: another session is 403 THREAD_FORBIDDEN. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  (&server{Server: s}).createMessageDeliveryV2,
 		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathMessageForAPI,
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, core.MessageInputRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, core.MessageInputRefusal, core.PostDeletedRefusal, directThreadOutsideRefusal,
 		},
 	}
 })

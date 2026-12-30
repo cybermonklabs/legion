@@ -450,12 +450,9 @@ func commentStateRefusal(comment model.Comment, state string) error {
 
 func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nlimit=%d\noffset=%d\n",
-		key, basis.CreatedAt.UnixMicro(), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, basis.Owed, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\nfilter=%s\nlimit=%d\noffset=%d\n", key, artifactFilter, query.Limit, query.Offset)
+	basis.HashInto(hash)
 	core.WriteReader(hash, who)
-	if basis.Sight != "" {
-		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
-	}
 	return s.ListETag(hash, trees)
 }
 

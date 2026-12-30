@@ -192,9 +192,12 @@ func answeredBySession(ctx context.Context, q core.Queryer, id string, viewer mo
 }
 
 type deliveryAnswer struct {
-	Actor    *model.Actor    `json:"actor"`
-	Mentions json.RawMessage `json:"mentions"`
+	Actor          *model.Actor     `json:"actor"`
+	Mentions       json.RawMessage  `json:"mentions"`
+	CommandOutcome *json.RawMessage `json:"command_outcome"`
 }
+
+const outcomeOfAnotherSession = "command_outcome requires the original session of an accepted direct command Send or Aside"
 
 func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
 	var answer deliveryAnswer
@@ -267,7 +270,7 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 			core.WriteError(w, r, route.Caller.Refusal, outside)
 			return
 		}
-		if err := answer.mentionsRefusal(route); err != nil {
+		if err := answer.refusal(route, actor.ID == owner); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -275,8 +278,14 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 	}
 }
 
-func (answer deliveryAnswer) mentionsRefusal(route core.ApiRoute) error {
-	if !answersSideQuestion(route) || !answer.namesMentions() {
+func (answer deliveryAnswer) refusal(route core.ApiRoute, original bool) error {
+	if !answersSideQuestion(route) {
+		return nil
+	}
+	if answer.CommandOutcome != nil && !original {
+		return core.Errorf(apicode.ReplyForbidden, outcomeOfAnotherSession)
+	}
+	if !answer.namesMentions() {
 		return nil
 	}
 	refusal := core.Errorf(apicode.MentionInput,
@@ -310,7 +319,65 @@ func (s *server) judgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 		return layerJudgement{atCall: core.RuleAtCallOf(step.Route.Caller.Refusal,
 			"the direct post is of another session's conversation, and only the Envoy listener says whether this session replaced that one")}, nil
 	}
-	return layerJudgement{refusal: answer.mentionsRefusal(*step.Route)}, nil
+	return layerJudgement{refusal: answer.refusal(*step.Route, writer.Actor.ID == owner)}, nil
+}
+
+func retriesDelivery(route core.ApiRoute) bool {
+	return route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/{id}/deliveries")
+}
+
+func directRetryRefusal(actor model.Actor, owner string) error {
+	if actor.Kind != "session" || actor.ID == owner {
+		return nil
+	}
+	return core.Errorf(apicode.ThreadForbidden, "session %s is not the session of this direct conversation", actor.ID)
+}
+
+// gateDeliveryRetry leaves the Retry of a direct post to a person and to the session the post went
+// to. It stands outside the request keys, so one session's key neither answers another session nor
+// holds that session's refusal for it.
+func (s *server) gateDeliveryRetry(_ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		direct, owner, _, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !direct {
+			next(w, r)
+			return
+		}
+		retry, err := readDeliveryAnswer(r)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		actor, ok := s.RequireActor(w, r, retry.Actor)
+		if !ok {
+			return
+		}
+		if err := directRetryRefusal(actor, owner); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *server) judgeDeliveryRetry(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
+	direct, owner, _, _, err := core.DirectPostOwner(ctx, q, step.Path.PathValue("id"))
+	if err != nil || !direct {
+		return layerJudgement{}, err
+	}
+	var retry deliveryAnswer
+	if err := json.Unmarshal(body, &retry); err != nil {
+		return layerJudgement{}, fmt.Errorf("read the Retry of a direct post: %w", err)
+	}
+	writer, err := core.IssueWriterOf(ctx, q, caller, retry.Actor)
+	if err != nil {
+		return layerJudgement{refusal: err}, nil
+	}
+	return layerJudgement{refusal: directRetryRefusal(writer.Actor, owner)}, nil
 }
 
 func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {

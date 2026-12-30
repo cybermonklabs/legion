@@ -26,7 +26,7 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	var id string
 	var claimed time.Time
-	relayed := func(postKind, reason string, attemptOf func(model.DeliveryIntent) api.RelayedAttemptForTest) func(api.SendOutcomeForTest) (string, error) {
+	relayed := func(postKind, reason string, comment model.Comment) func(api.SendOutcomeForTest) (string, error) {
 		intent := model.DeliveryIntent{PostKind: postKind, PostID: id, Target: target, Attempt: 1}
 		if err := database.Pool.QueryRow(ctx, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
@@ -34,7 +34,7 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 		`, postKind, id, target, target, reason, "kept-"+id, claimed).Scan(&intent.ID); err != nil {
 			t.Fatalf("commit the intent of %s %s: %v", postKind, id, err)
 		}
-		attempt := attemptOf(intent)
+		attempt := api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
 		return func(outcome api.SendOutcomeForTest) (string, error) {
 			in := *api.NewRelaySettleForTest(api.RelaySettleFieldsForTest{Claim: *api.NewAttemptClaimForTest(api.AttemptClaimFieldsForTest{Attempt: 1, ClaimedAt: claimed}), UpdateAttempt: true})
 			(*api.RelaySettleIntentStateForTest(&in)) = api.IntentStateForOutcomeForTest(outcome)
@@ -66,10 +66,8 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 			t.Fatalf("load comment %s: %v", id, err)
 		}
 		return keptAttempt{
-			Post: listenerwire.DispatchPost{Kind: kind, ID: id},
-			Settle: relayed(model.IntentPostComment, model.IntentReasonMention, func(intent model.DeliveryIntent) api.RelayedAttemptForTest {
-				return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
-			}),
+			Post:   listenerwire.DispatchPost{Kind: kind, ID: id},
+			Settle: relayed(model.IntentPostComment, model.IntentReasonMention, comment),
 			Read: func() (string, *string, *string, string) {
 				var state string
 				var failure, envelope *string
@@ -99,10 +97,8 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 		t.Fatalf("load the comment of message %s: %v", id, err)
 	}
 	return keptAttempt{
-		Post: listenerwire.DispatchPost{Kind: kind, ID: id},
-		Settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) api.RelayedAttemptForTest {
-			return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
-		}),
+		Post:   listenerwire.DispatchPost{Kind: kind, ID: id},
+		Settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, comment),
 		Read: func() (string, *string, *string, string) {
 			var state string
 			var failure, envelope *string
