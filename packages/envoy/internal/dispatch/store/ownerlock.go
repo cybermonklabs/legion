@@ -249,11 +249,13 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // QueueLockOwners queues LockOwners' primary acquisition without changing the legacy
 // binding of QueueLockOwner. what prefixes owner-named execution errors; failures
 // before a queued result identifies its statement retain WriteBatch's raw error.
+// Sent while BeginInTurn opens its transaction, the batch first takes the locks as LockOwners does.
 func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	if len(owners) == 0 {
 		return
 	}
 	b.locks.add(owners...)
+	b.owners = append(b.owners, owners...)
 	keys := lockKeys(owners)
 	name := ownerLockExclusive.name(owners, keys)
 	if what != "" {
