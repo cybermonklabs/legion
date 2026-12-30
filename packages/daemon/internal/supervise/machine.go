@@ -1113,18 +1113,20 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
+// StartTaskProcess starts the process of a queued task claim. afterClose starts it although its issue
+// left the workflow, which only the retro of a closed issue does.
+func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, afterClose bool, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, startBinding, afterClose, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, matches func(Claim) bool,
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, afterClose bool, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, startBinding, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, startBinding, afterClose, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, afterClose bool, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1141,7 +1143,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if matches != nil && !matches(m.claim) {
 		return nil
 	}
-	if m.claim.State == StateFailed || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
+	if m.claim.State == StateFailed || ClaimOver(&m.claim) && !afterClose || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
@@ -1939,7 +1941,7 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return ClaimOver(&m.claim) && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return ClaimOver(&m.claim) && !m.taskStartLet && (m.wake == nil || !m.wake.taskStart) && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {

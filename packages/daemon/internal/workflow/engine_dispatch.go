@@ -213,7 +213,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			}
 		}
 		var kept []claim.Token
-		if verifiedTaskRootClose && len(fact.TaskCloseRetros) > 0 {
+		if verifiedTaskClose && len(fact.TaskCloseRetros) > 0 {
 			kept, err = taskCloseRetroClaims(ctx, tx, left, fact.TaskCloseRetros)
 			if err != nil {
 				return intake.Result{}, err

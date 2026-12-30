@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A retro that is still queued when its issue closes now starts, for a root and for a child, also
+  after a restart of the daemon. Before, the close marked its worker as over and no later pass started
+  it, so the retro was lost. The close now leaves that worker and its pod alone. A retro that is no
+  longer current, or whose team closed its plan, does not start.
+
+  A launch that waits for a commit of its pull request is no longer read again once its team closed
+  its plan.
+time: 2026-12-30T02:30:00Z
+custom:
+  Issue: INFRA-10020

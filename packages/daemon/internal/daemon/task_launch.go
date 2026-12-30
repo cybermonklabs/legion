@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -138,14 +139,22 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 		return attempt, false
 	}
 	slot := slots[at]
-	ownRetro := slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
-	return attempt, (snapshot.Open || ownRetro) &&
+	return attempt, (snapshot.Open || ownRetro(snapshot, slot, attempt)) &&
 		slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ReadinessRevision == sent.ReadinessRevision &&
 		slot.LaunchReady == sent.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled &&
 		attempt.Current && attempt.TeamRun == launch.TeamRun && attempt.Report == nil &&
 		!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
 			return l.Number > launch.Launch || l.Number == launch.Launch && (l.Retired || l.EndedAt != nil)
 		})
+}
+
+func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
+	return slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
+}
+
+func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
+	return !snapshot.Open && snapshot.Status == record.DoneStatus && ownRetro(snapshot, slot, attempt) && attempt.Current &&
+		(attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun))
 }
 
 func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (bool, error) {
@@ -235,23 +244,28 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+func taskClaimName(agent string) string {
+	if claim.IsRoleName(agent) && !slices.Contains(claim.PodNames, claim.Role(agent)) {
+		return agent
+	}
+	sum := sha256.Sum256([]byte(agent))
+	return fmt.Sprintf("task-%x", sum[:12])
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
+	afterClose := retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
 	if outsideTask {
 		podPlacement, podSlot = outsideTaskPodSlot(sup.deps.Runtime, role)
 	}
 	agent := taskAgentKey(snapshot, attempt)
-	name := agent
+	name := taskClaimName(agent)
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
-	}
-	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
-		sum := sha256.Sum256([]byte(agent))
-		name = fmt.Sprintf("task-%x", sum[:12])
 	}
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
@@ -379,7 +393,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
 			return w.noticeTaskLaunchFailure(ctx, c, launch)
 		}
-		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
+		if supervise.ClaimOver(&c) && !afterClose || outsideTask && c.State == supervise.StateFailed {
 			return nil
 		}
 		if outsideTask && !c.ProcessEndedAt().IsZero() {
@@ -578,6 +592,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 			recoverNotice = func(current supervise.Claim) bool {
+				current.Over = current.Over && !afterClose
 				return (taskRecoveryNoticeMatches(current, ended, c.Pending.ID) ||
 					taskRecoveryReplacementMatches(current, launch, ended, c.Pending.ID)) &&
 					current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
@@ -589,11 +604,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
-		if launch.ProcessGeneration == 0 || sessionOwed {
-			w.deferTaskLaunch(launch, snapshot.Revision,
-				fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
+		if launch.ProcessGeneration != 0 && !sessionOwed {
+			return nil
 		}
-		return nil
+		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch,
+			fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
 	}
 	var replaceSession string
 	var reuseRoleType string
@@ -697,7 +712,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		if adopted != "" {
-			// The recorded session opens the send of the kept delivery, so its text is written first.
 			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
 				return err
 			}
@@ -807,7 +821,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
-		err = m.StartTaskProcess(starting, startBinding, prepare)
+		err = m.StartTaskProcess(starting, startBinding, afterClose, prepare)
 	} else {
 		if prepare != nil {
 			prepare = func(ctx context.Context, generation uint64, _ string) error {
@@ -817,7 +831,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return w.bootStore.BindTaskProcess(ctx, launch, generation)
 			}
 		}
-		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
+		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, afterClose, recoverNotice, confirm, prepare)
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil

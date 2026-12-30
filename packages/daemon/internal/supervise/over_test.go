@@ -6,11 +6,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-func overHarness(t *testing.T) *harness {
+func overHarness(t *testing.T, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
+	for _, set := range tune {
+		set(&h.deps)
+	}
 	c := queuedClaim()
 	h.token = c.Token
 	h.store.leaveWorkflow(c.Issue)
@@ -62,6 +66,34 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 		}
 		if h.m.Evict() {
 			t.Fatal("evicted the machine of a launching claim")
+		}
+	})
+	t.Run("a task start after the close keeps its machine until it spends its paced turn", func(t *testing.T) {
+		t.Parallel()
+		due := make(chan struct{}, 1)
+		h := overHarness(t, pacedDeps(wakeRate), func(d *Deps) { d.TaskStartDue = func(Claim) { due <- struct{}{} } })
+		h.deps.WakePace.Pacer.Join(wakepace.Second)
+		start := func(afterClose bool) error { return h.m.StartTaskProcess(h.ctx, "", afterClose, nil) }
+		if err := start(false); err == nil || errors.Is(err, ErrTaskStartPaced) {
+			t.Fatalf("a start that does not outlive the close returned %v, want its refusal", err)
+		}
+		if err := start(true); !errors.Is(err, ErrTaskStartPaced) {
+			t.Fatalf("the start behind another wake returned %v, want it paced", err)
+		}
+		if h.m.Evict() {
+			t.Fatal("evicted the machine of a start that waits its turn")
+		}
+		h.clock.Advance(wakeInterval + wakePart)
+		testwait.Receive(t, "the turn of the paced start to ask for its launch", due)
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+		if h.m.Evict() {
+			t.Fatal("evicted the machine of a start whose turn came and is not spent")
+		}
+		if err := start(true); err != nil {
+			t.Fatalf("the start whose turn came returned %v", err)
+		}
+		if c := h.claim(); c.State != StateLaunching || c.Over {
+			t.Fatalf("the started claim is %s, over %t; want it launching", c.State, c.Over)
 		}
 	})
 }
@@ -127,7 +159,7 @@ func TestOverMovedTakesTheMarkItsRowHolds(t *testing.T) {
 			move  func(*memStore, string)
 		}{
 			"an issue that left":      {newHarness, (*memStore).leaveWorkflow},
-			"an issue that came back": {overHarness, (*memStore).returnToWorkflow},
+			"an issue that came back": {func(t *testing.T) *harness { return overHarness(t) }, (*memStore).returnToWorkflow},
 		} {
 			t.Run(name, func(t *testing.T) {
 				h := tc.build(t)

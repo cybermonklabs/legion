@@ -804,15 +804,19 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
-	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil && closed.Parent == "" &&
-		snapshot.Issue == closed.Key && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
-		closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil &&
+		snapshot.Issue == closed.Key && snapshot.Status == record.DoneStatus && !snapshot.Open {
+		retros, err := q.work.heldTaskCloseRetros(snapshot)
+		if err != nil {
+			return err
+		}
+		closed.TaskCloseRetros = retros
 		fact = closed
 	}
 	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
 }
 
-func heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseRetro {
+func (w *workflowRuntime) heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) ([]intake.TaskCloseRetro, error) {
 	var retros []intake.TaskCloseRetro
 	for _, slot := range snapshot.Tasks {
 		if slot.Role != string(claim.RoleRetro) || !strings.HasPrefix(slot.Key, "generated/retro/") ||
@@ -823,20 +827,33 @@ func heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseR
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
 		if !found || !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
 			attempt.TeamRun != slot.TeamRun || attempt.TeamProject != snapshot.Project ||
-			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue || len(attempt.Launches) == 0 {
+			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
 		}
-		launch := attempt.Launches[len(attempt.Launches)-1]
-		if launch.Number == 0 || launch.Session == "" || launch.Retired || launch.EndedAt != nil {
-			continue
-		}
-		retros = append(retros, intake.TaskCloseRetro{
-			TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: launch.Number},
+		retro := intake.TaskCloseRetro{
+			TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID},
 			TeamRun:    attempt.TeamRun,
-			Session:    launch.Session,
-		})
+		}
+		if len(attempt.Launches) != 0 {
+			launch := attempt.Launches[len(attempt.Launches)-1]
+			if launch.Number == 0 || launch.Retired || launch.EndedAt != nil {
+				continue
+			}
+			retro.Launch, retro.Session = launch.Number, launch.Session
+		}
+		if retro.Session == "" {
+			if !retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject) {
+				continue
+			}
+			worker, err := claim.AgentToken(w.projectID, snapshot.Issue, claim.Agent(taskClaimName(taskAgentKey(snapshot, attempt))))
+			if err != nil {
+				return nil, err
+			}
+			retro.Claim = worker
+		}
+		retros = append(retros, retro)
 	}
-	return retros
+	return retros, nil
 }
 
 func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source string, id int64, fact intake.Fact) error {

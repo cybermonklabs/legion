@@ -262,7 +262,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	podFree := len(retro) == 0
+	podFree := len(retro)+len(nativeRetros) == 0
 	var checking claim.Token
 	if len(merges) > 0 && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
@@ -311,7 +311,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
+	spared := slices.Concat(spareClaim(slices.Clone(retro), checking), nativeRetros)
 	if !holding || stopNeedsRelease(ctx, issue) {
 		request := record.SuperviseRequest{Op: op, CutsTurn: cutsTurn && status != record.DoneStatus,
 			Release: stopsWork(status) && op == "end_session", Reason: leftReason(issue.Key, status)}
@@ -781,14 +781,22 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, retros []intake.TaskCloseRetro) ([]claim.Token, error) {
-	project, err := claim.ProjectToken(root.Project)
+func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, retros []intake.TaskCloseRetro) ([]claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
 	}
 	var kept []claim.Token
 	for _, retro := range retros {
-		if retro.Issue != root.Key {
+		if retro.Issue != issue.Key {
+			continue
+		}
+		if retro.Session == "" {
+			token, err := queuedCloseRetroClaim(ctx, tx, retro)
+			if err != nil {
+				return nil, err
+			}
+			kept = spareClaim(kept, token)
 			continue
 		}
 		var token claim.Token
@@ -808,7 +816,7 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, ret
 			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
 			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
 			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
-			root.Key, project, retro.Task, retro.Attempt, retro.Launch, retro.TeamRun, retro.Session).Scan(&token)
+			issue.Key, project, retro.Task, retro.Attempt, retro.Launch, retro.TeamRun, retro.Session).Scan(&token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -818,6 +826,22 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, ret
 		kept = spareClaim(kept, token)
 	}
 	return kept, nil
+}
+
+func queuedCloseRetroClaim(ctx context.Context, tx pgx.Tx, retro intake.TaskCloseRetro) (claim.Token, error) {
+	var token claim.Token
+	err := tx.QueryRow(ctx, `
+		select coalesce((select l.claim_token from task_agent_launches l
+			where l.issue = team.issue and l.team_run = team.team_run and l.task_key = $2 and l.attempt = $3::uuid and l.ended_at is null
+			order by l.launch desc limit 1), $4)
+		from task_issue_custody team
+		join issues i on i.key = team.issue
+		where team.issue = $1 and team.team_run = $5::uuid and i.stopped_by = ''`,
+		retro.Issue, retro.Task, retro.Attempt, retro.Claim, retro.TeamRun).Scan(&token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return token, err
 }
 
 // stopsWork says whether a leave with this status stops the issue's work rather than closing it. It

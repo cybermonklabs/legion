@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -55,6 +56,7 @@ type pacedLaunchDispatch struct {
 	snapshot *dispatch.WorkflowSnapshot
 	team     func() (dispatch.WorkflowSnapshot, error)
 	unread   error
+	event    json.RawMessage
 	refuse   func(sent report.Binding) error
 	sent     []report.Binding
 }
@@ -74,6 +76,12 @@ func (d *pacedLaunchDispatch) WorkflowSnapshot(_ context.Context, issue string) 
 	shown := *d.snapshot
 	shown.Tasks, shown.Attempts = slices.Clone(shown.Tasks), slices.Clone(shown.Attempts)
 	return shown, nil
+}
+
+func (d *pacedLaunchDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.event, d.event != nil, nil
 }
 
 func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, sent report.Binding) (report.Confirmation, error) {
@@ -344,14 +352,7 @@ func TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newProducingLaunchRig(t)
-			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return refusal } })
-			p.deliverSettled()
-			p.waiting(1, refusal.Code)
-			p.nextPacedRead(1)
-			p.waiting(2, refusal.Code)
-			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
-			p.nextPacedRead(2)
-			p.started(pacedLaunchHead)
+			p.refusedUntilConfirmed(refusal, pacedLaunchHead)
 			for i, sent := range p.dispatch.sent {
 				if sent.BindingID != p.dispatch.sent[0].BindingID || sent.ReadinessRevision != pacedLaunchRevision {
 					t.Fatalf("confirmation %d = %+v, want the first one's launch %+v", i+1, sent, p.dispatch.sent[0])
@@ -402,6 +403,19 @@ func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 	})
 	p.nextPacedRead(0)
 	p.started(pacedLaunchNextHead)
+}
+
+func TestALaunchWithoutAReadableHeadIsReadNoMoreOnceItsTeamClosedItsPlan(t *testing.T) {
+	t.Parallel()
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}, grantOwnTeamPlan)
+	p.deliverSettled()
+	p.waiting(1, "names no commit of acme/widgets#41")
+	p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
+	p.nextPacedRead(0)
+	p.waiting(1, "names no commit of acme/widgets#41")
+	if p.w.taskIssues.owesRetry() {
+		t.Fatal("the launch of a team that closed its plan still owes a paced read")
+	}
 }
 
 func TestAPreparedLaunchWhosePullMovedWaitsForItsPreparedCommit(t *testing.T) {
@@ -678,13 +692,13 @@ func (p *importedStart) told(worker supervise.Claim) {
 	}
 }
 
-func (p *pacedLaunchRig) restartFrom(stored supervise.Claim) {
+func (p *pacedLaunchRig) restartFrom(stored ...supervise.Claim) {
 	p.t.Helper()
 	p.sup.stop()
 	restarted := newSupervisor(p.ctx, p.st, "legion", "LEGION", p.t.TempDir(), quietLogger())
 	restarted.deps = p.sup.deps
 	p.t.Cleanup(restarted.stop)
-	if _, err := restarted.restore(p.ctx, []supervise.Claim{stored}); err != nil {
+	if _, err := restarted.restore(p.ctx, stored); err != nil {
 		p.t.Fatal(err)
 	}
 	p.sup, p.w.outbox = restarted, &outbox{supervisor: restarted}
