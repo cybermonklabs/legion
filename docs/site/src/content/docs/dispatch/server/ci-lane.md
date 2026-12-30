@@ -347,7 +347,7 @@ At each forward handoff the gap rows already counted are the baseline of the cop
 
 ### Rolling back a writer
 
-An image from before migration `20261228190500` writes no generation, merges and extends gap rows in place, and counts rows under the removed metric `envoy_dispatch_ci_intake_gap_messages_total`.
+An image from before migration `20261230053321` writes no generation, merges and extends gap rows in place, and counts rows under the removed metric `envoy_dispatch_ci_intake_gap_messages_total`.
 It is a supported writing rollback target only before any release of generation 2 or later has run on the database:
 those releases write durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
 After such a release has run, roll the writers back only to an image of generation 1 or later, which reads those rows.

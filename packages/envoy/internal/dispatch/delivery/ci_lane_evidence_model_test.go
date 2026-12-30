@@ -266,9 +266,7 @@ func (m *algebraModel) released(r *algebraRow) bool {
 	}
 }
 
-// holdParts is I4's hold in its two parts: known, the latest of the tightest bounds of the
-// uncovered copies; unmeasured, the latest gap_to of an unmeasured row not released, leaving out
-// the row except.
+// holdParts returns the new observations' hold and the independent legacy and unmeasured holds.
 func (m *algebraModel) holdParts(except int64) (known, unmeasured *time.Time) {
 	for _, epoch := range []int64{1, 2} {
 		uncovered := m.lost(epoch) &^ m.covered(epoch)
@@ -276,19 +274,26 @@ func (m *algebraModel) holdParts(except int64) (known, unmeasured *time.Time) {
 			if !uncovered.has(seq) {
 				continue
 			}
-			var tightest *time.Time
+			var tightest *algebraRow
 			for _, r := range m.rows {
-				if r.epoch == epoch && r.copies().has(seq) && (tightest == nil || r.to.Before(*tightest)) {
-					to := r.to
-					tightest = &to
+				if r.epoch == epoch && r.copies().has(seq) && (tightest == nil || r.to.Before(tightest.to)) {
+					tightest = r
 				}
 			}
-			known = algebraLater(known, tightest)
+			if tightest != nil && !tightest.legacy {
+				known = algebraLater(known, &tightest.to)
+			}
 		}
 		for _, r := range m.rows {
-			if r.epoch == epoch && r.unmeasured && r.id != except && !m.released(r) {
-				to := r.to
-				unmeasured = algebraLater(unmeasured, &to)
+			if r.epoch != epoch || r.id == except {
+				continue
+			}
+			if r.legacy {
+				if r.unmeasured || !m.oneCoveredRowHolds(epoch, r.first, r.last) {
+					unmeasured = algebraLater(unmeasured, &r.to)
+				}
+			} else if r.unmeasured && !m.released(r) {
+				unmeasured = algebraLater(unmeasured, &r.to)
 			}
 		}
 	}
@@ -507,12 +512,12 @@ func (m *algebraModel) tallyFinal(got map[string]int) {
 			if uncovered == 0 {
 				got[algebraCovered]++
 			}
-			if uncovered != 0 && m.tighterEverywhere(r, uncovered) && endsAfterHold(r) {
+			if !r.legacy && uncovered != 0 && m.tighterEverywhere(r, uncovered) && endsAfterHold(r) {
 				got[algebraLooser]++
 			}
 		case !r.unmeasured:
 		case r.anchor != 0:
-			if m.released(r) && endsAfterHold(r) {
+			if !r.legacy && m.released(r) && endsAfterHold(r) {
 				got[algebraProofAnchor]++
 			}
 			if covered.has(r.anchor) && !proved.has(r.anchor) && m.prefixes(r.epoch).has(r.anchor) && m.decides(r) {

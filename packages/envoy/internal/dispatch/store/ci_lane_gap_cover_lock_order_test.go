@@ -90,7 +90,7 @@ func TestTheGapCoverMigrationWaitsForAPositionWatchWithoutDeadlock(t *testing.T)
 }
 
 // O-3 (design §4.11, with the fixture of POLL ruling E): the evidence model's migration
-// 20261228190500 alters ci_event_positions before ci_event_gaps, the order in which the CI intake's
+// 20261230053321 alters ci_event_positions before ci_event_gaps, the order in which the CI intake's
 // position watch takes them. (a) A watch that holds only its ci_event_positions row: the migration
 // waits for ci_event_positions behind the watch's backend and holds no lock on ci_event_gaps that
 // the watch's gap write would wait for; the watch then writes its first gap row and commits, and the
@@ -99,7 +99,7 @@ func TestTheGapCoverMigrationWaitsForAPositionWatchWithoutDeadlock(t *testing.T)
 // deadlocks. The test reads the waiting backend's own locks while it waits, so a reversed order fails
 // here whichever way PostgreSQL then ends the cycle (40P01 in the watch or in the migration, or the
 // migration's lock timeout).
-// Red on the base: migrate through 20261228190500 fails at once (no such migration), before any wait.
+// Red on the base: migrate through 20261230053321 fails at once (no such migration), before any wait.
 // Mutant: the migration alters ci_event_gaps first. In (a) it holds AccessExclusiveLock on
 // ci_event_gaps while it waits for ci_event_positions, and the watch's gap write deadlocks; in (b) it
 // waits for ci_event_gaps.
