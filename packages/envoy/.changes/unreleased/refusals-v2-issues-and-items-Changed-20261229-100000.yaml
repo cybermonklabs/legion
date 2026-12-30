@@ -11,7 +11,7 @@ body: |-
   the same order. The router's own refusals at those paths stay `{code, error}` under
   `application/json` until every route answers problems: the cookie-origin 403 `ORIGIN_REFUSED`,
   the 400 `FORWARDED_FOR_INVALID` of an invalid `X-Forwarded-For` and the dev-host 421
-  `HOST_MISMATCH`. Every `/api/v1` route and every other `/api/v2` route keeps `{code, error}`.
+  `HOST_MISMATCH`. Every `/api/v1` route keeps `{code, error}`.
 
   These refusals no longer carry an upstream's words, on `/api/v1` and `/api/v2` alike:
   `GITHUB_UNREADABLE` for a read of a linked repository that GitHub did not answer,
