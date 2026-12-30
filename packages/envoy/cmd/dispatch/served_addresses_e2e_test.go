@@ -29,11 +29,12 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -115,8 +116,8 @@ func newE2ERig(t *testing.T) *e2eRig {
 
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Active: true, Session: service + "-session", Service: service, ProjectScope: cipheroauth.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -131,7 +132,7 @@ func e2eRandom(t *testing.T) string {
 
 func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	t.Helper()
-	authority, err := proxyrulestest.NewAuthority("served-addresses e2e CA")
+	authority, err := ciphertest.NewProxyAuthority("served-addresses e2e CA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,7 +859,7 @@ func TestServedAddressesLive(t *testing.T) {
 			if authorization != "" {
 				header.Set("Authorization", authorization)
 			}
-			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()
