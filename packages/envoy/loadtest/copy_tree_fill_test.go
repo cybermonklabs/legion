@@ -18,7 +18,7 @@ func runCopyDisplayTreeFill(t *testing.T, ctx context.Context, database *store.S
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		texttreefill.Run(fillCtx, database.Pool, storetest.Leases(t, database.Pool), "copy-test")
+		texttreefill.Run(fillCtx, database.Pool, storetest.Leases(t, database.Pool), "copy-test", 0)
 	}()
 	defer func() { stop(); testwait.Receive(t, "the display tree fill to stop", stopped) }()
 	return awaitCopyWorkSettled(t, ctx, database, "text_tree_rebuild")

@@ -186,5 +186,5 @@ func runListenerCensus(args []string) (err error) {
 		}
 		series.add(at, sample)
 	}
-	return writePGJSON(*out, series.report())
+	return writeIndentedJSON(*out, series.report())
 }

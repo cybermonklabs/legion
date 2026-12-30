@@ -8,12 +8,11 @@ import (
 
 type mergeStateGitHub struct{ asked []string }
 
-func (g *mergeStateGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		g.asked = append(g.asked, n)
-		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n},
-			State: "OPEN", Head: "head-" + n, Base: "main", Mergeable: mergestate.Mergeable}
+func (g *mergeStateGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+	out := map[mergestate.PullRequest]mergestate.Answer{}
+	for _, p := range pulls {
+		g.asked = append(g.asked, p.Number)
+		out[p] = mergestate.Answer{PullRequest: p, State: "OPEN", Head: "head-" + p.Number, Base: "main", Mergeable: mergestate.Mergeable}
 	}
-	return out, nil
+	return mergestate.Read{Answers: out, Sent: true}, nil
 }

@@ -280,21 +280,23 @@ func requireServersSearchItems(t *testing.T, ctx context.Context, database *stor
 	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`); err != nil {
-		t.Fatal(err)
+	for _, source := range copySearchSources(versions.HeadForm) {
+		if _, err := database.Pool.Exec(ctx, "insert into search_items_queue (kind, item_id) select $1, "+source.key+"::text from "+source.from, source.kind); err != nil {
+			t.Fatalf("queue every %s: %v", source.kind, err)
+		}
 	}
-	if _, err := database.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill search_items as the server does: %v", err)
+	if _, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+		t.Fatalf("write search_items as the server's worker does: %v", err)
 	}
 	server := searchItemRows(t, ctx, database.Pool)
 	for id, row := range server {
 		if wrote[id] != row {
-			t.Errorf("the copy wrote the item %s as\n%.600s\nthe server's fill writes it as\n%.600s", id, wrote[id], row)
+			t.Errorf("the copy wrote the item %s as\n%.600s\nthe server's worker writes it as\n%.600s", id, wrote[id], row)
 		}
 	}
 	for id := range wrote {
 		if _, ok := server[id]; !ok {
-			t.Errorf("the copy wrote the item %s, which the server's fill does not", id)
+			t.Errorf("the copy wrote the item %s, which the server's worker does not", id)
 		}
 	}
 }
@@ -345,11 +347,6 @@ func requireCopyWritesServersSearch(t *testing.T, database *store.Store) {
 			break
 		}
 	}
-	if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil {
-		t.Fatalf("read the source fill's done: %v", err)
-	} else if !done {
-		t.Fatal("the source's search-items fill is not recorded done")
-	}
 	if diff := searchWordCountDiff(t, ctx, database.Pool); len(diff) > 0 {
 		t.Fatalf("the source's search word counts do not hold its search_items (%d):\n%s", len(diff), strings.Join(diff[:min(len(diff), 20)], "\n"))
 	}
@@ -376,9 +373,6 @@ func requireCopyWritesServersSearch(t *testing.T, database *store.Store) {
 	}
 	requireWritten := func(when string) {
 		t.Helper()
-		if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil || !done {
-			t.Errorf("%s the search items fill is done %t, %v", when, done, err)
-		}
 		if diff := searchWordCountDiff(t, ctx, database.Pool); len(diff) > 0 {
 			t.Errorf("%s search_word_counts differs from a fresh count over search_items:\n%s", when, strings.Join(diff[:min(len(diff), 20)], "\n"))
 		}
@@ -854,7 +848,7 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 
-	report, err := graphcensus.CensusPriorityMembers(ctx, database)
+	report, err := graphcensus.CensusPriorityMembers(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("CensusPriorityMembers: %v", err)
 	}
@@ -907,14 +901,6 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 				r, rUnrelated, own, inherited)
 		}
 	}
-
-	if fillRows := countTable(t, ctx, database.Pool, "priority_members_fill"); fillRows != 1 {
-		t.Errorf("priority_members_fill holds %d rows after the copy, want 1", fillRows)
-	}
-	if _, err := database.FillPriorityMembers(ctx); err != nil {
-		t.Fatalf("FillPriorityMembers after copy: %v", err)
-	}
-	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
 }
 
 // TestTheCopyLeavesTheOneSourceWorkOwed copies a source whose one source seed committed its owed

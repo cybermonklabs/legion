@@ -12,8 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
-	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -203,169 +201,12 @@ func writeMeaningGraphsSource(t *testing.T, ctx context.Context, database *store
 	}
 }
 
-// TestTheCopysIndexUpkeepOwesNoRebuildOfProductionsGraphs copies a source whose index upkeep holds
-// what production's holds once it keeps a partition's graphs: the partition's vacuum_index_cleanup
-// off and the server's own, each graph's baseline counters above those the copy's instance counts
-// from (a restored instance counts from 0), a want of a rebuild and 95 copies removed since the last
-// one; and a record of a private project's partition, which names the project's key and which the
-// copy does not hold. The copy keeps each table's record and drops each graph's, the wants and the
-// removals: its record names no private key, its upkeep's first pass records each graph at the
-// copy's own values, owes no cycle and forgets the private partition's record; and a removal of 10
-// copies on the copy counts those 10 alone and wants no rebuild.
-func TestTheCopysIndexUpkeepOwesNoRebuildOfProductionsGraphs(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	writeMeaningGraphsSource(t, ctx, database, "UPK")
-	writeSmallCopySource(t, database, "UPKP", 1)
-	const public, private = "public.meaning_vectors_p_upk", "public.meaning_vectors_p_upkp"
-	pass := func() {
-		t.Helper()
-		upkeep, err := indexupkeep.New(indexupkeep.Options{Store: database, Config: indexupkeep.Config{
-			Tables: []namedtables.Match{{Schema: "public", Name: "meaning_vectors_p_", Prefix: true}},
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		upkeep.Pass(ctx)
-	}
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
-	pass()
-	var recorded int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from index_upkeep where table_name = $1`, public).Scan(&recorded); err != nil || recorded == 0 {
-		t.Fatalf("the source's upkeep recorded %d graphs of %s (%v), so the test reads none", recorded, public, err)
-	}
-	exec(`alter table public.meaning_vectors_p_upk set (vacuum_index_cleanup = off)`)
-	exec(`update index_upkeep_tables set option_owned = true`)
-	exec(`update index_upkeep set tup_upd = tup_upd + 1000000, tup_del = tup_del + 1000000`)
-	exec(`insert into index_upkeep_tables (table_name, option_owned, first_seen_option_off, rebuilt, held)
-		select $2, true, false, array[g.index_name], jsonb_build_object('reason', 'failure', 'index', g.index_name)
-		from (select replace(min(index_name), $1, $2) as index_name from index_upkeep where table_name = $1) g`, public, private)
-	exec(`insert into meaning_vectors_hidden_copies (table_name, hidden_xid, kind, owner_id, copies) values ($1, pg_current_xact_id(), 'issue', 'UPK-1', 95)`, public)
-	exec(`insert into index_upkeep_wants (table_name, wanted_xid, wanted_at) values ($1, pg_current_xact_id(), now())`, public)
-
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple: 2, PrivateProjects: []string{"UPKP"}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("copyDatabase: %v", err)
-	}
-	var named int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from index_upkeep_tables
-		where strpos(lower(concat_ws(' ', table_name, rebuilt::text, held::text)), 'upkp') > 0`).Scan(&named); err != nil || named != 0 {
-		t.Errorf("%d rows of the copy's index_upkeep_tables name the private project UPKP (%v), want none", named, err)
-	}
-
-	pass()
-	var due, gone []string
-	if err := database.Pool.QueryRow(ctx, `select
-		coalesce((select array_agg(table_name order by table_name) from index_upkeep_tables where cycle_due_at is not null), '{}'),
-		coalesce((select array_agg(t.table_name order by t.table_name) from index_upkeep_tables t
-			where not exists (select from pg_class c join pg_namespace n on n.oid = c.relnamespace
-				where n.nspname || '.' || c.relname = t.table_name)), '{}')`).Scan(&due, &gone); err != nil {
-		t.Fatal(err)
-	}
-	if len(due) > 0 {
-		t.Errorf("the copy's first upkeep pass makes the cycles of %v due, want none: the copy's graphs owe no rebuild production's record holds", due)
-	}
-	if len(gone) > 0 {
-		t.Errorf("after the copy's first upkeep pass its record holds %v, which name no table of the copy", gone)
-	}
-	var graphs, fresh int
-	if err := database.Pool.QueryRow(ctx, `select count(*), count(u.index_name) filter (where not u.due_now)
-		from pg_index i
-		join pg_class ic on ic.oid = i.indexrelid
-		join pg_am am on am.oid = ic.relam
-		left join index_upkeep u on u.index_name = 'public.' || ic.relname and u.index_oid = ic.oid
-		where i.indrelid = $1::text::regclass and am.amname = 'hnsw' and i.indisvalid`, public).Scan(&graphs, &fresh); err != nil {
-		t.Fatal(err)
-	}
-	if graphs == 0 || fresh != graphs {
-		t.Errorf("the copy's first upkeep pass records %d of %s's %d graphs at their OID and not due, want each", fresh, public, graphs)
-	}
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wanted bool
-	if err := tx.QueryRow(ctx, `select public.meaning_vectors_count_removal('UPK', 'issue', 'UPK-2', 10)`).Scan(&wanted); err != nil {
-		_ = tx.Rollback(ctx)
-		t.Fatalf("count a removal of 10 copies on the copy: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var hidden int64
-	var wants int
-	if err := database.Pool.QueryRow(ctx, `select public.meaning_vectors_hidden_since_rebuild($1), (select count(*) from index_upkeep_wants)`, public).Scan(&hidden, &wants); err != nil {
-		t.Fatal(err)
-	}
-	if wanted || hidden != 10 || wants != 0 {
-		t.Errorf("a removal of 10 copies on the copy wants a rebuild %t, leaves %d copies counted and %d wants, want no rebuild, its own 10 copies and no want", wanted, hidden, wants)
-	}
-}
-
-// TestTheCopyScrubsAnUpkeepRecordOnlyWhereItNamesAPrivatePartition copies a source whose private
-// key AB begins the public key ABC, and whose index upkeep records ABC's partition with a failure
-// naming ABC's graph, a public partition with a give-way whose statement names AB's partition
-// quoted, and AB's partition itself. ABC's names spell AB's partition's name only as their prefix,
-// so the copy keeps ABC's record as the source holds it; and no record of the copy spells AB's
-// partition's name.
-func TestTheCopyScrubsAnUpkeepRecordOnlyWhereItNamesAPrivatePartition(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	writeSmallCopySource(t, database, "AB", 1)
-	const public, publicGraph = "public.meaning_vectors_p_abc", "public.meaning_vectors_p_abc_document_hnsw"
-	publicHold := `{"reason": "failure", "index": "` + publicGraph + `"}`
-	for _, row := range [][3]string{
-		{public, publicGraph, publicHold},
-		{"public.meaning_vectors_p_xyz", "public.meaning_vectors_p_xyz_document_hnsw",
-			`{"reason": "give_way", "statement": "vacuum (index_cleanup on) public.\"meaning_vectors_p_ab\"", "pid": 4411}`},
-		{"public.meaning_vectors_p_ab", "public.meaning_vectors_p_ab_document_hnsw", `{"reason": "failure", "index": "public.meaning_vectors_p_ab_document_hnsw"}`},
-	} {
-		if _, err := database.Pool.Exec(ctx, `insert into index_upkeep_tables (table_name, option_owned, first_seen_option_off, rebuilt, held)
-			values ($1, true, false, array[$2], $3::jsonb)`, row[0], row[1], row[2]); err != nil {
-			t.Fatalf("record %s's upkeep on the source: %v", row[0], err)
-		}
-	}
-
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple: 2, PrivateProjects: []string{"AB"}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	}); err != nil {
-		t.Fatalf("copyDatabase: %v", err)
-	}
-	var kept bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from index_upkeep_tables
-		where table_name = $1 and rebuilt = array[$2] and held = $3::jsonb)`, public, publicGraph, publicHold).Scan(&kept); err != nil {
-		t.Fatal(err)
-	}
-	if !kept {
-		t.Errorf("the copy's index_upkeep_tables holds no record of %s with its graph %s and its hold %s as the source held them: a private key that begins a public key took the public partition's record", public, publicGraph, publicHold)
-	}
-	var spelled []string
-	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(r order by r), '{}') from (
-		select concat_ws(' ', table_name, rebuilt::text, held::text) as r from index_upkeep_tables) s
-		where lower(r) ~ 'meaning_vectors_p_ab([^a-z0-9]|$)'`).Scan(&spelled); err != nil {
-		t.Fatal(err)
-	}
-	if len(spelled) > 0 {
-		t.Errorf("the copy's index_upkeep_tables spells the private partition meaning_vectors_p_ab in %d records: %v", len(spelled), spelled)
-	}
-}
-
 // TestTheCopysMeaningVectorPassesStartFromTheCopy copies a source whose server prewarmed its graphs,
-// drained its repeat queue, finished its stale-copy sweep and observed a large shrink. The copy holds
+// drained its repeat queue and finished its stale-copy sweep. The copy holds
 // no record of the source's prewarm, which a restored instance's buffers do not hold, so its server
 // reads every graph cold until its own prewarm records it, and then walks it; its repeat pass owes no
-// owner, though the copy's own inserts of each replica's windows queued theirs; it holds none of the
-// source's shrink observations; and its stale-copy sweep reads the progress the source left and
-// deletes nothing.
+// owner, though the copy's own inserts of each replica's windows queued theirs; and its stale-copy
+// sweep reads the progress the source left and deletes nothing.
 func TestTheCopysMeaningVectorPassesStartFromTheCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -396,7 +237,7 @@ func TestTheCopysMeaningVectorPassesStartFromTheCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, index := range indexes {
-			if recorded, err := database.RecordMeaningVectorResidency(ctx, index, epoch); err != nil || !recorded {
+			if recorded, err := store.RecordMeaningVectorResidency(ctx, database.Pool, index, epoch); err != nil || !recorded {
 				t.Fatalf("record %s read into shared buffers: recorded %t, %v", index.Index, recorded, err)
 			}
 		}
@@ -420,10 +261,6 @@ func TestTheCopysMeaningVectorPassesStartFromTheCopy(t *testing.T) {
 	if graphs, warm := resident(); warm != graphs {
 		t.Fatalf("the source's prewarm recorded %d of its %d graphs, so the test reads none", warm, graphs)
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into meaning_vectors_shrink_seen (partition, kind, owner_id, removed, xid)
-		values ('MVP', 'issue', 'MVP-1', 12, pg_current_xact_id())`); err != nil {
-		t.Fatalf("observe a shrink on the source: %v", err)
-	}
 
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
@@ -442,9 +279,6 @@ func TestTheCopysMeaningVectorPassesStartFromTheCopy(t *testing.T) {
 	}
 	if marked, err := store.MarkMeaningVectorRepeats(ctx, database.Pool); err != nil || marked != 0 {
 		t.Errorf("the copy's repeat pass marks %d owners (%v), want none owed", marked, err)
-	}
-	if seen := countTable(t, ctx, database.Pool, "meaning_vectors_shrink_seen"); seen != 0 {
-		t.Errorf("the copy holds %d shrink observations, want none of the source's", seen)
 	}
 	if deleted, done, err := store.SweepStaleMeaningVectorCopies(ctx, database.Pool); err != nil || deleted != 0 || !done {
 		t.Errorf("the copy's stale-copy sweep deletes %d copies, done %t (%v), want none deleted and the source's finished sweep", deleted, done, err)

@@ -1,4 +1,6 @@
-package api
+//go:build testhooks
+
+package conversations_test
 
 import (
 	"context"
@@ -18,7 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/dispatchwire/live"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,26 +38,26 @@ import (
 var deliveryEpoch = time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
 
 type deliveryRig struct {
-	*liveSocketRig
+	*testserver.LiveSocketRig
 	delivery *events.LiveDelivery
 	registry *metrics.Registry
 	clock    *clocktest.Fake
 	key      string
 }
 
-func newDeliveryRig(t *testing.T, options testServerOptions, at time.Time) deliveryRig {
+func newDeliveryRig(t *testing.T, options testserver.TestServerOptions, at time.Time) deliveryRig {
 	t.Helper()
-	shared := options.store != nil
-	rig := newLiveSocketRig(t, options, nil)
+	shared := options.Store != nil
+	rig := testserver.NewLiveSocketRig(t, options, nil)
 	clock := clocktest.New(at)
 	registry := metrics.New()
 	delivery := events.NewLiveDelivery(registry, clock)
-	rig.served.deps.Events.TimeDelivery(delivery)
+	api.ServerDepsForTest(rig.Served).Events.TimeDelivery(delivery)
 	key := "LIVE-1"
 	if !shared {
-		key = createPlainIssue(t, rig.handler, "LIVE")
+		key = testserver.CreatePlainIssue(t, rig.Handler, "LIVE")
 	}
-	return deliveryRig{liveSocketRig: rig, delivery: delivery, registry: registry, clock: clock, key: key}
+	return deliveryRig{LiveSocketRig: rig, delivery: delivery, registry: registry, clock: clock, key: key}
 }
 
 func (rig deliveryRig) sendStamps(t *testing.T, exec func(ctx context.Context, payloads []string) error) {
@@ -75,7 +80,7 @@ func (rig deliveryRig) listenStamps(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&pglisten.Listener{Owner: "dispatch", Dial: rig.database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: rig.delivery.Heard}).Run(ctx)
+		(&pglisten.Listener{Owner: "dispatch", Dial: rig.Database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: rig.delivery.Heard}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -133,7 +138,7 @@ func messageOn(key, body string) model.Event {
 func (rig deliveryRig) begin(t *testing.T) pgx.Tx {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	tx, err := rig.database.Pool.Begin(ctx)
+	tx, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -143,7 +148,7 @@ func (rig deliveryRig) begin(t *testing.T) pgx.Tx {
 
 func (rig deliveryRig) appendIn(t *testing.T, tx pgx.Tx, event model.Event) model.Event {
 	t.Helper()
-	appended, err := rig.served.deps.Events.Append(context.Background(), tx, event)
+	appended, err := api.ServerDepsForTest(rig.Served).Events.Append(context.Background(), tx, event)
 	if err != nil {
 		t.Fatalf("append %s: %v", event.Type, err)
 	}
@@ -155,13 +160,15 @@ func (rig deliveryRig) commitAndPublish(t *testing.T, tx pgx.Tx, appended ...mod
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	rig.served.deps.Events.Publish(appended...)
+	for _, event := range appended {
+		api.ServerDepsForTest(rig.Served).Events.Publish(event)
+	}
 }
 
-func (rig deliveryRig) subscribed(t *testing.T) *socketClient {
+func (rig deliveryRig) subscribed(t *testing.T) *testserver.SocketClient {
 	t.Helper()
-	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice")).read()
-	subscribeEvents(t, client, "feed", nil)
+	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
+	testserver.SubscribeEvents(t, client, "feed", nil)
 	return client
 }
 
@@ -172,7 +179,7 @@ type heldReads struct {
 
 func holdDeliveryRelayReads(rig deliveryRig) *heldReads {
 	held := &heldReads{release: make(chan struct{})}
-	rig.served.eventRelay.aroundRead = func() func() {
+	*core.EventStreamRelayAroundReadForTest(*api.ServerEventRelayForTest(rig.Served)) = func() func() {
 		if held.held.Load() {
 			<-held.release
 		}
@@ -191,7 +198,7 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 	t.Parallel()
 	t.Run("a commit after a long transaction is timed from the commit", func(t *testing.T) {
 		t.Parallel()
-		rig := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
+		rig := newDeliveryRig(t, testserver.TestServerOptions{}, deliveryEpoch)
 		reads := holdDeliveryRelayReads(rig)
 		client := rig.subscribed(t)
 		reads.held.Store(true)
@@ -201,7 +208,7 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		rig.commitAndPublish(t, tx, event)
 		rig.clock.Advance(100 * time.Millisecond)
 		close(reads.release)
-		if frame := eventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
+		if frame := testserver.EventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
 			t.Fatalf("the feed sent event %s, want %d", frame.ID, event.ID)
 		}
 		if sum, _ := awaitSocketObservations(t, rig.registry, 1); math.Abs(sum-0.1) > 1e-9 {
@@ -210,8 +217,8 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 	})
 	t.Run("a frame another writer held back is timed from its commit", func(t *testing.T) {
 		t.Parallel()
-		rig := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
-		other := createPlainIssue(t, rig.handler, "HOLD")
+		rig := newDeliveryRig(t, testserver.TestServerOptions{}, deliveryEpoch)
+		other := testserver.CreatePlainIssue(t, rig.Handler, "HOLD")
 		client := rig.subscribed(t)
 		holder := rig.begin(t)
 		held := rig.appendIn(t, holder, messageOn(other, "holds the horizon"))
@@ -221,7 +228,7 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		rig.clock.Advance(time.Second)
 		rig.commitAndPublish(t, holder, held)
 		for _, want := range []int64{held.ID, event.ID} {
-			if frame := eventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(want, 10) {
+			if frame := testserver.EventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(want, 10) {
 				t.Fatalf("the feed sent event %s, want %d", frame.ID, want)
 			}
 		}
@@ -232,14 +239,14 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 	})
 	t.Run("two sockets that wrote the frame are two observations", func(t *testing.T) {
 		t.Parallel()
-		rig := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
+		rig := newDeliveryRig(t, testserver.TestServerOptions{}, deliveryEpoch)
 		var mu sync.Mutex
-		var first *liveSocket
+		var first *core.LiveSocketForTest
 		turns := make(chan struct{}, 16)
 		turns <- struct{}{}
 		ungated := make(chan struct{})
 		testcleanup.Add(t, func() { close(ungated) })
-		rig.served.liveWriterBeforePick = func(socket *liveSocket, _ bool) {
+		*api.ServerLiveWriterBeforePickForTest(rig.Served) = func(socket *core.LiveSocketForTest, _ bool) {
 			mu.Lock()
 			if first == nil {
 				first = socket
@@ -258,11 +265,11 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		tx := rig.begin(t)
 		event := rig.appendIn(t, tx, rig.message("two readers"))
 		rig.commitAndPublish(t, tx, event)
-		eventFeedEvent(t, one, "feed")
+		testserver.EventFeedEvent(t, one, "feed")
 		awaitSocketObservations(t, rig.registry, 1)
 		rig.clock.Advance(50 * time.Millisecond)
 		turns <- struct{}{}
-		eventFeedEvent(t, two, "feed")
+		testserver.EventFeedEvent(t, two, "feed")
 		if sum, _ := awaitSocketObservations(t, rig.registry, 2); math.Abs(sum-0.05) > 1e-9 {
 			t.Fatalf("the two writes summed %g s, want 0 and 0.05 s", sum)
 		}
@@ -287,10 +294,10 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		}
 		testcleanup.Add(t, func() { _ = client.Close() })
 		conn := testwait.Receive(t, "the server's end of the socket", upgraded)
-		socket := newLiveSocket(context.Background(), conn, nil, nil)
-		socket.delivery = delivery
+		socket := api.NewLiveSocketForTest(context.Background(), conn, nil, nil)
+		socket.Delivery = delivery
 		_ = conn.NetConn().Close()
-		if socket.writeFrame(context.Background(), liveDeliveredFrame{frame: live.LiveEventFrame{Type: "event", Sub: "feed", ID: "7", Event: []byte(`{}`)}, event: 7}) {
+		if core.LiveSocketWriteDeliveredForTest(socket, context.Background(), core.LiveEventFrame{Type: "event", Sub: "feed", ID: "7", Event: []byte(`{}`)}, 7) {
 			t.Fatal("a write on a closed connection reported success")
 		}
 		if count, _, _ := socketSeries(t, registry); count != 0 || delivery.Waiting() != 0 {
@@ -299,14 +306,14 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 	})
 	t.Run("a replayed frame is not observed", func(t *testing.T) {
 		t.Parallel()
-		rig := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
+		rig := newDeliveryRig(t, testserver.TestServerOptions{}, deliveryEpoch)
 		tx := rig.begin(t)
 		event := rig.appendIn(t, tx, rig.message("before the subscription"))
 		rig.commitAndPublish(t, tx, event)
-		client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice")).read()
+		client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()
 		since := event.ID - 1
-		subscribeEvents(t, client, "feed", &since)
-		if frame := eventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
+		testserver.SubscribeEvents(t, client, "feed", &since)
+		if frame := testserver.EventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
 			t.Fatalf("the replay sent event %s, want %d", frame.ID, event.ID)
 		}
 		if count, _, _ := socketSeries(t, rig.registry); count != 0 || rig.delivery.Waiting() != 0 {
@@ -322,16 +329,16 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 // sent on the channel first shows the second server's listener is up.
 func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	t.Parallel()
-	committing := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
+	committing := newDeliveryRig(t, testserver.TestServerOptions{}, deliveryEpoch)
 	committing.sendStamps(t, func(ctx context.Context, payloads []string) error {
-		return store.NotifyCommits(ctx, committing.database.Pool, payloads)
+		return store.NotifyCommits(ctx, committing.Database.Pool, payloads)
 	})
-	framing := newDeliveryRig(t, testServerOptions{store: storetest.SecondProcess(t, committing.database)}, deliveryEpoch.Add(300*time.Millisecond))
+	framing := newDeliveryRig(t, testserver.TestServerOptions{Store: storetest.SecondProcess(t, committing.Database)}, deliveryEpoch.Add(300*time.Millisecond))
 	framing.listenStamps(t)
 	framing.delivery.Delivered(events.DeliveredBus, -1, time.Time{}, framing.delivery.Now())
 	probe := []string{strconv.FormatInt(deliveryEpoch.UnixMicro(), 10) + ":-1"}
 	testwait.Until(t, "the second server to hear a probe stamp", func() (int, bool) {
-		if err := store.NotifyCommits(context.Background(), committing.database.Pool, probe); err != nil {
+		if err := store.NotifyCommits(context.Background(), committing.Database.Pool, probe); err != nil {
 			t.Fatalf("send the probe stamp: %v", err)
 		}
 		waiting := framing.delivery.Waiting()
@@ -342,7 +349,7 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	event := committing.appendIn(t, tx, committing.message("committed on the first"))
 	committing.commitAndPublish(t, tx, event)
 	for {
-		frame := eventFeedEvent(t, client, "feed")
+		frame := testserver.EventFeedEvent(t, client, "feed")
 		if frame.ID == strconv.FormatInt(event.ID, 10) {
 			break
 		}
@@ -360,7 +367,7 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 // after it, and every stamp sent names that one alone.
 func TestAStampAfterARollbackIsNeverSent(t *testing.T) {
 	t.Parallel()
-	rig := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
+	rig := newDeliveryRig(t, testserver.TestServerOptions{}, deliveryEpoch)
 	var mu sync.Mutex
 	var sent []string
 	rig.sendStamps(t, func(_ context.Context, payloads []string) error {
@@ -378,7 +385,7 @@ func TestAStampAfterARollbackIsNeverSent(t *testing.T) {
 	tx := rig.begin(t)
 	event := rig.appendIn(t, tx, rig.message("committed"))
 	rig.commitAndPublish(t, tx, event)
-	if frame := eventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
+	if frame := testserver.EventFeedEvent(t, client, "feed"); frame.ID != strconv.FormatInt(event.ID, 10) {
 		t.Fatalf("the feed's next frame is event %s, want the committed %d and never the rolled-back %d", frame.ID, event.ID, lost.ID)
 	}
 	ids := testwait.Until(t, "the committed event's stamp to be sent", func() ([]string, bool) {

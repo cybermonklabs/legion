@@ -157,6 +157,7 @@ go_test(
         "stored_tree_reads_test.go",
         "stored_version_hook_test.go",
         "suggestion_offers_test.go",
+        "suggestion_outcomes_second_read_test.go",
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
         "text_read_costs_test.go",

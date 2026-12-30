@@ -1,4 +1,6 @@
-package api
+//go:build testhooks
+
+package documents_test
 
 import (
 	"context"
@@ -6,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,9 +25,9 @@ import (
 // detail and the moment it was judged.
 func TestASecondReadOfTheSameEventsWritesTheSameOutcomes(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
-	createSuggestionProject(t, handler, "OAGAIN")
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	srv := testserver.DirectServer(deps)
+	apitest.CreateSuggestionProject(t, handler, "OAGAIN")
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	type fixture struct {
 		source, target, outcome, detail string
@@ -34,8 +39,8 @@ func TestASecondReadOfTheSameEventsWritesTheSameOutcomes(t *testing.T) {
 		"pending":    {outcome: "ignored"},
 	}
 	for name, c := range cases {
-		c.target = createOutcomeIssue(t, handler, "OAGAIN", "Target of the "+name+" suggestion")
-		c.source = createOutcomeIssue(t, handler, "OAGAIN", "Source of the "+name+" suggestion")
+		c.target = apitest.CreateOutcomeIssue(t, handler, "OAGAIN", "Target of the "+name+" suggestion")
+		c.source = apitest.CreateOutcomeIssue(t, handler, "OAGAIN", "Source of the "+name+" suggestion")
 	}
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("the sweep's first pass: %v", err)
@@ -78,14 +83,14 @@ func TestASecondReadOfTheSameEventsWritesTheSameOutcomes(t *testing.T) {
 	if len(second) != len(first) {
 		t.Errorf("the database holds %d suggestions after the second read, %d after the first", len(second), len(first))
 	}
-	if cursor, last := outcomeCursor(t, database), lastEventID(t, database); cursor == nil || *cursor != last {
+	if cursor, last := outcomeCursor(t, database), apitest.LastEventID(t, database); cursor == nil || *cursor != last {
 		t.Errorf("the second read left the cursor at %v, want the last event id %d", cursor, last)
 	}
 }
 
-func readEveryOutcome(t *testing.T, srv *server) map[string]string {
+func readEveryOutcome(t *testing.T, srv *api.ServerForTest) map[string]string {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select id::text, outcome, coalesce(outcome_detail, ''), outcome_at from write_suggestions`)
+	rows, err := api.ServerDepsForTest(srv).Store.Pool.Query(context.Background(), `select id::text, outcome, coalesce(outcome_detail, ''), outcome_at from write_suggestions`)
 	if err != nil {
 		t.Fatalf("read the suggestions' outcomes: %v", err)
 	}

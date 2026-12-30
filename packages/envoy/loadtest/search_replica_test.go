@@ -14,9 +14,6 @@ import (
 func TestSearchKeysSpreadOverRealReplicas(t *testing.T) {
 	c, record := multipliedTargetCopy(t, 10)
 	ctx := context.Background()
-	if _, err := c.database.FillSearchItems(ctx); err != nil {
-		t.Fatal(err)
-	}
 	for {
 		n, err := c.database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
@@ -26,7 +23,7 @@ func TestSearchKeysSpreadOverRealReplicas(t *testing.T) {
 			break
 		}
 	}
-	if _, err := c.database.FillSearchWordCounts(ctx); err != nil {
+	if _, err := c.database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
 		t.Fatal(err)
 	}
 	input, err := readSearchProfile("testdata/mix/search-profile.json")

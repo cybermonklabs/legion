@@ -233,7 +233,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			}
 		}
 		var out bytes.Buffer
-		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out, io.Discard)
+		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out)
 		if err == nil || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), windowPath) {
 			t.Errorf("command verdict = %v, want none, naming %s", err, windowPath)
 		}

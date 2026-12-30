@@ -15,6 +15,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 func serverWorkloadRoutes(method string) []dispatchapi.MountedRoute {
@@ -263,7 +264,7 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 	kindTables := map[string]string{"artifact": "artifacts", "ask": "asks", "comment": "comments", "message": "messages"}
 	declarations := serverDeclarations(t)
 	var buf bytes.Buffer
-	if err := dispatchapi.WriteRouteIndex(&buf, 2); err != nil {
+	if err := app.WriteRouteIndex(&buf, 2); err != nil {
 		t.Fatal(err)
 	}
 	var index struct {

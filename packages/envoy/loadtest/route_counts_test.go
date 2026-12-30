@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	}
 	table := func(s summary) string {
 		var md markdown
-		routesTable(&md, []stepData{{name: "one", sum: s}})
+		routesTable(&md, []stepData{{name: "one", sum: s}}, tableDefinitions[slices.IndexFunc(tableDefinitions, func(d tableDefinition) bool { return d.columns[0].header == routeHeader })])
 		return md.String()
 	}
 	if got, want := table(current), table(old); got != want || !strings.Contains(got, "5 / 5 (2/3)") {
