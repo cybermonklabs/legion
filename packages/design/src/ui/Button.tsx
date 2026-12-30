@@ -118,13 +118,21 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = PressProps & { readonly children: string } & (
+export type ButtonProps = PressProps &
+  (
     | {
+        readonly children: string;
         readonly variant?: StandardButtonVariant;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
-    | { readonly variant: OwnLookVariant; readonly icon?: never }
+    | { readonly children: string; readonly variant: OwnLookVariant; readonly icon?: never }
+    | {
+        readonly "aria-label": string;
+        readonly children?: never;
+        readonly variant: OwnLookVariant;
+        readonly icon: IconName;
+      }
   );
 
 export function Button({ children, icon, ...props }: ButtonProps) {

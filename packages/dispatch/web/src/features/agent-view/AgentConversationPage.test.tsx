@@ -1973,6 +1973,8 @@ test.each(["live", "on replay", "in earlier turns"])(
     expect(toggle).toHaveAccessibleName(new RegExp(source));
     const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
     expect(success).toHaveTextContent("Completed");
+    expect(success?.querySelector('svg[data-icon="check"]')).not.toBeNull();
+    expect(success?.textContent).not.toContain("✓");
     expect(success).toHaveTextContent("[bash]");
     expect(success).toHaveTextContent("bg_1");
     expect(success).toHaveTextContent("8.7s");
