@@ -36,7 +36,8 @@ const (
 // error is agentstream.ErrNoResponder when nobody serves the session.
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
-// Source is the live stream of the agents that Dial reaches, and that of the plugins for all others.
+// Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
+// answers. It dials no session whose plugin does, so a fault on the way to an agent costs a terminal nothing.
 type Source struct {
 	dial   Dial
 	others agentstream.Source
@@ -111,20 +112,21 @@ func (s *Source) view(sessionID string) *view {
 // Replay answers the newest rows and all that is shown beside them. The page takes the to-do list and the
 // subagents from live frames alone, so those two follow the answer as such, as the plugins send them.
 func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
-	if v := s.view(sessionID); v != nil {
-		err := v.join(ctx)
-		if err == nil {
-			answer, lists := v.replay()
-			for _, frame := range lists {
-				v.deliver(agentstream.Frame(frame))
-			}
-			return answer, nil
-		}
-		if !errors.Is(err, agentstream.ErrNoResponder) {
-			return nil, err
+	v := s.view(sessionID)
+	if v == nil || v.joined() == nil {
+		answer, err := s.others.Replay(ctx, sessionID)
+		if v == nil || !errors.Is(err, agentstream.ErrNoResponder) {
+			return answer, err
 		}
 	}
-	return s.others.Replay(ctx, sessionID)
+	if err := v.join(ctx); err != nil {
+		return nil, err
+	}
+	answer, lists := v.replay()
+	for _, frame := range lists {
+		v.deliver(agentstream.Frame(frame))
+	}
+	return answer, nil
 }
 
 // Interrupt asks the agent to stop its turn. The plugins' stream alone can do that so far.
@@ -146,20 +148,20 @@ func (s *Source) Disconnected() <-chan struct{} { return s.others.Disconnected()
 // History answers the page before a place, a piece of a picture, or whether there are pages at all.
 func (s *Source) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
 	at, ours := readCursor(before)
-	if !ours && before != contracts.AgentStreamHistoryProbe {
-		return s.others.History(ctx, sessionID, before)
-	}
-	var shared *client
+	probe := before == contracts.AgentStreamHistoryProbe
+	var c *client
 	if v := s.view(sessionID); v != nil {
-		shared = v.joined()
+		c = v.joined()
 	}
-	c := shared
+	if !ours && (c == nil || !probe) {
+		answer, err := s.others.History(ctx, sessionID, before)
+		if !probe || !errors.Is(err, agentstream.ErrNoResponder) {
+			return answer, err
+		}
+	}
 	if c == nil {
 		var err error
 		if c, err = s.join(ctx, sessionID, func(line) {}); err != nil {
-			if !ours && errors.Is(err, agentstream.ErrNoResponder) {
-				return s.others.History(ctx, sessionID, before)
-			}
 			return nil, err
 		}
 		defer func() { _ = c.conn.Close() }()
