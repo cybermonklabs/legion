@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Read an issue's conversation at `GET /api/v2/issues/{key}/tree?view=conversation`: its asks, the comment and message threads a person wrote in, and the constraints under the issue, each followed by its replies and then its requirement and check nodes, in pages of at most 200 nodes. A thread on a document's text is in the read only while a requirement or check stands in it, and each comment on a document's text names the document and the words it quotes (`on`). An answered ask carries its answer, a requirement or check its revision, and a check the requirements it serves. Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused with the instruction to read the first page again. The page counts the threads only agents wrote (`agent_threads`) and says whether the reader may write nodes and settle them (`may_write`, `may_settle`).
+time: 2026-12-28T21:21:06Z
+custom:
+    Issue: INFRA-1253

@@ -146,6 +146,9 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 
 func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string, lifetime string) (Minted, error) {
 	const what = "mint Google service account token"
+	if err := checkMintSend(ctx); err != nil {
+		return Minted{}, err
+	}
 	own, err := source.Token()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: the broker's own Google credentials gave no token", ErrMintUpstream)

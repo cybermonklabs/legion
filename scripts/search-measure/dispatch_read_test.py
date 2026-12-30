@@ -289,7 +289,7 @@ class TheLocalCommandRoute(unittest.TestCase):
                     "Unauthorized": 401, "TooManyRequests": 429, "UnprocessableEntity": 422,
                     "MethodNotAllowed": 405, "Gone": 410}
         seen, unresolved = {}, set()
-        for call in re.finditer(r'(?:both|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
+        for call in re.finditer(r'(?:both|hookBoth|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
             where = re.search(r'http\.Status(\w+)', call[1])
             if where is None or where[1] not in statuses:
                 continue

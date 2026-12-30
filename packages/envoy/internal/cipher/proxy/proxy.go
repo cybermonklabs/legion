@@ -384,7 +384,6 @@ type connInfo struct {
 	// limit. A call that runs on reads no request again, so its watcher reads with it instead
 	// (watchCarried).
 	password string
-	podToken string
 	// caller is the caller the CONNECT's proxy credential named (proxyCredential), which every
 	// call on the connection logs. It decides nothing.
 	caller proxyCaller
@@ -594,11 +593,6 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 		s.refuseCredential(w, r, call{host: requestHost(r)}, codeProxyCredential, why)
 		return
 	}
-	proofs := r.Header.Values(requests.AirlockPodTokenHeader)
-	r.Header.Del(requests.AirlockPodTokenHeader)
-	if len(proofs) == 1 && r.TLS != nil {
-		r = r.WithContext(requests.WithAirlockPodToken(r.Context(), proofs[0]))
-	}
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
@@ -693,20 +687,22 @@ const policyStale = "the broker's policy is behind the committed policy revision
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
 const (
-	codeGrantNotLive       = "GRANT_NOT_LIVE"
-	codeRosterUnavailable  = "ROSTER_UNAVAILABLE"
-	codeAirlockNoNames     = "AIRLOCK_NO_NAMES"
-	codeGrantChain         = "GRANT_CHAIN_INVALID"
-	codeSecretNotInStore   = "SECRET_NOT_IN_STORE"
-	codeMintFailed         = "MINT_FAILED"
-	codeProfileMintRefused = "PROFILE_MINT_REFUSED"
-	codeTargetRefused      = "TARGET_REFUSED"
-	codeTargetRepositories = "TARGET_REPOSITORIES_REFUSED"
-	codeValueShape         = "AIRLOCK_VALUE_SHAPE"
-	codeMintedOnly         = "MINTED_ONLY"
-	codeGrantRefused       = "GRANT_REFUSED"
-	codeGrantUnreadable    = "GRANT_UNREADABLE"
-	codePolicyStale        = "POLICY_STALE"
+	codeGrantNotLive        = "GRANT_NOT_LIVE"
+	codeRosterUnavailable   = "ROSTER_UNAVAILABLE"
+	codeAirlockNoNames      = "AIRLOCK_NO_NAMES"
+	codeGrantChain          = "GRANT_CHAIN_INVALID"
+	codeSecretNotInStore    = "SECRET_NOT_IN_STORE"
+	codeMintFailed          = "MINT_FAILED"
+	codeProfileMintRefused  = "PROFILE_MINT_REFUSED"
+	codeAccountTokenLive    = "ACCOUNT_TOKEN_LIVE"
+	codeAccountTokenPending = "ACCOUNT_TOKEN_PENDING"
+	codeTargetRefused       = "TARGET_REFUSED"
+	codeTargetRepositories  = "TARGET_REPOSITORIES_REFUSED"
+	codeValueShape          = "AIRLOCK_VALUE_SHAPE"
+	codeMintedOnly          = "MINTED_ONLY"
+	codeGrantRefused        = "GRANT_REFUSED"
+	codeGrantUnreadable     = "GRANT_UNREADABLE"
+	codePolicyStale         = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -771,10 +767,6 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	case errors.Is(err, podperson.ErrRosterUnavailable):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
-	case errors.Is(err, podperson.ErrManagedPodUnverified):
-		return http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error()
-	case errors.Is(err, podperson.ErrManagedPodProofRequired):
-		return http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED", podperson.ErrManagedPodProofRequired.Error()
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):
@@ -788,6 +780,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusForbidden, codeMintFailed, err.Error()
 	case errors.Is(err, secrets.ErrMintNarrowingRefused):
 		return http.StatusForbidden, codeProfileMintRefused, err.Error()
+	case errors.Is(err, requests.ErrAccountTokenLive):
+		return http.StatusConflict, codeAccountTokenLive, err.Error()
+	case errors.Is(err, requests.ErrAccountTokenPending):
+		return http.StatusConflict, codeAccountTokenPending, err.Error()
 	case errors.Is(err, requests.ErrTargetRepositoriesRefused):
 		return http.StatusForbidden, codeTargetRepositories, err.Error()
 	case errors.Is(err, requests.ErrTargetRefused):

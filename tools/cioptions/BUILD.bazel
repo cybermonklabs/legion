@@ -8,6 +8,7 @@ go_test(
         "//:.bazelrc",
         "//:.github/actions/setup-bazel/action.yml",
         "//:.github/actions/setup-bazel/home-rc.sh",
+        "//:.github/actions/setup-bazel/name-files/hosts",
         "//:.github/actions/setup-bazel/sandbox.bazelrc",
         "//:.github/actions/setup-bazel/sandbox-rc.sh",
         "//:.github/workflows/ci.yaml",
