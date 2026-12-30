@@ -1,0 +1,15 @@
+# nats-session-path-login-silent-pool-not-asked: a copy asks the server nothing on a connection whose statements are prepared already, joins with pools that went silent while its tables were made, and refuses the first sessions.
+# package: ./internal/cipher/logindb/
+# must fail: TestAPoolWhoseConnectionsWentSilentIsWholeAgainBeforeTheFirstSignIn
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -209,8 +209,7 @@
+ 		answering, cancel := context.WithTimeout(ctx, answerLimit)
+ 		err = p.ready(answering, conn.Conn())
+ 		if err == nil {
+-			// pgx asks the server nothing about a statement that the connection has prepared before.
+-			err = conn.Ping(answering)
++			err = ctx.Err()
+ 		}
+ 		cancel()
+ 		if err == nil || ctx.Err() != nil || !conn.Conn().IsClosed() {

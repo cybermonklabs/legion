@@ -1,13 +1,15 @@
-# nats-session-path-login-change-made-at-the-start-alone: a copy that joined the hub's queue without its tables never makes them, until somebody starts it again.
+# nats-session-path-login-change-made-at-the-start-alone: a copy that went on without its tables never makes them, until somebody starts it again.
 # package: ./cmd/cipherd/
 # must fail: TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy/5-the-database-gives-no-answer-and-nobody-else-serves
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -120,6 +120,7 @@
+@@ -104,6 +104,9 @@
+ 			slog.Error("the NATS login's database is not ready: until it is, this copy waits while another one serves, and else goes on: at the hub it lets the operator alone in, and its tokens name no mail path", "error", err)
+ 			failing, refusing = true, refusal
  		}
- 		if unanswered++; unanswered >= loginDatabaseAway && !l.due {
- 			l.join()
++		if l.turn() == nil {
 +			return
- 		}
- 		if !paused(ctx, loginDatabasePause) {
++		}
+ 		if clock.Real().Sleep(ctx, loginDatabasePause) != nil {
  			return
+ 		}

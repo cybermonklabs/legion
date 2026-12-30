@@ -3,7 +3,6 @@ package logindb_test
 import (
 	"context"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +28,7 @@ func open(t *testing.T, databaseURL string) *logindb.Database {
 
 func requireDue(t *testing.T, login *logindb.Database, want bool, when string) {
 	t.Helper()
-	due, _, err := login.MigrationDue(testwait.Context(t))
+	due, err := login.MigrationDue(testwait.Context(t))
 	require.NoError(t, err, when)
 	require.Equal(t, want, due, when)
 }
@@ -72,10 +71,8 @@ func TestTheTablesStandInTheOneSchemaOfTheAddress(t *testing.T) {
 		_, err := logindb.Open(t.Context(), setting, at(searchPath), time.Minute)
 		require.ErrorContains(t, err, setting, "the search_path %q", searchPath)
 	}
-	for _, twice := range []string{"&SEARCH_PATH=example_login", "&idle_in_transaction_session_timeout=1&IDLE_IN_TRANSACTION_SESSION_TIMEOUT=1"} {
-		_, err = logindb.Open(t.Context(), setting, at("example_login")+twice, time.Minute)
-		require.ErrorContains(t, err, "more than once", twice)
-	}
+	_, err = logindb.Open(t.Context(), setting, at("example_login")+"&SEARCH_PATH=example_login", time.Minute)
+	require.ErrorContains(t, err, "more than once")
 }
 
 func TestOpenAsksNothingOfTheDatabase(t *testing.T) {
@@ -117,7 +114,8 @@ func TestAMigrationIsDueWhereTheListAndTheDatabaseDiffer(t *testing.T) {
 	record(`update nats_login_schema_migrations set name = '0001_another_build.up.sql' where version = 1`)
 	require.True(t, pgmigrate.IsRefusal(login.Migrate(t.Context())), "another build's file for a version of this release has to stop the start")
 	record(`insert into nats_login_schema_migrations select 2, applied_at, name, checksum, applied_checksum from nats_login_schema_migrations where version = 9999`)
-	requireDue(t, login, true, "where each version is recorded and one has another build's file")
+	_, err = login.MigrationDue(t.Context())
+	require.True(t, pgmigrate.IsRefusal(err), "the question gave %v where each version is recorded and one has another build's file", err)
 }
 
 func TestAReadThatASilentConnectionHoldsEndsWithItsTime(t *testing.T) {
@@ -127,7 +125,7 @@ func TestAReadThatASilentConnectionHoldsEndsWithItsTime(t *testing.T) {
 		read      func(context.Context, *logindb.Database) error
 	}{
 		"which-tables-are-made": {"information_schema.columns", func(ctx context.Context, login *logindb.Database) error {
-			_, _, err := login.MigrationDue(ctx)
+			_, err := login.MigrationDue(ctx)
 			return err
 		}},
 		"the-key-of-the-labels": {"connection_label_key", func(ctx context.Context, login *logindb.Database) error {
@@ -217,26 +215,15 @@ func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServe
 	require.Error(t, testwait.Receive(t, "the first copy's migration to end", firstEnded))
 }
 
-func spelled(params map[string]string, name string) map[string]string {
-	found := map[string]string{}
-	for given, value := range params {
-		if strings.EqualFold(given, name) {
-			found[given] = value
-		}
-	}
-	return found
-}
-
 func TestTheServerEndsASilentMigrationByItself(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
 	for named, want := range map[string]string{"": "1min", "&IDLE_IN_TRANSACTION_SESSION_TIMEOUT=90000": "90s"} {
-		login := open(t, databaseURL+named)
 		var limit string
-		require.NoError(t, login.Pool.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit))
+		require.NoError(t, logindb.InTx(t.Context(), open(t, databaseURL+named).Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
+			return false, tx.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit)
+		}))
 		require.Equal(t, want, limit, "the time that the server gives a connection that says nothing within a transaction, with %q in the address", named)
-		require.Equal(t, map[string]string{"idle_in_transaction_session_timeout": login.Pool.Config().ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]},
-			spelled(login.Pool.Config().ConnConfig.RuntimeParams, "idle_in_transaction_session_timeout"), "the setting goes out once")
 	}
 
 	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", betweenTrips)

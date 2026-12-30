@@ -1,0 +1,14 @@
+# nats-session-path-login-copy-at-another-address-serves: a copy at another address counts as serving at this one, where nobody then gives out secrets.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes/two-at-the-hub-have-another-address
+--- a/packages/envoy/internal/cipher/store/policy_revisions.go
++++ b/packages/envoy/internal/cipher/store/policy_revisions.go
+@@ -182,7 +182,7 @@
+ func (s *Store) ServingSuccessor(ctx context.Context, serves string, head policyrev.Head) (bool, error) {
+ 	var found bool
+ 	err := s.Pool.QueryRow(ctx, `select exists (select from policy_replicas
+-		where serves = $1 and serving and profile_generation = $2 and profile_file_digest = $3 and configuration_digest = $4
++		where length($1) > 0 and serving and profile_generation = $2 and profile_file_digest = $3 and configuration_digest = $4
+ 			and seen_at + live_for >= clock_timestamp())`,
+ 		serves, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest).Scan(&found)
+ 	return found, err
