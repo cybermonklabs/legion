@@ -131,6 +131,21 @@ The three share one module, which pins their dependency versions, and one image;
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
+- A schema-dependent document write step returns all of its decisions before it changes shared state.
+  `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
+  A repeat that finds the room past the write's read point rebuilds its copy of the document from the stored history, the room's updates that the write stored ahead of its own, and its own updates, so a browser's edit between two operations of a write refuses nothing.
+  A second move returns a retryable 503 and stores none of the request.
+  The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run once more from the start.
+  The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
+  The rollback comes before the second gate, so a create never holds two pool connections.
+  A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
+  A create that went past one for want of its record also goes past a refusal of its second gate, and its record then names a check that was not made, not the refusal.
+
+- The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
+  A settlement that one install overtakes before its stamp keeps its pending row and schedules another pass without counting a failure.
+  Where one install lands between the two walks of the stamp, or two overtake the version of a settlement that made no repairs, it stores the stamp alone and schedules that pass.
+  Where two overtake the version of a settlement that has already changed its room through repairs, it runs the version stage once more, and takes the ordinary abandon path if one more overtakes the second run of that stage, because another pass would not recreate the repair events.
+
 - `internal/dispatch/asks` alone writes an ask, but for the restore of the decisions step (`internal/dispatch/docs/decision_restore.go`), and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
   `asks.SettleAtOnce` and `asks.CatchUpFollower`, through which the catch-up of the decisions step writes, take no such proof; they and the restore go with that step.

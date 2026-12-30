@@ -65,54 +65,61 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 }
 
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
-	held := s.heldAskedRead(ctx, artifactID, withBlocks)
-	if held.cold {
-		held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
-	}
-	return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
+	return underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (AskedText, error) {
+		held := s.heldAskedRead(ctx, artifactID, withBlocks)
+		if held.cold {
+			held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
+		}
+		if s.afterAskedRead != nil {
+			s.afterAskedRead(artifactID)
+		}
+		return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
+	})
 }
 
 func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]AskedText, error) {
-	held := make([]askedRead, 0, len(artifactIDs))
-	var cold []string
-	for _, artifactID := range artifactIDs {
-		document := s.heldAskedRead(ctx, artifactID, withBlocks)
-		held = append(held, document)
-		if document.failed() {
-			break
-		}
-		if document.cold {
-			cold = append(cold, artifactID)
-		}
-	}
-	var stamps []DocumentStamp
-	var stampErr error
-	if len(cold) > 0 {
-		stampErr = whileLoading(ctx, func() error {
-			return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the heads of stored documents", func(ctx context.Context) (err error) {
-				stamps, err = s.persistence.DocumentStamps(ctx, cold)
-				return err
-			}))
-		})
-	}
-	texts := make([]AskedText, 0, len(held))
-	for index := range held {
-		artifactID := artifactIDs[index]
-		if held[index].cold {
-			var stamp DocumentStamp
-			err := stampErr
-			if len(stamps) > 0 {
-				stamp, err, stamps = stamps[0], nil, stamps[1:]
+	return underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]AskedText, error) {
+		held := make([]askedRead, 0, len(artifactIDs))
+		var cold []string
+		for _, artifactID := range artifactIDs {
+			document := s.heldAskedRead(ctx, artifactID, withBlocks)
+			held = append(held, document)
+			if document.failed() {
+				break
 			}
-			held[index].read, held[index].tree, held[index].err = s.coldReadAt(ctx, artifactID, stamp, err)
+			if document.cold {
+				cold = append(cold, artifactID)
+			}
 		}
-		text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index])
-		if err != nil {
-			return texts, err
+		var stamps []DocumentStamp
+		var stampErr error
+		if len(cold) > 0 {
+			stampErr = whileLoading(ctx, func() error {
+				return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the heads of stored documents", func(ctx context.Context) (err error) {
+					stamps, err = s.persistence.DocumentStamps(ctx, cold)
+					return err
+				}))
+			})
 		}
-		texts = append(texts, text)
-	}
-	return texts, nil
+		texts := make([]AskedText, 0, len(held))
+		for index := range held {
+			artifactID := artifactIDs[index]
+			if held[index].cold {
+				var stamp DocumentStamp
+				err := stampErr
+				if len(stamps) > 0 {
+					stamp, err, stamps = stamps[0], nil, stamps[1:]
+				}
+				held[index].read, held[index].tree, held[index].err = s.coldReadAt(ctx, artifactID, stamp, err)
+			}
+			text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index])
+			if err != nil {
+				return texts, err
+			}
+			texts = append(texts, text)
+		}
+		return texts, nil
+	})
 }
 
 type askedRead struct {

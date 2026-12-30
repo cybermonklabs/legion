@@ -258,6 +258,30 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 			return nil, err
 		}
 	}
+	return write.continueFork(fork, generation, updates, pending)
+}
+
+func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	fork, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		return nil, fmt.Errorf("fork live document: %w", err)
+	}
+	updates := write.updates
+	if write.flushed != nil {
+		updates = make([][]byte, 0, len(write.flushed.classes)+len(write.updates))
+		for _, class := range write.flushed.classes {
+			updates = append(updates, class.update)
+		}
+		updates = append(updates, write.updates...)
+	}
+	return write.continueFork(fork, write.generation, updates, nil)
+}
+
+func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pending [][]byte) (*crdt.Doc, error) {
 	for _, run := range [][][]byte{updates, pending} {
 		for _, update := range run {
 			if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
@@ -266,11 +290,11 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 		}
 	}
 	if pending != nil {
-		crdt.WithClientID(write.clientID)(fork)
+		crdt.WithClientID(w.clientID)(fork)
 	}
-	write.clientID = fork.ClientID()
-	write.fork, write.forkMarkdown = fork, nil
-	write.generation = generation
+	w.clientID = fork.ClientID()
+	w.fork, w.forkMarkdown = fork, nil
+	w.generation = generation
 	return fork, nil
 }
 

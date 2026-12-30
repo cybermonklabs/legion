@@ -86,32 +86,66 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 }
 
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
+	again := false
+	decision, err := underDocumentSchema(ctx, artifactID, func() (carryDecision, error) {
+		read := tree
+		if again || read == nil {
+			var err error
+			if read, err = pmdoc.ParseRendering(markdown); err != nil {
+				return carryDecision{unreadable: err}, nil
+			}
+		}
+		again = true
+		return decideCarry(ctx, logger, tx, artifactID, markdown, read, newest, steps)
+	})
+	switch {
+	case err != nil:
+		return err
+	case decision.unreadable != nil:
+		return skipUnreadableVersion(logger, artifactID, number, decision.unreadable)
+	case decision.reason == "":
+		return nil
+	}
+	if len(decision.actors) != 0 {
+		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, decision.actors)
+	}
+	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, decision.reason, decision.origin, sink)
+}
+
+type carryDecision struct {
+	reason     string
+	origin     int
+	actors     []model.Actor
+	unreadable error
+}
+
+func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, steps decisionStepCases) (carryDecision, error) {
 	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {
-		return nil
+		return carryDecision{}, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
-		return err
+		return carryDecision{}, err
 	}
 	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
 	if err != nil {
-		return err
+		return carryDecision{}, err
 	}
 	if restored {
 		reason, origin := restoredReason(newest)
-		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, sink)
+		return carryDecision{reason: reason, origin: origin}, nil
 	}
 	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
-		return nil
+		return carryDecision{}, nil
 	}
 	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
 	if err != nil || !readable {
-		return err
+		return carryDecision{}, err
 	}
 	answered, err := answeredAskBlocks(ctx, tx, shown, approved)
 	if err != nil {
-		return err
+		return carryDecision{}, err
 	}
 	input := carryInput{
 		approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree,
@@ -129,15 +163,12 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	}
 	change, carried, err := carryVerdict(input)
 	if err != nil {
-		return skipUnreadableVersion(logger, artifactID, number, err)
+		return carryDecision{unreadable: err}, nil
 	}
 	if !carried {
-		return nil
+		return carryDecision{}, nil
 	}
-	if actors := copiedCarryActors(shown, approved); len(actors) != 0 {
-		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, actors)
-	}
-	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, sink)
+	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, approved)}, nil
 }
 
 func restoredReason(newest model.ArtifactReview) (string, int) {
@@ -361,7 +392,10 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if open != nil {
 		request = open.Approval
 	}
-	if breaks, err := gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number}); err != nil || breaks {
+	breaks, err := underDocumentSchema(ctx, artifactID, func() (bool, error) {
+		return gate(ctx, tx, request, model.AskApprovalDocument{ArtifactID: artifactID, Version: number})
+	})
+	if err != nil || breaks {
 		return err
 	}
 	artifact, err := reviewedArtifact(ctx, tx, artifactID)

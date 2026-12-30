@@ -41,7 +41,9 @@ func ForgetDisplayTreesForTest() {
 // numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
 // (SchemaJSON), the embedded file unless something installed another. The manifest is one
 // atomic value, so a swap races no reader, but an operation that reads it twice may read both
-// manifests: a test installs it before it starts what reads it.
+// manifests: a test installs it before it starts what reads it. restore puts the manifest before
+// back: only a test restores an older manifest, and production installs only through Install, so
+// a manifest a process served before never becomes the served one again there (ServedSchema).
 func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	compiled, err := compileManifest(manifest)
 	if err != nil {
@@ -144,6 +146,9 @@ func BothWaitingSchemaForTest(name string) (BlockSchema, error) {
 	return value, nil
 }
 
+// SetBlockSchemaForTest installs value, as Install would without its store reading, until restore
+// is called, which puts the manifest before back: only a test restores an older manifest
+// (UseManifestForTest).
 func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 	encoded, err := json.Marshal(value)
 	if err != nil {

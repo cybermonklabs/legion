@@ -87,80 +87,89 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	var tree, stored *pmdoc.Node
-	if markdown == nil {
-		parsed, parseErr := latest.stored().Tree()
-		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
-			return RebuildReport{}, VersionResult{}, newer
+	prepare := func() (rebuiltDocument, error) {
+		var tree, stored *pmdoc.Node
+		var err error
+		if markdown == nil {
+			parsed, parseErr := latest.stored().Tree()
+			if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
+				return rebuiltDocument{}, newer
+			}
+			tree, err = uploadedInput(parsed, parseErr)
+			stored = parsed
+		} else {
+			if !open {
+				return rebuiltDocument{}, ErrIssueClosed
+			}
+			tree, err = parseInput(*markdown)
 		}
-		tree, err = uploadedInput(parsed, parseErr)
-		stored = parsed
-	} else {
-		if !open {
-			return RebuildReport{}, VersionResult{}, ErrIssueClosed
-		}
-		tree, err = parseInput(*markdown)
-	}
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
-	}
-	content := validateWrittenAskBlocks
-	if markdown == nil {
-		content = validateStoredAskBlocks
-	}
-	if err := content(tree); err != nil {
-		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
-	}
-	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
-		return RebuildReport{}, VersionResult{}, err
-	}
-	wroteClosedStates := false
-	if !open {
-		// kept for one release: stored-ask-state
-		closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
 		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
+			return rebuiltDocument{}, err
 		}
-		wroteClosedStates = closedStates.repairLive(tree)
+		content := validateWrittenAskBlocks
+		if markdown == nil {
+			content = validateStoredAskBlocks
+		}
+		if err := content(tree); err != nil {
+			return rebuiltDocument{}, &ErrInvalidAskBlock{Reason: err}
+		}
+		if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
+			return rebuiltDocument{}, err
+		}
+		wroteClosedStates := false
+		if !open {
+			// kept for one release: stored-ask-state
+			closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
+			if err != nil {
+				return rebuiltDocument{}, err
+			}
+			wroteClosedStates = closedStates.repairLive(tree)
+		}
+		canonical, offsets, err := renderTreeWithOffsets(tree)
+		if err != nil {
+			return rebuiltDocument{}, err
+		}
+		if markdown != nil {
+			if err := weighRendering("", canonical); err != nil {
+				return rebuiltDocument{}, err
+			}
+			latestTree, err := latest.stored().Tree()
+			if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
+				return rebuiltDocument{}, newer
+			}
+			var prior *pmdoc.Node
+			if err == nil {
+				prior = latestTree
+			}
+			checks := checkBlockNodes(tree)
+			introduced := introducedCIChecks(checks, prior)
+			if err := refuseCICheckText(introduced); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseCheckBranches(checks, prior); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
+				return rebuiltDocument{}, err
+			}
+			if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
+				return rebuiltDocument{}, err
+			}
+		}
+		seed, err := encodeDocumentTreeHolding(tree, stored, nil)
+		if err != nil {
+			return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)
+		}
+		return rebuiltDocument{tree: tree, canonical: canonical, offsets: offsets, seed: seed, wroteClosedStates: wroteClosedStates}, nil
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	rebuilt, err := underDocumentSchema(ctx, artifactID, prepare)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		latestTree, err := latest.stored().Tree()
-		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
-			return RebuildReport{}, VersionResult{}, newer
-		}
-		var prior *pmdoc.Node
-		if err == nil {
-			prior = latestTree
-		}
-		checks := checkBlockNodes(tree)
-		introduced := introducedCIChecks(checks, prior)
-		if err := refuseCICheckText(introduced); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseCheckBranches(checks, prior); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-	}
-	seed, err := encodeDocumentTreeHolding(tree, stored, nil)
-	if err != nil {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
-	}
+	tree, canonical, offsets, seed := rebuilt.tree, rebuilt.canonical, rebuilt.offsets, rebuilt.seed
 
 	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
@@ -168,7 +177,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if wroteClosedStates {
+	if rebuilt.wroteClosedStates {
 		owed, err := updateOwedStatement(artifactID, owedUpdates{})
 		if err != nil {
 			return RebuildReport{}, VersionResult{}, err
@@ -274,4 +283,12 @@ func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string)
 		return 0, fmt.Errorf("read latest document version number: %w", err)
 	}
 	return number, nil
+}
+
+type rebuiltDocument struct {
+	tree              *pmdoc.Node
+	canonical         string
+	offsets           []pmdoc.BlockOffset
+	seed              []byte
+	wroteClosedStates bool
 }

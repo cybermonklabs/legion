@@ -37,6 +37,9 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
+	if written, held := l.wholeTextOf(artifactID); held && written.markdown == markdown {
+		return written.stamp
+	}
 	rendered := l.writtenRendering(artifactID)
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
@@ -82,7 +85,8 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
 		return versions.Stored{}, "", false, nil
 	}
-	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
+	rendering := s.renderingOf(live)
+	if rendering == nil || !rendering.allClassified() || rendering.loadedUnder != pmdoc.ServedSchema() {
 		return versions.Stored{}, "", false, nil
 	}
 	s.commitHooks.storedTextCounts(artifactID)

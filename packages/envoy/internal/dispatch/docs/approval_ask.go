@@ -43,13 +43,17 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text); err != nil {
-			return err
-		}
-		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree); err != nil {
-				return err
+		unread := tree
+		if keepsTurn, err = underDocumentSchema(ctx, artifactID, func() (bool, error) {
+			read := unread
+			unread = nil
+			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
+			if err != nil || restored {
+				return restored, err
 			}
+			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, read)
+		}); err != nil {
+			return err
 		}
 	}
 	documents := slices.Clone(ask.Approval.Documents)
