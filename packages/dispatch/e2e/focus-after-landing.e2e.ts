@@ -33,6 +33,7 @@ import {
 import {
   askCard,
   askControls,
+  assignInMore,
   DONE,
   headControls,
   inboxList,
@@ -154,8 +155,7 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   await page.goto("/?assignee=unassigned");
   const otherRow = inboxRow(page, other.ask.id);
   await expect(otherRow).toBeVisible();
-  const head = await askControls(page, ask.id);
-  const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+  const assign = await assignInMore(await askControls(page, ask.id), issue.key);
   const pressed = await pressAndRelease(
     assign,
     "PATCH",
@@ -490,7 +490,10 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       );
       await page.goto("/?assignee=unassigned");
       const head = await askControls(page, ask.id);
-      const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
+      const assign =
+        width === SPLIT_WIDTH
+          ? await assignInMore(head, issue.key)
+          : head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
       await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {
         beforeRelease: () =>
           sql(`UPDATE asks SET asked_of = NULL WHERE id = ${sqlLiteral(ask.id)}`),

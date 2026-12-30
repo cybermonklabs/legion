@@ -201,6 +201,11 @@ export async function expectUnreadFromTheFirst(
   }
 }
 
+export async function assignInMore(card: Locator, issueKey: string): Promise<Locator> {
+  const menu = await openCardMore(card);
+  return menu.getByRole("menuitem", { exact: true, name: `Assign ${issueKey} to me` });
+}
+
 export function listScrollTop(page: Page): Promise<number> {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');

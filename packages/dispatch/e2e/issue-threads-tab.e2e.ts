@@ -1210,7 +1210,6 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
   }
 });
 
-/** What a reader of a list's bar cannot read: words cut short, and controls that lie over each other. */
 async function barFaults(bar: Locator): Promise<string[]> {
   return bar.evaluate((row) => {
     const nameOf = (each: Element) =>

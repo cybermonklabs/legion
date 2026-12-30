@@ -264,10 +264,8 @@ function HeadSteps({
       ? drawn
       : {
           ...drawn,
-          head: {
-            ...drawn.head,
-            kind: { ...kind, compact: !kindInWords, compactInTightHead: "ask" },
-          },
+          compactKind: !kindInWords,
+          head: { ...drawn.head, kind: { ...kind, compactInTightHead: "ask" } },
         };
   return (
     <span
@@ -295,8 +293,9 @@ export function PaneItemHead({
 }): ReactNode {
   const nav = usePaneItemNav();
   const line = useRef<HTMLDivElement>(null);
-  const [wide, setWide] = useState(false);
-  const kindInWords = useKindInWords(frame, drawn.head, wide);
+  const [holdsControls, setHoldsControls] = useState(false);
+  const oneLine = holdsControls && drawn.head.issue === undefined;
+  const kindInWords = useKindInWords(frame, drawn.head, holdsControls);
   useLayoutEffect(() => {
     const element = line.current;
     if (element === null) return;
@@ -304,7 +303,7 @@ export function PaneItemHead({
     const measure = () => {
       column?.style.setProperty("--pane-head-line", `${element.getBoundingClientRect().height}px`);
       const fits = holdsOneLine(element);
-      if (fits !== undefined) setWide(fits);
+      if (fits !== undefined) setHoldsControls(fits);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -315,24 +314,26 @@ export function PaneItemHead({
   return (
     <div
       className={
-        wide ? `${STUCK_LINE} grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2` : "contents"
+        oneLine
+          ? `${STUCK_LINE} @container/acts grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2`
+          : "contents"
       }
       data-ask-card-actions=""
       data-ask-card-head=""
       data-ask-copy={copy}
     >
       <div
-        className={wide ? "col-span-full row-start-1 grid grid-cols-subgrid" : STUCK_LINE}
+        className={oneLine ? "col-span-full row-start-1 grid grid-cols-subgrid" : STUCK_LINE}
         data-pane-head-line=""
         ref={line}
       >
         <div
-          className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${wide ? "col-span-full grid-cols-subgrid" : "@container/askhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
+          className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${oneLine ? "col-span-full grid-cols-subgrid" : "@container/askhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
           ref={frame}
         >
           {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
           {nav === null ? (
-            <HeadKindPlace drawn={drawn} />
+            <HeadKindPlace drawn={drawn} inPane />
           ) : (
             <HeadSteps drawn={drawn} kindInWords={kindInWords} nav={nav} />
           )}
@@ -341,13 +342,13 @@ export function PaneItemHead({
       </div>
       <div
         className={
-          wide
+          oneLine
             ? "relative col-start-2 row-start-1 min-w-0 self-center py-2"
-            : `ds-press-below @container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
+            : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
         }
-        data-pane-head-second={wide ? undefined : ""}
+        data-pane-head-second={oneLine ? undefined : ""}
       >
-        <HeadControlsPlace drawn={drawn} />
+        <HeadControlsPlace besideKind={oneLine} drawn={drawn} />
       </div>
     </div>
   );

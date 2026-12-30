@@ -53,7 +53,7 @@ export function AskMoreMenu({
 }: {
   actsOf?: string;
   askId?: string;
-  assign?: AssignFacts;
+  assign?: { readonly className: string; readonly facts: AssignFacts } | undefined;
   label: string;
   namesQuestion: boolean;
   onNextChange?: () => void;
@@ -149,10 +149,10 @@ export function AskMoreMenu({
         tabIndex={-1}
       >
         {assign === undefined ? null : (
-          <span className="flex px-2">
+          <span className={`flex px-2 empty:hidden ${assign.className}`}>
             <RefusalHost.Provider value={refusalIn ?? null}>
               <HeadAssign
-                {...assign}
+                {...assign.facts}
                 inMenu
                 onSettled={open && refusalIn != null ? () => shutAndHandOn(undefined) : undefined}
               />

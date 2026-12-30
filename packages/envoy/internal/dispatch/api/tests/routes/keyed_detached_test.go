@@ -406,7 +406,7 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	fake := clocktest.New(apitest.FakeClockEpoch)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Closed while its owner lock is held", "Context\n")
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx,
 		`insert into doc_settlements_pending (artifact_id) values ($1)`, issue.PrimaryArtifactID); err != nil {
@@ -472,7 +472,7 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	fake := clocktest.New(apitest.FakeClockEpoch)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
 	ctx := context.Background()
 	hold := &closeCommitHold{API: deps.Docs, committed: make(chan struct{}), release: make(chan struct{})}
 	api.ServerDepsForTest(served).Docs = hold

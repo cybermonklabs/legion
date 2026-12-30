@@ -4,12 +4,14 @@
  *  it, and each of its lines is no lower than the smallest control, every control of a line one height; at 1024x768
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
- *  ask's body starts as high there; in the split pane a finger presses each control of the head over at least 44 by
- *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height and
- *  the link under them over 40 px; the question keeps at least half the card's width at each width the two layouts
- *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
- *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
- *  landed.
+ *  ask's body starts as high there; a finger presses each control of the head, the asker's link and the rewrite badge
+ *  under them over at least 44 by 44 px, in the split pane and on a phone, where a link at the question's start keeps
+ *  its whole face; a title of 160 characters keeps at least half the head, over one line of controls, in the reading
+ *  pane from 1024 to 2560 px and in the drawer, where the kind keeps its word only beside a title that leaves it the
+ *  room, with no owner and with no priority too; the question keeps at least half the card's width at each width the
+ *  two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the
+ *  settled one, after a load and a reload, also when the decision block's own wording answers after the document's own
+ *  text has landed.
  *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
@@ -19,16 +21,33 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createProject,
   patchIssue,
   requestApproval,
+  rewriteAsk,
+  snoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
+import {
+  asTester,
+  badgeOf,
+  PROJECT,
+  rewriteRule,
+  rewriteText,
+  seedProject,
+  seedSurface,
+} from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { indexedBlockAsk } from "./editor";
+import { setModelRules } from "./fake-model-helpers";
+import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
+import { sql } from "./psql";
 import { SPLIT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -476,17 +495,12 @@ async function countTaps(page: Page): Promise<void> {
   });
 }
 
-for (const { link, reach, where, windows } of [
-  { link: 44, reach: 44, where: "in the split pane", windows: STILL_WIDTHS.slice(0, 2) },
-  {
-    link: 40,
-    reach: 41,
-    where: "on a phone",
-    windows: [390, 360].map((width) => ({ height: 844, width })),
-  },
+for (const { where, windows } of [
+  { where: "in the split pane", windows: STILL_WIDTHS.slice(0, 2) },
+  { where: "on a phone", windows: [390, 360].map((width) => ({ height: 844, width })) },
 ]) {
   // SLOW(>=2s): four items seeded, each opened at two widths with a finger, two of them in the Threads tab too.
-  test(`${where} a finger presses every control of a card's head over 44 px of width and ${reach} px of height, and below 1280 px the asker's link under them over ${link} px`, async ({
+  test(`${where} a finger presses every control of a card's head over 44 by 44 px, and below 1280 px the asker's link under them over 44 px of height`, async ({
     browser,
   }, testInfo) => {
     const items = await seedItems();
@@ -517,9 +531,7 @@ for (const { link, reach, where, windows } of [
           for (const { bottom, left, name, right, top } of controls) {
             numbers[`${name} width ${kind} ${host} ${size.width}`] = right - left;
             numbers[`${name} height ${kind} ${host} ${size.width}`] = bottom - top;
-            expect
-              .soft(bottom - top, `${at}: the height ${name} takes`)
-              .toBeGreaterThanOrEqual(reach);
+            expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
             expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
           }
           const pressed = [...controls];
@@ -532,7 +544,7 @@ for (const { link, reach, where, windows } of [
             numbers[`asker height ${kind} ${host} ${size.width}`] = height;
             expect
               .soft(height, `${at}: the height the asker's link takes`)
-              .toBeGreaterThanOrEqual(link);
+              .toBeGreaterThanOrEqual(44);
             pressed.push(asker);
           }
           await countTaps(page);
@@ -556,6 +568,561 @@ for (const { link, reach, where, windows } of [
     }
   });
 }
+
+// SLOW(>=2s): one question seeded and rewritten, then its card read at 390 px with a finger.
+test("on a phone a finger presses the rewrite badge over 44 px of height under the head's controls, and a link that opens the question keeps its whole face", async ({
+  browser,
+}) => {
+  await seedProject();
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: PROJECT,
+    title: "Lease retries",
+  });
+  const question = "https://ci.example.test/runbook says to retry. Keep retrying a refused lease?";
+  const { id } = await createAsk(issue.key, { options: OPTIONS, question }, asTester);
+  await setModelRules([rewriteRule(rewriteText(question, OPTIONS.slice(0, 1)))]);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/?item=${id}`);
+    const card = readingView(page).locator(`[data-ask-card="${id}"]`).first();
+    await expect(card).toBeVisible();
+    await rewriteAsk(id);
+    await expect(badgeOf(card)).toHaveText("Rewrite failed", { timeout: 20_000 });
+    await frames(page, 4);
+    const controls = await pressAreas(card, HEAD_CONTROLS);
+    const [badge] = await pressAreas(card, "[data-byline-badge] > button");
+    if (badge === undefined) throw new Error("the byline draws no rewrite badge");
+    for (const { bottom, name, top } of [...controls, badge]) {
+      expect.soft(bottom - top, `the height ${name} takes`).toBeGreaterThanOrEqual(44);
+    }
+    const link = card.locator("[data-ask-question] a").first();
+    const { bottom, left, right, top } = await link.evaluate((node) =>
+      node.getBoundingClientRect().toJSON()
+    );
+    const asker = await card.locator("[data-byline-name] a").boundingBox();
+    if (asker === null) throw new Error("the byline draws no link to its asker");
+    expect(left, "the question's link starts under the asker's").toBeLessThan(asker.x + 8);
+    expect(right, "the question's link reaches under the asker's").toBeGreaterThan(asker.x + 8);
+    const elsewhere = await link.evaluate(
+      (node, box) => {
+        const lost: string[] = [];
+        for (let x = Math.ceil(box.left) + 1; x < box.right - 1; x += 4) {
+          for (let y = Math.ceil(box.top) + 1; y < box.bottom - 1; y += 2) {
+            if (!node.contains(document.elementFromPoint(x, y))) lost.push(`${x},${y}`);
+          }
+        }
+        return lost;
+      },
+      { bottom, left, right, top }
+    );
+    expect(elsewhere, "the points of the question's link that another control takes").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+const LONG_TITLE =
+  "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
+const SHORT_TITLE = "Lease mirror";
+
+interface TitledItem extends Item {
+  readonly assigns: boolean;
+  readonly at: string;
+  readonly dismisses: boolean;
+  readonly snoozes: boolean;
+}
+
+async function seedTitled(
+  title: string,
+  facts: { readonly owned: boolean; readonly priority?: number; readonly urgency: string }
+): Promise<TitledItem[]> {
+  const { owned, priority, urgency } = facts;
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: "INFRA",
+    spec: `# Move order\n\n:::ask{#move-order urgency="${urgency}" multiple="false"}\nWhich one moves first?\n\n- The mirror: It holds no lease.\n- The ledger: It holds every lease.\n:::\n`,
+    title,
+  });
+  if (priority !== undefined) await patchIssue(issue.key, { priority });
+  const question = await createAsk(
+    issue.key,
+    { options: OPTIONS, question: "Keep retrying a refused lease?" },
+    asTester
+  );
+  const decision = await indexedBlockAsk(issue.key, "move-order");
+  const approval = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The plan." }, asTester)
+  ).ask;
+  const asked = await createAsk(issue.key, { question: "Hand the lease back?" }, asTester);
+  await createComment(issue.key, { ask_id: asked.id, body: "Is it measured?" }, { login: "alice" });
+  await createComment(issue.key, { ask_id: asked.id, body: "Yes, 23 minutes." }, asTester);
+  const thread = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  const asks = [question, decision, approval, asked].map(({ id }) => sqlLiteral(id));
+  await sql(`UPDATE asks SET urgency = ${sqlLiteral(urgency)} WHERE id IN (${asks.join(", ")})`);
+  if (!owned) await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+  const of = owned ? "an issue with no priority" : "an issue with no owner";
+  const ask = (kind: string, id: string): TitledItem => ({
+    assigns: !owned,
+    at: `${kind} of ${of}`,
+    card: `[data-ask-card="${id}"]`,
+    dismisses: false,
+    issueKey: issue.key,
+    row: id,
+    snoozes: true,
+    thread: id,
+  });
+  return [
+    ask("a question", question.id),
+    ask("a decision", decision.id),
+    ask("an approval", approval.id),
+    {
+      ...ask("a question's thread", asked.id),
+      card: "article",
+      dismisses: true,
+      row: replyRowId(asked.id),
+    },
+    {
+      ...ask("a thread", thread),
+      assigns: false,
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      dismisses: true,
+      row: replyRowId(thread),
+      snoozes: false,
+    },
+  ];
+}
+
+async function seedLongTitles(): Promise<TitledItem[]> {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  await sql("UPDATE projects SET next_number = 6758 WHERE key = 'INFRA'");
+  return [
+    ...(await seedTitled(LONG_TITLE, { owned: false, priority: 1, urgency: "high" })),
+    ...(await seedTitled(LONG_TITLE, { owned: true, urgency: "blocking" })),
+  ];
+}
+
+interface ControlsLine {
+  readonly assign: readonly string[];
+  readonly clear: boolean;
+  readonly lines: number;
+  readonly names: readonly string[];
+}
+
+function readControlsLine(card: Locator): Promise<ControlsLine> {
+  return card.evaluate((frame) => {
+    const controls = frame.querySelector<HTMLElement>("[data-ask-head-controls]");
+    if (controls === null) throw new Error("the head draws no controls");
+    const box = (node: Element) => node.getBoundingClientRect();
+    const drawn = [...controls.querySelectorAll("a, button")].filter((control) =>
+      control.checkVisibility()
+    );
+    const row = controls
+      .querySelector("[data-ask-more-menu] [data-inbox-assign]")
+      ?.closest("[data-ask-more-menu] > *");
+    const inMenu = row != null && getComputedStyle(row).display !== "none";
+    const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
+    const band = box(controls);
+    const apart = (a: DOMRect, b: DOMRect) =>
+      a.right <= b.left + 0.5 ||
+      b.right <= a.left + 0.5 ||
+      a.bottom <= b.top + 0.5 ||
+      b.bottom <= a.top + 0.5;
+    return {
+      assign: [...(inHead ? ["head"] : []), ...(inMenu ? ["More"] : [])],
+      clear: drawn.every(
+        (control, at) =>
+          box(control).left >= band.left - 0.5 &&
+          box(control).right <= band.right + 0.5 &&
+          drawn.slice(at + 1).every((other) => apart(box(control), box(other)))
+      ),
+      lines: new Set(
+        drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
+      ).size,
+      names: drawn.map(
+        (control) => control.getAttribute("aria-label") ?? control.textContent ?? ""
+      ),
+    };
+  });
+}
+
+interface TitledHead {
+  readonly controlsUnderTitle: boolean;
+  readonly head: number;
+  readonly kindName: string;
+  readonly kindTooltip: string | null;
+  readonly kindWord: boolean;
+  readonly room: number;
+  readonly title: number;
+  readonly titleLines: number;
+  readonly wordNeeds: number;
+}
+
+function readTitledHead(card: Locator): Promise<TitledHead> {
+  return card.evaluate((frame) => {
+    const part = (selector: string): HTMLElement => {
+      const found = frame.querySelector<HTMLElement>(`[data-ask-card-head] ${selector}`);
+      if (found === null) throw new Error(`the head draws no ${selector}`);
+      return found;
+    };
+    const box = (node: Element) => node.getBoundingClientRect();
+    const title = part("[data-card-issue-title]");
+    const head = title.closest("[data-pane-head-line]") ?? title.closest("[data-ask-card-head]");
+    if (head === null) throw new Error("the title stands in no head");
+    const kind = part("[data-ask-kind]");
+    const word = part("[data-ask-kind-word]");
+    const controls = part("[data-ask-head-controls]");
+    const drawn = [...controls.querySelectorAll("a, button")].filter((control) =>
+      control.checkVisibility()
+    );
+    const words = document.createRange();
+    words.selectNodeContents(word);
+    const wordNeeds =
+      words.getBoundingClientRect().width + Number.parseFloat(getComputedStyle(kind).columnGap);
+    const kindWord = box(word).width > 1.5;
+    const titleBox = box(title);
+    return {
+      controlsUnderTitle: drawn.every((control) => box(control).top >= titleBox.bottom),
+      head: box(head).width,
+      kindName: word.textContent ?? "",
+      kindTooltip: kind.getAttribute("title"),
+      kindWord,
+      room: titleBox.width + (kindWord ? wordNeeds : 0),
+      title: titleBox.width,
+      titleLines: Math.round(
+        titleBox.height / Number.parseFloat(getComputedStyle(title).lineHeight)
+      ),
+      wordNeeds,
+    };
+  });
+}
+
+function expectTitledHead(
+  read: TitledHead,
+  line: ControlsLine,
+  { assigns, at: item }: TitledItem,
+  {
+    assign,
+    at,
+    controlLines,
+    numbers,
+  }: { assign: string; at: string; controlLines: number; numbers: Record<string, number> }
+): void {
+  const where = `${at}, ${item}`;
+  const half = read.head / 2;
+  numbers[`head ${where}`] = Math.round(read.head);
+  numbers[`title ${where}`] = Math.round(read.title);
+  numbers[`percent ${where}`] = Math.round((100 * read.title) / read.head);
+  expect
+    .soft(Math.round(read.title), `${where}: the title against half the head`)
+    .toBeGreaterThanOrEqual(Math.floor(half));
+  expect
+    .soft(
+      {
+        assign: line.assign,
+        clear: line.clear,
+        controlLines: line.lines,
+        controlsUnderTitle: read.controlsUnderTitle,
+        titleLines: read.titleLines,
+      },
+      `${where}: the title's one line, the controls' lines under it, and where Assign to me stands`
+    )
+    .toEqual({
+      assign: assigns ? [assign] : [],
+      clear: true,
+      controlLines,
+      controlsUnderTitle: true,
+      titleLines: 1,
+    });
+  const spare = read.room - read.wordNeeds - half;
+  if (Math.abs(spare) > 1) {
+    expect
+      .soft(read.kindWord, `${where}: the kind's word is drawn where half the head stays free`)
+      .toBe(spare > 0);
+  }
+  if (!read.kindWord) {
+    expect.soft(read.kindTooltip, `${where}: the glyph's tooltip`).toBe(read.kindName);
+  }
+}
+
+const TITLE_WIDTHS = [1024, 1146, 1440, 1920, 2560] as const;
+
+// SLOW(>=2s): ten items seeded, each opened once and read at five widths.
+test("a long title keeps at least half the head, with every control on one line under it, in the reading pane from 1024 to 2560 px", async ({
+  page,
+}, testInfo) => {
+  const items = await seedLongTitles();
+  const numbers: Record<string, number> = {};
+  try {
+    for (const item of items) {
+      const card = await openItem(page, item, "/?assignee=everyone");
+      for (const width of TITLE_WIDTHS) {
+        await page.setViewportSize({ height: 900, width });
+        await frames(page, 4);
+        const assign = item.dismisses && width === 1024 ? "More" : "head";
+        const read = await readTitledHead(card);
+        const line = await readControlsLine(card);
+        const at = `${width} px`;
+        expectTitledHead(read, line, item, { assign, at, controlLines: 1, numbers });
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "title");
+  }
+});
+
+// SLOW(>=2s): twelve items seeded and read in the drawer at three widths.
+test("in the drawer a long title keeps at least half the head and its kind is a named glyph, a short title keeps the kind's word, and Assign to me stands in More", async ({
+  page,
+}, testInfo) => {
+  const items = (await seedLongTitles()).filter(
+    ({ assigns, dismisses, snoozes }) => assigns || !dismisses || !snoozes
+  );
+  const short = await seedTitled(SHORT_TITLE, { owned: false, priority: 1, urgency: "high" });
+  const numbers: Record<string, number> = {};
+  await page.addInitScript(() =>
+    window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+  );
+  try {
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/agents");
+      await openInboxDrawer(page);
+      const cardOf = async (item: TitledItem) => {
+        const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
+        await card.scrollIntoViewIfNeeded();
+        await expect(card.locator("[data-ask-head-controls]"), item.at).toBeVisible();
+        await frames(page, 4);
+        return card;
+      };
+      for (const item of items) {
+        const card = await cardOf(item);
+        const read = await readTitledHead(card);
+        const at = `the drawer at ${width} px`;
+        const line = await readControlsLine(card);
+        const controlLines = width === 390 && item.dismisses && item.snoozes ? 2 : 1;
+        expectTitledHead(read, line, item, { assign: "More", at, controlLines, numbers });
+      }
+      for (const item of short) {
+        const card = await cardOf(item);
+        const at = `the drawer at ${width} px, ${item.at} with a short title`;
+        await expect.soft(card.locator("[data-card-issue-title]"), at).toHaveText(SHORT_TITLE);
+        expect.soft((await readTitledHead(card)).kindWord, `${at}: the kind's word`).toBe(true);
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "drawer");
+  }
+});
+
+// SLOW(>=2s): one question seeded, then opened in its issue's Threads tab at three widths, with a mouse and with a finger.
+test("in an issue's Threads tab the controls of an unowned question's head stand clear of each other on one line with Pin, Assign to me among them only where it fits, and the kind keeps its word", async ({
+  browser,
+}) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const [question] = await seedTitled(LONG_TITLE, { owned: false, priority: 1, urgency: "high" });
+  if (question === undefined) throw new Error("no question was seeded");
+  for (const pointer of ["mouse", "finger"] as const) {
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      for (const [width, assign] of [
+        [1024, "More"],
+        [1440, pointer === "mouse" ? "head" : "More"],
+        [1728, "head"],
+      ] as const) {
+        const at = `${width} px with a ${pointer}`;
+        await page.setViewportSize({ height: 900, width });
+        const card = await openInThreadsTab(page, question);
+        await expect(card.locator("[data-card-pin]"), `${at}: Pin in the head`).toBeVisible();
+        await frames(page, 4);
+        const { assign: assigns, clear, lines, names } = await readControlsLine(card);
+        expect
+          .soft({ assigns, clear, lines }, `${at}: the head's line of ${names.join(", ")}`)
+          .toEqual({ assigns: [assign], clear: true, lines: 1 });
+        const word = await card.locator("[data-ask-kind-word]").boundingBox();
+        expect.soft(word?.width ?? 0, `${at}: the kind's word`).toBeGreaterThan(1.5);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+async function readSnoozedHead(
+  card: Locator
+): Promise<{ lines: [number, number]; shown: string[] }> {
+  return card.evaluate((frame) => {
+    const height = (part: string) =>
+      Math.round(frame.querySelector(part)?.getBoundingClientRect().height ?? 0);
+    const words = [
+      ...frame.querySelectorAll("[data-ask-card-head] [data-inbox-snoozed-until] > span"),
+    ];
+    return {
+      lines: [height("[data-pane-head-line]"), height("[data-pane-head-second]")],
+      shown: words
+        .filter((word) => word.getBoundingClientRect().width > 1.5)
+        .map((word) => word.textContent ?? ""),
+    };
+  });
+}
+
+// SLOW(>=2s): one approval seeded, read at three widths with a mouse and with a finger, then snoozed twice and read again.
+test("a snoozed approval with no priority keeps the two lines and the height its head had, and says Snoozed where the whole words do not fit", async ({
+  browser,
+}) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const [, , approval] = await seedTitled(LONG_TITLE, { owned: false, urgency: "blocking" });
+  if (approval === undefined) throw new Error("no approval was seeded");
+  const read = async (check: (at: string, card: Locator, width: number) => Promise<void>) => {
+    for (const pointer of ["mouse", "finger"] as const) {
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      try {
+        const page = await context.newPage();
+        for (const width of [1024, 1440, 1920]) {
+          await page.setViewportSize({ height: 900, width });
+          const card = await openItem(page, approval, "/?assignee=everyone");
+          await frames(page, 4);
+          await check(`${width} px with a ${pointer}`, card, width);
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  };
+  const before = new Map<string, number[]>();
+  await read(async (at, card) => {
+    before.set(at, (await readSnoozedHead(card)).lines);
+  });
+  const soon = new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString();
+  for (const [until, whole] of [
+    ["9999-12-31T00:00:00.000Z", /^Snoozed until you clear it$/u],
+    [soon, /^Back in 1[23] hours$/u],
+  ] as const) {
+    await snoozeAsk(approval.row, until);
+    await read(async (at, card, width) => {
+      const place = `${at}, ${until === soon ? "until a time" : "until cleared"}`;
+      const words = card.locator("[data-ask-card-head] [data-inbox-snoozed-until]");
+      await expect(words, `${place}: the whole words`).toContainText(whole.source.slice(1, 8));
+      const { lines, shown } = await readSnoozedHead(card);
+      expect.soft(lines, `${place}: the two lines' heights`).toEqual(before.get(at));
+      if (width === 1920) expect.soft(shown.join(), `${place}: the words drawn`).toMatch(whole);
+      if (width === 1024) {
+        expect.soft(shown, `${place}: the words drawn`).toEqual(["Snoozed"]);
+        await expect
+          .soft(words.locator("[aria-hidden]"), `${place}: the short word's tooltip`)
+          .toHaveAttribute("title", /^Snoozed until /u);
+        await expect
+          .soft(words.locator("span:not([aria-hidden])").first(), `${place}: the words read out`)
+          .toHaveText(whole);
+      }
+      const line = await readControlsLine(card);
+      expect
+        .soft({ clear: line.clear, lines: line.lines }, `${place}: the controls`)
+        .toEqual({ clear: true, lines: 1 });
+    });
+  }
+});
+
+// SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at two widths with a mouse and with a finger.
+test("beside Dismiss, and beside Pin in an issue's Threads tab, the snoozed head of a Blocking question with no priority keeps two lines in the narrowest pane, with Un-snooze as its icon", async ({
+  browser,
+}) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const items = await seedTitled(LONG_TITLE, { owned: false, urgency: "blocking" });
+  const [question, , , asked] = items;
+  if (question === undefined || asked === undefined) throw new Error("a question was not seeded");
+  for (const { thread } of [question, asked]) await snoozeAsk(thread, "9999-12-31T00:00:00.000Z");
+  for (const [pointer, height] of [
+    ["mouse", 80],
+    ["finger", 96],
+  ] as const) {
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      for (const width of [1024, 1280]) {
+        await page.setViewportSize({ height: 900, width });
+        for (const [beside, control] of [
+          ["Dismiss", "[data-inbox-dismiss]"],
+          ["Pin", "[data-card-pin]"],
+        ] as const) {
+          const at = `${width} px with a ${pointer}, beside ${beside}`;
+          const card =
+            beside === "Pin"
+              ? await openInThreadsTab(page, question)
+              : await openItem(page, asked, "/?assignee=everyone");
+          const head = card.locator("[data-ask-card-head]");
+          await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
+          const back = head.getByRole("button", { name: /^Un-snooze INFRA-\d+/u });
+          await expect(back, `${at}: Un-snooze`).toBeVisible();
+          await frames(page, 4);
+          const { lines, shown } = await readSnoozedHead(card);
+          const row = await readControlsLine(card);
+          expect
+            .soft(
+              {
+                assign: row.assign,
+                clear: row.clear,
+                height: lines[0] + lines[1],
+                rows: row.lines,
+              },
+              `${at}: the head of ${row.names.join(", ")}`
+            )
+            .toEqual({ assign: ["More"], clear: true, height, rows: 1 });
+          expect.soft(shown, `${at}: the snooze's words drawn`).toEqual(["Snoozed"]);
+          const box = await back.boundingBox();
+          expect.soft(box?.width ?? 0, `${at}: Un-snooze's width`).toBeLessThanOrEqual(44);
+          await expect
+            .soft(back, `${at}: Un-snooze's tooltip`)
+            .toHaveAttribute("title", /^Un-snooze INFRA-\d+/u);
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+const HEAD_PLACES = {
+  assign: "[data-head-assign]",
+  dismiss: "[data-inbox-dismiss]",
+  kind: "[data-ask-kind]",
+  more: "[data-ask-more]",
+  priority: "[data-ask-head-priority]",
+  snooze: "[data-inbox-snooze]",
+  status: "[data-ask-head-status]",
+  title: "[data-card-issue-title]",
+  urgency: "[data-ask-head-urgency]",
+} as const;
+
+// SLOW(>=2s): ten items seeded, the asks nobody owns each opened at two widths until nothing is redrawn for a second.
+test("nothing in the head of an ask nobody owns moves between its first drawing and the settled one, with Assign to me beside Snooze and in More", async ({
+  page,
+}, testInfo) => {
+  const items = (await seedLongTitles()).filter(({ assigns }) => assigns);
+  const numbers: Record<string, number> = {};
+  await watchParts(page, { ...CARD_PARTS, ...HEAD_PLACES });
+  try {
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const item of items) {
+        const at = `${width} px, ${item.at}`;
+        await openItem(page, item, "/?assignee=everyone");
+        const drawn = await settledParts(page, at);
+        expect.soft(Object.keys(drawn), `${at}: the parts drawn`).toContain("title");
+        for (const [part, moved] of Object.entries(expectOnePlaceEach(drawn, at))) {
+          numbers[`${at} ${part}`] = moved;
+        }
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "unowned");
+  }
+});
 
 const QUESTION_WIDTHS = [390, SPLIT_WIDTH - 1, SPLIT_WIDTH, 1180, 1440, 2560] as const;
 

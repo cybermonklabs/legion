@@ -67,6 +67,7 @@ import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
+import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -150,6 +151,9 @@ function AnswerBox({
   return children(text);
 }
 
+const NAME_PRESS_DOWN =
+  "any-pointer-coarse:[&_a]:relative any-pointer-coarse:[&_a]:-mb-2 any-pointer-coarse:[&_a]:pb-2!";
+
 const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
 
 function AskByline({
@@ -166,6 +170,7 @@ function AskByline({
   rewrite?: ComponentProps<typeof RewriteBadge>;
 }): ReactNode {
   const tooltips = useTooltips();
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const agentText = useAgentText(author);
   const askerTitle =
     author.kind === "session"
@@ -179,7 +184,7 @@ function AskByline({
     ) : author.kind === "session" ? (
       <AgentName
         actor={author}
-        className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${tooltips ? "[&_a]:no-underline" : ""}`}
+        className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${inReadingView ? NAME_PRESS_DOWN : ""} ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
@@ -187,7 +192,7 @@ function AskByline({
     );
   return (
     <div
-      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
+      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
       data-ask-byline=""
       data-quote-skip=""
     >

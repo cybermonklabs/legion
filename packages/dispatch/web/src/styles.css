@@ -241,6 +241,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
+  [data-head-assign] button,
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]) {
     min-width: revert-layer;
@@ -271,8 +272,20 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below .ds-control:not([role="menu"] *)::before {
+  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
     top: calc(50% + 4px);
+    z-index: 1;
+  }
+
+  .ds-press-down [data-byline-badge] > button {
+    position: relative;
+  }
+
+  .ds-press-down [data-byline-badge] > button::after {
+    content: "";
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 8px;
   }
 
   .ds-control.border:is(a, button, label, [role])::before {
@@ -768,6 +781,10 @@ html[data-issue-page-drawn]
     )
     :is(button, select, summary, [role="button"]) {
     cursor: auto;
+  }
+
+  .ds-press-down + * a {
+    position: relative;
   }
 }
 

@@ -52,7 +52,7 @@ import {
   untilRoutesSeeRequests,
 } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, askControls, assignInMore, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   replyRowId,
@@ -647,7 +647,7 @@ test("Assign to me keeps keyboard focus during assignment", async ({ page }) => 
   await sql(`UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`);
   await page.goto("/?assignee=everyone");
   await checkPress(
-    button(await askControls(page, ask.id), `Assign ${issue.key} to me`),
+    await assignInMore(await askControls(page, ask.id), issue.key),
     "Assign to me",
     /Assigning/,
     "PATCH",

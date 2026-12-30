@@ -104,7 +104,7 @@ export interface HeadMore {
 }
 
 export interface HeadActions {
-  readonly assign?: { readonly facts: AssignFacts; readonly inMenu: boolean };
+  readonly assign?: AssignFacts;
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
   readonly snooze?:
@@ -122,7 +122,6 @@ export interface HeadPlaces {
   readonly flow: "line" | "wrap";
   readonly issue?: HeadIssue;
   readonly kind?: {
-    readonly compact: boolean;
     readonly compactInTightHead: keyof typeof TIGHT_KIND | undefined;
     readonly kind: InboxThreadType;
   };
@@ -133,7 +132,8 @@ export interface HeadPlaces {
 }
 
 export interface DrawnHead {
-  readonly controlsRef?: (element: HTMLSpanElement | null) => void;
+  readonly compactKind: boolean;
+  readonly controlsRef: (element: HTMLSpanElement | null) => void;
   readonly head: HeadPlaces;
   readonly onRefusalHost: (host: HTMLSpanElement | null) => void;
   readonly refusalHost: HTMLSpanElement | null;
@@ -157,7 +157,7 @@ function KindLabel({
   compact,
   compactInTightHead,
   kind,
-}: NonNullable<HeadPlaces["kind"]>): ReactNode {
+}: NonNullable<HeadPlaces["kind"]> & { compact: boolean }): ReactNode {
   const page = usePageWords();
   const tooltips = useTooltips();
   return (
@@ -224,7 +224,7 @@ function IssueUnit({
     >
       <span className="flex w-full min-w-0 items-center overflow-hidden">
         <span
-          className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
+          className={`shrink-0 whitespace-nowrap pe-1 ${pageMutedText}`}
           data-ask-issue-key=""
           {...{ elementtiming: elementTiming }}
         >
@@ -271,15 +271,58 @@ function Mark({ mark }: { mark: HeadMark }): ReactNode {
   );
 }
 
+const ASSIGN_GROUP =
+  "md:@min-[27rem]/askhead:@container/acts md:@min-[27rem]/askhead:flex-1 md:@min-[27rem]/askhead:flex-nowrap";
+const ASSIGN_ROOM = {
+  alone: {
+    group: ASSIGN_GROUP,
+    inHead:
+      "not-any-pointer-coarse:not-empty:@min-[17.25rem]/acts:flex any-pointer-coarse:not-empty:@min-[18rem]/acts:flex",
+    inMenu:
+      "not-any-pointer-coarse:@min-[17.25rem]/acts:hidden any-pointer-coarse:@min-[18rem]/acts:hidden",
+  },
+  besideDismiss: {
+    group: ASSIGN_GROUP,
+    inHead:
+      "not-any-pointer-coarse:not-empty:@min-[21.25rem]/acts:flex any-pointer-coarse:not-empty:@min-[22rem]/acts:flex",
+    inMenu:
+      "not-any-pointer-coarse:@min-[21.25rem]/acts:hidden any-pointer-coarse:@min-[22rem]/acts:hidden",
+  },
+  besideDismissAndPin: {
+    group: ASSIGN_GROUP,
+    inHead:
+      "not-any-pointer-coarse:not-empty:@min-[23.75rem]/acts:flex any-pointer-coarse:not-empty:@min-[25.25rem]/acts:flex",
+    inMenu:
+      "not-any-pointer-coarse:@min-[23.75rem]/acts:hidden any-pointer-coarse:@min-[25.25rem]/acts:hidden",
+  },
+  besidePin: {
+    group: ASSIGN_GROUP,
+    inHead:
+      "not-any-pointer-coarse:not-empty:@min-[19.75rem]/acts:flex any-pointer-coarse:not-empty:@min-[21.25rem]/acts:flex",
+    inMenu:
+      "not-any-pointer-coarse:@min-[19.75rem]/acts:hidden any-pointer-coarse:@min-[21.25rem]/acts:hidden",
+  },
+  snoozed: {
+    group: "md:@min-[27rem]/askhead:@container/acts md:@min-[27rem]/askhead:flex-1",
+    inHead: "not-empty:@min-[35.25rem]/acts:flex",
+    inMenu: "@min-[35.25rem]/acts:hidden",
+  },
+} as const;
+
 function Assign({
+  className,
   facts,
   refusalHost,
 }: {
+  className: string;
   facts: AssignFacts;
   refusalHost: HTMLSpanElement | null;
 }): ReactNode {
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-2 empty:hidden" data-head-assign="">
+    <span
+      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${className}`}
+      data-head-assign=""
+    >
       <RefusalHost.Provider value={refusalHost}>
         <HeadAssign {...facts} />
       </RefusalHost.Provider>
@@ -323,6 +366,13 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
   );
 }
 
+const SNOOZED_ROOM =
+  "md:@min-[27rem]/askhead:@container/snooze md:@min-[27rem]/askhead:min-w-23 md:@min-[27rem]/askhead:flex-1 md:@min-[27rem]/askhead:justify-end";
+
+function isSnoozed(snooze: HeadActions["snooze"]): boolean {
+  return snooze?.kind === "ready" && snooze.until !== null;
+}
+
 function Snooze({
   refusalHost,
   snooze,
@@ -330,8 +380,9 @@ function Snooze({
   refusalHost: HTMLSpanElement | null;
   snooze: NonNullable<HeadActions["snooze"]>;
 }): ReactNode {
+  const snoozed = isSnoozed(snooze);
   return (
-    <span className="relative inline-flex shrink-0 items-center">
+    <span className={`relative inline-flex shrink-0 items-center ${snoozed ? SNOOZED_ROOM : ""}`}>
       <SnoozeRoom until={snooze.kind === "ready" ? snooze.until : null} />
       {snooze.kind === "ready" ? (
         <RefusalHost.Provider value={refusalHost}>
@@ -354,9 +405,7 @@ function Snooze({
 }
 
 export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
-  const { head, refusalHost } = drawn;
-  const { issue, mark } = head;
-  const assign = head.actions.assign;
+  const { issue, mark } = drawn.head;
   if (issue === undefined) return null;
   return (
     <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
@@ -373,14 +422,17 @@ export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           {issue.session.name}
         </WorkspaceLink>
       )}
-      {assign === undefined || assign.inMenu ? null : (
-        <Assign facts={assign.facts} refusalHost={refusalHost} />
-      )}
     </span>
   );
 }
 
-export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
+export function HeadControlsPlace({
+  besideKind = false,
+  drawn,
+}: {
+  besideKind?: boolean;
+  drawn: DrawnHead;
+}): ReactNode {
   const tooltips = useTooltips();
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
@@ -390,19 +442,33 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const headActs = useContext(HeadActsContext);
   const actsInMenu = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const actsOf = actions.dismiss?.thread_id;
+  const pin = actsOf === undefined || actsInMenu ? null : headActs(actsOf);
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
   const ofThread =
     wrap && dismiss !== undefined
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
-  const below = inIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : "";
+  const snoozed = isSnoozed(snooze);
+  const room =
+    ASSIGN_ROOM[
+      snoozed
+        ? "snoozed"
+        : dismiss === undefined
+          ? pin === null
+            ? "alone"
+            : "besidePin"
+          : pin === null
+            ? "besideDismiss"
+            : "besideDismissAndPin"
+    ];
+  const place = `${besideKind ? "" : "ds-press-below"} ${inIssue ? "col-span-2 row-start-2" : ""}`;
   return (
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${below}`
-          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${below}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${place}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${place}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -446,23 +512,23 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           {replied} replied
         </span>
       )}
-      {inIssue || assign === undefined || assign.inMenu ? null : (
-        <Assign facts={assign.facts} refusalHost={refusalHost} />
-      )}
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread} ${assign === undefined && !snoozed ? "" : room.group}`
             : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
+        {assign === undefined ? null : (
+          <Assign className={room.inHead} facts={assign} refusalHost={refusalHost} />
+        )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
-        {actsOf === undefined || actsInMenu ? null : headActs(actsOf)}
+        {pin}
         <AskMoreMenu
           {...more}
           actsOf={actsInMenu ? actsOf : undefined}
-          assign={assign?.inMenu === true ? assign.facts : undefined}
+          assign={assign === undefined ? undefined : { className: room.inMenu, facts: assign }}
           refusalIn={refusalHost}
         />
       </span>
@@ -470,12 +536,22 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   );
 }
 
-export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
-  const { head } = drawn;
+export function HeadKindPlace({
+  drawn,
+  inPane = false,
+}: {
+  drawn: DrawnHead;
+  inPane?: boolean;
+}): ReactNode {
+  const { compactKind, head } = drawn;
   if (head.kind === undefined) return null;
   return (
     <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
-      <KindLabel {...head.kind} />
+      <KindLabel
+        compact={compactKind}
+        compactInTightHead={inPane ? undefined : head.kind.compactInTightHead}
+        kind={head.kind.kind}
+      />
     </span>
   );
 }

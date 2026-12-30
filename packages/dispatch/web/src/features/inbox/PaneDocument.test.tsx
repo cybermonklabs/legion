@@ -321,6 +321,38 @@ test("a comment anchored in a document has one level-two heading with its subjec
   }
 });
 
+test("the column of an anchored comment holds its reply box's room while the thread is read, gives it back when the read is refused, and draws the box in it", async () => {
+  const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
+  getComment.mockImplementation(() => {
+    const read = Promise.withResolvers<CommentRead>();
+    reads.push(read);
+    return read.promise;
+  });
+  const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const foot = () => pane.querySelector<HTMLElement>("[data-held-foot]");
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await within(pane).findByRole("status", { name: "Opening the thread" })).toBeVisible();
+    expect(foot()).not.toBeNull();
+    expect(within(pane).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads.at(-1)?.reject(new Error("the read is refused")));
+    const failure = await within(pane).findByRole("alert");
+    expect(foot()).toBeNull();
+
+    act(() => within(failure).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads.at(-1)?.resolve(anchoredRead()));
+    expect(await within(pane).findByText(ANCHORED_REPLY)).toBeVisible();
+    expect(foot()).toContainElement(within(pane).getByRole("textbox", { name: "Reply" }));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the pane's editor draws a requirement with no slot", async () => {
   const { runtime, view } = renderPane(
     issueThread(),

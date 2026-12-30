@@ -144,6 +144,8 @@ function nav(change: Partial<PaneItemNav> = {}): PaneItemNav {
 }
 
 const DRAWN: DrawnHead = {
+  compactKind: true,
+  controlsRef: () => undefined,
   head: {
     actions: {
       more: {
@@ -157,7 +159,7 @@ const DRAWN: DrawnHead = {
     },
     flow: "wrap",
     issue: { issue: { elementTiming: undefined, issueKey: "CORE-1", title: "Core work" } },
-    kind: { compact: true, compactInTightHead: undefined, kind: "approval" },
+    kind: { compactInTightHead: undefined, kind: "approval" },
     urgency: {},
   },
   onRefusalHost: () => undefined,

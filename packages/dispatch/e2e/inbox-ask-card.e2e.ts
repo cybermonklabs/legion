@@ -1,5 +1,6 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
-import { type FakeSession, setLiveSessions } from "./agents";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { type FakeSession, setLiveSessions, setSessionSendState } from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -10,6 +11,7 @@ import {
   createProject,
   editArtifact,
   getInbox,
+  getIssue,
   latestVersion,
   patchIssue,
   renameArtifact,
@@ -25,7 +27,7 @@ import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
-import { drawer } from "./inbox-drawer";
+import { attachShot, drawer } from "./inbox-drawer";
 import {
   DONE,
   dragDividerTo,
@@ -150,13 +152,14 @@ async function seedApproval({
 }
 
 // SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
-test("the card head names the issue first, then priority, urgency, status and actions, with the kind, Previous, Next and the list button at its top right, and is one 44 px line once the card is 44 rem wide", async ({
+test("the card head names the issue first, then priority, urgency, status and actions, with the kind, Previous, Next and the list button at its top right, and keeps its controls on their own line when the card is wide", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
   const card = await openCard(page, 1440, id);
   const head = card.locator("[data-ask-card-head]");
   const line = card.locator("[data-pane-head-line]");
+  const second = card.locator("[data-pane-head-second]");
   const parts = {
     issue: head.locator("[data-ask-head-issue]"),
     kind: head.locator("[data-ask-kind]"),
@@ -242,26 +245,29 @@ test("the card head names the issue first, then priority, urgency, status and ac
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await dragDividerTo(page, 0);
   await expect
-    .poll(async () => (await boxOf(line, "the head's first line")).height, {
-      message: "the head of a card 44 rem wide is one 44 px line",
+    .poll(async () => (await boxOf(line, "the head's first line")).left, {
+      message: "the card is wider",
     })
-    .toBe(44);
+    .toBeLessThan(narrow.head.left);
   const wide = await measure();
+  const under = await boxOf(second, "the head's second line");
+  expect([wide.head.height, under.height], "the two lines' heights").toEqual([44, 36]);
   for (const [name, box] of Object.entries(wide.boxes)) {
-    expect(box.top, `${name} inside the one line`).toBeGreaterThanOrEqual(wide.head.top);
-    expect(box.bottom, `${name} inside the one line`).toBeLessThanOrEqual(wide.head.bottom);
+    const of = name === "issue" || name === "kind" ? wide.head : under;
+    expect(box.top, `${name} on its line`).toBeGreaterThanOrEqual(of.top);
+    expect(box.bottom, `${name} on its line`).toBeLessThanOrEqual(of.bottom);
   }
 });
 
 for (const name of ["Priority", "Snooze", "More"] as const) {
-  // SLOW(>=2s): one question seeded, its column taken across 44 rem and back with a head control focused, then open.
-  test(`the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
+  // SLOW(>=2s): one question seeded, its column in the issue's Threads tab taken across 44 rem and back with a head control focused, then open.
+  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
-    const card = await openCard(page, 1440, id);
-    await page.getByRole("button", { name: "Hide sidebar" }).click();
-    await dragDividerTo(page, 0);
+    await page.setViewportSize({ height: 900, width: 1728 });
+    await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+    const card = inboxPane(page).locator("article[data-ask-card]");
     const head = card.locator("[data-ask-card-head]");
     const control = {
       More: head.locator("[data-ask-more]"),
@@ -283,12 +289,12 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
       const over = (stands.top + stands.bottom) / 2 < line.bottom;
       expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
     };
-    await cross(1440, 1);
+    await cross(1728, 1);
 
     await control.focus();
     for (const [width, lines] of [
       [1024, 2],
-      [1440, 1],
+      [1728, 1],
     ] as const) {
       await cross(width, lines);
       await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
@@ -299,7 +305,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     await expect(menu, `${name} opens`).toBeVisible();
     for (const [width, lines] of [
       [1024, 2],
-      [1440, 1],
+      [1728, 1],
     ] as const) {
       await cross(width, lines);
       await expect(menu, `${name} is open at ${width} px`).toBeVisible();
@@ -374,6 +380,53 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
       { message: "the long title keeps at least half the head" }
     )
     .toBeGreaterThanOrEqual(0.5);
+});
+
+// SLOW(>=2s): one question seeded and its head read at two widths of the page and three of the drawer.
+test("the issue key stands 4 px more than a space before the title in the card's head, and copied text keeps the space", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  const expectGap = async (card: Locator, at: string) => {
+    const issue = card.locator(`[data-ask-card-head] [data-issue-unit="${key}"]`).first();
+    await expect(issue, `${at}: the head names the issue`).toBeVisible();
+    const read = await issue.evaluate((link) => {
+      const drawnKey = link.querySelector("[data-ask-issue-key]");
+      const title = link.querySelector("[data-card-issue-title]");
+      const text = drawnKey?.firstChild;
+      if (!(drawnKey instanceof HTMLElement) || title === null || !(text instanceof Text)) {
+        return null;
+      }
+      const box = (from: Node, start: number, end: number) => {
+        const range = document.createRange();
+        range.setStart(from, start);
+        range.setEnd(from, end);
+        return range.getBoundingClientRect();
+      };
+      const letters = text.data.trimEnd().length;
+      const words = document.createRange();
+      words.selectNodeContents(title);
+      const space = box(text, letters, text.data.length).width;
+      return {
+        gap: words.getBoundingClientRect().left - box(text, 0, letters).right,
+        space,
+        text: text.data,
+      };
+    });
+    if (read === null) throw new Error(`${at}: the head draws no key and title`);
+    expect(read.text, `${at}: the key ends with a no-break space`).toBe(`${key}\u00a0`);
+    expect(read.space, `${at}: the space is drawn`).toBeGreaterThan(1);
+    expect(read.gap - read.space, `${at}: the gap after the space`).toBeCloseTo(4, 0);
+  };
+  for (const width of [1440, 1024]) {
+    await expectGap(await openCard(page, width, id), `at ${width} px`);
+  }
+  for (const width of [1440, 1024, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}`);
+    await openInboxDrawer(page);
+    await expectGap(drawer(page), `in the drawer at ${width} px`);
+  }
 });
 
 async function questionAndFirstControl(
@@ -526,6 +579,47 @@ for (const width of [1440, 1024, 390]) {
     expect(refused).toBe(true);
     await expect(more, `${at} Assign to me shuts More`).toHaveAttribute("aria-expanded", "false");
     await expectNoteOverTheHead(page, card, at, still);
+  });
+}
+
+for (const { fits, urgency } of [
+  { fits: true, urgency: "high" },
+  { fits: false, urgency: "blocking" },
+] as const) {
+  // SLOW(>=2s): one question seeded on an issue nobody holds, then taken from the keyboard.
+  test(`at 1440 px Assign to me ${fits ? "stands beside Snooze" : "is a row of More where the head's second line has no room for it"}, once for a screen reader, and the keyboard takes the issue with it`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    if (!fits) await patchIssue(key, { priority: null });
+    await sql(
+      `UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`,
+      `UPDATE asks SET urgency = ${sqlLiteral(urgency)} WHERE id = ${sqlLiteral(id)}`
+    );
+    const card = await openCard(page, 1440, id);
+    const head = card.locator("[data-ask-card-head]");
+    const more = head.locator("[data-ask-more]");
+    const name = { exact: true, name: `Assign ${key} to me` };
+    const inHead = head.getByRole("button", name);
+    const inMenu = head.getByRole("menuitem", name);
+    await expect(inHead, "the button on the head's second line").toHaveCount(fits ? 1 : 0);
+    await openCardMore(card);
+    await expect(inMenu, "the row of More").toHaveCount(fits ? 0 : 1);
+    await page.keyboard.press("Escape");
+    await expect(more, "Escape shuts More").toBeFocused();
+
+    if (fits) {
+      await listTrigger(head, `Priority of ${key}`).focus();
+      await page.keyboard.press("Tab");
+      await expect(inHead, "Tab goes from the priority to Assign to me").toBeFocused();
+    } else {
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      await expect(inMenu, "Tab goes from More to its first row").toBeFocused();
+    }
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await getIssue(key)).assignee).toBe("alice");
+    if (!fits) await expect(more, "the landed write shuts More").toBeFocused();
   });
 }
 
@@ -2446,6 +2540,64 @@ for (const type of CARD_TYPES) {
       await expect(foot.getByText("Reply sent")).toHaveCount(0);
     });
   }
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one thread to an agent seeded, then three replies sent from its foot.
+  test(`at ${width} px a reply to an agent says Reply sent only once the agent's session took it, and else that it waits or why it failed`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "HOLD", name: "Hold" });
+    const issue = await createIssue({ project: "HOLD", title: "Lease handover" });
+    const root = await createMessage(issue.key, {
+      body: "Which mirror holds the lease?",
+      delivery: "steer",
+      target: `session:${THREAD_SESSION.session_id}`,
+    });
+    await createMessage(issue.key, { body: "The second one.", in_reply_to: root.id }, asSession());
+    const card = await openType(page, width, {
+      card: "article[data-inbox-thread-card]",
+      row: replyRowId(root.id),
+    });
+    const foot = heldFoot(card);
+    const said = foot.getByRole("status");
+    const send = async (body: string) => {
+      await foot.getByRole("textbox").fill(body);
+      await expect(said.filter({ hasText: /\S/ })).toHaveCount(0);
+      await foot.getByRole("button", { name: /^(Reply|Send)$/ }).click();
+      await expect(foot.getByRole("textbox")).toHaveValue("");
+    };
+    const expectWhole = async (words: string | RegExp) => {
+      const line = said.filter({ hasText: words });
+      await expect(line).toBeVisible();
+      await expect(said.filter({ hasText: "Reply sent" })).toHaveCount(0);
+      expect(
+        await line.evaluate((node) => {
+          const { left, right } = node.getBoundingClientRect();
+          return {
+            cut: node.scrollWidth - node.clientWidth,
+            inside: left >= 0 && right <= window.innerWidth,
+          };
+        }),
+        "the whole line is drawn"
+      ).toEqual({ cut: 0, inside: true });
+    };
+
+    await send("Keep it there.");
+    await expect(said.filter({ hasText: "Reply sent" })).toBeVisible();
+
+    await setSessionSendState(THREAD_SESSION.session_id, "stopped");
+    await send("Hand it back tonight.");
+    await expectWhole(
+      /^Queued: .+ is stopped; it gets the message if it runs again within 72 hours$/
+    );
+    await attachShot(page, test.info(), `reply-queued-${width}`);
+
+    await setLiveSessions([{ ...THREAD_SESSION, capabilities: ["btw"] }]);
+    await send("Then tell the ledger.");
+    await expectWhole(/^Failed: .*does not advertise steer/);
+  });
 }
 
 // SLOW(>=2s): one snoozed question, read beside the list and then in the drawer.

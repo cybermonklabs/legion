@@ -42,6 +42,12 @@ const OPENING_MS = 2500;
 
 const DRAWING = '[aria-busy="true"]';
 
+const LINE_HEIGHT = "h-9 pointer-coarse:h-11";
+
+export function FootLineRoom(): ReactNode {
+  return <div aria-hidden="true" className={LINE_HEIGHT} data-foot-line-room="" />;
+}
+
 const readersChoices = new WeakMap<QueryClient, Map<string, boolean>>();
 
 function choicesOf(client: QueryClient): Map<string, boolean> {
@@ -257,7 +263,7 @@ export function FootConversation({
       <button
         aria-controls={open ? areaId : undefined}
         aria-expanded={open}
-        className={`flex h-9 w-full min-w-0 items-center gap-2 px-4 text-left text-sm outline-none hover:bg-page-hair/40 focus-visible:ring-2 focus-visible:ring-inset max-md:px-3 pointer-coarse:h-11 ${focusVisibleRing} ${pageInkText}`}
+        className={`flex w-full min-w-0 items-center gap-2 px-4 text-left text-sm outline-none hover:bg-page-hair/40 focus-visible:ring-2 focus-visible:ring-inset max-md:px-3 ${LINE_HEIGHT} ${focusVisibleRing} ${pageInkText}`}
         data-foot-line=""
         data-foot-line-unread={fresh ? "" : undefined}
         onClick={() => choose(!open)}

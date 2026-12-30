@@ -252,12 +252,14 @@ function AssignButton({
   held,
   inMenu,
   issueKey,
+  onPress,
   viewer,
   write,
 }: {
   held: boolean;
   inMenu: boolean;
   issueKey: string;
+  onPress?: () => void;
   viewer: string;
   write: AskAssignWrite;
 }): ReactNode {
@@ -267,6 +269,7 @@ function AssignButton({
       data-inbox-assign=""
       onClick={(event) => {
         armHeldClick(event);
+        onPress?.();
         write.submit(viewer);
       }}
       pending={held}
@@ -320,32 +323,42 @@ export function HeadAssign({
   viewer,
 }: AssignFacts & { inMenu?: boolean; onSettled?: () => void }): ReactNode {
   const { held, write } = useDrawnAssign(askId, issueKey);
-  const out = useRef(false);
+  const pressed = useRef(false);
   useEffect(() => {
-    if (write.pending) out.current = true;
-    else if (out.current) {
-      out.current = false;
-      onSettled?.();
-    }
+    if (write.pending || !pressed.current) return;
+    pressed.current = false;
+    onSettled?.();
   }, [onSettled, write.pending]);
   const refusalHost = useContext(RefusalHost);
   if (!unassigned && !write.pending && !write.failed) return null;
   const message = write.error ?? `Could not assign ${issueKey} to you.`;
-  const note = !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
-    <KeptWriteNotice
-      alert
-      compact
-      message={message}
-      onDiscard={write.discard}
-      onRetry={write.retry}
-      retrying={held}
-    />
-  ) : (
-    <QueryError message={message} onRetry={write.retry} retrying={held} />
-  );
+  const note =
+    inMenu || !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
+      <KeptWriteNotice
+        alert
+        compact
+        message={message}
+        onDiscard={write.discard}
+        onRetry={write.retry}
+        retrying={held}
+      />
+    ) : (
+      <QueryError message={message} onRetry={write.retry} retrying={held} />
+    );
   return (
-    <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
-      <AssignButton held={held} inMenu={inMenu} issueKey={issueKey} viewer={viewer} write={write} />
+    <span
+      className={`relative inline-flex shrink-0 items-center ${inMenu ? "xl:any-pointer-coarse:min-h-11" : ""}`}
+    >
+      <AssignButton
+        held={held}
+        inMenu={inMenu}
+        issueKey={issueKey}
+        onPress={() => {
+          pressed.current = true;
+        }}
+        viewer={viewer}
+        write={write}
+      />
       {note === null ? null : refusalHost !== null ? (
         createPortal(note, refusalHost)
       ) : (

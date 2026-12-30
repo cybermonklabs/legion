@@ -63,11 +63,7 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  type DraftUpload,
-  DraftUploadStatus,
-  uploadErrorMessage,
-} from "../artifacts/ArtifactUpload";
+import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
 import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
@@ -88,13 +84,14 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
+  endedWithoutVerdict,
+  mayStandUnderAnotherKey,
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
@@ -184,6 +181,7 @@ import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "
 import { OutlineKindChips } from "./OutlineKindChips";
 import { OutlineTargetLine } from "./OutlineTargetLine";
 import { ReplyQuote } from "./ReplyQuote";
+import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
   addressWords,
@@ -358,6 +356,7 @@ export interface OutlineAnswers {
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
     readonly stopped: {
+      readonly doubted: string;
       readonly expired: string;
       readonly unconfirmed: { readonly after: string; readonly before: string };
     };
@@ -396,16 +395,13 @@ function outlineRefusalMessage(
   return answers.refused.other;
 }
 
-function outlineUploadMessage(
-  upload: Pick<DraftUpload<number>, "error" | "method">,
-  words: OutlineAnswers["upload"]
-): string {
-  if (endedStopped(upload)) {
-    if (!retriesUnderItsKey(upload.error)) return words.stopped.expired;
-    const { after, before } = words.stopped.unconfirmed;
-    return `${before}${KEY_HOURS}${after}`;
+function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
+  if (error !== null && endedWithoutVerdict(error)) {
+    const { doubted, expired, unconfirmed } = words.stopped;
+    if (mayStandUnderAnotherKey(error)) return doubted;
+    if (retriesUnderItsKey(error)) return `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`;
+    return error instanceof SendStoppedError ? expired : doubted;
   }
-  const { error } = upload;
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
@@ -624,11 +620,14 @@ export function MentionComposer({
     () => (hosted ? { anchor, edit, kind, owner, replyTo, statement } : undefined),
     [anchor, edit, hosted, kind, owner, replyTo, statement]
   );
-  const [repliedAt, setRepliedAt] = useState(0);
+  const [reply, setReply] = useState<{ readonly answer: unknown; readonly at: number }>({
+    answer: undefined,
+    at: 0,
+  });
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
     landed: (sent, answer, press) => {
-      setRepliedAt(Date.now());
+      setReply({ answer, at: Date.now() });
       landed(sent, answer, press);
     },
     refused: (held) =>
@@ -684,7 +683,8 @@ export function MentionComposer({
   const [body, setBody] = useState(initial.body);
   const inHeldFoot = useInHeldFoot();
   const frame = inHeldFoot ? undefined : callerFrame;
-  const replySent = useReplySent(body, repliedAt, inHeldFoot);
+  const replySent = useReplySent(body, reply.at, inHeldFoot);
+  const unsentReply = useUnsentReply(reply.answer);
   const reportBody = useRef(hostDraft?.onChange);
   reportBody.current = hostDraft?.onChange;
   useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
@@ -1289,6 +1289,7 @@ export function MentionComposer({
     sending,
     sendState,
     setPickerOpen,
+    unsentReply,
     writes,
   };
   if (dormant) return null;
@@ -1393,11 +1394,9 @@ export function MentionComposer({
 function outlineUploadRefusal(outline: OutlineLook, homes: DraftHomes): string | undefined {
   const { pastedElsewhere, upload } = homes;
   if (pastedElsewhere !== undefined || !upload.isError) return;
-  if (outline.answers !== undefined) return outlineUploadMessage(upload, outline.answers.upload);
-  return (
-    stoppedNote(upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made) ??
-    uploadErrorMessage(upload.error)
-  );
+  return outline.answers === undefined
+    ? uploadFailureNote(upload.error)
+    : outlineUploadMessage(upload.error, outline.answers.upload);
 }
 
 function composerUploadStatus(
@@ -1598,6 +1597,7 @@ interface SharedControls {
   readonly sending: boolean;
   readonly sendState: ReactNode;
   readonly setPickerOpen: (open: boolean) => void;
+  readonly unsentReply: ReturnType<typeof useUnsentReply>;
   readonly writes: DispatchWriting;
 }
 
@@ -1966,6 +1966,7 @@ function ComposerControls({
       sentTone={controls.replySent ? tones.foot : undefined}
       submitReason={submitReason}
       title={title}
+      unsent={controls.unsentReply}
     >
       {controls.sendState}
     </ComposerFoot>

@@ -20,6 +20,7 @@ export function ComposerFoot(props: {
   readonly sendClass?: string;
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
   readonly sentTone?: string;
+  readonly unsent?: ComponentProps<typeof ReplySent>["unsent"];
   readonly submitReason: string | undefined;
   readonly title: string;
 }): ReactNode {
@@ -47,6 +48,7 @@ function renderComposerFoot(
     sentTone,
     submitReason,
     title,
+    unsent,
   }: ComponentProps<typeof ComposerFoot>,
   pillsBeforeSend: boolean
 ): ReactNode {
@@ -66,7 +68,12 @@ function renderComposerFoot(
       >
         {title}
       </RefusableButton>
-      {sentTone === undefined ? null : <ReplySent className={`ps-2 ${sentTone}`} />}
+      {sentTone === undefined ? null : (
+        <ReplySent
+          className={`${unsent === undefined ? "ps-2" : ""} ${sentTone}`}
+          unsent={unsent}
+        />
+      )}
       {hint}
       {pillsBeforeSend ? null : draftPills}
     </>
