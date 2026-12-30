@@ -439,8 +439,7 @@ type Client struct {
 	streamSubscription recoverableSubscription
 	coreSubscriptions  map[string]*recoverableSubscription
 	stopMode           clientStopMode
-	coreAnswerConn     *nats.Conn
-	coreAnswerError    error
+	coreAnswers        map[*nats.Conn]error
 	coreAnswerChanged  chan struct{}
 
 	reconnectHooksMu   sync.Mutex
@@ -1596,10 +1595,10 @@ func (c *Client) CoreRefusal(ctx context.Context, conn *nats.Conn, subject strin
 			c.coreAnswerChanged = make(chan struct{})
 		}
 		changed := c.coreAnswerChanged
-		seenConn, seenError := c.coreAnswerConn, c.coreAnswerError
+		seen, heard := c.coreAnswers[conn]
 		c.subscriptionsMu.Unlock()
 		last := conn.LastError()
-		if last == nil || seenConn == conn && SameError(seenError, last) {
+		if last == nil || heard && SameError(seen, last) {
 			break
 		}
 		select {
@@ -1833,12 +1832,13 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 func (c *Client) noteCoreAnswer(conn *nats.Conn, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if conn != c.Conn {
-		return
-	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	c.coreAnswerConn, c.coreAnswerError = conn, err
+	maps.DeleteFunc(c.coreAnswers, func(heard *nats.Conn, _ error) bool { return heard != c.Conn })
+	if c.coreAnswers == nil {
+		c.coreAnswers = make(map[*nats.Conn]error)
+	}
+	c.coreAnswers[conn] = err
 	if c.coreAnswerChanged != nil {
 		close(c.coreAnswerChanged)
 		c.coreAnswerChanged = nil

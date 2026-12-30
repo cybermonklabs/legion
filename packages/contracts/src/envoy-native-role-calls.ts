@@ -561,7 +561,7 @@ function readGroupState(reader: RecordReader): RoleGroupState {
 }
 
 function groupStateText(state: RoleGroupState): string {
-  return object([
+  return objectText([
     ["side", quoted(state.side)],
     ["number", number(state.number)],
   ]);
@@ -605,7 +605,7 @@ export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
     ["listener_serves_all", String(answer.listener_serves_all)],
     [
       "groups",
-      object([
+      objectText([
         ["small", groupStateText(answer.groups.small)],
         ["rest", groupStateText(answer.groups.rest)],
       ]),
