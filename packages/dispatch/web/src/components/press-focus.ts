@@ -54,6 +54,8 @@ function focusNamed({ byPointer, landings }: ReaderPress): boolean {
   return false;
 }
 
+const PRESSABLE = "a, button, input, label, select, summary, textarea, [role]";
+
 interface ReaderPress {
   readonly back: ReturnType<typeof returnFromPlaceOf>;
   readonly byPointer: boolean;
@@ -62,20 +64,27 @@ interface ReaderPress {
   readonly from: Location;
   readonly handledByPart: () => boolean;
   readonly landings: readonly NamedLanding[];
+  readonly pressed: Element;
 }
 
 function readerPressOf(event: Event, from: Location): ReaderPress | null {
   const control = controlOfPress(event);
   if (control === null) return null;
   const owner = focusLossOwnerOf(control);
+  const { target } = event;
+  const pressed =
+    event instanceof MouseEvent && target instanceof Element
+      ? (target.closest(PRESSABLE) ?? target)
+      : control;
   return {
     back: returnFromPlaceOf(control),
     byPointer: event instanceof MouseEvent && event.detail > 0,
     control,
-    followsLink: control.matches("a[href]"),
+    followsLink: pressed.closest("a[href]") !== null,
     from,
     handledByPart: () => owner?.() === true,
     landings: landingsNamedAt(control),
+    pressed,
   };
 }
 
@@ -88,8 +97,8 @@ export function useFocusAfterPress(main: RefObject<HTMLElement | null>): void {
     let forget = () => {};
     const handOn = (press: ReaderPress, again: boolean) => {
       forget = afterComponents(() => {
-        const { back, byPointer, followsLink, from, handledByPart } = press;
-        if (!focusWentWith()) return;
+        const { back, byPointer, control, followsLink, from, handledByPart, pressed } = press;
+        if (!focusWentWith() || (!control.contains(pressed) && present(pressed))) return;
         if (pressArmed()) {
           if (again) handOn(press, false);
           return;

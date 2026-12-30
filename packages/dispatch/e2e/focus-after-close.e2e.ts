@@ -987,10 +987,6 @@ for (const [label, arrange] of Object.entries(TAKEN_AWAY)) {
     await control.focus();
     await act();
     await expect(control, `${label}: the control leaves the page`).toHaveCount(0);
-    await page.waitForTimeout(700);
-    console.log(
-      `LANDED ${label}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`
-    );
     await expectHandoff(page, target, label);
   });
 }
@@ -1026,10 +1022,6 @@ for (const [name, first] of [
       "data-inbox-reading-row",
       order[1 - first] ?? ""
     );
-    await page.waitForTimeout(700);
-    console.log(
-      `LANDED ${name}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`
-    );
     await expectHandoff(page, control, name);
   });
 }
@@ -1050,10 +1042,6 @@ for (const [label, ask] of [
     await control.focus();
     await control.press("Enter");
     await expect(control, `${label}: the panel shuts`).toBeHidden();
-    await page.waitForTimeout(700);
-    console.log(
-      `LANDED ${label}: ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 220))}`
-    );
     await expectHandoff(page, paneScroller(page), label);
   });
 }

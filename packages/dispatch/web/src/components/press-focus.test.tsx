@@ -167,6 +167,35 @@ test("a part whose focus ends with the press still hands on the focus of the pre
   expect(button("Before")).toHaveFocus();
 });
 
+function Switched({ ownLeaves }: { ownLeaves: boolean }): ReactNode {
+  const [gone, setGone] = useState(false);
+  return (
+    <>
+      <button type="button">Before</button>
+      {gone ? null : <button type="button">Focused</button>}
+      {gone && ownLeaves ? null : (
+        <button
+          onClick={() => setGone(true)}
+          onMouseDown={(event) => event.preventDefault()}
+          type="button"
+        >
+          Switch
+        </button>
+      )}
+    </>
+  );
+}
+
+for (const ownLeaves of [true, false]) {
+  test(`a click that leaves the focus where it was hands it on ${ownLeaves ? "when the pressed button leaves too" : "to nothing while the pressed button stays"}`, async () => {
+    shell(<Switched ownLeaves={ownLeaves} />);
+    button("Focused").focus();
+    await userEvent.click(button("Switch"));
+    await settled();
+    expect(ownLeaves ? button("Before") : document.body).toHaveFocus();
+  });
+}
+
 test("a region that leaves and names no control gives the focus to the main part", async () => {
   function Notice(): ReactNode {
     const [shown, setShown] = useState(true);
