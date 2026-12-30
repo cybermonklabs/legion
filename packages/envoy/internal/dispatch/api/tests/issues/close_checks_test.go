@@ -172,6 +172,83 @@ func TestACloseIsTakenOnceEveryCheckPasses(t *testing.T) {
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
 }
 
+// The write of a version can leave its block index to the background pass. Until that pass, the
+// index holds the check's words from before the write.
+func TestAPassOfEarlierWordsHoldsNoCloseWhileTheIndexIsOwed(t *testing.T) {
+	t.Parallel()
+	const (
+		bound    = 20
+		before   = "The server builds at the head."
+		reworded = "The server builds and starts at the head."
+	)
+	check := func(words string) string {
+		return ":::check{#k1 " + apitest.CiCheckOrdinary + "}\n" + words + "\n:::\n"
+	}
+	rows := "\n" + strings.Repeat("A line of its own.\n\n", bound)
+	edit := func(ops ...map[string]string) func(*testing.T, http.Handler, string, string) {
+		return func(t *testing.T, handler http.Handler, _, document string) {
+			testserver.AgentEdit(t, handler, document, 2, append(ops, map[string]string{"op": "insert", "markdown": rows, "after": "end"})...)
+		}
+	}
+	upload := func(words string) func(*testing.T, http.Handler, string, string) {
+		return func(t *testing.T, handler http.Handler, issue, _ string) {
+			apitest.CloseCheckDocument(t, handler, issue, check(words)+rows)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		write func(t *testing.T, handler http.Handler, issue, document string)
+		moved bool
+	}{
+		{"an agent's edit that changes the words", edit(map[string]string{"op": "replace", "find": before, "with": reworded}), true},
+		{"an agent's edit that keeps the words", edit(), false},
+		{"an upload that changes the words", upload(reworded), true},
+		{"an upload that keeps the words", upload(before), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.DeferBlockIndexBlocks = bound
+			handler, database, deps := testserver.NewTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, row.name).Key
+			apitest.CloseCheckDocument(t, handler, issue, check(before))
+			head := apitest.CloseCheckStoredMerge(t, database, issue)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
+			read := apitest.ReadResults(t, handler, issue)
+			if stands := apitest.CheckOf(t, read, "k1").PassStands; stands.Answer != "yes" {
+				t.Fatalf("before the write, k1 stands %+v, want yes", stands)
+			}
+			document := read.VerificationArtifactID
+			apitest.RequireIndexedAt(t, database, document, 1)
+
+			row.write(t, handler, issue, document)
+			if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
+				t.Fatalf("the write indexed version %d itself, want its index left to the pass", *indexed)
+			}
+			standing := func(when, want string) {
+				t.Helper()
+				if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != want {
+					t.Errorf("%s, k1 stands %+v, want %s", when, stands, want)
+				}
+			}
+			if !row.moved {
+				standing("while the index is owed", "yes")
+				apitest.RequireTaken(t, "close with a pass of these words", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+				apitest.CloseCheckStatus(t, database, issue, "done", true)
+				return
+			}
+			standing("while the index is owed", "no")
+			apitest.CloseCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+			apitest.CloseCheckStatus(t, database, issue, "triage", false)
+
+			testserver.ReconcileBlockIndexPass(t, deps)
+			apitest.RequireIndexedAt(t, database, document, 2)
+			standing("after the pass", "no")
+			apitest.CloseCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		})
+	}
+}
+
 func TestACloseIsTakenOnceAnInapplicableCheckIsRemoved(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{apitest.CloseCheckRepo: true}, func(string, string) string { return "diverged" })
