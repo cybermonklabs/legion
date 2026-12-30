@@ -358,6 +358,7 @@ func TestBiomeRecordsFollowTheDeclaredTag(t *testing.T) {
 	interleaved := recordFixture(t, "biome-interleaved")
 	config := recordFixture(t, "biome-config")
 	truncated := recordFixture(t, "biome-truncated")
+	elided := recordFixture(t, "biome-elided")
 	const dispatchLint = "//scripts/dispatch:lint"
 	for _, tc := range []struct {
 		name  string
@@ -382,6 +383,12 @@ func TestBiomeRecordsFollowTheDeclaredTag(t *testing.T) {
 			assertRecordHeaders(t, target.Records, []string{"scripts/conflicts/probe-wide.ts format\n"})
 			if !strings.HasSuffix(target.Records[0], "\n  94 more lines truncated") {
 				t.Fatalf("the record lost Biome's truncation line: %q", target.Records[0])
+			}
+		}},
+		{"elided_frame_records", recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: elided, tags: biomeTags, marked: true}, func(t *testing.T, target recordedTarget) {
+			assertRecordHeaders(t, target.Records, []string{"scripts/conflicts/probe-unreach.ts:3:3 lint/correctness/noUnreachable\n"})
+			if !strings.Contains(target.Records[0], "\n   > 4 │   n = n + 2;\n        ...\n  > 26 │   n = n + 24;\n") {
+				t.Fatalf("the record lost Biome's elided frame line: %q", target.Records[0])
 			}
 		}},
 		{"summary_first_records", recordedLegInput{label: dispatchLint, class: "sh_test", log: summaryFirst, tags: biomeTags, marked: true}, func(t *testing.T, target recordedTarget) {
