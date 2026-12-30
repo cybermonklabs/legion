@@ -223,7 +223,7 @@ func TestLiveKeptUntilJoinedToARateLimitedFlightGetsTheBrokersAnswer(t *testing.
 		t.Fatalf("the spending request from the emptied address answered %v, want ErrRateLimited", err)
 	}
 	got := testwait.Receive(t, "the LiveKeptUntil caller to be answered", checked)
-	if want := rig.clock.now().Add(time.Duration(*answer.ValidFor) * time.Second); got.err != nil || got.caller.Session != "ses_a1b2c3" || !got.until.Equal(want) {
+	if want := rig.clock.now().Add(6 * time.Second); got.err != nil || got.caller.Session != "ses_a1b2c3" || !got.until.Equal(want) {
 		t.Fatalf("LiveKeptUntil joined to the rate-limited flight = %+v, %v, %v; want the broker's live answer, kept until %v",
 			got.caller, got.until, got.err, want)
 	}
