@@ -138,10 +138,12 @@ describe("lost gap times and open_start", () => {
     const first = await program.signIn();
     const { log } = service.moment();
     await pass(5_000);
-    await program.stored({ start: false, base: first, add: [B] });
+    const { list: base } = await program.stored({ start: false, base: first, add: [B] });
     service.restore({ log });
     service.growLog(2n);
     await pass(3_000);
+    expect((await program.page()).gaps).toEqual([]);
+    await program.list({ start: false, base });
     expect((await program.page()).gaps).toEqual([openLost(8_000)]);
   });
 

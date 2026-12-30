@@ -1,36 +1,59 @@
-import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
-import { type Facts, movesTo, readingOf, waitUntil } from "./facts";
-import { SESSION } from "./context";
+import type { SessionLiveCopy } from "@legion/contracts/envoy-native";
+import { shownIn, without } from "./dropped";
+import type { Facts } from "./facts";
 import type { Seen } from "./judge";
+import { doubtedBy, knownDone, movesTo, takenAgain } from "./mailbox";
+import { spotOf } from "./page-place";
+import { readingOf } from "./reading";
+import { startOwed } from "./restoration";
+import { waitUntil } from "./waits";
 
-export function heartbeatFacts(facts: Facts, mail: HeartbeatMail | undefined): Facts {
-  if (mail?.state !== "known") return { ...facts, bad: new Set() };
-  if (facts.left.has(mail.mailbox_id)) return { ...facts, bad: new Set(), isDoubted: true };
-  const next = movesTo(facts, mail.mailbox_id);
-  const heard = mail.newest.get(SESSION) ?? 0n;
+const signsInAnew = ({ link, open }: Facts): boolean =>
+  [...open.values()].some(
+    ({ link: own, request }) =>
+      own === link &&
+      request.verb === "list" &&
+      !("end" in request.request) &&
+      request.request.start &&
+      request.request.base === null
+  );
+
+/** @internal Another log than that of the list begins a sign-in without a base, and an answer to a call from before settles
+ * nothing any more. A page of a read from before may be dropped, so the next read may name the number of before. While such a
+ * sign-in or a lost list is open, the name begins nothing new, and before the first list of the program it says nothing. While
+ * the host is asked for its topics, only a live copy begins one. Its base may be null, since the copy names another log, or
+ * the list that waited for the host, since a sign-in after `changed` stays owed on the answered base. A sign-in without a base
+ * that is out already serves for the log that a heartbeat names. */
+export function namesLog(facts: Facts, log: string, by: "heartbeat" | "live copy"): Facts {
+  if (facts.isRecovering || facts.listAnswers === 0) return facts;
+  if (facts.question === "open" && by === "heartbeat") return facts;
+  if (by === "heartbeat" && signsInAnew(facts)) return { ...facts, logHeard: log };
+  if (!facts.holdsList || facts.logHeard === log) return { ...facts, logHeard: log };
   return {
-    ...next,
-    bad: new Set(),
-    causes: next.causes + 1,
-    logHeard: mail.log_id,
-    startNeededAfter:
-      mail.replaces_wanted || (facts.logHeard !== undefined && facts.logHeard !== mail.log_id)
-        ? facts.newest
-        : facts.startNeededAfter,
-    listResetThrough:
-      !facts.slept.isLost && facts.logHeard !== undefined && facts.logHeard !== mail.log_id
-        ? facts.newest
-        : facts.listResetThrough,
-    highestHeard: heard > next.highestHeard ? heard : next.highestHeard,
+    ...facts,
+    logHeard: log,
+    holdsList: false,
+    startNeededAfter: facts.newest,
+    listResetThrough: facts.newest,
+    had: { ...facts.had, since: facts.newest + 1 },
+    trying: new Set(),
   };
 }
 
 export function liveHeard(facts: Facts, store: string, seq: bigint, id: string | undefined): Facts {
-  if (facts.left.has(store)) return { ...facts, isDoubted: true };
+  if (facts.left.has(store))
+    return {
+      ...doubtedBy(facts, store),
+      dropped: id === undefined ? facts.dropped : shownIn(facts, [{ store, seq, id }]),
+    };
   const next = movesTo(facts, store);
   return {
     ...next,
     causes: next.causes + 1,
+    completed:
+      id === undefined ? next.completed : knownDone(next, id, { store, seq, call: undefined }),
+    taken: id === undefined ? next.taken : takenAgain(next, id, { store, seq }),
+    dropped: id === undefined ? next.dropped : shownIn(next, [{ store, seq, id }]),
     highestHeard: next === facts && seq > next.highestHeard ? seq : next.highestHeard,
     highestById:
       id === undefined ||
@@ -56,22 +79,24 @@ export function liveFacts(
   live: SessionLiveCopy,
   own: boolean,
   { host, now }: Seen,
-  hostCalls: number
+  hostCalls: number,
+  isFirstOfStore: boolean
 ): Facts {
   if (!own || facts.left.has(live.mailbox_id)) return facts;
   const current = movesTo(facts, live.mailbox_id);
   if (current !== facts) return current;
   const { copy } = live;
   const isOtherLog =
+    !startOwed(current) &&
     "log_id" in copy &&
-    current.firstList !== undefined &&
+    current.firstList?.rights === current.rights &&
     copy.log_id !== current.firstList.list.log_id;
   const observed = {
-    ...current,
-    highestHeard: copy.seq > current.highestHeard ? copy.seq : current.highestHeard,
-    startNeededAfter: isOtherLog ? current.newest : current.startNeededAfter,
-    listResetThrough:
-      isOtherLog && !current.slept.isLost ? current.newest : current.listResetThrough,
+    ...(isOtherLog ? namesLog(current, copy.log_id, "live copy") : current),
+    highestHeard:
+      (isFirstOfStore && current.left.size > 0) || copy.seq <= current.highestHeard
+        ? current.highestHeard
+        : copy.seq,
   };
   const reading = readingOf(current);
   const first = current.firstList?.list;
@@ -103,6 +128,9 @@ export function liveFacts(
   return {
     ...observed,
     liveThrough: { seq: copy.seq, log_id: copy.log_id, log_seq: copy.log_seq },
+    reached: copy.seq > current.reached ? copy.seq : current.reached,
+    dropped: without(current.dropped, { store: live.mailbox_id, seq: copy.seq }),
+    spots: new Set([...current.spots, spotOf(live.mailbox_id, copy)]),
     copies: [
       ...current.copies,
       { store: live.mailbox_id, copy, call: undefined, link: current.link, signIn: current.signIn },

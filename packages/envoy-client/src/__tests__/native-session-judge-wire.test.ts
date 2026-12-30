@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  ROLE_AUTHORITY_HEADER,
   encodeSessionMailRequest,
+  ROLE_AUTHORITY_HEADER,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
 import { Bench } from "../../test/native/session-judge/cases";
