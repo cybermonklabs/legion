@@ -1250,7 +1250,7 @@ Where the start lies past that stream's end, the consumer would pass over the st
 If the new stream grows up to that start within the second before that restart, messages that another listener's relay of the session has taken can come a second time, until the next change.
 A start that names no stream, as that of a consumer that the restart adopted, and a stream with no identity lead to one more restart too, as does a filter that a restart could not give a consumer it adopted.
 The relay opens no pull for a start that names no stream.
-A message can then come a second time where three things meet: the create got no answer, another listener's relay of the session restarts for a reason of its own right after the adoption, and its session still works on the message when this relay restarts a second later.
+Until the next change, a message can then come a second time where three things meet: the create got no answer, another listener's relay of the session restarts for a reason of its own right after the adoption, and its session still works on the message when this relay restarts a second later.
 A start that is refused for one of these three reasons (another stream's end, no stream, no identity) still ends what made its restart replace the consumer: an unconfirmed message outside the filter, a pull that ended, or a request that an earlier run left.
 So the next restart keeps the consumer that this one made, except where it still starts past the stream's end or something else speaks against it, and a message that the session has confirmed meanwhile through another listener's relay does not come again.
 The read is a check and no binding: it says nothing of a stream made again after it was answered, and a stream that is newer than the consumer leaves the start as it is.
@@ -1277,7 +1277,7 @@ It also comes after a restart of the relay that forgot what the lost consumer ha
 
 The check after a pause compares the consumer with the creation time that the relay's run holds (`probeIncarnationMatches`).
 With fixed names, where a restart keeps a consumer that another process made again during that restart, the run holds the new consumer's time and not that of the restart's first read.
-So that check finds the consumer unchanged, the relay restarts only later, and what another listener's session works on at that later moment can come a second time.
+So that check finds the consumer unchanged, the relay restarts only later, and what another listener's session works on at that later moment can come a second time, until the next change.
 It takes a consumer made again within the restart, a session that stays silent over the receipt wait, and another listener's relay of the session that works on a message when the relay restarts.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
@@ -1322,7 +1322,7 @@ The entries count beside the ranges because adjacent settled sequences join one 
 The read goes by the consumer's name (`bus.SessionConsumers.InfoByName`) and leaves the session's record as it is.
 With fresh names a read by the session (`bus.SessionConsumers.Info`) can give up a replacement that another listener left open there, and then a message that the consumer's old filter passed over is lost.
 So this read leaves an open replacement open.
-A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time.
+A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
 It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
 A relay under the bound makes no such read.
 A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
@@ -1957,7 +1957,7 @@ A restart that had not found the consumer gone, deletes it itself and then fails
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 With fresh names a restart that finds the named consumer gone reads the session's record once more, for the count alone: where another process has changed the record so that it no longer says that the session has none, or where that read fails, the relay looks again and counts no find (`bus.ErrSessionConsumerUnsettled`).
 Its waits do not begin anew there, as they do after a find that counts, so its next look can come later or earlier than after such a find.
-Where it comes earlier, a message that another listener's session has taken and not yet confirmed can come a second time.
+Where it comes earlier, a message that another listener's session has taken and not yet confirmed can come a second time, until the next change.
 That takes another consumer, which another process makes within the second after a look that found none, and before it a changed record or one refused read of it.
 A call that makes the consumer after such a failed read counts no find either.
 Another listener's restart may have deleted the consumer and not made it again yet.
