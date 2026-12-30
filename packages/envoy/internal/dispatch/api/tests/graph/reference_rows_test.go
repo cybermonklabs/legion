@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -295,6 +296,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	t.Parallel()
 	counter := &testserver.RoundTrips{}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: counter})
+	storetest.TurnRowSecurityOn(t, rig.Database)
 	handler := rig.Handler
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
@@ -511,6 +513,7 @@ func referenceRowsParentFixture(t *testing.T, options testserver.TestServerOptio
 	t.Helper()
 	options.Settle = time.Hour
 	handler, database, deps := testserver.NewTestServer(t, options)
+	storetest.TurnRowSecurityOn(t, database)
 	apitest.CreateReferenceAPIProject(t, handler, "ACME")
 	apitest.CreateReferenceAPIProject(t, handler, "PRIV")
 	for _, project := range []string{"ACME", "PRIV"} {
