@@ -1341,7 +1341,7 @@ func sameShape(before, after requests.AirlockSecret) bool {
 	return before.Type == after.Type &&
 		before.GitHubValue == after.GitHubValue &&
 		(before.Limited || !after.Limited) &&
-		(before.ChannelsOnly || !after.ChannelsOnly)
+		true /* MUTANT: the Legion Slack bot token gained is not read */
 }
 
 // bodyTape is a request's body that keeps what is read of it, so that a check of the body that
