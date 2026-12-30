@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,9 +37,13 @@ var mixTestFixtures = []string{
 }
 
 type fakeLogging struct {
-	entries []loggingEntry
-	maxPage int
-	fail    func(filter string, page int) bool
+	entries    []loggingEntry
+	maxPage    int
+	fail       func(filter string, page int) bool
+	failStatus int
+	lost       func(at time.Time) bool
+	counter    func(minute int64) int
+	changes    func(minute int64) int
 
 	mu            sync.Mutex
 	requests      int
@@ -78,7 +83,7 @@ func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		offset, _ = strconv.Atoi(req.PageToken)
 	}
 	if f.fail != nil && f.fail(req.Filter, offset/size+1) {
-		http.Error(w, "backend error", http.StatusInternalServerError)
+		http.Error(w, "backend error", cmp.Or(f.failStatus, http.StatusInternalServerError))
 		return
 	}
 	var matched []loggingEntry
@@ -88,7 +93,7 @@ func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if holds {
+		if holds && (f.lost == nil || !f.lost(e.Timestamp)) {
 			matched = append(matched, e)
 		}
 	}
@@ -153,6 +158,59 @@ func fakeMonitoring() http.Handler {
 	})
 }
 
+// countedLines is a log with one line in each second of the spans, beside a counter that rises by
+// 60 in every minute.
+func countedLines(t *testing.T, spans ...[2]time.Time) *fakeLogging {
+	t.Helper()
+	logging := &fakeLogging{counter: func(int64) int { return 60 }}
+	line := mixFixture(t, "issue-read")
+	for _, span := range spans {
+		for at := span[0]; at.Before(span[1]); at = at.Add(time.Second) {
+			line.Timestamp = at
+			logging.entries = append(logging.entries, line)
+		}
+	}
+	return logging
+}
+
+// countingMonitoring answers the request counter from the log's counter, else from the lines that
+// the log was given, those that it lost among them, and every other query as fakeMonitoring does.
+const (
+	productionTestSelector = `envoy_dispatch_http_request_duration_seconds_count{namespace="dispatch"}`
+	productionTestPromBase = "/v1/projects/example-project/location/global/prometheus"
+)
+
+func countingMonitoring(logging *fakeLogging) http.Handler {
+	lines := map[int64]int{}
+	for _, e := range logging.entries {
+		lines[e.Timestamp.Unix()/60]++
+	}
+	counter := logging.counter
+	if counter == nil {
+		counter = func(minute int64) int { return lines[minute] }
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		answer := counter
+		switch {
+		case q.Get("query") == serverChangesQuery(productionTestSelector) && q.Get("step") == "60s":
+			if answer = logging.changes; answer == nil {
+				answer = func(int64) int { return 0 }
+			}
+		case q.Get("query") != "sum(increase("+productionTestSelector+"[1m]))" || q.Get("step") != "60s":
+			fakeMonitoring().ServeHTTP(w, r)
+			return
+		}
+		start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+		var values []string
+		for at := start; at <= end; at += 60 {
+			values = append(values, fmt.Sprintf(`[%d,"%d"]`, at, answer(at/60-1)))
+		}
+		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[%s]}]}}`, strings.Join(values, ","))
+	})
+}
+
 func mixFixture(t *testing.T, name string) loggingEntry {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "requestlines", name+".json"))
@@ -183,6 +241,17 @@ type mixFetchRun struct {
 	dir  string
 }
 
+func mixFetchOf(t *testing.T, dir string, logging *fakeLogging, extra ...string) error {
+	t.Helper()
+	logSrv := httptest.NewServer(logging)
+	defer logSrv.Close()
+	monSrv := httptest.NewServer(countingMonitoring(logging))
+	defer monSrv.Close()
+	args := append([]string{"-out", dir, "-view", mixTestView, "-requests-selector", productionTestSelector,
+		"-logging-api", logSrv.URL, "-monitoring-api", monSrv.URL, "-prometheus-api", monSrv.URL + productionTestPromBase}, extra...)
+	return mixFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})
+}
+
 func runMixFetchAgainst(t *testing.T, logging *fakeLogging, extra ...string) mixFetchRun {
 	t.Helper()
 	return runMixFetchIn(t, t.TempDir(), logging, extra...)
@@ -190,18 +259,9 @@ func runMixFetchAgainst(t *testing.T, logging *fakeLogging, extra ...string) mix
 
 func runMixFetchIn(t *testing.T, dir string, logging *fakeLogging, extra ...string) mixFetchRun {
 	t.Helper()
-	logSrv := httptest.NewServer(logging)
-	defer logSrv.Close()
-	monSrv := httptest.NewServer(fakeMonitoring())
-	defer monSrv.Close()
-	args := []string{
+	run := mixFetchRun{dir: dir, err: mixFetchOf(t, dir, logging, append([]string{
 		"-from", mixTestFrom.Format(time.RFC3339), "-to", mixTestFrom.Add(24 * time.Hour).Format(time.RFC3339),
-		"-out", dir, "-view", mixTestView, "-project", "example-project", "-sessions-query", mixTestSessionsQuery,
-		"-logging-api", logSrv.URL, "-monitoring-api", monSrv.URL,
-		"-prometheus-api", monSrv.URL + "/v1/projects/example-project/location/global/prometheus",
-	}
-	args = append(args, extra...)
-	run := mixFetchRun{dir: dir, err: mixFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})}
+		"-project", "example-project", "-sessions-query", mixTestSessionsQuery}, extra...)...)}
 	b, err := os.ReadFile(filepath.Join(dir, "mix-2026-11-30.json"))
 	if err != nil {
 		t.Fatalf("mix-fetch wrote no mix-2026-11-30.json (its error: %v): %v", run.err, err)
@@ -229,6 +289,35 @@ func (run mixFetchRun) route(t *testing.T, method, route string) mixRoute {
 	return mixRoute{}
 }
 
+func asJSONLine(t *testing.T, e loggingEntry) loggingEntry {
+	t.Helper()
+	fields, err := parseLineFields(e.TextPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{}
+	for _, field := range fields {
+		switch field.Key {
+		case "msg":
+			payload["message"] = field.Value
+		case "level":
+			payload["severity"] = field.Value
+		case "status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms":
+			payload[field.Key] = json.Number(field.Value)
+		default:
+			payload[field.Key] = field.Value
+		}
+	}
+	e.TextPayload = ""
+	if e.JSONPayload, err = json.Marshal(payload); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// TestMixFetchParsesEveryLineShape: each shape of request line gives its fields, and the mix of a
+// day of them. The day is the same byte for byte when production writes each line as JSON.
+//
 //nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchParsesEveryLineShape(t *testing.T) {
 	type want struct {
@@ -345,7 +434,17 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 	if got := len(run.doc.Routes); got != 12 {
 		t.Errorf("the mix holds %d routes, want the fixtures' 12", got)
 	}
+	inJSON := &fakeLogging{}
+	for _, e := range logging.entries {
+		inJSON.entries = append(inJSON.entries, asJSONLine(t, e))
+	}
+	if other := runMixFetchAgainst(t, inJSON); other.err != nil || other.json != run.json {
+		t.Errorf("the same lines written as JSON give another mix (error %v):\n%s\nwant\n%s", other.err, other.json, run.json)
+	}
 	issue := run.route(t, "GET", "/api/v1/issues/{key}")
+	if want := (mixDBMs{Lines: 3, TotalMs: 21 + 923 + 63}); issue.DBMs == nil || *issue.DBMs != want {
+		t.Errorf("issue read's database time %+v, want %+v, that of all its lines of the day", issue.DBMs, want)
+	}
 	if want := (mixBytes{P50: 10954, P95: 21974}); issue.AnswerBytes != want {
 		t.Errorf("issue read's answer bytes %+v, want %+v (of 7530, 10954, 21974)", issue.AnswerBytes, want)
 	}
@@ -407,7 +506,7 @@ func TestARouteAbsentFromTheSampleWithMoreThan1000CallsQualifies(t *testing.T) {
 			return !at.Before(start) && at.Before(start.Add(mixSampleWindow))
 		})
 	}
-	logging := &fakeLogging{}
+	logging := &fakeLogging{counter: func(int64) int { return 0 }}
 	line := mixFixture(t, "key-hole")
 	for at := mixTestFrom.Add(5 * time.Second); len(logging.entries) < 1001; at = at.Add(37 * time.Second) {
 		if !inSample(at) {
@@ -424,11 +523,35 @@ func TestARouteAbsentFromTheSampleWithMoreThan1000CallsQualifies(t *testing.T) {
 		t.Fatalf("the sample read %g lines a day; the test put none in a window", run.doc.Totals.RequestLines)
 	}
 	r := run.route(t, "GET", "/api/v1/issues/{key}/events")
-	if r.RequestsPerDay != 1001 || r.Basis != mixBasisExact {
-		t.Fatalf("GET /api/v1/issues/{key}/events: %g a day from %s, want 1001 from an exact count", r.RequestsPerDay, r.Basis)
+	if want := (mixDBMs{Lines: 1001, TotalMs: 1001 * 4}); r.RequestsPerDay != 1001 || r.Basis != mixBasisExact || r.DBMs == nil || *r.DBMs != want {
+		t.Fatalf("GET /api/v1/issues/{key}/events: %g a day from %s, database time %+v; want 1001 from an exact count, and %+v from all its lines of the day", r.RequestsPerDay, r.Basis, r.DBMs, want)
 	}
 	if r.RequestsPerDay <= 1000 {
 		t.Fatal("the route does not qualify for the judge's routes over 1,000 a day")
+	}
+}
+
+// TestMixFetchWaitsOutAQuotaThatOthersUse: Cloud Logging's read quota is the project's, so other
+// readers can use it up for minutes, and a capture that gave the window up would lose its whole day.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
+func TestMixFetchWaitsOutAQuotaThatOthersUse(t *testing.T) {
+	starts := mixSampleStarts(mixTestFrom)
+	short := timeFilter(starts[5], starts[5].Add(mixSampleWindow))
+	refused := 0
+	run := runMixFetchAgainst(t, &fakeLogging{
+		entries:    []loggingEntry{inSampleWindow(t, "key-hole", 5)},
+		failStatus: http.StatusTooManyRequests,
+		fail: func(filter string, _ int) bool {
+			if !strings.HasSuffix(filter, short) || refused == 9 {
+				return false
+			}
+			refused++
+			return true
+		},
+	})
+	if run.err != nil || !run.doc.Source.Complete || run.doc.Source.LinesRead == 0 {
+		t.Errorf("after 9 refusals of one window mix-fetch returned %v with a mix marked complete %t of %d lines, want a whole mix", run.err, run.doc.Source.Complete, run.doc.Source.LinesRead)
 	}
 }
 
@@ -453,6 +576,98 @@ func TestMixFetchMarksAMissingPageIncomplete(t *testing.T) {
 	}
 	if !strings.Contains(run.md, "Complete (every page of every read): **false**") {
 		t.Errorf("MIX-2026-11-30.md does not say the mix is incomplete:\n%s", run.md[:min(len(run.md), 800)])
+	}
+}
+
+// TestMixFetchRefusesLinesFarFromTheRequestCounter: over 96 sampled minutes of 26 December 2026 and
+// as many of 28 December, a minute's lines were from 41% under to 42% over the counter's increase,
+// and all of a day's lines at most 0.7% under it. So one minute 36 lines short of 60 is as on a good
+// day; a minute with no line, as in half a day in a form that the reader does not take, makes the
+// capture incomplete, and so does a loss that is small in each minute.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
+func TestMixFetchRefusesLinesFarFromTheRequestCounter(t *testing.T) {
+	var windows [][2]time.Time
+	for _, start := range mixSampleStarts(mixTestFrom) {
+		windows = append(windows, [2]time.Time{start, start.Add(mixSampleWindow)})
+	}
+	whole := runMixFetchAgainst(t, countedLines(t, windows...))
+	if whole.err != nil {
+		t.Fatal(whole.err)
+	}
+	if c := whole.doc.Source.Counter; c == nil || c.Minutes != 96 || c.WithoutCounter != 0 || c.Lines != 5760 || !within(c.Requests, 5760, 1e-6) {
+		t.Errorf("the capture compared %+v, want the 5760 lines of 96 minutes with as many requests", c)
+	}
+	burst := countedLines(t, windows...)
+	burst.lost = func(at time.Time) bool { return at.Before(windows[0][0].Add(36 * time.Second)) }
+	if run := runMixFetchAgainst(t, burst); run.err != nil || !run.doc.Source.Complete {
+		t.Errorf("with one minute 36 lines short of 60 got %v (complete %t), want a complete capture", run.err, run.doc.Source.Complete)
+	}
+	half := mixTestFrom.Add(12 * time.Hour)
+	first := windows[48][0].Format(time.RFC3339)
+	for name, tc := range map[string]struct {
+		lost func(time.Time) bool
+		want string
+	}{
+		"half a day":       {func(at time.Time) bool { return !at.Before(half) }, "48 of the 96 minutes read have lines far from those of the request counter: the minute from " + first + " has 0 lines, and the counter 60 requests"},
+		"one line in four": {func(at time.Time) bool { return at.Second()%4 == 0 }, "the 96 minutes read have 4320 lines, more than 5% from the 5760 of the request counter"},
+	} {
+		logging := countedLines(t, windows...)
+		logging.lost = tc.lost
+		run := runMixFetchAgainst(t, logging)
+		if run.err == nil || !strings.Contains(run.err.Error(), tc.want) || run.doc.Source.Complete {
+			t.Errorf("%s lost: got %v (complete %t), want an incomplete capture and %q", name, run.err, run.doc.Source.Complete, tc.want)
+		}
+	}
+}
+
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
+func TestMixFetchTakesTooManyLinesOnlyWhereAServerStartedOrStopped(t *testing.T) {
+	var windows [][2]time.Time
+	for _, start := range mixSampleStarts(mixTestFrom) {
+		windows = append(windows, [2]time.Time{start, start.Add(mixSampleWindow)})
+	}
+	first := windows[0][0].Unix() / 60
+	last := windows[0][1].Add(-time.Second).Unix() / 60
+	short := func(minute int64) int {
+		if minute == first || minute == last {
+			return 20
+		}
+		return 60
+	}
+	at := func(changed int64) func(int64) int {
+		return func(minute int64) int {
+			if minute == changed {
+				return 2
+			}
+			return 0
+		}
+	}
+	far := "1 of the 96 minutes read have lines far from those of the request counter: the minute from " + windows[0][0].Format(time.RFC3339)
+	for name, tc := range map[string]struct {
+		counter, changes func(int64) int
+		lost             func(time.Time) bool
+		want             string
+		surplus          int
+	}{
+		"a server stopped at the end of the minute": {counter: short, changes: at(last + 1), surplus: 1},
+		"a server started in the minute":            {counter: short, changes: at(first), surplus: 1},
+		"no server changed":                         {counter: short, want: far + " has 60 lines, and the counter 20 requests"},
+		"a server changed two minutes later":        {counter: short, changes: at(last + 2), want: far},
+		"too few lines beside a changed server": {
+			counter: func(int64) int { return 60 }, changes: at(first), want: far + " has 0 lines, and the counter 60 requests",
+			lost: func(at time.Time) bool { return at.Before(windows[0][1]) },
+		},
+	} {
+		logging := countedLines(t, windows...)
+		logging.counter, logging.changes, logging.lost = tc.counter, tc.changes, tc.lost
+		run := runMixFetchAgainst(t, logging)
+		if (run.err == nil) != (tc.want == "") || run.err != nil && !strings.Contains(run.err.Error(), tc.want) || run.doc.Source.Complete != (tc.want == "") {
+			t.Errorf("%s: got %v (complete %t), want %q", name, run.err, run.doc.Source.Complete, tc.want)
+		}
+		if c := run.doc.Source.Counter; c == nil || c.ServerChanged != tc.surplus {
+			t.Errorf("%s: the capture compared %+v, want %d minutes with a surplus beside a changed server", name, c, tc.surplus)
+		}
 	}
 }
 

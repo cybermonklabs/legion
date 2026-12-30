@@ -274,6 +274,24 @@ func TestShapesReportFailsAShortRunThatAlreadyMissesALimit(t *testing.T) {
 	}
 }
 
+// TestARunShortOfItsPlannedLoadFailsWhereItAlsoMissesALimit: a run that fell short of the plan of a load
+// by agents, as a whole or on one route, is void alone and counts as a fail beside a limit it missed.
+func TestARunShortOfItsPlannedLoadFailsWhereItAlsoMissesALimit(t *testing.T) {
+	t.Parallel()
+	for name, line := range map[string]string{"plan": measureLoadPlan, "route": fmt.Sprintf(measureLoadRouteFormat, "GET", "/api/v1/issues/{key}")} {
+		short := withLine(passingLines(), gatedLine(line, measureFail))
+		sum, _ := runShapesReportOn(t,
+			shared(name+"-and-hot", 3200, withLine(short, gatedLine(measureDBCPUP95, measureFail))),
+			shared(name+"-only", 3500, short))
+		if s := shapeNamed(t, sum, name+"-and-hot"); s.Runs[0].Void || s.CountedFails != 1 {
+			t.Errorf("short of %s and over the CPU limit: void=%v counted_fails=%d, want a counted fail: less load than planned already missed", line, s.Runs[0].Void, s.CountedFails)
+		}
+		if s := shapeNamed(t, sum, name+"-only"); !s.Runs[0].Void || s.CountedFails != 0 {
+			t.Errorf("short of %s alone: void=%v counted_fails=%d, want void", line, s.Runs[0].Void, s.CountedFails)
+		}
+	}
+}
+
 func TestShapesReportStopsAShapeOnRepeatedVoids(t *testing.T) {
 	serverCPU := withLine(passingLines(), voidLine("void.dispatch.dispatch-0.cpu_p95", measureFail))
 	embedder := withLine(passingLines(), voidLine("void.embed.query.p95", measureFail))

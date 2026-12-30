@@ -29,7 +29,7 @@ func runScrapeProcesses(args []string) error {
 	targets := fs.String("targets", "", "the headless Service host:port of the Dispatch pods, dispatch-pods.<ns>.svc:<metrics port> (required)")
 	interval := fs.Duration("interval", judgeScrapeInterval, "how often each address is scraped")
 	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {pod, address, start_time, ended, final_log, unstamped}, the address the pod's when its log was first followed)")
-	meta := fs.String("meta", "", "the run's meta.json, whose window_start loadgen run writes before its window opens: the newest scrape of each address at or before it is kept whole, the count the judge's window starts from (required)")
+	meta := fs.String("meta", "", "the run's meta.json, whose window_start and window_end loadgen run writes before its window opens: the newest scrape of each address completed at or before each of them is kept whole, the counts the judge's window starts from and the counts at its end (required)")
 	out := fs.String("out", "", "where envoy-processes.jsonl is written (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen scrape-processes -targets <host:port> -interval <d> -meta <step>/meta.json -pods <file> -out <step>/envoy-processes.jsonl")
@@ -49,7 +49,7 @@ func runScrapeProcesses(args []string) error {
 	case *out == "":
 		return errors.New("-out is required: where envoy-processes.jsonl is written")
 	case *meta == "":
-		return errors.New("-meta is required: the run's meta.json, whose window_start decides which scrape the window counts from")
+		return errors.New("-meta is required: the run's meta.json, whose window_start and window_end decide which scrapes are kept whole")
 	case *interval <= 0:
 		return fmt.Errorf("-interval must be above 0, not %s", *interval)
 	}
@@ -71,7 +71,7 @@ func runScrapeProcesses(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	scraper := newProcessScraper(resolve, time.Now, metaWindowStart(*meta))
+	scraper := newProcessScraper(resolve, time.Now, metaWindow(*meta))
 	runProcessScraper(ctx, scraper, *interval)
 	podRecords, err := readPodsFile(*pods)
 	if err != nil {
@@ -81,14 +81,14 @@ func runScrapeProcesses(args []string) error {
 }
 
 type processScraper struct {
-	resolve     func() ([]string, error)
-	now         func() time.Time
-	windowStart func() (time.Time, bool)
-	logger      *log.Logger
-	seen        map[string]bool
-	order       []string
-	scrapes     map[string][]processScrape
-	track       map[string]*addrTrack
+	resolve func() ([]string, error)
+	now     func() time.Time
+	window  func() (reportWindow, bool)
+	logger  *log.Logger
+	seen    map[string]bool
+	order   []string
+	scrapes map[string][]processScrape
+	track   map[string]*addrTrack
 }
 
 type addrTrack struct {
@@ -96,34 +96,47 @@ type addrTrack struct {
 	lastCounter float64
 	lastGoodIdx int
 	baseline    int
+	windowEnd   int
 	boundary    map[int]bool
 }
 
-func newProcessScraper(resolve func() ([]string, error), now func() time.Time, windowStart func() (time.Time, bool)) *processScraper {
+func newProcessScraper(resolve func() ([]string, error), now func() time.Time, window func() (reportWindow, bool)) *processScraper {
 	return &processScraper{
-		resolve:     resolve,
-		now:         now,
-		windowStart: windowStart,
-		logger:      newLogger("scrape-processes"),
-		seen:        map[string]bool{},
-		scrapes:     map[string][]processScrape{},
-		track:       map[string]*addrTrack{},
+		resolve: resolve,
+		now:     now,
+		window:  window,
+		logger:  newLogger("scrape-processes"),
+		seen:    map[string]bool{},
+		scrapes: map[string][]processScrape{},
+		track:   map[string]*addrTrack{},
 	}
 }
 
-func metaWindowStart(path string) func() (time.Time, bool) {
-	var known time.Time
-	return func() (time.Time, bool) {
-		if !known.IsZero() {
+func metaWindow(path string) func() (reportWindow, bool) {
+	var known reportWindow
+	return func() (reportWindow, bool) {
+		if !known.From.IsZero() {
 			return known, true
 		}
 		meta, found, err := readStepFile[metaFile](path, "meta", "a run meta", true)
 		if err != nil || !found || meta.WindowStart.IsZero() {
-			return time.Time{}, false
+			return reportWindow{}, false
 		}
-		known = meta.WindowStart
+		known = reportWindow{From: meta.WindowStart, To: meta.WindowEnd}
 		return known, true
 	}
+}
+
+func metaWindowStart(path string) func() (time.Time, bool) {
+	window := metaWindow(path)
+	return func() (time.Time, bool) {
+		w, known := window()
+		return w.From, known
+	}
+}
+
+func completedBy(scrape processScrape, at time.Time) bool {
+	return !scrape.CompletedAt.IsZero() && !scrape.CompletedAt.Before(scrape.At) && !scrape.CompletedAt.After(at)
 }
 
 func (s *processScraper) round() {
@@ -150,6 +163,7 @@ func (s *processScraper) round() {
 			} else {
 				s.logger.Printf("scrape of %s failed: %v", addr, err)
 			}
+			scrape.CompletedAt = s.now().UTC()
 			results[i] = scrape
 		}()
 	}
@@ -167,17 +181,21 @@ func (s *processScraper) record(addr string, scrape processScrape) {
 	}
 	t := s.track[addr]
 	if t == nil {
-		t = &addrTrack{lastGoodIdx: -1, baseline: -1, boundary: map[int]bool{}}
+		t = &addrTrack{lastGoodIdx: -1, baseline: -1, windowEnd: -1, boundary: map[int]bool{}}
 		s.track[addr] = t
 	}
 	c := processCounter(scrape.Series)
 	if t.hasGood && c < t.lastCounter {
 		t.boundary[t.lastGoodIdx], t.boundary[idx] = true, true
 	}
-	if ws, known := s.windowStart(); !known || !scrape.At.After(ws) {
+	window, known := s.window()
+	if !known || completedBy(scrape, window.From) {
 		t.baseline = idx
 	}
-	if prev := t.lastGoodIdx; t.hasGood && prev != t.baseline && !t.boundary[prev] {
+	if !known || completedBy(scrape, window.To) {
+		t.windowEnd = idx
+	}
+	if prev := t.lastGoodIdx; t.hasGood && prev != t.baseline && prev != t.windowEnd && !t.boundary[prev] {
 		s.scrapes[addr][prev].Series = reducedScrapeSeries(s.scrapes[addr][prev].Series)
 	}
 	t.hasGood, t.lastCounter, t.lastGoodIdx = true, c, idx
