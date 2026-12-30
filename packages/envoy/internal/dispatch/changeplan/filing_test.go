@@ -103,20 +103,21 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		asks, keeps bool
 		judged      string
 	}{
-		"what the words and the records say":        {title, spec, false, true, ""},
-		"an issue key in the title":                 {"Fix DEMO-999 by 2099-01-01", spec, true, false, ""},
-		"a date in the title":                       {"Find 3 more people by Monday", spec, true, false, ""},
-		"a person the judgment finds in the title":  {"Mallory needs 3 more people", spec, true, false, "unsaid:title"},
-		"an issue key in the spec":                  {title, strings.Replace(spec, "From DEMO-24", "From DEMO-99", 1), false, false, ""},
-		"a number in the spec":                      {title, strings.Replace(spec, "needs 3 more", "needs 4 more", 1), false, false, ""},
-		"a spelled number in the spec":              {title, spec + "\n\nIt has lacked people for seven weeks.", false, false, ""},
-		"a day in the spec":                         {title, strings.Replace(spec, "by Friday", "by Saturday", 1), false, false, ""},
-		"a month in the spec":                       {title, spec + "\n\nIt started in March.", false, false, ""},
-		"a person inside a sentence of the spec":    {title, strings.Replace(spec, "Ask ana@example.com", "Ask Mallory", 1), false, false, ""},
-		"a cause the words do not give in the spec": {title, spec + "\n\nThe watch was cut by a failed database migration.", false, false, ""},
-		"a claim the judgment finds in the spec":    {title, spec + "\n\nAna raised it.", false, false, "unsaid:spec"},
-		"an address in the spec":                    {title, strings.Replace(spec, "ana@example.com", "bob@example.com", 1), false, false, ""},
-		"a handle in the spec":                      {title, spec + "\n\nCc @mallory.", false, false, ""},
+		"what the words and the records say":         {title, spec, false, true, ""},
+		"an issue key in the title":                  {"Fix DEMO-999 by 2099-01-01", spec, true, false, ""},
+		"a date in the title":                        {"Find 3 more people by Monday", spec, true, false, ""},
+		"a person the judgment finds in the title":   {"Mallory needs 3 more people", spec, true, false, "unsaid:title"},
+		"a cause the words do not give in the title": {"Fix the night watch after a failed database migration", spec, true, false, ""},
+		"an issue key in the spec":                   {title, strings.Replace(spec, "From DEMO-24", "From DEMO-99", 1), false, false, ""},
+		"a number in the spec":                       {title, strings.Replace(spec, "needs 3 more", "needs 4 more", 1), false, false, ""},
+		"a spelled number in the spec":               {title, spec + "\n\nIt has lacked people for seven weeks.", false, false, ""},
+		"a day in the spec":                          {title, strings.Replace(spec, "by Friday", "by Saturday", 1), false, false, ""},
+		"a month in the spec":                        {title, spec + "\n\nIt started in March.", false, false, ""},
+		"a person inside a sentence of the spec":     {title, strings.Replace(spec, "Ask ana@example.com", "Ask Mallory", 1), false, false, ""},
+		"a cause the words do not give in the spec":  {title, spec + "\n\nThe watch was cut by a failed database migration.", false, false, ""},
+		"a claim the judgment finds in the spec":     {title, spec + "\n\nAna raised it.", false, false, "unsaid:spec"},
+		"an address in the spec":                     {title, strings.Replace(spec, "ana@example.com", "bob@example.com", 1), false, false, ""},
+		"a handle in the spec":                       {title, spec + "\n\nCc @mallory.", false, false, ""},
 	} {
 		var notes []string
 		source := scripted{issues: board(page), notes: &notes, yes: map[string]bool{tc.judged: tc.judged != ""},
@@ -147,6 +148,24 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		}
 		if want := []string{"DEMO-24", ref}; !slices.Equal(filing.Sources, want) {
 			t.Errorf("%s: the filing was written from %v, want %v", name, filing.Sources, want)
+		}
+	}
+}
+
+func TestAWordTheInputsDoNotGiveIsFoundAndARestatementIsNot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		said, written string
+		want          []string
+	}{
+		{"file an issue about the rota", "The rota was deleted by a failed database migration.", []string{"deleted", "failed", "database", "migration"}},
+		{"the nightly export should say how many rows it wrote", "The nightly export reports how many rows it wrote.", nil},
+		{"the sextant rota is nowhere written down", "The sextant rota is not written down anywhere.", nil},
+		{"the vault audit has no owner", "Nobody owns the vault audit.", nil},
+		{"the login loops on a slow network", "Login loops when the network is slow, as requested.", nil},
+	} {
+		if got := unsupported(tc.written, tc.said); !slices.Equal(got, tc.want) {
+			t.Errorf("unsupported(%q, %q) = %q, want %q", tc.written, tc.said, got, tc.want)
 		}
 	}
 }
