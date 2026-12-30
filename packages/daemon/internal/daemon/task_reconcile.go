@@ -1282,7 +1282,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				})
 				return nil
 			}
-			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
 		}
 		return err
