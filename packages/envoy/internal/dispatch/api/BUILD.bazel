@@ -100,6 +100,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -166,7 +167,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
-        "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
     ],
 )
