@@ -3905,6 +3905,178 @@ test.each([
   }
 );
 
+interface ChoiceReads {
+  readonly client: DispatchQueryClient;
+  readonly getInbox: ReturnType<typeof spyOn<typeof api, "getInbox">>;
+  readonly listMyReplies: ReturnType<typeof spyOn<typeof api, "listMyReplies">>;
+  readonly thread: string;
+}
+
+async function withChoiceReads(
+  route: string,
+  first: readonly InboxRow[] | Error,
+  run: (reads: ChoiceReads) => Promise<void>
+): Promise<void> {
+  const getInbox = spyOn(api, "getInbox");
+  if (first instanceof Error) getInbox.mockRejectedValueOnce(first).mockResolvedValue([]);
+  else getInbox.mockResolvedValueOnce([...first]);
+  const getAsk = mockAskReads(filterRows());
+  const getComment = mockCommentThreadReads([]);
+  const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
+    threadsAnswer([replyRow("c1")])
+  );
+  const listUsers = mockPeople();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = renderInbox(route, { client });
+  try {
+    await run({ client, getInbox, listMyReplies, thread: "reply:c1" });
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    listMyReplies.mockRestore();
+    getComment.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+}
+
+const DOWN = new ApiError(503, { code: "TEST_DOWN", error: "down" });
+
+async function threadsAnswerAlone({ client }: ChoiceReads): Promise<void> {
+  await screen.findByText("Could not load your inbox.");
+  await act(() => client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+}
+
+const CHOICE_PRESSES: { lands: string | RegExp; name: string | RegExp }[] = [
+  { name: "Remove Assignee: bob filter", lands: "Filter" },
+  { name: "Clear filters", lands: "Filter" },
+  { name: /^Blocked on you/, lands: /^Blocked on you/ },
+];
+
+test.each(
+  CHOICE_PRESSES.flatMap((press) =>
+    (["is refused", "gets no answer", "answers"] as const).map((ending) => ({ ...press, ending }))
+  )
+)(
+  "a press on $name, which chooses another list, keeps the focus off the page body when that list's read $ending",
+  async ({ ending, lands, name }) => {
+    const user = userEvent.setup();
+    const [mine, bobs] = filterRows();
+    if (mine === undefined || bobs === undefined) throw new Error("filterRows lost its first rows");
+    await withChoiceReads("/?assignee=bob", [bobs], async ({ getInbox }) => {
+      await waitFor(() => expect(rowIds()).toEqual([bobs.id]));
+      const own = Promise.withResolvers<InboxRow[]>();
+      getInbox.mockReturnValue(own.promise);
+      await user.click(screen.getByRole("button", { name }));
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: lands })).toHaveFocus();
+      await act(async () => {
+        if (ending === "answers") own.resolve([mine]);
+        else if (ending === "gets no answer") own.reject(DOWN);
+        else own.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Not yours" }));
+      });
+      if (ending === "is refused") {
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent("Could not load your inbox.");
+        await waitFor(() =>
+          expect(within(alert).getByRole("button", { name: "Retry" })).toHaveFocus()
+        );
+        return;
+      }
+      if (ending === "answers") await waitFor(() => expect(rowIds()).toContain(mine.id));
+      else await screen.findByText("Could not load the questions.");
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: lands })).toHaveFocus();
+    });
+  }
+);
+
+test.each(CHOICE_PRESSES)(
+  "after a choice whose read got no answer, a press on $name keeps the frame and the focus while the next choice's read is out",
+  async ({ lands, name }) => {
+    const user = userEvent.setup();
+    const [mine] = filterRows();
+    if (mine === undefined) throw new Error("filterRows lost its first row");
+    await withChoiceReads("/?assignee=bob", DOWN, async (reads) => {
+      const { getInbox, thread } = reads;
+      await threadsAnswerAlone(reads);
+      await screen.findByText("Could not load the questions.");
+      expect(rowIds()).toEqual([]);
+      const own = Promise.withResolvers<InboxRow[]>();
+      getInbox.mockReturnValue(own.promise);
+      await user.click(screen.getByRole("button", { name }));
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(screen.queryByText("Could not load the questions.")).not.toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("inbox-list")).getByRole("status", { name: "Loading your inbox" })
+      ).toBeTruthy();
+      if (typeof name === "string") expect(rowIds()).toEqual([thread]);
+      expect(screen.getByRole("button", { name: lands })).toHaveFocus();
+      await act(async () => own.resolve([mine]));
+      await waitFor(() => expect(rowIds()).toContain(mine.id));
+      expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+    });
+  }
+);
+
+test("Blocked on you keeps the page where the reader's own questions got no answer and the threads did", async () => {
+  const user = userEvent.setup();
+  await withChoiceReads("/", DOWN, async (reads) => {
+    const { thread } = reads;
+    await threadsAnswerAlone(reads);
+    await screen.findByText("Could not load the questions.");
+    expect(rowIds()).toEqual([thread]);
+    const blocked = screen.getByRole("button", { name: /^Blocked on you/ });
+    await user.click(blocked);
+    for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+    expect(blocked).toHaveFocus();
+    expect(screen.getByText("Could not load the questions.")).toBeInTheDocument();
+    expect(screen.queryByText("Could not load your inbox.")).not.toBeInTheDocument();
+  });
+});
+
+test("Done opened on a choice whose read got no answer keeps its rows and its filter while the next choice's read is out", async () => {
+  const user = userEvent.setup();
+  const layout = layDismissedRows("inbox-list", false);
+  await withChoiceReads("/?show=done&assignee=bob", DOWN, async ({ getInbox, thread }) => {
+    const chip = await screen.findByRole("button", { name: "Remove Assignee: bob filter" });
+    getInbox.mockReturnValue(new Promise(() => {}));
+    await user.click(chip);
+    for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+    expect(rowIds()).toEqual([thread]);
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
+    expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Could not load the questions.")).not.toBeInTheDocument();
+  }).finally(layout);
+});
+
+test("where a pick's questions and the threads both got no answer, one line stands, and its Retry reads both", async () => {
+  const user = userEvent.setup();
+  const [mine, bobs] = filterRows();
+  if (mine === undefined || bobs === undefined) throw new Error("filterRows lost its first rows");
+  await withChoiceReads("/", [mine], async ({ client, getInbox, listMyReplies, thread }) => {
+    await waitFor(() => expect(rowIds()).toHaveLength(2));
+    getInbox.mockRejectedValue(DOWN);
+    listMyReplies.mockRejectedValueOnce(DOWN);
+    await openAssignee(user);
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "bob{Enter}");
+    await screen.findByText("Could not load the questions.");
+    await act(() => client.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    await screen.findByText("Could not load the questions. Showing the threads last loaded.");
+    const threadReads = () =>
+      listMyReplies.mock.calls.filter(([page]) => page.state === "inbox").length;
+    const before = threadReads();
+    expect(rowIds()).toEqual([thread]);
+    expect(screen.queryByText(/^Could not refresh your inbox/)).not.toBeInTheDocument();
+    const retry = within(screen.getByTestId("inbox-list")).getByRole("button", { name: "Retry" });
+    getInbox.mockResolvedValue([mine, bobs]);
+    await user.click(retry);
+    await waitFor(() => expect(rowIds()).toHaveLength(3));
+    expect(threadReads()).toBe(before + 1);
+    expect(retry).not.toBeInTheDocument();
+  });
+});
+
 test("the Assignee panel counts a person only where the list's read holds their asks: the reader on their own list, every person under Everyone", async () => {
   const user = userEvent.setup();
   const rows = filterRows();

@@ -1,4 +1,4 @@
-import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
@@ -81,7 +81,7 @@ export function useListedWrite<TList, D = null, K = D>({
     }
     const key = readOf(list);
     const read = readBack ?? invalidateWaitingForPaused(client, key);
-    if (end !== undefined) endAfterRead(client, key, read, end);
+    if (end !== undefined) endAfterRead(client, hashKey(key), read, end);
     return holdThrough(read);
   };
   const latestReadThrough = useRef(readThrough);

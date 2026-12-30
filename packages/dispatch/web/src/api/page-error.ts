@@ -26,6 +26,10 @@ function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
   return { error, kind: drawable ? "old" : "failed", replaced: !drawable };
 }
 
+export function hasAnswer({ kind }: ReadState): boolean {
+  return kind === "current" || kind === "old";
+}
+
 export function readFailed(
   query: Pick<UseQueryResult, "errorUpdateCount" | "isError" | "isPending">
 ): boolean {

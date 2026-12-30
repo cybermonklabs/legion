@@ -19,17 +19,19 @@ function useReadAgainOnceBack(reads: readonly PageRead[]): void {
 
 export function RefreshFailed({
   className,
+  drawn = true,
   reads,
   what,
 }: {
   readonly className?: string;
+  readonly drawn?: boolean;
   readonly reads: readonly PageRead[];
   readonly what: string;
 }): ReactNode {
   useReadAgainOnceBack(reads);
   const failed = reads.filter((read) => read.kind === "old");
   const [first] = failed;
-  if (first === undefined) return null;
+  if (first === undefined || !drawn) return null;
   return (
     <div className={className}>
       <QueryError

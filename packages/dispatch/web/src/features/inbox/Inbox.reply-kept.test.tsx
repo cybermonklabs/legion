@@ -1619,43 +1619,39 @@ test.each([
         REPLY_READ_WAIT
       );
       page.setReplies(() => Promise.reject(refused ? refusal() : noAnswer()));
-      if (asksDown) page.getInbox.mockRejectedValue(noAnswer());
-      await act(async () => {
-        await Promise.all([
-          page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }),
-          ...(asksDown
-            ? [page.queryClient.refetchQueries({ queryKey: inboxQuery().queryKey })]
-            : []),
-        ]);
-      });
+      await act(() => page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
+      if (asksDown) {
+        page.getInbox.mockRejectedValue(noAnswer());
+        await act(() => page.queryClient.refetchQueries({ queryKey: inboxQuery().queryKey }));
+      }
       expect({
         failed: screen
           .queryAllByRole("alert")
           .some((line) =>
             line.textContent?.includes(
-              refused ? "Could not load your replies." : "Could not refresh your inbox."
+              refused ? "Could not load your inbox." : "Could not refresh your inbox."
             )
           ),
         privateRow: rowIds().includes("reply:private-reply"),
       }).toEqual({ failed: true, privateRow: !refused });
-      expect(rowIds().includes(NEXT)).toBe(true);
+      expect(rowIds().includes(NEXT)).toBe(!refused);
       if (refused) {
         page.setReplies(() => Promise.reject(noAnswer()));
         await act(() =>
           page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey })
         );
-        expect(rowIds().includes("reply:private-reply")).toBe(false);
+        expect(rowIds()).toEqual([]);
       } else {
         expect(screen.queryAllByText("Could not load your replies.").length).toBe(0);
       }
-      const words = refused ? "Could not load your replies." : "Could not refresh your inbox.";
+      const words = refused ? "Could not load your inbox." : "Could not refresh your inbox.";
       const retry = within(replyFailureLine(words)).queryByRole("button", { name: "Retry" });
       expect(retry !== null).toBe(true);
       if (retry === null) throw new Error("The replies read has no Retry");
       const recovery = Promise.withResolvers<MyRepliesResponse>();
       const questions = Promise.withResolvers<InboxRow[]>();
       page.setReplies(() => recovery.promise);
-      if (asksDown && !refused) page.getInbox.mockReturnValue(questions.promise);
+      if (asksDown || refused) page.getInbox.mockReturnValue(questions.promise);
       const before = page.reads("replies");
       act(() => retry.focus());
       await user.keyboard("{Enter}");
@@ -1672,8 +1668,8 @@ test.each([
       if (asksDown && !refused) {
         expect(retry.isConnected).toBe(true);
         expect(document.activeElement === retry).toBe(true);
-        await act(async () => questions.resolve([inboxIssue(NEXT, "CORE-2", "Which format?")]));
       }
+      await act(async () => questions.resolve([inboxIssue(NEXT, "CORE-2", "Which format?")]));
       await waitFor(
         () => expect(rowIds().includes("reply:private-reply")).toBe(true),
         REPLY_READ_WAIT
@@ -1698,22 +1694,21 @@ test("reply access: a refused loaded row cannot survive the pointer press that h
     await user.pointer({ keys: "[MouseLeft>]", target: row });
     page.setReplies(() => Promise.reject(refusal()));
     await act(() => page.queryClient.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
-    expect(rowIds().includes("reply:private-reply")).toBe(false);
-    expect(rowIds()).toEqual([NEXT]);
+    expect(rowIds()).toEqual([]);
     await user.pointer({ keys: "[/MouseLeft]", target: document.body });
-    expect(rowIds()).toEqual([NEXT]);
+    expect(rowIds()).toEqual([]);
   } finally {
     page.restore();
   }
 });
 
 test.each([
-  ["Blocked on you", "button", /^Blocked on you/, "All"],
-  ["one agent's questions", "link", "One agent", "Every agent"],
-  ["Done", "button", "Done", "Done"],
+  ["Blocked on you", "button", /^Blocked on you/, ["Retry", "All"]],
+  ["one agent's questions", "link", "One agent", ["Every agent"]],
+  ["Done", "button", "Done", ["Done"]],
 ] as const)(
   "reply access: a thread kept beside the list while the reader chooses %s leaves the column once its refresh is refused, and the typed reply is there when access returns",
-  async (_filter, role, narrowed, widened) => {
+  async (_filter, role, narrowed, back) => {
     const user = userEvent.setup();
     const width = widenToReadingPane();
     const reads = threadAboveAsk();
@@ -1752,7 +1747,7 @@ test.each([
       await afterFrameAndTasks();
       expect(drawn()).toEqual({ box: 0, send: 0, text: 0 });
 
-      await user.click(screen.getByRole(role, { name: widened }));
+      for (const name of back) await user.click(await screen.findByRole(role, { name }));
       const again = await reads.open(user);
       expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
       expect(again).toHaveValue("Raise it");

@@ -1,7 +1,7 @@
 import { partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
-import { keptUntilFailed, readState, usePageRead } from "../../api/page-error";
+import { hasAnswer, keptUntilFailed, readState, usePageRead } from "../../api/page-error";
 import { inboxKey, inboxQuery, myInboxCountQuery } from "../../api/queries";
 import { inboxWaitingOn } from "./one-read";
 
@@ -34,18 +34,16 @@ export function useInboxAsks(assignees: readonly string[] | undefined, login: st
   const ownAsks = useQuery({ ...inboxQuery(), enabled: false }).data;
   const askCounts = useQuery({ ...myInboxCountQuery(), enabled: false }).data;
   const inboxRead = usePageRead(query.queryKey, inbox);
-  const anyAnswered = queryClient
+  const lists = queryClient
     .getQueryCache()
     .findAll({ queryKey: inboxKey })
-    .some(({ queryKey }) => {
-      const { kind } = readState(queryClient, queryKey);
-      return kind === "current" || kind === "old";
-    });
+    .map(({ queryKey }) => readState(queryClient, queryKey));
   return {
-    anyAnswered,
+    anyAnswered: lists.some(hasAnswer),
+    anyListEnded: lists.some(({ kind }) => kind !== "loading"),
     askCounts,
     asks: inboxRead.replaced ? undefined : inbox.data,
-    choosing: inbox.isPlaceholderData && !inboxRead.replaced,
+    choosing: inboxRead.kind === "loading" || (inbox.isPlaceholderData && !inboxRead.replaced),
     inboxRead,
     ownAsks,
     waitingOn,

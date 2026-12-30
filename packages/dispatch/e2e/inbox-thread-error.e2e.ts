@@ -1,8 +1,10 @@
 /** @stack real the server lists the seeded asks and threads, answers the reader's thread read once
  *  the row's route lets it through, and writes the live event of a session's new reply that makes
  *  the page read the reader's threads again */
+import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
+import { barAction, control, rowControls } from "./filters";
 import { nextFrames } from "./frames";
 import { assigneeOptions, openAssigneeFilter } from "./inbox-filter";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
@@ -27,6 +29,7 @@ import { expect, type Locator, type Page, test } from "./test";
 const REFUSED_TEXT = "Could not load your replies.";
 const ASKS_FAILED_TEXT = "Could not load the questions.";
 const INBOX_REFUSED_TEXT = "Could not load your inbox.";
+const OLD_THREADS_TEXT = "Could not load the questions. Showing the threads last loaded.";
 const STALE_TEXT = "Could not refresh your inbox. Showing what was last loaded.";
 
 const VIEWS = ["/", "/?type=reply", "/?type=agent", "/replies"] as const;
@@ -284,7 +287,6 @@ test("inbox access: a refused read of the Inbox takes every row and the number a
     const retry = failure.getByRole("button", { name: "Retry", exact: true });
     const nothing = async () => {
       await expect(retry).toBeVisible();
-      await expect(failure).toContainText("Not yours");
       await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
       await expect(sidebarInbox(page)).toHaveText("Inbox");
     };
@@ -394,3 +396,165 @@ test("a pick in Assignee whose read is refused gives the focus of the filter to 
     release();
   }
 });
+
+// SLOW(>=2s): seeds asks and threads, then waits out the retries of two reads.
+test("where a pick in Assignee and the threads both get no answer, one line stands, and its Retry brings the questions and fresh threads", async ({
+  page,
+}) => {
+  const { search, seeded } = await readyToPickBob(page);
+  await page.route(inboxRead, (route) => route.fulfill(REFUSAL));
+  await pickTypedBob(page, search);
+  const failure = page.getByRole("alert").filter({ hasText: OLD_THREADS_TEXT });
+  await expect(failure).toBeVisible();
+  const retry = page.getByTestId("main-content").getByRole("button", { name: "Retry" });
+  await expect(retry).toHaveCount(1);
+  await page.unrouteAll({ behavior: "wait" });
+  await search.press("Escape");
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => listState(page, ASKS_FAILED_TEXT))
+    .toEqual({ empty: [], refused: false, rows: listedRows("/", seeded) });
+  await expect(retry).toHaveCount(0);
+  await expect(page.locator("body")).not.toBeFocused();
+});
+
+interface ChoicePress {
+  readonly control: (page: Page) => Promise<Locator>;
+  readonly lands: (page: Page) => Locator;
+  readonly name: string;
+  readonly opens: string;
+}
+
+const filterTrigger = (page: Page): Locator => control(rowControls(page), CONTROL.panelTrigger);
+const sectionPart =
+  (name: RegExp) =>
+  (page: Page): Locator =>
+    page.getByRole("group", { name: "Inbox section" }).getByRole("button", { name });
+
+const BLOCKED_ON_YOU: ChoicePress = {
+  control: async (page) => sectionPart(/^Blocked on you/)(page),
+  lands: sectionPart(/^Blocked on you/),
+  name: "Blocked on you",
+  opens: "/?assignee=bob",
+};
+
+const CHOICE_PRESSES: readonly ChoicePress[] = [
+  {
+    control: async (page) => page.getByRole("button", { name: "Remove Assignee: bob filter" }),
+    lands: filterTrigger,
+    name: "the assignee's ×",
+    opens: "/?assignee=bob",
+  },
+  {
+    control: (page) => barAction(page, "Clear filters"),
+    lands: filterTrigger,
+    name: "Clear filters in the bar",
+    opens: "/?assignee=bob",
+  },
+  {
+    control: async (page) => emptyState(page).getByRole("button", { name: "Clear filters" }),
+    lands: inboxList,
+    name: "Clear filters under the empty list",
+    opens: "/?assignee=bob&project=NONE",
+  },
+  BLOCKED_ON_YOU,
+];
+
+async function holdInboxReads(page: Page, status: number | undefined): Promise<() => void> {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route(inboxRead, async (route) => {
+    await held;
+    await (status === undefined ? route.fallback() : route.fulfill({ ...REFUSAL, status }));
+  });
+  return release;
+}
+
+async function pressForAnotherChoice(page: Page, press: ChoicePress): Promise<void> {
+  const pressed = await press.control(page);
+  await pressed.focus();
+  await page.keyboard.press("Enter");
+  await nextFrames(page);
+  await expect(press.lands(page), `${press.name}, while the read is out`).toBeFocused();
+}
+
+const ALL: ChoicePress = {
+  control: async (page) => sectionPart(/^All$/)(page),
+  lands: sectionPart(/^All$/),
+  name: "All, over a remembered assignee",
+  opens: "/?section=needs-you",
+};
+
+for (const press of [...CHOICE_PRESSES, ALL]) {
+  // SLOW(>=2s): seeds asks and threads, loads the page three times and waits out a read's retries.
+  test(`the Inbox press ${press.name}, which reads another choice's list, keeps the focus with an answer and with none, and gives it to the error's Retry at a refusal`, async ({
+    page,
+  }) => {
+    const { search } = await readyToPickBob(page);
+    if (press === ALL) {
+      await pickTypedBob(page, search);
+      await search.fill("alice");
+      await expect(assigneeOptions(page).getByRole("option")).toHaveText(/alice/);
+      await search.press("Enter");
+      await expect.poll(() => new URL(page.url()).searchParams.getAll("assignee")).toEqual(["bob"]);
+    }
+    for (const status of [undefined, 500, 403]) {
+      await page.goto(press.opens);
+      await expect(await press.control(page)).toBeVisible();
+      const release = await holdInboxReads(page, status);
+      try {
+        await pressForAnotherChoice(page, press);
+        release();
+        if (status === 403) {
+          const failure = page.getByRole("alert").filter({ hasText: INBOX_REFUSED_TEXT });
+          await expect(failure.getByRole("button", { name: "Retry" })).toBeFocused();
+          continue;
+        }
+        const failed = page.getByRole("alert").filter({ hasText: ASKS_FAILED_TEXT });
+        if (status === undefined) await expect(inboxList(page).getByRole("status")).toHaveCount(0);
+        else await expect(failed).toBeVisible();
+        await nextFrames(page);
+        await expect(press.lands(page), `${press.name}, once the read ended`).toBeFocused();
+      } finally {
+        release();
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
+    }
+  });
+}
+
+for (const press of CHOICE_PRESSES.filter(({ opens }) => opens === "/?assignee=bob")) {
+  // SLOW(>=2s): seeds asks and threads, then waits out the retries of two choices' reads.
+  test(`after an Inbox opened on a choice whose read gets no answer, ${press.name} keeps the frame and the threads while the next choice's read is out, and once it fails too`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    const threads = [...seeded.replies, ...seeded.agents].sort();
+    await createIssue({ project: "CORE", title: "Another person's issue" }, { login: "bob" });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+    await page.route(ofChoice, (route) => route.fulfill(REFUSAL));
+    await page.goto(press.opens);
+    await expect
+      .poll(() => listState(page, ASKS_FAILED_TEXT))
+      .toEqual({ empty: [], refused: true, rows: [] });
+    const release = await holdInboxReads(page, 500);
+    try {
+      await pressForAnotherChoice(page, press);
+      const drawn = press === BLOCKED_ON_YOU ? [] : threads;
+      await expect(
+        inboxList(page).getByRole("status", { name: "Loading your inbox" })
+      ).toBeVisible();
+      await expect(filterTrigger(page)).toBeVisible();
+      expect((await drawnIds(inboxList(page))).sort()).toEqual(drawn);
+      release();
+      await expect
+        .poll(() => listState(page, ASKS_FAILED_TEXT))
+        .toEqual({ empty: [], refused: true, rows: drawn });
+      await expect(filterTrigger(page)).toBeVisible();
+      await expect(press.lands(page), `${press.name}, once the read failed`).toBeFocused();
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  });
+}

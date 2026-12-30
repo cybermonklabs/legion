@@ -1,7 +1,13 @@
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
-import { type PageRead, useLastError, usePageRead, usePageReads } from "../../api/page-error";
+import {
+  hasAnswer,
+  type PageRead,
+  useLastError,
+  usePageRead,
+  usePageReads,
+} from "../../api/page-error";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -72,6 +78,7 @@ export interface RowsRead {
 
 export interface InboxThreadRows {
   readonly adopting: boolean;
+  readonly anyAnswered: boolean;
   readonly asOf: string | undefined;
   readonly answered: boolean;
   readonly ready: boolean;
@@ -86,7 +93,6 @@ export interface InboxThreadRows {
   readonly answersRetry: ReadRetry;
   readonly dismissedError: Error | undefined;
   readonly dismissedRetry: ReadRetry;
-  readonly threadsRetry: ReadRetry;
   readonly marks: DoneMarks;
   readonly marksRetry: ReadRetry;
 }
@@ -263,6 +269,7 @@ export function useInboxThreadRows({
   };
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
+    anyAnswered: [threadsRead, answersRead, dismissedRead].some(hasAnswer),
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError:
       done && answersRead.replaced && answersRead.error instanceof Error
@@ -274,7 +281,6 @@ export function useInboxThreadRows({
         ? dismissedRead.error
         : undefined,
     dismissedRetry: { onRetry: () => void dismissed.refetch(), reads: [dismissedRead] },
-    threadsRetry: { onRetry: () => void threads.refetch(), reads: [threadsRead] },
     asOf: done ? pages?.[0]?.as_of : threadsRead.replaced ? undefined : threads.data?.as_of,
     marks,
     marksRetry,

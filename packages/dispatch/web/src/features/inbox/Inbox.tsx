@@ -205,6 +205,7 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { type InboxDraws, inboxDraws } from "./inbox-draws";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
@@ -223,7 +224,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { listHoldsAsksOf } from "./one-read";
+import { inboxWaitingOn, listHoldsAsksOf } from "./one-read";
 import { ASK_OPTION_KEYS, askOptionForKey, OptionDigitsContext } from "./option-digits";
 import {
   AskAnswerWritesContext,
@@ -306,12 +307,7 @@ import {
   useSearchFocusAcrossLayouts,
 } from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
-import {
-  type InboxThreadRows,
-  type ReadRetry,
-  type RowsRead,
-  useInboxThreadRows,
-} from "./useInboxThreadRows";
+import { type InboxThreadRows, type RowsRead, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
@@ -975,41 +971,21 @@ function emptyStateMessage({
 
 const INBOX_FAILED_TEXT = "Could not load your inbox.";
 const ASKS_FAILED_TEXT = "Could not load the questions.";
+const ASKS_FAILED_OLD_THREADS_TEXT = `${ASKS_FAILED_TEXT} Showing the threads last loaded.`;
 const THREADS_REFUSED_TEXT = "Could not load your replies.";
-
-interface ListFailure {
-  readonly message: string;
-  readonly retry: ReadRetry;
-}
-
-function listFailureOf(
-  asks: PageRead | undefined,
-  threads: ReadRetry | undefined
-): ListFailure | undefined {
-  if (asks === undefined) {
-    return threads === undefined ? undefined : { message: THREADS_REFUSED_TEXT, retry: threads };
-  }
-  return {
-    message: threads === undefined ? ASKS_FAILED_TEXT : INBOX_FAILED_TEXT,
-    retry: {
-      onRetry: () => {
-        void asks.refetch();
-        threads?.onRetry();
-      },
-      reads: [asks, ...(threads?.reads ?? [])],
-    },
-  };
-}
 
 function ListReadFailed({
   control,
   focus = false,
   message,
-  retry,
-}: ListFailure & {
+  reads,
+}: {
   readonly control: RefCallback<HTMLElement>;
   readonly focus?: boolean;
+  readonly message: string;
+  readonly reads: readonly PageRead[];
 }): ReactNode {
+  const failed = reads.filter((read) => read.error != null);
   const focusRing = focus ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
   return (
     <div
@@ -1017,7 +993,14 @@ function ListReadFailed({
       className={`text-sm ${dangerText}${focusRing}`}
       tabIndex={focus ? -1 : undefined}
     >
-      <QueryError {...retry} message={message} retryRef={control} />
+      <QueryError
+        message={message}
+        onRetry={() => {
+          for (const read of failed) void read.refetch();
+        }}
+        reads={failed}
+        retryRef={control}
+      />
     </div>
   );
 }
@@ -1254,10 +1237,8 @@ function InboxBody({
   const phoneMore = useRef<PhoneMore | null>(null);
   // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
   // (`useInboxAsks`).
-  const { anyAnswered, askCounts, asks, choosing, inboxRead, ownAsks, waitingOn } = useInboxAsks(
-    filter.assignees,
-    viewer
-  );
+  const { anyAnswered, anyListEnded, askCounts, asks, choosing, inboxRead, ownAsks, waitingOn } =
+    useInboxAsks(filter.assignees, viewer);
   const whoAmIRead = usePageRead(whoAmIQuery().queryKey, whoAmI);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
@@ -1347,6 +1328,11 @@ function InboxBody({
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
   const changeFilter = (next: InboxRoute, remembered = false) => {
+    if (inboxWaitingOn(next.assignees, viewer) !== waitingOn) {
+      const press = pressOfWrite();
+      const out = pressSaveStarts(press);
+      pressOfChoice.begin(press, () => out(false));
+    }
     if (onFilterChange) {
       onFilterChange(next);
     } else {
@@ -1728,13 +1714,23 @@ function InboxBody({
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
-  const inboxErrorControl = useErrorControl(done ? [] : [inboxRead, ...threads.reads]);
-  const pressOfPick = usePressOfRead([inboxRead]);
-  const pageStands =
-    anyAnswered || threads.reads.some(({ kind }) => kind === "current" || kind === "old");
-  const pageFailed = inboxRead.kind === "refused" || (inboxRead.kind === "failed" && !pageStands);
-  const asksFailed = !done && inboxRead.kind === "failed" && pageStands;
-  const asksLoading = inboxRead.kind === "loading";
+  const listReads = [inboxRead, ...threads.reads];
+  const inboxErrorControl = useErrorControl(done ? [] : listReads);
+  const pressOfChoice = usePressOfRead([inboxRead]);
+  const signInDraws: InboxDraws = whoAmI.isPending ? "skeleton" : "error";
+  const draws =
+    viewer === undefined
+      ? signInDraws
+      : inboxDraws({
+          anyAnswered: anyAnswered || threads.anyAnswered,
+          anyListEnded,
+          choosing,
+          done,
+          shown: inboxRead.kind,
+        });
+  const framed = draws !== "skeleton" && draws !== "error";
+  const asksFailed = draws === "failed";
+  const asksReading = draws === "reading";
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
@@ -3549,8 +3545,7 @@ function InboxBody({
       },
       when: () =>
         (!phonePage || !bulkBarShown) &&
-        (searchRef.current !== null ||
-          (phonePage && !asksLoading && !pageFailed && viewer !== undefined)) &&
+        (searchRef.current !== null || (phonePage && framed)) &&
         mode !== "reading",
     },
     {
@@ -3770,23 +3765,23 @@ function InboxBody({
     paneScroller
   );
 
-  // The list waits for the asks and the sign-in reads, and says it could not load where a first
-  // read failed or Dispatch refused one, rather than drawing a list without the rows that read
-  // answers for.
-  const pending = asksLoading || whoAmI.isPending;
-  if (pending || pageFailed || viewer === undefined || place === undefined) {
-    const message = pending ? (
-      <LoadingSkeleton label="Loading your inbox" />
-    ) : (
-      <PageError message={INBOX_FAILED_TEXT} reads={[inboxRead, ...threads.reads, whoAmIRead]} />
-    );
+  // The list waits for the first answer (`inboxDraws`), and says it could not load where Dispatch
+  // refused its read or no read has an answer, rather than drawing a list without the rows that
+  // read answers for.
+  if (!framed || viewer === undefined || place === undefined) {
+    const message =
+      draws === "error" ? (
+        <PageError message={INBOX_FAILED_TEXT} reads={[...listReads, whoAmIRead]} />
+      ) : (
+        <LoadingSkeleton label="Loading your inbox" />
+      );
     return (
       <>
         {headerLineOf()}
         <Fragment key="frame">
           {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
         </Fragment>
-        {!pending && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
+        {draws === "error" && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
@@ -3992,12 +3987,6 @@ function InboxBody({
   };
   const chooseAssignees = (assignees: readonly string[] | undefined) =>
     changeView({ ...filter, assignees }, { assignees });
-  const pickAssignees = (assignees: readonly string[]) => {
-    const press = pressOfWrite();
-    const out = pressSaveStarts(press);
-    pressOfPick.begin(press, () => out(false));
-    chooseAssignees(assignees);
-  };
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
     const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
@@ -4053,9 +4042,9 @@ function InboxBody({
     const answersCounted =
       threads.answered && threads.answersRetry.reads.every((read) => read.error == null);
     // No count either while a new Assignee choice's asks read is out: the rows on screen are the
-    // last choice's (`choosing`).
+    // last choice's, or no question's (`asksReading`).
     const counted =
-      !threads.rowsRead.failed && !threads.rowsRead.reading && !choosing && !asksFailed;
+      !threads.rowsRead.failed && !threads.rowsRead.reading && !asksReading && !asksFailed;
     // Done lists the reader's own records whoever they wait on, so it counts every person;
     // elsewhere a person is counted only where the list's read holds their asks.
     const countsAssignee = (value: string): boolean =>
@@ -4120,7 +4109,7 @@ function InboxBody({
           {...filterPanel("assignee")}
           emptyMessage="No matching person."
           label="Assignee"
-          onChange={pickAssignees}
+          onChange={chooseAssignees}
           optionDetail={(value) => {
             const you = value === viewer;
             if (!counted || !countsAssignee(value)) return you ? "you" : undefined;
@@ -4898,9 +4887,17 @@ function InboxBody({
   const doneShowMore =
     threads.showMore === undefined ? null : <DoneShowMore {...threads.showMore} />;
 
-  const listFailure = listFailureOf(
-    asksFailed ? inboxRead : undefined,
-    threads.refused && !done ? threads.threadsRetry : undefined
+  const threadsFailed = threads.refused && !done;
+  const besideFailedAsks = threads.reads.some(({ kind }) => kind === "old")
+    ? ASKS_FAILED_OLD_THREADS_TEXT
+    : ASKS_FAILED_TEXT;
+  const asksFailedText = threadsFailed ? INBOX_FAILED_TEXT : besideFailedAsks;
+  const listFailure =
+    asksFailed || threadsFailed
+      ? { message: asksFailed ? asksFailedText : THREADS_REFUSED_TEXT, reads: listReads }
+      : undefined;
+  const refreshFailed = (
+    <RefreshFailed className="mb-3" drawn={!asksFailed} reads={listReads} what="your inbox" />
   );
 
   if (shown.length === 0 && held.length === 0) {
@@ -4929,13 +4926,13 @@ function InboxBody({
     // saying that nothing needs the reader before it does is a statement the next commit takes
     // back. A list that can hold none says it is empty at once, rather than waiting for a read
     // that a refusing server can keep out through two retries. A list whose new Assignee choice's
-    // asks read is out (`choosing`) holds the skeleton too: the rows it narrowed to
+    // asks read is out (`asksReading`) holds the skeleton too: the rows it narrowed to
     // nothing are the last choice's, and that read can bring the new choice's.
     //
     // Where the thread read was refused after its retries (`threads.refused`), the list says so
     // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
     // you" would tell a reader whose threads could not be read that nothing waits on them.
-    const rowsPending = !asksFailed && (threadRowsPending || choosing);
+    const rowsPending = !asksFailed && (threadRowsPending || asksReading);
     presented.current = [];
     presentedBands.current = { headings: [], layout, query: listQuery };
     const empty = (
@@ -4992,7 +4989,7 @@ function InboxBody({
     return (
       <>
         {headerLineOf(listControls)}
-        <RefreshFailed className="mb-3" reads={[inboxRead, ...threads.reads]} what="your inbox" />
+        {refreshFailed}
         <Fragment key="frame">
           {page(
             <IndependentReadTogether>{empty}</IndependentReadTogether>,
@@ -5169,6 +5166,9 @@ function InboxBody({
         {listFailure === undefined ? null : (
           <ListReadFailed {...listFailure} control={inboxErrorControl} />
         )}
+        {asksReading && !presented.current.some(({ row }) => row.kind === "ask") ? (
+          <LoadingSkeleton label="Loading your inbox" />
+        ) : null}
         {done ? (
           <DismissedWindow
             box={mode === "columns" ? listScroller : scroller}
@@ -5220,7 +5220,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(listControls)}
-      <RefreshFailed className="mb-3" reads={[inboxRead, ...threads.reads]} what="your inbox" />
+      {refreshFailed}
       <Fragment key="frame">
         {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
       </Fragment>

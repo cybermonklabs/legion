@@ -5,8 +5,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { noAnswer } from "../../__tests__/kept-page";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import { inboxKey, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { MyReplyRow } from "../../api/types";
@@ -270,14 +271,14 @@ test("Back onto an Inbox entry that names no row has the column pick its first r
   }
 });
 
-test("a refused first thread read stays behind an at-rest press until its click", async () => {
+test("a failed first thread read stays behind an at-rest press until its click", async () => {
   const inbox = inboxAt(["/?assignee=everyone"]);
   try {
     const user = userEvent.setup();
     await asksDrawnThreadsOut();
     const age = ageOf("ask-b");
     await user.pointer({ keys: "[MouseLeft>]", target: age });
-    await inbox.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    await inbox.refuse(noAnswer());
     expect(selectedIds()).toEqual([]);
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(screen.queryByText("Could not load your replies.")).not.toBeInTheDocument();
@@ -293,12 +294,12 @@ test("a refused first thread read stays behind an at-rest press until its click"
   }
 });
 
-test("a refused first thread read waits for pointer travel to settle", async () => {
+test("a failed first thread read waits for pointer travel to settle", async () => {
   const inbox = inboxAt(["/?assignee=everyone"]);
   try {
     await asksDrawnThreadsOut();
     const settle = travelOverList(ageOf("ask-b"));
-    await inbox.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    await inbox.refuse(noAnswer());
     expect(screen.queryByText("Could not load your replies.")).not.toBeInTheDocument();
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(selectedIds()).toEqual([]);
@@ -313,12 +314,12 @@ test("a refused first thread read waits for pointer travel to settle", async () 
   }
 });
 
-test("a press at rest after a refused first read holds the first rows through its click", async () => {
+test("a press at rest after a failed first read holds the first rows through its click", async () => {
   const inbox = inboxAt(["/?assignee=everyone"]);
   try {
     const user = userEvent.setup();
     await asksDrawnThreadsOut();
-    await inbox.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    await inbox.refuse(noAnswer());
     await screen.findByText("Could not load your replies.");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const before = { rows: rowIds(), selected: selectedIds(), picked: pickedBy() };

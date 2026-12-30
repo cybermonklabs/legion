@@ -1692,6 +1692,18 @@ test("the Retry of a reply under a decided suggestion hands the focus to an erro
     resolved_by: { id: "alice", kind: "user" },
     suggestion: { accepted: true, replace_with: "Replacement" },
   });
+  answerRequests(
+    http.get(`/api/v2/comments/${root.id}`, () =>
+      Response.json({
+        ...decided,
+        replies: [],
+        suggestion_decision: {
+          actor: { id: "alice", kind: "user" },
+          at: "2026-09-10T00:02:00Z",
+        },
+      })
+    )
+  );
   const page = (failed: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>

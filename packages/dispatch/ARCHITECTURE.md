@@ -101,8 +101,10 @@ Each concern goes through one module (paths under `web/src/`):
 - In the Inbox's Done, a refusal takes away answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
   Elsewhere its questions, its threads and its number are one read of the server's (`features/inbox/one-read.ts`), so a refusal of any of them takes all three away.
   Where the reads of a new Assignee choice get no answer, the page keeps its filter and its threads, and the error stands in the place of the questions: the last choice's rows do not come back, also while Retry reads.
-  While that read is out, the loaded rows that the new choice holds too stand, and no count does.
-  A pick stays the reader's press until its read ends (`usePressOfRead` in `components/read-button.ts`), so after a refusal the error's Retry gets the focus that the picker had.
+  That error's Retry reads every failed read that the view draws, and its words say where the threads are old too, so no second line stands beside it.
+  While that read is out, the loaded rows that the new choice holds too stand, or a skeleton where no question does, and the Filter panel shows no counts.
+  `inboxDraws` (`features/inbox/inbox-draws.ts`) says once what the page draws from these reads.
+  A press that chooses another list stays the reader's press until that list's read ends (`usePressOfRead` in `components/read-button.ts`), so after a refusal the error's Retry gets the focus that the pressed control had.
   A refusal passed on between the Inbox's reads ends with the answer of any of them, and one of the number's own with a list's answer, which carries the number.
 
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
