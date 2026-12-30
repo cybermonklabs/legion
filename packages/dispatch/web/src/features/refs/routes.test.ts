@@ -592,7 +592,7 @@ test("the reference of an issue's own page is no item's reference, so the unpage
   const issue: ItemReference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   // @ts-expect-error the same address, written out
   const written: ItemReference = "dispatch://CORE-1";
-  expect([document, issue, written]).toEqual([
+  expect<readonly string[]>([document, issue, written]).toEqual([
     "dispatch://CORE-1/spec",
     "dispatch://CORE-1",
     "dispatch://CORE-1",

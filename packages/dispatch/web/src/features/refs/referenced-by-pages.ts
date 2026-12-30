@@ -232,7 +232,6 @@ export interface ReferencedByView {
   readonly listed: number | undefined;
   readonly left: number | undefined;
   readonly more: boolean;
-  readonly reads: boolean;
   readonly failed: boolean;
   readonly refreshFailed: boolean;
 }
@@ -328,8 +327,6 @@ export function referencedByView(
     left: leftOf(state, pages, count, rows),
     listed: listedCountOf(pages, count),
     more,
-    reads:
-      stopsShort(pages, window + REFERENCED_BY_PAGE_ROWS) || again || (more && state.refreshFailed),
     refreshFailed: !failed && state.surface === "header" && state.refreshFailed,
     rows,
   };
@@ -363,7 +360,7 @@ export class ReferencedByReads implements ReferencedByRead {
   };
   #counts: ReferencedByCount[] = [];
   #heard: ReferencedByCount[] | undefined;
-  #mountWalk = false;
+  #awaited = false;
   #running = false;
   #unhold: (() => void) | undefined;
 
@@ -560,7 +557,8 @@ export class ReferencedByReads implements ReferencedByRead {
     else this.#hold();
     const next = query.state.fetchMeta?.fetchMore !== undefined;
     if (action.type === "fetch" && !next && query.state.data !== undefined) {
-      this.#mountWalk = this.#lists.size === 0;
+      const pages = this.#held();
+      this.#awaited = [...this.#lists].some((list) => stopsShort(pages, list.drawn.rows));
     }
     if (action.type === "error") {
       this.#settled += 1;
@@ -574,9 +572,7 @@ export class ReferencedByReads implements ReferencedByRead {
         query.setState({ ...query.state, isInvalidated: false });
       } else {
         this.#set({ refreshFailed: true });
-        const pages = this.#held();
-        const waits = [...this.#lists].some((list) => stopsShort(pages, list.drawn.rows));
-        if (!this.#mountWalk && waits && this.#state.failed === undefined) {
+        if (this.#awaited && this.#state.failed === undefined) {
           this.#set({ failed: { again: undefined, read: "all", window: this.#target() } });
         }
       }
@@ -630,14 +626,11 @@ export class ReferencedByReads implements ReferencedByRead {
     if (this.#running) return;
     this.#running = true;
     try {
-      let followed = false;
       for (let read = this.#next(); read !== undefined; read = this.#next()) {
-        const outcome = await this.#read(read, followed);
-        if (outcome === "failed") {
+        if ((await this.#read(read)) === "failed") {
           this.#settle(false);
           return;
         }
-        followed = outcome === "cancelled" && (followed || read === "next");
       }
     } finally {
       this.#running = false;
@@ -664,7 +657,7 @@ export class ReferencedByReads implements ReferencedByRead {
     return this.#lists.size > 0 && stopsShort(pages, this.#target()) ? "next" : undefined;
   }
 
-  async #read(read: Read, followed: boolean): Promise<"answered" | "cancelled" | "failed"> {
+  async #read(read: Read): Promise<"answered" | "cancelled" | "failed"> {
     const settled = this.#settled;
     const before = this.#held();
     const observer = new InfiniteQueryObserver(this.#client, this.#pagesQuery());
@@ -675,7 +668,7 @@ export class ReferencedByReads implements ReferencedByRead {
     if (this.#settled === settled) return "cancelled";
     const asks = [...this.#asks];
     if (answer.isError) {
-      if ((followed || asks.some((ask) => ask.pressed)) && this.#state.failed === undefined) {
+      if (asks.some((ask) => ask.pressed) && this.#state.failed === undefined) {
         this.#set({
           failed: {
             again: asks.find((ask) => ask.again !== undefined)?.again,

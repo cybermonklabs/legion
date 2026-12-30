@@ -482,8 +482,9 @@ const (
 // arm's probe of block_refs, which reads block_refs_node_address by the block's node, and the reads
 // of the block_refs rows that name no node, which read no more rows than the seed holds of those.
 // Each document also links the issue itself, as the store writes it, so the count runs the read
-// that leaves such a link out for its blocks' links (alias b). It logs each read's time and asserts
-// none.
+// that leaves such a link out for its blocks' links (alias b). It links nine other issues too: over
+// a refs table that holds only this issue's links, a scan of the table is the cheaper plan. The test
+// logs each read's time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

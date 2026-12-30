@@ -467,7 +467,7 @@ export class Model {
 
     if (REFRESHES.includes(event.kind) || replaced) {
       this.#reader.owePage = before.sent.length;
-      this.#reader.stale ??= before.sent.length;
+      this.#reader.stale = before.sent.length;
       this.#reader.lastRefresh = before.sent.length;
       this.#reader.sinceClose.refreshed = true;
     }

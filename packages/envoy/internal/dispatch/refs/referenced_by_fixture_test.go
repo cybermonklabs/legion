@@ -563,10 +563,10 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 			       'block', a.ref_key || '#b' || b
 			from artifacts a cross join generate_series(1, $1::int) b where a.project_key = 'ACME'`,
 			[]any{firstPageBlocks, firstPageDocuments, referencedByEpoch}},
-		{"write each document's own link", `
+		{"write each document's own links, one of ten into the issue", `
 			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select 'artifact', a.id::text, 'issue', 'ACME-1', $1::timestamptz
-			from artifacts a where a.project_key = 'ACME'`, []any{referencedByEpoch}},
+			select 'artifact', a.id::text, 'issue', 'ACME-' || n, $1::timestamptz
+			from artifacts a cross join generate_series(1, 10) n where a.project_key = 'ACME'`, []any{referencedByEpoch}},
 		{"state the block links as tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'block', r.node_address, r.kind, r.to_kind, r.to_id, r.created_at, '{"kind":"user","id":"alice"}', 0

@@ -215,8 +215,24 @@ export const NAMED_CASES: readonly NamedCase[] = [
   })),
   {
     group: "refresh",
-    name: "after a remount, a press over held rows while a refresh's read is out joins that read, which fails",
+    name: "after a remount, a press over held rows while a refresh's read is out, and that read fails",
     prefix: ["unmount", "mount", "open", "add-first", "press", "fail page@0"],
+    setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "refresh",
+    name: "a second refresh comes while the first one's read is out, its own read fails once Details is closed, and so does the next open's",
+    prefix: [
+      "add-first",
+      "remove-first",
+      "answer page@0",
+      "answer page@20",
+      "answer page@40",
+      "close",
+      "fail page@0",
+      "open",
+      "fail page@0",
+    ],
     setup: setupNamed(COUNTED_46),
   },
   {
@@ -396,6 +412,28 @@ export const NAMED_CASES: readonly NamedCase[] = [
       group: "refresh while open, the open's window waits",
       name: "an edit replaces the incomplete refill, the list closes before the refresh fails, and the next open retries it",
       prefix: ["open", "answer page@0", "edit", "close", "fail page@0", "open"],
+      setup: setupNamed(name),
+    })
+  ),
+  ...[
+    "Details, 65 rows, window 40, pages evicted",
+    "Details, 53 rows, window 60, pages evicted",
+  ].map(
+    (name): NamedCase => ({
+      group: "refresh while open, the open's window waits",
+      name: "after the next open's read fails, a refresh made while the list is open fails once the list is closed, and the next open says so",
+      prefix: [
+        "open",
+        "close",
+        "add-first",
+        "answer page@0",
+        "open",
+        "fail page@0",
+        "add-first",
+        "close",
+        "fail page@0",
+        "open",
+      ],
       setup: setupNamed(name),
     })
   ),
