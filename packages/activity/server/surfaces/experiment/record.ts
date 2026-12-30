@@ -14,7 +14,7 @@ import {
   recordInWindow,
 } from "../../sources/mlflow";
 import type { Experiment } from "./contract";
-import { experimentIdOf, publishedExperimentMembers } from "./merges";
+import { experimentIdOf, generationMembers, publishedExperimentMembers } from "./merges";
 
 /**
  * The model's copy of the record each experiment keeps of itself in MLflow, read whole for every
@@ -262,11 +262,7 @@ export function recordRefresh(
     surface: recordSurface,
     async prepare(cut, signal, { db, generation, budgetEndsAt }): Promise<WriteGeneration> {
       const reader = readers();
-      // The generation's own members, so an experiment new in this refresh is read in it.
-      const experiments = readQueue(
-        db,
-        generation.experimentMemberships?.() ?? publishedExperimentMembers
-      );
+      const experiments = readQueue(db, generationMembers(generation));
       const left = budgetEndsAt - Date.now();
       const budget = new AbortController();
       const timer = setTimeout(
@@ -384,6 +380,10 @@ export function readExperimentRecord(
     const run = runOf.get(experiment) ?? null;
     const resolved = recordExperimentOf(db, experiment);
     const record = run?.recordExperiment ?? resolved.record;
+    // Every selected experiment's failed read is noted, named by the ID that read tried, also
+    // when another experiment's entry shows the record.
+    if (status?.failure === "read" && status.reason !== null)
+      notCurrent.push(`${resolved.record ?? record ?? experiment}: ${status.reason}`);
     const key = record ?? `\u0000${experiment}`;
     const held = chosen.get(key);
     if (!held || readOf(status) > readOf(held.status))
@@ -397,8 +397,9 @@ export function readExperimentRecord(
   }
   for (const { experiment, status, run, resolved, recordExperiment } of chosen.values()) {
     if (!status) {
+      // An experiment that keeps no record has a reason that names it already.
+      notCurrent.push(resolved.reason ?? `${recordExperiment}: ${neverRead}`);
       const reason = resolved.reason ?? neverRead;
-      notCurrent.push(`${recordExperiment}: ${reason}`);
       runs.push({
         experiment: recordExperiment,
         runId: null,
@@ -410,8 +411,6 @@ export function readExperimentRecord(
       });
       continue;
     }
-    if (status.failure === "read" && status.reason !== null)
-      notCurrent.push(`${recordExperiment}: ${status.reason}`);
     if (status.observedAt !== null)
       observedAt =
         observedAt === null ? status.observedAt : Math.min(observedAt, status.observedAt);

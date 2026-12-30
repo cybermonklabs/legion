@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Buffer } from "node:buffer";
-import { type SurfacePreparation, surfacePreparation } from "../../model";
+import { type SurfacePreparation, type SurfaceStepContext, surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
 import {
@@ -48,6 +48,13 @@ export type ExperimentId =
 
 /** The published experiment membership rows, as `experimentIdOf` reads them unless told otherwise. */
 export const publishedExperimentMembers = "SELECT * FROM experiment_memberships";
+
+/**
+ * The experiment membership rows a refresh step reads at prepare time: the generation's own, so an
+ * experiment new in this refresh is read in it, or the published rows where the caller gives none.
+ */
+export const generationMembers = (generation: SurfaceStepContext["generation"]) =>
+  generation.experimentMemberships?.() ?? publishedExperimentMembers;
 
 /**
  * The ID the scoped merge facts read is asked for, for an experiment of the read model: the one

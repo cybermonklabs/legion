@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
-import { experimentIdOf, mergeFactsSurface, publishedExperimentMembers } from "./merges";
+import { experimentIdOf, generationMembers, mergeFactsSurface } from "./merges";
 import {
   classifyDeclarations,
   type DeclarationVerdict,
@@ -640,8 +640,7 @@ export function mergeFactsRefresh(store: StoreReader, project: string): RefreshS
   return {
     surface: mergeFactsSurface(project),
     async prepare(cut, signal, { db, generation }): Promise<WriteGeneration> {
-      // The generation's own members, so an experiment new in this refresh is read in it.
-      const members = generation.experimentMemberships?.() ?? publishedExperimentMembers;
+      const members = generationMembers(generation);
       const ids = db
         .query<{ id: string }, []>(
           `SELECT DISTINCT experiment_id AS id FROM (${members}) ORDER BY id`

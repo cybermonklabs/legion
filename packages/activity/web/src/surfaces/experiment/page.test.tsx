@@ -2022,6 +2022,32 @@ test("a run that names no run, such as one not read yet, shows only its experime
   expect(lines).toEqual([expect.stringContaining(reason)]);
 });
 
+test("a record and a selected experiment that keeps none, under one name, each show as their own entry", () => {
+  const experiment = fixture();
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  const reason = "the fixture's selected experiment keeps no record";
+  const unresolved = { runId: null, runName: null, repository: null, readings: [], reason };
+  experiment.record.runs = [run, { ...run, ...unresolved, version: null }];
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const view = render(createElement(ExperimentPage, { experiment }));
+    const sections = view.container.querySelectorAll(
+      `section[aria-label='Record of ${run.experiment}']`
+    );
+    const texts = [...sections].map((section) => section.textContent ?? "");
+    view.unmount();
+
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain(recordRunId);
+    expect(texts[1]).toContain(reason);
+    // React warns when two entries share a key, and may then drop or mix them on an update.
+    expect(errors.mock.calls.flat().join("\n")).not.toMatch(/same key/);
+  } finally {
+    errors.mockRestore();
+  }
+});
+
 test("the record's reason shows beside the record only, with the time of the kept read, also while that read is recent", () => {
   const reason = "the fixture's MLflow read was refused";
   const readAt = new Date(Date.now() - 3 * 60_000);

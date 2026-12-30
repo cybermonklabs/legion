@@ -277,6 +277,7 @@ test("a window that ends after the last read says what that read found and when,
   expect(after.record.runs[0]?.reason).toEqual(
     expect.stringMatching(new RegExp(`${readAt}.*not read yet`))
   );
+  expect(after.record.runs[0]?.reason).toContain("at or before the window's start");
   expect(shown.record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
   for (const { record, source } of [across, after, shown]) {
     expect(source.reason).toContain(readAt);
@@ -386,6 +387,74 @@ test("an experiment that keeps no record shows apart from one whose record is st
     );
     expect(record.runs.find((run) => run.runId === null)?.reason).toMatch(/no launcher label/);
   }
+});
+
+test("an experiment whose only read failed shows a shared record's failure, not that it is not read, in either order", () => {
+  using opened = model(["wren-one", wren]);
+  const failed = "MLflow failed the read: HTTP 502";
+  opened.db.run("INSERT INTO experiment_record_status VALUES (?, NULL, ?, ?, 'read', NULL)", [
+    wren,
+    firstRead,
+    failed,
+  ]);
+
+  for (const selected of [
+    ["wren-one", wren],
+    [wren, "wren-one"],
+  ]) {
+    const { record } = readExperimentRecord(opened.db, selected, span.from, span.to);
+
+    expect(record.runs).toEqual([
+      expect.objectContaining({ experiment: "wren-one", reason: failed }),
+    ]);
+  }
+});
+
+test("a failed read is noted beside a shared record also when another experiment's entry shows it", async () => {
+  using opened = model(["wren-one", wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  const failed = "MLflow failed the read: HTTP 502";
+  opened.db.run(
+    `UPDATE experiment_record_status
+     SET observed_at = NULL, failed_at = ?, reason = ?, failure = 'read' WHERE experiment = 'wren-one'`,
+    [secondRead, failed]
+  );
+
+  for (const selected of [
+    ["wren-one", wren],
+    [wren, "wren-one"],
+  ]) {
+    const { record, source } = readExperimentRecord(opened.db, selected, span.from, span.to);
+
+    expect(record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
+    expect(source.reason).toBe(`wren-one: ${failed}`);
+  }
+});
+
+test("a failed read is named by the record ID it tried, not by the ID of the record it keeps", async () => {
+  using opened = model([wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  const failed = "MLflow failed the read: HTTP 502";
+  // The last good read kept the record under an older ID; the failed read tried the current one.
+  opened.db.run("UPDATE experiment_record_runs SET record_experiment = 'wren-old'");
+  opened.db.run("UPDATE experiment_record_status SET failed_at = ?, reason = ?, failure = 'read'", [
+    secondRead,
+    failed,
+  ]);
+
+  const { record, source } = readExperimentRecord(opened.db, [wren], span.from, span.to);
+
+  expect(record.runs.map((run) => run.experiment)).toEqual(["wren-old"]);
+  expect(source.reason).toBe(`wren-one: ${failed}`);
+});
+
+test("the notice names an experiment that keeps no record once, in its own reason", () => {
+  using opened = model([mixed], () => '["experiment_path", "experiment_repository"]');
+
+  const { record, source } = readExperimentRecord(opened.db, [mixed], span.from, span.to);
+
+  expect(record.runs[0]?.reason).toMatch(new RegExp(`^${mixed} has no launcher label`));
+  expect(source.reason).toBe(record.runs[0]?.reason ?? "no run reason");
 });
 
 test("the next refresh drops the stored record of an experiment that left the read model", async () => {
