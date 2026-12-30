@@ -1832,7 +1832,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
 | `envoy.session_end` | listener | `session`, `how` (`clean_stop`, `reaped` or `lapsed`) |
-| `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
+| `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane`, `role_service` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
 | `envoy.jetstream_api_error` | all four | `family`, `code`, `caller` |
 
 ### Delivery outcomes
@@ -1983,12 +1983,17 @@ Each line's `path` names its place:
 
 - `core_lane`: the role lane of core NATS (`writeCoreLaneRoleSend`), before the listener ends a message whose subject is malformed or holds a wildcard (`endsUnlessConcrete`).
 
+- `role_service`: a send that the role service hands over to the listener on NATS (`rolePass.publish`), after the listener has read its caller and its role topic and before it checks the rest.
+  A hand-over that names no role topic or no caller that may send writes no line, and neither does one that the listener answers as busy.
+  Two hand-overs of Dispatch's write none here, since another line counts them (`countedElsewhere`): an event of its outbox has the `outbox` line, and a later attempt of a post that Dispatch keeps again has the line of its first send.
+
 - `outbox`: Dispatch's outbox (`internal/dispatch/outbox`), for each role route it works out for an event.
 
 The line names the role, the caller class and the caller.
-On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the claim key of the topic's text after `notifications.role.`.
+On the publish route, the core lane and a hand-over, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the claim key of the topic's text after `notifications.role.`.
 That key leaves out the default project's `_.` before a single token, as a role's own name does, so `_.*` is `*`, and keeps it before more than one, as in `_.foo.bar`.
 The listener takes the class from the credential (`roleSendCaller`): a Legion daemon's broker token is `daemon` and any other broker token `session`, each naming its session; Dispatch's verified principal is `dispatch` and any other verified principal `service`, each naming itself; the shared token is `shared_token`; any other credential is `other`; and a send on the core lane, which proves no caller, is `core_unverified`.
+A hand-over has the caller that the role service verified: a session is `session`, a Legion daemon `daemon` and Dispatch `dispatch`.
 Where the class is `shared_token`, `core_unverified` or `other`, the caller is the envelope's unverified source session.
 A request that the route refuses before it reads a topic, such as an unreadable body or a wrong method, is no role send, and neither is a marked send to the role's holder, which goes on as an ordinary send.
 A kept lane's later walk of the send (`walkKeptRole`) writes no second line.
@@ -2350,12 +2355,13 @@ the connection when the budget ended was never sent and never lands. A write the
 after it was sent may still land after the 503: a put rewrites the record the caller's retry
 writes again, and a delete or a claim is conditional on the revision it read
 (`store.Registry.UpsertPlanned`, `Remove`, `SetRoleWithPrevious`, `session.SessionRegistry.PutWithin`
-and `Delete` say why each is safe). A registration's known-session record write is the one store
-write outside that budget: it comes last, on a bound of its own of one second, so a registration
-answers within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`), but for two gaps: each
-read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`),
-and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
-A first attempt that no answer settled, one that ran out of its second or lost its connection, is
+and `Delete` say why each is safe).
+Two writes of a registration are outside that budget.
+Its known-session record write has a bound of its own of one second, so it ends within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`).
+The put of its presence record comes last, with 400 ms of its own that end 4.75 s after the registration began at the latest (`presenceCallTimeout`, `presenceWriteAfterBudget`), so a registration answers within 4.75 s.
+The delete of a stopped process's presence record is outside the budget too, with the same 400 ms of its own (`presenceWriter.stopped`).
+Two gaps can add to each: each read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`), and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
+A first attempt of the known-session record write that no answer settled, one that ran out of its second or lost its connection, is
 sent again within what is left of the budget and that second after it, after 100 ms, then twice
 the pause before, up to 400 ms, and each retry's write ends 250 ms before that window does, so
 the read of the bucket's leader after it has time of its own. A retry is the same
