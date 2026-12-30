@@ -1,0 +1,21 @@
+# nats-visible-mention-not-cut: what a public message says of a private project stays in it.
+# package: ./internal/visible/
+# must fail: TestJudge/mention-of-a-private-project
+# must fail: TestJudge/limited-mention-of-a-public-project
+# must fail: TestJudge/limited-team-event-that-mentions-another-project
+# must fail: TestJudge/quote-of-an-unnamed-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -160,10 +160,10 @@
+ 	var mentions readMentions
+ 	if !ofNone && copied.Text.Owner != "" {
+ 		mentions = func(sees func(string) bool, seesUnknown func() bool) ([]byte, bool, error) {
+-			shown, err := copied.Text.Cut(sees, seesUnknown)
+-			return shown, !bytes.Equal(shown, copied.Text.Data), err
++			shown := copied.Text.Data
++			return shown, !bytes.Equal(shown, copied.Text.Data), nil
+ 		}
+ 	}
+ 	verdict := judge(reader, private, worst, named, err, mentions)
+ 	if verdict.Answer == Whole {
+ 		verdict.Data = copied.Text.Data

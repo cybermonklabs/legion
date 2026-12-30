@@ -1,0 +1,17 @@
+# nats-visible-limited-member-sees-public-projects: a limited member counts as a full one.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-public-project
+# must fail: TestJudge/limited-github-event
+# must fail: TestJudge/limited-mention-of-a-public-project
+# must fail: TestJudge/limited-ambiguous-text
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -262,7 +262,7 @@
+ 		return seen
+ 	}
+ 	if r.RightsKnown {
+-		return hidden
++		return seen
+ 	}
+ 	return unread
+ }

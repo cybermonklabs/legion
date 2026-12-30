@@ -254,3 +254,36 @@ func TestTheLetterOfAMessageWithALongEventIDIsCutAndKeepsItsKey(t *testing.T) {
 		t.Errorf("the letter has the key %q, want %q, of the whole event id", key, want)
 	}
 }
+
+func TestADirectHandOversLetterNamesOnlyTheOriginallyAddressedSession(t *testing.T) {
+	t.Parallel()
+	const first, second, third, sender = "ses_letter_origin_first", "ses_letter_origin_second", "ses_letter_origin_third", "ses_letter_origin_sender"
+	for _, row := range []struct {
+		name, origin, addressed string
+	}{
+		{"legacy agent subject", contracts.LegacyAgentSubject(first), first},
+		{"scoped agent subject", contracts.AgentSubject("PRIV", first), first},
+		{"Dispatch form", formSubject(t, "PRIV", first), first},
+		{"origin names no session", contracts.RoleTopicPrefix + "PRIV.letter-origin", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(second), "letter-origin-"+id.New())
+			item.SourceSession = sender
+			letter, _ := (endedOriginCopy{path: originCopyHandover, replaced: second, origin: row.origin, item: item}).deadLetter(time.Date(2026, 12, 29, 13, 0, 0, 0, time.UTC))
+			hides := []string{second, third}
+			if row.addressed == "" {
+				hides = append(hides, first)
+			}
+			requireOriginLetter(t, letter, "session "+second, letterText{hides: hides, received: true})
+			addressed := "a session"
+			received := "The session that the message was sent to, or a session that replaced it, may have received the message."
+			if row.addressed != "" {
+				addressed = "session " + row.addressed
+				received = "Session " + row.addressed + ", or a session that replaced it, may have received the message."
+			}
+			if !strings.Contains(letter.PayloadSummary, "to "+addressed+":") || !strings.Contains(letter.Payload, received) {
+				t.Errorf("the letter does not describe the session addressed by %s:\n%s\n%s", row.origin, letter.PayloadSummary, letter.Payload)
+			}
+		})
+	}
+}

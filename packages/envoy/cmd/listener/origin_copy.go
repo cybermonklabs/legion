@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -105,7 +106,7 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		}
 		return e.sentTo(), received
 	}
-	session := sessionNamedBy(e.origin)
+	session := visible.SessionOf(e.origin)
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}

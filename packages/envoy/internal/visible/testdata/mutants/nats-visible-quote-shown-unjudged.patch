@@ -1,0 +1,14 @@
+# nats-visible-quote-shown-unjudged: a quote that cannot be judged yet stands in the text for the listener.
+# package: ./internal/visible/
+# must fail: TestJudge/quote-of-an-unnamed-project-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -224,7 +224,7 @@
+ 	}, func() bool {
+ 		sees := reader.seesEvery(private)
+ 		quoteWaits = sees == unread
+-		return sees == seen
++		return sees != hidden
+ 	})
+ 	mayGoOutWhole := waits || quoteWaits || reader.Member == FullMember && private.State != ListWhole
+ 	switch {

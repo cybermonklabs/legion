@@ -35,6 +35,7 @@ all_files()
         "./internal/contracts/...",
         "./internal/dispatch/...",
         "./internal/tests3/...",
+        "./internal/visible/...",
         "./loadtest/...",
         "./mergegroupcancel/...",
         "./poolguard/...",

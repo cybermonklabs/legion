@@ -1,0 +1,16 @@
+# nats-visible-anybodys-direct-message: a direct message counts as the reader's own, whomever it names.
+# package: ./internal/visible/
+# must fail: TestJudge/direct-message-to-another-session
+--- a/packages/envoy/internal/visible/direct.go
++++ b/packages/envoy/internal/visible/direct.go
+@@ -27,9 +27,9 @@
+ 	if err != nil || named == "" {
+ 		return false, err
+ 	}
+ 	form, _ := contracts.PerSessionFormOf(c.Subject)
+ 	ownLane := reader.is(SessionOf(c.Subject)) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
+-	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin)), nil
++	return ownLane && (named != "" || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin)), nil
+ }
+ 
+ // SessionOf returns the session that an agent subject or a per-session form names, and "" for every
