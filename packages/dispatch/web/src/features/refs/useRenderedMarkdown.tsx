@@ -56,6 +56,12 @@ import {
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
+import {
+  type ClassifyStandaloneParagraph,
+  collectParagraphHosts,
+  NO_PARAGRAPH_HOSTS,
+  type StandaloneParagraphHost,
+} from "./standalone-paragraphs";
 import type { TaskCommentScope } from "./task-comments";
 import { sameDisplayTree } from "./tree-fragment";
 
@@ -198,6 +204,7 @@ function paintAcrossTasks(
 
 export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
+  classifyParagraph?: ClassifyStandaloneParagraph;
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
   transformReferences?: TransformReferenceAnchors;
@@ -290,12 +297,14 @@ function portalAnchors(
 
 interface PreparedPaint extends PortalAnchors {
   readonly asks: readonly AskBlockHost[];
+  readonly paragraphs: readonly StandaloneParagraphHost[];
 }
 
 function paintOutlets({
   references,
   pictures,
   asks,
+  paragraphs,
 }: PreparedPaint): Map<HTMLElement, PaintOutlet> {
   const outlets = new Map<HTMLElement, PaintOutlet>();
   for (const { anchor, host, route, text, marked, reads, address } of references) {
@@ -313,6 +322,7 @@ function paintOutlets({
     outlets.set(header, { opaque: true });
     outlets.set(footer, { opaque: true });
   }
+  for (const { element } of paragraphs) outlets.set(element, { opaque: true });
   return outlets;
 }
 
@@ -365,6 +375,7 @@ function bindPaint(
               header: bound(entry.header),
               footer: bound(entry.footer),
             })),
+      paragraphs: paint.paragraphs.map((entry) => ({ ...entry, element: bound(entry.element) })),
     },
   };
 }
@@ -473,6 +484,7 @@ export function useRenderedMarkdown(
   paint: PaintMarkdown,
   {
     pictures = "block",
+    classifyParagraph,
     decorate,
     keepsPlace = true,
     onRendered,
@@ -521,6 +533,7 @@ export function useRenderedMarkdown(
   const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  const [paragraphHosts, setParagraphHosts] = useState(NO_PARAGRAPH_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const [isSource, setIsSource] = useState(false);
@@ -607,6 +620,7 @@ export function useRenderedMarkdown(
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
+      setParagraphHosts(NO_PARAGRAPH_HOSTS);
       setAnchors(
         portalAnchors(element, decorate, transformReferences, references, host, { wholeText })
       );
@@ -659,6 +673,10 @@ export function useRenderedMarkdown(
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
+      const paragraphsOf = (root: HTMLElement): readonly StandaloneParagraphHost[] =>
+        classifyParagraph === undefined
+          ? NO_PARAGRAPH_HOSTS
+          : collectParagraphHosts(root, parsed, classifyParagraph);
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         markSource(false);
         settlePending();
@@ -666,6 +684,7 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
+        setParagraphHosts(prepared?.paragraphs ?? paragraphsOf(element));
         setAnchors(
           prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
         );
@@ -765,6 +784,7 @@ export function useRenderedMarkdown(
         beforeAttach?.(draft);
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
+          paragraphs: paragraphsOf(draft),
           ...portalAnchors(draft, decorate, transformReferences, references, host),
         };
         const outlets = paintOutlets(prepared);
@@ -848,6 +868,7 @@ export function useRenderedMarkdown(
   }, [
     Card,
     buildInSlices,
+    classifyParagraph,
     decorate,
     host,
     markdown,
@@ -915,6 +936,9 @@ export function useRenderedMarkdown(
         : askHosts.map((host) => (
             <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
           ))),
+      ...paragraphHosts.map(({ element, ordinal, paragraph }) =>
+        createPortal(paragraph.render(ordinal), element, `paragraph-${portalKey(element)}`)
+      ),
     ],
   };
 }

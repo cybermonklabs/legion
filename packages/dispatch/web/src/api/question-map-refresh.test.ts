@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
-import type { RefreshTarget } from "./query-refresh";
+import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
 
 function eventOf(
@@ -154,15 +154,27 @@ test("a change of project access reads every question-map read again, each sourc
   ]);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a group's write reads every question-map read again, and no other read", () => {
-  expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
+test("a group's write invalidates cached question maps and leaves unrelated reads fresh", () => {
+  const client = new QueryClient();
+  const maps = ["doc-first", "doc-second"].map(
+    (document) => ["references", "questions", "artifact", document] as const
+  );
+  const unrelated = ["users"];
+  for (const queryKey of maps) {
+    client.setQueryData(queryKey, { document: queryKey[3], questions: [] });
+  }
+  client.setQueryData(unrelated, [{ login: "alice" }]);
   const written = eventOf(
     "access_group.changed",
     { change: "updated", name: "crew" },
     { issue: null }
   );
-  const everyMap = [{ exact: false, queryKey: ["references", "questions"], tested: false }];
-  expect(questionMapTargets(written).map(shapeOf)).toEqual(everyMap);
-  expect(eventRefreshTargets(written, "alice").map(shapeOf)).toEqual(everyMap);
+  try {
+    for (const queryKey of maps) expect(client.getQueryState(queryKey)?.isInvalidated).toBe(false);
+    refreshQueries(client, eventRefreshTargets(written, "alice"));
+    for (const queryKey of maps) expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  } finally {
+    client.clear();
+  }
 });

@@ -9,6 +9,7 @@ import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -54,6 +55,8 @@ import { isViewer } from "./write-events";
 const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
+const documentIssueQueries: RefreshTarget = { queryKey: issueQueryListKey };
+const documentIssueAccess: RefreshTarget = { ...documentIssueQueries, discard: true };
 
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
@@ -798,6 +801,17 @@ function issueWriteTargets(
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
+  if (
+    created ||
+    closed ||
+    priorityMoved ||
+    moved("parent") ||
+    moved("status") ||
+    moved("labels") ||
+    moved("closed_at")
+  ) {
+    targets.push(documentIssueQueries);
+  }
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -1326,12 +1340,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
-    return project === undefined
-      ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+    const targets = [documentIssueAccess];
+    if (project !== undefined)
+      targets.push({ exact: true, queryKey: projectAccessQuery(project).queryKey });
+    return targets;
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [documentIssueAccess];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1390,6 +1405,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    {
+      ...documentIssueQueries,
+      when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
+    },
   ];
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {

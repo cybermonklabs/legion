@@ -29,7 +29,8 @@ Each concern goes through one module (paths under `web/src/`):
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
 - Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages and assembles one complete array for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
-  Every other list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
+  The unfiltered priority views `none` and `any`, the filtered priority views, and a project's list use their existing whole-list reads.
+  Document issue queries also assemble pages into one complete array, using `api/issue-query.ts` and the issue collection that filters rows by the reader's access.
   Walks share their request capacity within a tab, and check the rows where pages meet and each page's total before accepting the array, because a concurrent change can shift offset pages.
   That check is no full guarantee: an issue that itself moves or joins while another leaves, within one walk, can be missing from that walk, and the one that left can still be in it.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.

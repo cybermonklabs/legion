@@ -50,6 +50,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -95,6 +96,7 @@ import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
+import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
@@ -1233,7 +1235,9 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
         </Suspense>
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
-        <AppShell user={user} />
+        <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
+          <AppShell user={user} />
+        </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>
     </KeymapProvider>
   );

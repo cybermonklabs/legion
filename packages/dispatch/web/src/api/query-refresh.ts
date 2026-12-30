@@ -35,7 +35,7 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 /**
  * The one refresh scheduler: what happens to the queries an event batch names (`api/event-feed.ts`
  * asks, `api/event-refresh.ts` decides which), and to the reads an owner of a query asks for
- * (`ownQuery`). It never cancels a request, and it fetches one query at most once a second:
+ * (`ownQuery`). It starts at most one fetch per query each second:
  *
  * - an inactive query is marked stale only, and fetches when something mounts it; a query an
  *   owner holds, which no enabled observer renders, fetches only when its owner reads it; a
@@ -43,8 +43,8 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   (`heldAfterSearchTimeout` in `api/query-client.ts`), is marked stale only, and is never
  *   fetched here, so such a search is never sent again on its own and fetches when the reader
  *   asks for it again;
- * - a query already fetching is fetched again once that fetch settles, so the answer composed
- *   after the event is the one shown, and the response already on its way is never discarded;
+ * - an ordinary refresh waits for a fetch already underway before requesting a fresh answer;
+ *   a discard resets the query and its in-flight answer before scheduling a fresh read;
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
@@ -79,6 +79,7 @@ export const MIN_REFETCH_INTERVAL_MS = 1_000;
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
+  readonly discard?: boolean;
   readonly when?: RefreshCheck;
 }
 
@@ -399,6 +400,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
+  const discarded = new Set<Query>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
       // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
@@ -420,6 +422,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       const check: RefreshCheck | undefined =
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
       for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
+        if (target.discard === true) discarded.add(query);
         const current = reached.get(query);
         if (current === true) {
           continue;
@@ -433,6 +436,12 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const accepted: Query[] = [];
   for (const [query, condition] of reached) {
     if (isLiveQuery(query)) {
+      continue;
+    }
+    if (discarded.has(query)) {
+      state.deferred.delete(query.queryHash);
+      query.reset();
+      accepted.push(query);
       continue;
     }
     if (condition !== true) {

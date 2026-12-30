@@ -36,6 +36,7 @@ export {
   isIdentifiedBlock,
 } from "./editor/schema/block-ids";
 export type { RawHtml, SoftBreaks } from "./markdown-policies";
+export { paragraphSource } from "./paragraph-source";
 export {
   createDisplaySchema,
   DISPLAY_HIGHLIGHT_MARK,

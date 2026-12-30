@@ -2,6 +2,7 @@ import type {
   BlockMark,
   DocumentJSON,
   EditorInsertHost,
+  EditorLineHosts,
   EditorReferencePicker,
   EditorReferences,
   PendingPicture,
@@ -44,6 +45,7 @@ export interface FakeEditor {
   insertedPictures: [RetryPlace, PendingPicture][];
   insertPictureResult: boolean;
   removedPictures: string[];
+  lineHosts: EditorLineHosts | null | undefined;
   removePictureResult: RetryPlace | undefined;
   resolvedPictures: [string, string][];
   resolvePictureResult: boolean;
@@ -150,6 +152,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       insertHost: undefined,
       insertedPictures: [],
       insertPictureResult: false,
+      lineHosts: undefined,
       insertions: [],
       markdown: undefined,
       options,
@@ -224,6 +227,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setDocumentJSON(tree: DocumentJSON) {
         editor.documentJSON = tree;
         root.textContent = textOf(tree);
+      },
+      setLineHosts(hosts: EditorLineHosts | null) {
+        editor.lineHosts = hosts;
       },
       setMarkdown(markdown: string) {
         editor.markdown = markdown;

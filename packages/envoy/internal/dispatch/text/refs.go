@@ -8,7 +8,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	textunicode "golang.org/x/text/encoding/unicode"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -674,6 +678,56 @@ func DispatchSpans(value string) [][2]int {
 	return spans
 }
 
+// IssueList holds the selectors of a standalone issue query.
+type IssueList struct {
+	Projects   []string
+	Statuses   []string
+	Labels     []string
+	Priorities []string
+}
+
+// ParseIssueList reads a standalone dispatch://issues query. Its selectors are
+// unique and sorted by UTF-16 code unit, as in the browser.
+func ParseIssueList(source string) (IssueList, bool) {
+	query, prefixed := strings.CutPrefix(source, "dispatch://issues?")
+	if !prefixed || strings.ContainsRune(query, '#') || strings.ContainsFunc(query, unicode.IsSpace) || hasControl(query) {
+		return IssueList{}, false
+	}
+	decoder := textunicode.UTF8.NewDecoder()
+	fields := searchParams(query, func(value string) string {
+		decoded, _ := decoder.String(value)
+		return decoded
+	})
+	if len(fields) == 0 {
+		return IssueList{}, false
+	}
+	list := IssueList{Projects: []string{}, Statuses: []string{}, Labels: []string{}, Priorities: []string{}}
+	for name, values := range fields {
+		for _, value := range values {
+			if value == "" || hasControl(value) {
+				return IssueList{}, false
+			}
+			switch {
+			case name == "project" && projectKeyPattern.MatchString(value):
+				list.Projects = append(list.Projects, value)
+			case name == "status" && contracts.IsIssueStatus(value):
+				list.Statuses = append(list.Statuses, value)
+			case name == "label":
+				list.Labels = append(list.Labels, value)
+			case name == "priority" && (value == "none" || len(value) == 2 && value[0] == 'P' && value[1] >= '0' && value[1] <= '3'):
+				list.Priorities = append(list.Priorities, value)
+			default:
+				return IssueList{}, false
+			}
+		}
+	}
+	for _, values := range []*[]string{&list.Projects, &list.Statuses, &list.Labels, &list.Priorities} {
+		slices.SortFunc(*values, func(a, b string) int { return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b))) })
+		*values = slices.Compact(*values)
+	}
+	return list, true
+}
+
 // parseDispatch reads a `dispatch://` reference, without its scheme, by the grammar the dashboard's
 // `parseDispatchReference` reads: a slug as written, an `@v` version, an agent's session id as
 // written, an item id decoded as `itemSegment` decodes it, a node of a kind addressed by its store
@@ -1096,7 +1150,9 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		}
 		path = strings.TrimPrefix(path, basePath)
 	}
-	query := searchParams(value.RawQuery)
+	query := searchParams(value.RawQuery, func(value string) string {
+		return strings.ToValidUTF8(value, "\uFFFD")
+	})
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 2 && parts[0] == "issues" {
 		key := parts[1]
@@ -1238,17 +1294,12 @@ func documentItem(document Ref, query url.Values) (Ref, bool) {
 	return Ref{Kind: kind, IssueKey: document.IssueKey, Project: document.Project, ID: id, Document: slug}, true
 }
 
-// searchParams reads a query as the browser's URLSearchParams does, which is how the dashboard
-// reads one: pairs split on `&` alone, `+` a space, `%` and two hex digits a byte and any other
-// `%` itself, and the bytes UTF-8. net/url's ParseQuery is not that reading: it also splits on
-// `;`, and drops a pair holding one or holding a bad escape, so it names the document where the
-// dashboard names the item, or a version the dashboard refuses.
-func searchParams(rawQuery string) url.Values {
+func searchParams(rawQuery string, decodeUTF8 func(string) string) url.Values {
 	params := url.Values{}
 	for pair := range strings.SplitSeq(rawQuery, "&") {
 		if pair != "" {
 			name, value, _ := strings.Cut(pair, "=")
-			params.Add(formDecode(name), formDecode(value))
+			params.Add(decodeUTF8(formDecode(name)), decodeUTF8(formDecode(value)))
 		}
 	}
 	return params
@@ -1270,5 +1321,5 @@ func formDecode(value string) string {
 		}
 		decoded = append(decoded, char)
 	}
-	return strings.ToValidUTF8(string(decoded), "\uFFFD")
+	return string(decoded)
 }

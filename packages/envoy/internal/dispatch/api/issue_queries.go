@@ -55,6 +55,7 @@ type listingTexts struct {
 }
 
 var listingTextsV1 = listingTextsOf(issueListProjectFilter, core.IssueListOrder, func(filters string) string { return filters })
+var listingProjectsV1 = listingTextsOf(core.IssueListProjectsFilter, core.IssueListOrder, func(filters string) string { return filters })
 
 func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string) listingTexts {
 	in := func(filters string) string { return strings.Replace(filters, issueListProjectFilter, projectFilter, 1) }
@@ -285,7 +286,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		login = actor.ID
 	}
-	project := strings.TrimSpace(query.Get("project"))
+	projects := core.ParseRepeatedIssueFilter(query["project"])
 	statuses := core.ParseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
 	apiform.WarnLoneCR(r.Context(), "label", query["label"]...)
@@ -353,6 +354,25 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	open := query.Get("open") == "true" || routeStatus != ""
 	moved := query.Get("moved") == "true"
 	own := query.Get("own") == "true"
+	var project any = ""
+	texts := listingTextsV1
+	switch len(projects) {
+	case 0:
+		if order == issuelist.SortRank {
+			texts = rankListingsV1
+		}
+	case 1:
+		project = projects[0]
+		if order == issuelist.SortRank {
+			texts = rankProjectListingsV1
+		}
+	default:
+		project = projects
+		texts = listingProjectsV1
+		if order == issuelist.SortRank {
+			texts = rankProjectsListingsV1
+		}
+	}
 	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
 		labelsFrom, labelsTo}
@@ -376,13 +396,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		core.WriteError(w, r, apicode.InvalidQuery, refusal)
 		return
-	}
-	texts := listingTextsV1
-	switch {
-	case order == issuelist.SortRank && project == "":
-		texts = rankListingsV1
-	case order == issuelist.SortRank:
-		texts = rankProjectListingsV1
 	}
 	read := texts.now.pick(pinned)
 	streamed := page == nil && !atCut

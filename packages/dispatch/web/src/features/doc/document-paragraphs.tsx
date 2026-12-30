@@ -1,0 +1,84 @@
+import type { EditorLineHosts, LineHost } from "@legion/proof-editor";
+import {
+  createContext,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useContext,
+  useLayoutEffect,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { parseIssueListReference } from "../refs/routes";
+import {
+  type ClassifyStandaloneParagraph,
+  classifyParagraphHosts,
+  StandaloneParagraphClassifier,
+} from "../refs/standalone-paragraphs";
+import { importWhenOnline } from "../shell/DeploymentResilience";
+import type { EditorHandle } from "./editor";
+import type { Highlight } from "./highlight";
+
+const IssueQueryTable = lazy(() =>
+  importWhenOnline(() => import("../project/IssueQueryTable")).then(({ IssueQueryTable }) => ({
+    default: IssueQueryTable,
+  }))
+);
+
+export const DocumentParagraphsActive = createContext(true);
+
+export const classifyIssueQueryParagraph: ClassifyStandaloneParagraph = (source) => {
+  const query = parseIssueListReference(source);
+  if (query === undefined) return undefined;
+  return {
+    kind: "issue-query",
+    placement: "replace",
+    render: (ordinal) => (
+      <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
+        <IssueQueryTable query={query} stateKey={`list${ordinal}`} />
+      </Suspense>
+    ),
+  };
+};
+
+export const classifyDocumentParagraph: ClassifyStandaloneParagraph = classifyIssueQueryParagraph;
+
+export function DocumentParagraphs({
+  classifier,
+  editor,
+  highlight,
+  replacesSource = false,
+}: {
+  readonly classifier?: ClassifyStandaloneParagraph;
+  readonly editor: EditorHandle | undefined;
+  readonly highlight?: Highlight;
+  readonly replacesSource?: boolean;
+}): ReactNode {
+  const active = useContext(DocumentParagraphsActive);
+  const contextClassifier = useContext(StandaloneParagraphClassifier);
+  const classify = classifier ?? contextClassifier;
+  const [lines, setLines] = useState<readonly LineHost[]>([]);
+  useLayoutEffect(() => {
+    if (!active || editor === undefined || classify === undefined) return;
+    const replaces: EditorLineHosts["replaces"] = (source, paragraph) => {
+      if (classify(source)?.placement !== "replace") return false;
+      if (highlight === undefined) return true;
+      const mark = paragraph.type.schema.marks.proofComment?.create({
+        by: highlight.by,
+        id: highlight.id,
+      });
+      return mark === undefined || !paragraph.rangeHasMark(0, paragraph.content.size, mark);
+    };
+    editor.setLineHosts({
+      accepts: (source) => classify(source) !== undefined,
+      ...(replacesSource ? { replaces } : {}),
+      changed: setLines,
+    });
+    return () => editor.setLineHosts(null);
+  }, [active, classify, editor, highlight, replacesSource]);
+  if (!active || classify === undefined || editor === undefined) return null;
+  return classifyParagraphHosts(lines, classify).map(({ element, ordinal, paragraph }) =>
+    createPortal(paragraph.render(ordinal), element, `${paragraph.kind}-${ordinal}`)
+  );
+}

@@ -12,6 +12,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import { issueQueryListKey } from "./issue-query";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -164,9 +165,9 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
-      if (!pendingAll) {
-        pending.push(...targets);
-      }
+      const discarded = targets.filter((target) => target.discard === true);
+      if (discarded.length > 0) refreshQueries(queryClient, discarded);
+      if (!pendingAll) pending.push(...targets.filter((target) => target.discard !== true));
       scheduleFlush();
     };
 
@@ -180,6 +181,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          refreshQueries(queryClient, [{ queryKey: issueQueryListKey, discard: true }]);
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;

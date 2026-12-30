@@ -3,12 +3,14 @@ package api
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 )
 
 var (
-	rankListingsV1        = rankListingTextsOf(`($1::text = '')`)
-	rankProjectListingsV1 = rankListingTextsOf(`(i.project_key = $1::text)`)
+	rankListingsV1         = rankListingTextsOf(`($1::text = '')`)
+	rankProjectListingsV1  = rankListingTextsOf(`(i.project_key = $1::text)`)
+	rankProjectsListingsV1 = rankListingTextsOf(core.IssueListProjectsFilter)
 )
 
 func rankListingTextsOf(arm string) listingTexts {

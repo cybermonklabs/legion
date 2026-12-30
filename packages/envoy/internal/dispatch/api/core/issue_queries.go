@@ -87,7 +87,8 @@ const (
 const issueListFiltersV2Parameters = 18
 
 const (
-	issueListProjectFilterV2 = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
+	IssueListProjectsFilter  = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
+	issueListProjectFilterV2 = IssueListProjectsFilter
 	IssueListOpenFilter      = `(not $6::boolean or i.closed_at is null)`
 )
 
@@ -280,14 +281,19 @@ const (
 )
 
 func ParseStatusFilter(values []string) []string {
-	statuses := make([]string, 0, len(values))
+	return ParseRepeatedIssueFilter(values)
+}
+
+// ParseRepeatedIssueFilter returns the distinct nonempty selectors in a repeated list parameter.
+func ParseRepeatedIssueFilter(values []string) []string {
+	parsed := make([]string, 0, len(values))
 	for _, raw := range values {
 		if value := strings.TrimSpace(raw); value != "" {
-			statuses = append(statuses, value)
+			parsed = append(parsed, value)
 		}
 	}
-	slices.Sort(statuses)
-	return slices.Compact(statuses)
+	slices.Sort(parsed)
+	return slices.Compact(parsed)
 }
 
 func ParsePriorityFilter(values []string) (priorities []int16, unset bool, err error) {
