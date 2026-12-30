@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
+func init() { AddTourSteps("role-holders", roleHoldersTourSteps) }
 
 func roleHoldersTourSteps() []TourStep {
 	issueMissing := []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}

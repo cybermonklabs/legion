@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() { addTourSteps("snippets", snippetsTourSteps) }
+func init() { AddTourSteps("snippets", snippetsTourSteps) }
 
 func snippetsTourSteps() []TourStep {
 	alice := TourPerson("alice")
@@ -79,13 +79,13 @@ func (tour *RouteTour) sealedRepository(t *testing.T) {
 		apitest.SeedExec(t, tour.Database, "the private repository's project", `update projects set default_repo = $2 where key = $1`,
 			tour.Project(t), apitest.TourSealedRepository)
 	}
-	const installation = "ghs_sealed"
+	const installation = "ghs_tour"
 	tour.Github.Answer(http.MethodGet, "/repos/"+apitest.TourSealedRepository+"/installation", apitest.TourGitHubJSON(t, http.StatusOK, map[string]any{
 		"id": apitest.TourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"contents": "read"},
 	}))
 	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation),
 		apitest.TourGitHubJSON(t, http.StatusCreated, map[string]any{"token": installation, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.Github.Answer(http.MethodPost, "/graphql", func(w http.ResponseWriter, r *http.Request) {
+	tour.Github.AnswerQueries(apitest.TourSealedRepository, func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if token != installation && token != apitest.TourGitHubReaders[apitest.TourGitHubGranted].Token {
 			apitest.TourGitHubJSON(t, http.StatusOK, map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{
@@ -104,8 +104,6 @@ func (tour *RouteTour) sealedRepository(t *testing.T) {
 	})
 }
 
-// linkGitHubReader links login's GitHub account, once for its server, with a token that outlives
-// the run.
 func (tour *RouteTour) linkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := apitest.TourGitHubReaders[login]
@@ -129,7 +127,7 @@ func (tour *RouteTour) snippetRepository(t *testing.T, content string) (owner, r
 	}))
 	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation),
 		apitest.TourGitHubJSON(t, http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.Github.Answer(http.MethodPost, "/graphql", apitest.TourGitHubJSON(t, http.StatusOK, map[string]any{
+	tour.Github.AnswerQueries(full, apitest.TourGitHubJSON(t, http.StatusOK, map[string]any{
 		"data": map[string]any{"repository": map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC", "c0": map[string]any{
 			"oid": apitest.ShaOne,
 			"file": map[string]any{"object": map[string]any{

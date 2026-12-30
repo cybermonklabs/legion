@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sidebyside",
+    srcs = [
+        "generate.go",
+        "generate_body.go",
+        "generate_declared.go",
+        "generate_query.go",
+        "guards.go",
+        "lineids.go",
+        "names.go",
+        "plan.go",
+        "seal.go",
+        "search.go",
+        "sidebyside.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sidebyside",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "sidebyside_test",
+    srcs = [
+        "generate_test.go",
+        "guards_test.go",
+        "lineids_test.go",
+        "names_test.go",
+        "plan_test.go",
+        "sidebyside_test.go",
+    ],
+    embed = [":sidebyside"],
+    deps = ["@com_github_google_uuid//:uuid"],
+)

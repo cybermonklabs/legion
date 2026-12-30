@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("logs", logsTourSteps) }
+func init() { AddTourSteps("logs", logsTourSteps) }
 
 func logsTourSteps() []TourStep {
 	alice := TourPerson("alice")
@@ -81,7 +81,7 @@ func logsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/threads", Name: "the dismissed threads below a position", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
-				before := time.Now().UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				before := apitest.DriveClock(0, time.RFC3339Nano) + "," + uuid.NewString()
 				return TourRequest{Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice}
 			},
 		},

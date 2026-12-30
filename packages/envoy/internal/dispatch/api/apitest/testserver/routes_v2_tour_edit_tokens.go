@@ -1,0 +1,137 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func init() { AddTourSteps("edit-tokens", comparedAlone(editTokenTourSteps)) }
+
+func editTokenTourSteps() []TourStep {
+	one := func(op map[string]any) func(string) map[string]any { return func(string) map[string]any { return op } }
+	inTable := func(op string) func(string) map[string]any {
+		return func(table string) map[string]any { return map[string]any{"op": op, "block": table, "index": 1} }
+	}
+	operations := []struct {
+		name  string
+		op    func(table string) map[string]any
+		asked bool
+	}{
+		{name: "a line inserted", op: one(map[string]any{"op": "insert", "after": "end", "markdown": "A line of this edit."})},
+		{name: "words replaced", op: one(map[string]any{"op": "replace", "find": "lazy", "with": "sleepy"})},
+		{name: "a block deleted", op: one(map[string]any{"op": "delete", "block": "way"})},
+		{name: "a block moved", op: one(map[string]any{"op": "move", "block": "way", "after": "The last words."})},
+		{name: "a block given another type", op: one(map[string]any{"op": "retype", "block": "way", "type": "requirement"})},
+		{name: "a row deleted", op: inTable("delete_row")},
+		{name: "a column deleted", op: inTable("delete_column")},
+		{name: "a question block inserted", asked: true, op: one(map[string]any{"op": "insert", "after": "end", "markdown": apitest.TourQuestionBlock})},
+		{name: "an open question reworded", asked: true, op: one(map[string]any{"op": "replace", "find": "Which way is still open?", "with": "Which way stays open?"})},
+		{name: "an open question's option reworded", asked: true, op: one(map[string]any{"op": "replace", "find": "By the hills.", "with": "Over the hills."})},
+		{name: "an open question deleted", asked: true, op: one(map[string]any{"op": "delete", "block": "held-way"})},
+		{name: "an answered question reworded", asked: true, op: one(map[string]any{"op": "replace", "find": "Which way was chosen?", "with": "Which way did we choose?"})},
+		{name: "an answered question deleted", asked: true, op: one(map[string]any{"op": "delete", "block": "closed-way"})},
+	}
+	step := func(name, token string, stale, bySession bool, op func(table string) map[string]any) TourStep {
+		name += " at " + token
+		if stale {
+			name += " that no longer holds"
+		}
+		status := http.StatusOK
+		switch {
+		case stale && token != "the count of deletes", bySession && strings.HasPrefix(name, "an answered question deleted"):
+			status = http.StatusConflict
+		case strings.HasPrefix(name, "an open question deleted"):
+			status = http.StatusBadRequest
+		}
+		if bySession {
+			name += ", by a session"
+		}
+		body := func(t *testing.T, tour *RouteTour) (key, document string, body map[string]any) {
+			t.Helper()
+			key, document, table := askedTourDocument(t, tour)
+			body = map[string]any{"ops": []map[string]any{op(table)}}
+			switch token {
+			case "the document's token":
+				body["precondition"] = map[string]any{"document": apitest.ReadDocumentPrecondition(t, tour.Handler, document).Token}
+			case "each block's token":
+				var blocks []map[string]any
+				for _, block := range apitest.ReadDocumentPreconditionBlocks(t, tour.Handler, document) {
+					blocks = append(blocks, map[string]any{"id": block.ID, "token": block.Token})
+				}
+				body["precondition"] = map[string]any{"blocks": blocks}
+			case "the count of deletes":
+				body["delete_count"] = apitest.OutsideRead[struct {
+					DeleteCount int64 `json:"delete_count"`
+				}](t, tour.Handler, "/api/v1/artifacts/"+document+"/text").DeleteCount
+			}
+			if stale {
+				for _, op := range []map[string]any{{"op": "replace", "find": "Nothing yet", "with": "Something now"}, {"op": "delete", "block": "note"}} {
+					apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{"ops": []map[string]any{op}}, http.StatusOK)
+				}
+				AwaitSettled(t, tour.Database, document)
+			}
+			return key, document, body
+		}
+		return TourStep{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Name: name, Status: status,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				t.Helper()
+				caller, as := apitest.OutsidePerson("alice"), TourPerson("alice")
+				if bySession {
+					caller, as = apitest.OutsideSession(apitest.TourSession), TourBearer("agent-token")
+				}
+				key, older, sent := body(t, tour)
+				caller.Must(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+older+"/edits", sent, status)
+				AwaitSettled(t, tour.Database, older)
+				apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+key+"/asks?state=all", nil, http.StatusOK)
+				_, document, sent := body(t, tour)
+				if bySession {
+					sent["actor"] = map[string]any{"kind": "session", "id": apitest.TourSession}
+				}
+				return TourRequest{Path: map[string]string{"id": document}, Body: sent, As: as}
+			},
+		}
+	}
+	var steps []TourStep
+	for _, operation := range operations {
+		for _, stale := range []bool{false, true} {
+			steps = append(steps, step(operation.name, "the document's token", stale, false, operation.op))
+			if operation.asked {
+				steps = append(steps, step(operation.name, "the document's token", stale, true, operation.op))
+			}
+		}
+	}
+	for _, token := range []string{"each block's token", "the count of deletes"} {
+		for _, stale := range []bool{false, true} {
+			steps = append(steps,
+				step("words of a paragraph replaced", token, stale, false, one(map[string]any{"op": "replace", "find": "The last words.", "with": "The very last words."})),
+				step("an open question reworded", token, stale, false, operations[8].op))
+		}
+	}
+	return steps
+}
+
+func askedTourDocument(t *testing.T, tour *RouteTour) (key, document, table string) {
+	t.Helper()
+	issue := apitest.CreateOutsideIssue(t, tour.Handler, tour.Project(t), "A spec with questions",
+		apitest.EditedTourSpec+"\n:::callout{#note kind=\"note\" title=\"A note\"}\nTo be deleted.\n:::\n\n"+apitest.ClosedTourQuestion)
+	AwaitSettled(t, tour.Database, issue.Spec)
+	tour.Answer(t, apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, tour.Handler, issue.Key, "all"), "closed-way").ID, "By the river.")
+	AwaitSettled(t, tour.Database, issue.Spec)
+	apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
+		map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": apitest.HeldTourQuestion}}}, http.StatusOK)
+	AwaitSettled(t, tour.Database, issue.Spec)
+	for _, block := range apitest.OutsideRead[[]model.ArtifactBlock](t, tour.Handler, "/api/v1/artifacts/"+issue.Spec+"/blocks") {
+		if block.Type == "table" {
+			return issue.Key, issue.Spec, block.ID
+		}
+	}
+	t.Fatalf("the spec %s holds no table", issue.Spec)
+	return "", "", ""
+}

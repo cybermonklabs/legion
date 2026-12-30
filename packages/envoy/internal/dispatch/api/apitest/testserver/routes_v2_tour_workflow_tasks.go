@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
-func init() { addTourSteps("workflow-tasks", taskWorkflowTourSteps) }
+func init() { AddTourSteps("workflow-tasks", taskWorkflowTourSteps) }
 
 func taskWorkflowTourSteps() []TourStep {
 	const issue = "/issues/{key}"
@@ -91,7 +91,7 @@ func taskWorkflowTourSteps() []TourStep {
 	return steps
 }
 
-func init() { addTourSteps("prepared-pull-check", preparedPullTourSteps) }
+func init() { AddTourSteps("prepared-pull-check", preparedPullTourSteps) }
 
 func preparedPullTourSteps() []TourStep {
 	return []TourStep{{
