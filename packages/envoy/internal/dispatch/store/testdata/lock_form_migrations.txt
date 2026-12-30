@@ -138,3 +138,4 @@
 20261229080510_projects_not_public.up.sql
 20261229080512_historical_session_restrictions.up.sql
 20261229080524_other_policies.up.sql
+20261229080759_staging_unknown_names.up.sql

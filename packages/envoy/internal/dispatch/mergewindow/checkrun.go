@@ -332,17 +332,38 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+type lineNames struct {
+	numbers []int
+	copied  bool
+}
+
+func (n *lineNames) add(numbers ...int) { n.numbers = append(n.numbers, numbers...) }
+
+func (n *lineNames) besides(own int) []int {
+	if n.copied || slices.Contains(n.numbers, 0) {
+		return nil
+	}
+	named := append([]int{}, n.numbers...)
+	slices.Sort(named)
+	return slices.DeleteFunc(slices.Compact(named), func(number int) bool { return number == own })
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
-func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
+func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
+	names.copied = !p.Rank.Known || w.readiness[i].Copied
+	for _, lender := range w.sources[i].judged[1:] {
+		names.add(w.prs[lender].Number)
+	}
 	if v.Kind == Queued {
 		return name + " is in the merge queue and lands."
 	}
 	notes := ""
 	if len(tops) > 0 && !slices.Contains(tops, p.Number) {
 		others := pullNames(tops, nil)
+		names.add(tops...)
 		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
 	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
@@ -355,19 +376,26 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	}
 	switch v.Kind {
 	case ConflictsWithBase:
+		names.copied = true
 		return fmt.Sprintf("%s conflicts with %s: GitHub holds it until %s is merged into it, and the window judges it then.%s", name, w.s.DefaultBranch, w.s.DefaultBranch, notes)
 	case Held:
+		names.copied = true
 		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
+		names.copied = true
 		if len(v.confirmed) > 0 {
 			return fmt.Sprintf("%s: %s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), unreadText(v), notes)
 		}
 		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
 	case GivesWay:
+		names.copied = true
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
+		names.add(v.Wait.Taken...)
+		names.add(v.Wait.counted...)
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), notes)
 	case WaitsForLayer:
+		names.add(v.LowerLayer)
 		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes

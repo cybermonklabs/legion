@@ -377,6 +377,9 @@ func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 			if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !strings.HasPrefix(h.Title, row.title) {
 				t.Fatalf("#%d is kind %d in %+v, want Not judged in a failure titled %q", row.subject, v.Kind, h, row.title)
 			}
+			if v.Named != nil {
+				t.Errorf("#%d's partial hold names %v; want unknown names for its copied holder and unread text", row.subject, v.Named)
+			}
 		})
 	}
 }
