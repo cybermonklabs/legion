@@ -52,7 +52,7 @@ func hasLeader(t *testing.T, ctx context.Context, js nats.JetStreamContext, stre
 
 func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamContext, bucket string) {
 	t.Helper()
-	info, err := readBucketStream(ctx, slog.Default(), js, bucket)
+	info, err := readBucketStream(ctx, slog.Default(), js, bucket, sendUnwrapped)
 	if err != nil {
 		t.Fatalf("another program's read of %s: %v", bucket, err)
 	}

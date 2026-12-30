@@ -97,7 +97,7 @@ func (s *server) recheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	}
 	caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
 	if err != nil {
-		return s.VerifyRefusal(err)
+		return s.VerifyRefusal(r.Context(), err)
 	}
 	if !reflect.DeepEqual(core.BrokerSessionActor(caller), prior) {
 		return core.Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
