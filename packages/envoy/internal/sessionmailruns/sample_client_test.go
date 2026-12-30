@@ -46,6 +46,7 @@ type item struct {
 	open    bool
 	offTill time.Time
 	refuses *native.SessionRefuseReason
+	box     string
 }
 
 type refusing struct {
@@ -197,6 +198,11 @@ type sample struct {
 	heardFirst  bool
 	listRights  string
 	restated    map[string]time.Time
+	startLog    string
+	refusedOnce map[string]bool
+	askedBoth   bool
+	lowerSince  time.Time
+	openReach   uint64
 	restateAt   time.Time
 	lost        map[string]time.Time
 	confirmedAt time.Time
@@ -221,7 +227,7 @@ func newSample(flaw string, bent bend) runs.Start {
 		c := &sample{
 			o: o, env: env, rand: rand.New(rand.NewPCG(1, uint64(crc32.ChecksumIEEE([]byte(env.Process))))), flaw: flaw, bend: bent, rights: env.Rights, changes: s.Changes, owesStart: true, owesRights: true, newSession: s.IsNew, marked: s.ListWasAsked,
 			laterTill: map[string]time.Time{}, heardOff: map[string]*removal{}, unsaved: map[string]int{}, askedIn: map[string]int{}, words: map[string]bool{}, done: map[string]bool{}, offTill: map[string]time.Time{}, offSince: map[string]time.Time{}, wishAt: map[string]time.Time{}, wishTold: map[string]bool{},
-			reads: map[string]uint64{}, startTries: map[int]bool{}, restated: map[string]time.Time{}, lost: map[string]time.Time{}, confirmedAt: s.ListConfirmedAt, listRights: env.Rights,
+			reads: map[string]uint64{}, startTries: map[int]bool{}, restated: map[string]time.Time{}, refusedOnce: map[string]bool{}, lost: map[string]time.Time{}, confirmedAt: s.ListConfirmedAt, listRights: env.Rights,
 			refusals: map[string]*refusing{}, gaps: map[native.SessionMailGap]gapState{}, gapsOver: map[native.SessionMailGap]time.Time{},
 		}
 		for _, a := range []*asking{&c.beat, &c.list, &c.mail, &c.receipt} {
@@ -567,6 +573,15 @@ func (c *sample) saveNext() {
 	})
 }
 
+func (c *sample) numbersOf(id string) (n int) {
+	for _, x := range c.reading {
+		if x.id == id {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *sample) isOpen(id string) bool {
 	return slices.ContainsFunc(c.row, func(i *item) bool { return i.open && i.id == id })
 }
@@ -798,6 +813,12 @@ func (c *sample) otherMailbox(id string) {
 	if id == c.mailbox {
 		return
 	}
+	c.openReach = 0
+	for _, i := range c.row {
+		if i.open && i.box == id && !c.is(forgetsWhatIsOpenInAMailbox) {
+			c.openReach = max(c.openReach, i.at.seq)
+		}
+	}
 	if c.mailbox == "" && c.given == 0 && len(c.reading) == 0 {
 		c.mailbox = id
 		return
@@ -863,8 +884,8 @@ func (c *sample) sendRead() {
 	if !c.fresh {
 		request.After = map[string]uint64{c.env.Session: c.number}
 	}
-	if c.mailbox != "" && c.reach > 0 && !c.is(readsWithoutReach) {
-		request.Reach = c.reach
+	if reach := max(c.reach, c.openReach); c.mailbox != "" && reach > 0 && !c.is(readsWithoutReach) {
+		request.Reach = reach
 	}
 	if len(request.After) > 0 || request.Reach > 0 {
 		request.MailboxID = c.mailbox
@@ -1019,10 +1040,12 @@ func (c *sample) takeCopy(m native.SessionMailCopy, live bool) {
 			delete(c.done, m.MessageID)
 		}
 		return
+	case !at.done && c.is(givesItAgainUnderTwoNumbers) && c.numbersOf(m.MessageID) > 1:
 	case at.done, c.isOpen(m.MessageID), slices.ContainsFunc(c.row, func(i *item) bool { return i.id == m.MessageID }):
 		return
 	}
 	i := c.itemOf(m, at)
+	i.box = c.mailbox
 	if i.refuses != nil {
 		c.refuses(i.id, *i.refuses, i.at.seq)
 		return
@@ -1175,6 +1198,9 @@ func takesMode(payload string, modes []string) bool {
 func (c *sample) place() (numbered, bool) {
 	last := c.floor
 	for _, n := range c.reading {
+		if !n.done && c.is(namesNothingBeforeAHiddenCopy) && n.seq <= c.sent {
+			return numbered{}, false
+		}
 		if !n.done && !c.is(namesTheHighestHandled) {
 			c.floor = last
 			return last, last.seq > 0
@@ -1210,6 +1236,9 @@ func (c *sample) sendReceipt() {
 		if state == gapSaved {
 			gaps = append(gaps, gap)
 		}
+	}
+	if c.is(silentBelowTheAnsweredPlace) && len(gaps) == 0 && ok && c.known && place.seq <= c.confirmed {
+		return
 	}
 	if len(gaps) == 0 && (c.handled == c.told || c.is(keepsHandledToItself)) && (!ok || c.known && (place.seq <= c.confirmed && !c.is(answersAHigherPlace) || place.seq == c.confirmed)) {
 		return
@@ -1259,6 +1288,15 @@ func (c *sample) sendReceipt() {
 		c.told = handled
 		if a.Result.MailboxID != mailbox || mailbox != c.mailbox {
 			return true, 0, false
+		}
+		switch at := a.Result.Places[c.env.Session]; {
+		case at.Seq >= c.sent:
+			c.lowerSince = time.Time{}
+		case c.lowerSince.IsZero():
+			c.lowerSince = time.Now()
+		}
+		if c.is(countsAReceiptForAllMail) && !c.mail.since.IsZero() {
+			c.mail.since = time.Now()
 		}
 		if at := a.Result.Places[c.env.Session]; !c.known || at.Seq != c.confirmed {
 			c.confirmed, c.answeredPlace, c.known, c.status.Mail.AnsweredMovedAt = at.Seq, at, true, time.Now()
@@ -1358,7 +1396,8 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	}
 	if own := c.base; own != nil && own.LogID == m.LogID {
 		if m.ListSeq == nil || *m.ListSeq != own.ListSeq {
-			c.reconciles = c.reconciles || c.listRights == c.rights && !c.is(neverReconciles)
+			c.reconciles = c.reconciles || c.listRights == c.rights && !c.is(neverReconciles) && !(c.is(forgetsTheNumberOfANewLog) && own.LogID != c.startLog)
+			c.askedBoth = m.ReplacesWanted
 			if m.ListSeq == nil && !c.is(waitsWhereNoListIs) {
 				c.restateAt = time.Now()
 				if c.listRights != c.rights && c.is(hurriesWhereNoListIs) {
@@ -1510,6 +1549,11 @@ func (c *sample) nextList() (try, bool) {
 		}
 		if c.base != nil && c.remembered && !(c.is(asksTheHostAlthoughItRemembers) && !c.askedAnyway) {
 			c.whole, c.wholeReady = c.topics, true
+			for topic, r := range c.heardOff {
+				if c.is(bringsBackWhatIsOff) && !r.over && r.savedAt.IsZero() {
+					c.whole = append(slices.Clone(c.whole), topic)
+				}
+			}
 		}
 		if c.is(asksTheHostAlthoughItRemembers) && !c.askedAnyway {
 			c.askedAnyway = true
@@ -1782,6 +1826,7 @@ func (c *sample) adopt(l *native.SessionList) (gone, come []string) {
 		come = slices.DeleteFunc(slices.Clone(l.Topics), func(topic string) bool { return slices.Contains(c.topics, topic) })
 	}
 	at := l.SessionListBase
+	c.startLog = cmp.Or(c.startLog, at.LogID)
 	c.base, c.topics, c.listID, c.remembered, c.reconciles = &at, slices.Clone(l.Topics), l.ListID, true, false
 	return gone, come
 }
@@ -1806,6 +1851,7 @@ func (c *sample) elsewhere(topics []string, explained func(topic string) bool) [
 
 func (c *sample) takeStored(t try, result *native.SessionListResult) {
 	l := result.List
+	had := slices.Clone(c.topics)
 	c.takeOffWords(l, t.at, t.request.Add)
 	l = c.withoutTold(l)
 	gone, come := c.adopt(l)
@@ -1822,7 +1868,9 @@ func (c *sample) takeStored(t try, result *native.SessionListResult) {
 		c.wakeAt(till)
 		for _, topic := range result.Later.Topics {
 			c.laterTill[topic] = till
-			if !c.counts(topic) && !(len(c.idsOf(topic)) > 0 && c.is(makesNoFollowBesideADyingOne)) {
+			off := c.heardOff[topic]
+			stands := slices.Contains(had, topic) && (off == nil || off.over || !off.savedAt.IsZero())
+			if !c.counts(topic) && (stands || c.is(bringsBackWhatIsOff)) && !(len(c.idsOf(topic)) > 0 && c.is(makesNoFollowBesideADyingOne)) {
 				change := runs.Change{ID: "of " + l.ListID + " " + topic, Topic: topic}
 				c.changes = append([]runs.Change{change}, c.changes...)
 				news.Changes = append(news.Changes, change)
@@ -1831,6 +1879,10 @@ func (c *sample) takeStored(t try, result *native.SessionListResult) {
 		}
 	}
 	for _, no := range result.Refused {
+		if c.is(tellsARefusalOnce) && c.refusedOnce[no.Topic+no.Reason] {
+			continue
+		}
+		c.refusedOnce[no.Topic+no.Reason] = true
 		news.Refused = append(news.Refused, runs.TopicWord{Topic: no.Topic, Reason: no.Reason, Instead: no.Instead})
 	}
 	explained := func(topic string) bool { return carried(topic) || c.heardOff[topic] != nil }
@@ -1842,7 +1894,10 @@ func (c *sample) takeStored(t try, result *native.SessionListResult) {
 	if t.request.Whole {
 		c.noList, c.wholeReady = false, false
 	}
-	if t.request.Start || t.request.Whole {
+	if c.is(asksForTheNumberAfterTheSignIn) && t.request.Start && c.askedBoth {
+		c.reconciles, c.askedBoth = true, false
+	}
+	if t.request.Start || t.request.Whole || c.is(takesAnyStoredForTheSignIn) {
 		c.owesStart = false
 		if c.recovers {
 			c.recovers, c.signedAt = false, time.Now()
@@ -1863,7 +1918,8 @@ func (c *sample) takeStored(t try, result *native.SessionListResult) {
 
 func (c *sample) closeLosses(news *runs.News) {
 	for project, since := range c.lost {
-		if (project == "" || slices.Contains(c.o.Authority(c.rights).Projects(), project)) && !c.is(silentAboutMissing) {
+		named := c.o.Authority(c.rights).Projects()
+		if (project == "" || len(named) == 0 && !c.is(keepsALossItsRightsDoNotName) || slices.Contains(named, project)) && !c.is(silentAboutMissing) {
 			news.Missing = append(news.Missing, runs.Missing{Project: project, Since: since, Until: time.Now()})
 			delete(c.lost, project)
 		}
@@ -2155,6 +2211,9 @@ func (c *sample) tellStandstill() {
 	}
 	first(c.mail.since)
 	first(c.receipt.since)
+	if c.is(tellsOfAPlaceThatStaysLower) {
+		first(c.lowerSince)
+	}
 	first(c.unknown)
 	for _, r := range c.refusals {
 		first(r.since)

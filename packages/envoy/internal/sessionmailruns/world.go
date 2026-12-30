@@ -194,6 +194,9 @@ func (w *world) faultAt(t time.Time) {
 }
 
 func authority(world *Runs, rights string) native.ContextAuthority {
+	if slices.Contains(world.World.NamesNoProject, rights) {
+		return native.NewContextAuthority("person", false, nil, "agent-7", 7, "service:builder")
+	}
 	return native.NewContextAuthority("named", false, world.World.Rights[rights], "agent-7", 7, "service:builder")
 }
 

@@ -209,6 +209,8 @@ func (w *world) step(s Step) {
 		after = func() { w.judgeAsked(client.Status(), *s.Says) }
 	case "list_waits":
 		w.listWaitsUntil = time.Now().Add(s.For.d())
+	case "place_stays":
+		w.stores.placeStays = time.Now().Add(s.For.d())
 	case "mail_waits":
 		w.mailWaitsUntil = time.Now().Add(s.For.d())
 	case "long_wait":

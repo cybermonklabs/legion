@@ -243,7 +243,12 @@ func (s *stores) receipt(rights string, r native.SessionReceiptRequest) (*native
 	if ok && place.Seq > s.box.last {
 		return nil, tryAgain(time.Second)
 	}
-	if ok && place.Seq > s.record.place.Seq && s.list != nil && s.list.rights == rights {
+	if ok && place.Seq > s.record.place.Seq && s.list != nil && s.list.rights == rights && !time.Now().Before(s.placeStays) {
+		for i := range s.box.copies {
+			if c := &s.box.copies[i]; c.seq > s.record.place.Seq && c.seq <= place.Seq && !c.gap {
+				c.passed = c.passed || !s.sees(rights, c.message.project)
+			}
+		}
 		s.record.place = place
 	}
 	if h := r.Handled; h != nil && (s.record.handled == nil || h.LogID == s.record.handled.LogID && h.LogSeq > s.record.handled.LogSeq || h.LogID != s.record.handled.LogID && h.LogID == s.log.id) {

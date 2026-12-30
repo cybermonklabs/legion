@@ -139,6 +139,18 @@ const (
 	waitsForTheNamedTimeAtTheEnd    = "keeps to the time that the service named for the end of its list"
 	endsThePresenceOnce             = "ends its presence once and never again"
 	repeatsTheGoodbyeAtOnce         = "repeats the end of its presence at once"
+	forgetsTheNumberOfANewLog       = "asks for no list whose number a heartbeat names under a new log"
+	givesItAgainUnderTwoNumbers     = "gives an open message again that stands under two numbers"
+	namesNothingBeforeAHiddenCopy   = "names no place while a copy is open that its own place had passed"
+	takesAnyStoredForTheSignIn      = "takes the answer to a change for the answer to its sign-in"
+	asksForTheNumberAfterTheSignIn  = "asks once more for the number after the sign-in has brought it"
+	tellsARefusalOnce               = "tells only the first refusal of a topic"
+	silentBelowTheAnsweredPlace     = "sends no receipt below the place that the service has answered"
+	forgetsWhatIsOpenInAMailbox     = "forgets the number of an open message when its mailbox comes back"
+	bringsBackWhatIsOff             = "makes a follow of a topic whose removal still waits to be told"
+	keepsALossItsRightsDoNotName    = "keeps a loss open whose project its own rights do not name"
+	countsAReceiptForAllMail        = "counts an answered receipt as progress of the reads"
+	tellsOfAPlaceThatStaysLower     = "tells a standstill because the answered place stays lower"
 	endsThePresenceAfterTheList     = "ends its presence only after the answer to the end of its list"
 	letsADyingFollowExplain         = "lets a follow explain a difference although a waiting notice ends it"
 	letsAnAnsweredChangeExplain     = "lets an answered change explain a difference until its answer is saved"
@@ -274,6 +286,18 @@ var flaws = []flaw{
 	{name: keepsAListToItself, statement: "list in the end", says: "the host has saved another list than the service has", script: "two programs that change nothing"},
 	{name: waitsWhereNoListIs, statement: "sign-in", says: "the own rights are not stated over", script: "no list is in force under other rights"},
 	{name: hurriesWhereNoListIs, statement: "waits", says: "before its time", script: "no list is in force after a change"},
+	{name: forgetsTheNumberOfANewLog, statement: "sign-in", says: "no call asks for the list whose number the heartbeat named", script: "the list is asked for, and the log is another one"},
+	{name: givesItAgainUnderTwoNumbers, statement: "once", says: "the host gets m1 again while it has it open", script: "an open message comes back under two numbers"},
+	{name: namesNothingBeforeAHiddenCopy, statement: "place", says: "names no place, and the library knows it", script: "the hidden copy at the own place comes to light", call: "receipt 3", fault: "request_lost"},
+	{name: takesAnyStoredForTheSignIn, statement: "sign-in", says: "no sign-in goes out", script: "a follow is out when the records are older"},
+	{name: asksForTheNumberAfterTheSignIn, statement: "sign-in", says: "carries nothing, and nothing asks for it", script: "another number, and the records are older"},
+	{name: tellsARefusalOnce, statement: "told", says: "the host saves the refusals []", script: "the whole list is refused a topic twice"},
+	{name: keepsALossItsRightsDoNotName, statement: "told", says: "the host saves [] as times in which mail may be missing", script: "a person's rights name no project"},
+	{name: countsAReceiptForAllMail, statement: "standstill", says: "the host does not hear that the mail stands still: mail has no answer", script: "the place stays lower while the mail has to wait"},
+	{name: tellsOfAPlaceThatStaysLower, statement: "standstill", says: "the host hears that the mail stands still, and it has moved", script: "the place stays lower"},
+	{name: bringsBackWhatIsOff, statement: "save", says: "the host saves changes of the library for [later], want []", script: "a topic has to wait while the word that it is off waits"},
+	{name: forgetsWhatIsOpenInAMailbox, statement: "reach", says: "the number of an open message from this mailbox", script: "a late copy leads back to the old mailbox", call: "live 1", fault: "live_late"},
+	{name: silentBelowTheAnsweredPlace, statement: "handled", says: "no receipt names m", script: "another program confirms what is still open"},
 	{name: waitsInTheRepair, statement: "place", says: "no receipt names the place", script: "two programs with other rights"},
 	{name: keepsAFollowThatEnded, statement: "told", says: "which follows it again, is not struck", script: "a topic is taken off while its follow waits"},
 	{name: takesARemovalAskedFor, statement: "told", says: "the host hears of", script: "a topic is taken off while its follow is on its way", call: "list 3", fault: "request_late"},

@@ -431,6 +431,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 			w.laterFrom[topic], w.laterUntil[topic] = time.Now().Add(wait), time.Now().Add(aQuarterMore(wait))
 		}
 	}
+	had := slices.Clone(w.topics)
 	a := w.takesIn(result.List, t, true)
 	for topic, ids := range t.ids {
 		delete(a.on, topic)
@@ -443,7 +444,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 	}
 	for _, topic := range later {
 		delete(a.off, topic)
-		if !w.counts(topic) {
+		if !w.counts(topic) && slices.Contains(had, topic) {
 			a.changes = append(a.changes, topic)
 			w.made[topic] = Change{Topic: topic}
 		}
@@ -628,7 +629,7 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 			if m.ListSeq == nil {
 				w.restateFrom, w.restateBy = time.Time{}, time.Now()
 			}
-		case m.ListRead && !m.Gaps && !w.saveOut && len(w.adoptions) == 0:
+		case m.ListRead && !m.Gaps && !w.saveOut && w.saveAgain == nil && len(w.adoptions) == 0:
 			w.confirmedAt, w.confirmedHere = c.at, c.at
 			if m.Newest[sessionID] <= w.highest || m.Newest[sessionID] <= w.handledUpTo() {
 				w.nothingAt = c.at
@@ -965,7 +966,7 @@ func (w *world) owesList() []debt {
 	switch {
 	case w.noList:
 		ready := (w.isNew || w.host.ListWasAsked) && (w.base != nil || w.knowsNamed && !w.host.notKnown)
-		marks := w.saveNow != nil && w.saveNow.ListWasAsked
+		marks := w.saveNow != nil && (w.saveNow.ListWasAsked || w.saveNow.ListAskIsOver)
 		if marks {
 			from = latest(from, w.saveUntil)
 		}

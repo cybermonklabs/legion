@@ -233,6 +233,7 @@ type hostCall struct {
 	unread  *Unreadable
 	gap     *Gap
 	order   order
+	box     string
 	stale   bool
 	answer  func(Answer) int
 	at      *at
@@ -273,7 +274,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	}
 	c := &hostCall{answer: answer}
 	w.turns++
-	c.order = order{mailbox: w.stores.ids["m"], turn: w.turns}
+	c.order, c.box = order{mailbox: w.stores.ids["m"], turn: w.turns}, w.box
 	id := ""
 	switch {
 	case item.Gap != nil:

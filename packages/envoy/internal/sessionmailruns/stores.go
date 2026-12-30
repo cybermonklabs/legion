@@ -35,6 +35,7 @@ type stored struct {
 	gap         bool
 	missing     bool
 	noted       bool
+	passed      bool
 	judgedFrom  time.Time
 }
 
@@ -83,6 +84,7 @@ type stores struct {
 	list        *list
 	ownEnd      bool
 	highestList uint64
+	placeStays  time.Time
 	wantsWhole  bool
 	fanOutList  uint64
 	fanOutAt    time.Time

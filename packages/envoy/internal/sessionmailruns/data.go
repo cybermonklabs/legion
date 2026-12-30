@@ -40,6 +40,7 @@ type Runs struct {
 		PageLimit      int                 `json:"page_limit"`
 		ListSize       int                 `json:"list_size"`
 		Rights         map[string][]string `json:"rights"`
+		NamesNoProject []string            `json:"names_no_project"`
 		Topics         map[string]Topic    `json:"topics"`
 	} `json:"world"`
 	Kinds    map[string]string `json:"kinds"`
@@ -198,7 +199,7 @@ var (
 	}
 	stepNames = []string{
 		"start", "store", "live", "rights", "break", "moment", "restore", "crash", "stop", "end", "follow", "unfollow",
-		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
+		"other_program", "host_has", "lose", "find", "lag", "copy_again", "later", "other_receipt", "taken_off", "wait_before", "away", "unknown", "mail_no_list", "mail_waits", "place_stays", "list_waits", "ask", "long_wait", "slow", "slow_saves", "note_gap", "host_forgets",
 	}
 )
 

@@ -19,7 +19,8 @@
     "first_log": 90100,
     "page_limit": 100,
     "list_size": 1000,
-    "rights": { "full": ["ACME", "OPS"], "narrow": ["ACME"] },
+    "rights": { "full": ["ACME", "OPS"], "narrow": ["ACME"], "person": ["ACME", "OPS"] },
+    "names_no_project": ["person"],
     "topics": {
       "T1": { "topic": "notifications.dispatch.issue.ACME.ACME-1.>", "project": "ACME" },
       "T2": {
@@ -112,6 +113,7 @@
     "mail_no_list": "`mail` says that there is no list for some seconds",
     "mail_waits": "`mail` names a wait of 20 seconds, for some seconds",
     "list_waits": "`list` does",
+    "place_stays": "the place of the session stays where it is, whatever a receipt names, for some seconds",
     "ask": "the host asks how the mail stands, and the library answers what `says` holds; `open_for` is how long the oldest call is open. Only the plain run asks",
     "long_wait": "the next `mail` is answered with a wait of 30 days",
     "slow_saves": "the host needs `within` seconds for each save that starts, for some seconds",
@@ -891,6 +893,22 @@
       ]
     },
     {
+      "name": "another program confirms what is still open",
+      "why": "HB12: a receipt goes for a message that no receipt has named, also below the answered place",
+      "steps": [
+        { "at": 0, "do": "start" },
+        {
+          "at": 2,
+          "do": "store",
+          "kinds": ["plain", "slow", "slow"],
+          "every": 0.05,
+          "host_takes": 20
+        },
+        { "at": 2.2, "do": "other_receipt", "message": "m3" },
+        { "at": 60, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
       "name": "topics",
       "why": "FO2, FO3, FO14: each word of the host is a wish of its own",
       "steps": [
@@ -1175,6 +1193,21 @@
         { "at": 97, "do": "restore", "store": "lists", "to": "none" },
         { "at": 98, "do": "follow", "topic": "T4" },
         { "at": 400, "do": "store", "kinds": ["plain"], "topic": "later" }
+      ]
+    },
+    {
+      "name": "a topic has to wait while the word that it is off waits",
+      "why": "FO17: the last word on it is that it is off, and it does not go out again",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topics": ["later", "T1"] },
+        { "at": 20, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 90.28, "do": "slow_saves", "within": 60, "for": 10 },
+        { "at": 91, "do": "taken_off", "topic": "later" },
+        { "at": 92, "do": "follow", "topic": "T2" },
+        { "at": 97, "do": "later", "for": 200 },
+        { "at": 97, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 98, "do": "follow", "topic": "T4" }
       ]
     },
     {
@@ -1888,6 +1921,17 @@
       ]
     },
     {
+      "name": "a person's rights name no project",
+      "why": "FO26: the loss that the service named closes all the same",
+      "steps": [
+        { "at": -1, "do": "rights", "rights": "person" },
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 95, "do": "other_program", "rights": "narrow" },
+        { "at": 400, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
       "name": "a project was away between two lists",
       "why": "FO26: the host hears of it, although the last list has it again",
       "steps": [
@@ -1958,6 +2002,106 @@
       ]
     },
     {
+      "name": "the list is asked for, and the log is another one",
+      "why": "LO2, HB11: a number of the new log is asked for too",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 85, "do": "other_program", "follow": ["T3"] },
+        { "at": 90.12, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 120, "do": "other_program", "follow": ["T2"] },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "an open message comes back under two numbers",
+      "why": "LV12, RC15: its mailbox is left twice, and the host has it once",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 1, "do": "moment", "name": "a" },
+        { "at": 2, "do": "store", "kinds": ["slow"], "host_takes": 260 },
+        { "at": 20, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 21, "do": "copy_again", "copies": 1 },
+        { "at": 60, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 61, "do": "copy_again", "copies": 1 },
+        { "at": 62, "do": "copy_again", "copies": 1 },
+        { "at": 320, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the hidden copy at the own place comes to light",
+      "why": "RC6, RI1: all before it is handled, and the receipt says so",
+      "steps": [
+        { "at": -1, "do": "rights", "rights": "narrow" },
+        { "at": 0, "do": "start" },
+        {
+          "at": 2,
+          "do": "store",
+          "kinds": ["plain", "slow"],
+          "projects": ["ACME", "OPS"],
+          "every": 0.2,
+          "host_takes": 30
+        },
+        { "at": 10, "do": "break" },
+        { "at": 14, "do": "rights", "rights": "full" },
+        { "at": 20, "do": "store", "kinds": ["plain"] },
+        { "at": 120, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "a follow is out when the records are older",
+      "why": "LO9: its answer does not end the sign-in",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 1, "do": "moment", "name": "a" },
+        { "at": 20, "do": "restore", "store": "records", "to": "a", "identity": "same" },
+        { "at": 90.05, "do": "follow", "topic": "T1" },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "another number, and the records are older",
+      "why": "LO9: the sign-in asks for the list too",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 1, "do": "moment", "name": "a" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 20, "do": "restore", "store": "records", "to": "a", "identity": "same" },
+        { "at": 85, "do": "other_program", "follow": ["T2"] },
+        { "at": 200, "do": "store", "kinds": ["plain"], "topic": "T2" }
+      ]
+    },
+    {
+      "name": "the whole list is refused a topic twice",
+      "why": "FO7, LO12: the host hears of the second refusal too",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 2, "do": "follow", "topic": "T1" },
+        { "at": 85, "do": "other_program", "follow": ["refused"] },
+        { "at": 100, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 180.28, "do": "slow_saves", "within": 60, "for": 5 },
+        { "at": 200, "do": "other_program", "follow": ["refused"] },
+        { "at": 201, "do": "follow", "topic": "T2" },
+        { "at": 202, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 203, "do": "follow", "topic": "T3" },
+        { "at": 400, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a late copy leads back to the old mailbox",
+      "why": "LV12, RD5: the page that leads on ends below an open message",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 1, "do": "moment", "name": "a" },
+        { "at": 2, "do": "store", "kinds": ["plain"] },
+        { "at": 3, "do": "restore", "store": "mailboxes", "to": "a", "identity": "new" },
+        { "at": 3.5, "do": "store", "kinds": ["off_late"], "host_takes": 60 },
+        { "at": 5, "do": "lag", "copies": 1, "for": 100 },
+        { "at": 80, "do": "note_gap", "name": "lost" },
+        { "at": 300, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
       "name": "two programs with other rights",
       "why": "FO24: once in ten minutes, and mail goes on",
       "steps": [
@@ -1986,6 +2130,29 @@
         { "at": 20, "do": "unknown", "for": 300 },
         { "at": 30, "do": "store", "kinds": ["plain"] },
         { "at": 400, "do": "store", "kinds": ["plain"] }
+      ]
+    },
+    {
+      "name": "the place stays lower while the mail has to wait",
+      "why": "RD10: the host hears of the mail alone",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 10, "do": "place_stays", "for": 3700 },
+        { "at": 11, "do": "mail_waits", "for": 3600 },
+        { "at": 12, "do": "store", "kinds": ["plain"] },
+        { "at": 20, "do": "live", "works": false },
+        { "at": 21, "do": "store", "kinds": ["plain"] },
+        { "at": 3750, "do": "live", "works": true }
+      ]
+    },
+    {
+      "name": "the place stays lower",
+      "why": "RD10: an answered receipt is no standstill",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 10, "do": "place_stays", "for": 400 },
+        { "at": 12, "do": "store", "kinds": ["plain"] },
+        { "at": 500, "do": "store", "kinds": ["plain"] }
       ]
     },
     {

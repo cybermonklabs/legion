@@ -48,6 +48,7 @@ type mailKnown struct {
 	heardFirst    bool
 	beatConn      int
 	placeSure     bool
+	cameBack      map[string]uint64
 }
 
 type gapStands int
@@ -134,6 +135,12 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 	w.dropWaiting()
 	w.resets()
 	w.heard, w.mayCount, w.mayReach, w.resetWaits, w.pageFrom, w.pageUntil = 0, 0, 0, time.Time{}, time.Time{}, time.Time{}
+	w.cameBack = map[string]uint64{}
+	for _, x := range w.open {
+		if x.box == id && x.message != nil {
+			w.cameBack[x.message.name] = x.order.seq
+		}
+	}
 	for _, r := range w.refusals {
 		if !r.over {
 			delete(w.pace, native.SessionCallVerbRefuse+" "+native.FormatSequence(r.seq))
@@ -296,7 +303,7 @@ func (w *world) place() (native.SessionPlace, bool) {
 	last := w.floor
 	for _, s := range w.reading {
 		if w.finished[s.message.name] == "" {
-			w.placeSure = w.placeSure || last.Seq > w.floor.Seq
+			w.placeSure = w.placeSure || last.Seq > w.floor.Seq || w.knowsPlace && last.Seq == w.confirmed
 			w.floor = last
 			return last, last.Seq > 0
 		}
@@ -366,11 +373,20 @@ func (w *world) judgeRead(c call) {
 		w.fail("heartbeat", "%s goes out before the presence of its connection", c)
 	}
 	w.mayRead = false
+	mustName, mayName := uint64(0), uint64(0)
+	for name, seq := range w.cameBack {
+		mayName = max(mayName, seq)
+		if w.finished[name] == "" {
+			mustName = max(mustName, seq)
+		}
+	}
 	switch reach := c.mail.Reach; {
 	case reach > 0 && c.mail.MailboxID != w.box:
 		w.fail("reach", "%s counts under the mailbox %q, and it is %q", c, c.mail.MailboxID, w.box)
-	case reach > max(w.heard, w.mayCount, w.mayReach):
+	case reach > max(w.heard, w.mayCount, w.mayReach, mayName):
 		w.fail("reach", "%s is above %d, the highest number that the library has heard of", c, w.heard)
+	case reach < mustName && mustName > w.number:
+		w.fail("reach", "%s is below %d, the number of an open message from this mailbox", c, mustName)
 	case reach < w.heard && w.heard > w.number && w.box != "":
 		w.fail("reach", "%s is below %d, the highest number that the library has heard of", c, w.heard)
 	}

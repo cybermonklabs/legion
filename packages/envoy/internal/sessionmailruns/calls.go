@@ -164,6 +164,7 @@ func (w *world) badMailPart(c call) []byte {
 func (w *world) badPage(c call, more bool) []byte {
 	through := "{}"
 	if more {
+		w.stores.noteLosses()
 		at := w.stores.place(max(c.mail.After[sessionID], w.stores.record.place.Seq))
 		through = fmt.Sprintf(`{%q:{"seq":%d,"log_seq":%d}}`, sessionID, at.Seq, at.LogSeq)
 	}

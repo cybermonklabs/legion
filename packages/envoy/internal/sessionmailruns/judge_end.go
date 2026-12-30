@@ -197,7 +197,7 @@ func (w *world) judgeQuiet() {
 	s := w.stores
 	for i := range s.box.copies {
 		c := &s.box.copies[i]
-		if c.gap || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= w.data.World.FirstNumber {
+		if c.gap || c.passed || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= w.data.World.FirstNumber {
 			continue
 		}
 		if !w.host.handled[c.message.id] && !c.message.elsewhere && !slices.Contains(s.record.refused, c.seq) && !w.host.savedGapOf(s.box.id, c.seq) {
