@@ -4,6 +4,8 @@ import {
   architectSessions,
   type Capture,
   type CheckBlock,
+  checksRead,
+  closeRead,
   type DaemonIssue,
   daemonIssues,
   issue,
@@ -554,14 +556,11 @@ function views(capture: Capture, snapshot: "transition" | "end" = "transition"):
     parentState && childState,
     `${snapshot}/state.json must list both ${enclosing} and ${adopted}`
   );
-  const waitsFor = [
-    ...(parentState.closeWait?.beneath ?? []),
-    ...(parentState.closeWait?.openChildren ?? []),
-  ].some((child) => child?.key === adopted);
   requireEvidence(
     capture.run.operation === "subset"
       ? childState.tree === adopted
-      : childState.tree === enclosing || (snapshot === "transition" && waitsFor),
+      : childState.tree === enclosing ||
+          (snapshot === "transition" && closeWaitsOnChild(capture, snapshot, enclosing, adopted)),
     `${snapshot}/state.json: ${adopted} is not in its expected tree`
   );
   sameTasks(issueTasks(capture, "end", adopted), childState, `${snapshot}/state.json: ${adopted}`);
@@ -691,37 +690,47 @@ function openBeforeVerification(capture: Capture): void {
   );
 }
 
-function noGitHubReader(capture: Capture): string {
-  const { adopted } = capture.run;
-  openBeforeVerification(capture);
-  const state = daemonIssues(capture, "end")[adopted];
-  const merge = state?.closeWait?.production?.merge;
-  const unread = state?.closeWait?.unread?.cause;
-  requireEvidence(
-    state?.phase === "verifying" && isText(merge) && isText(unread),
-    `${adopted} did not reach an unread verification wait at a recorded merge`
+function closeWaitsOnChild(
+  capture: Capture,
+  snapshot: Snapshot,
+  parent: string,
+  child: string
+): boolean {
+  const read = closeRead(capture, snapshot, parent);
+  return (
+    read.state === "open" &&
+    read.blockers.some(
+      (blocker) => blocker.rule === "CLOSE_CHILD_OPEN" && blocker.keys.includes(child)
+    )
   );
-  const branch = `legion/${adopted}`;
-  const pull = capture
-    .read<Pull[]>("end/pulls.json", "array")
-    .find(
-      (pull) =>
-        pull.merged &&
-        pull.base === "main" &&
-        pull.merge_commit_sha === merge &&
-        (pull.head === branch || pull.head?.startsWith(`${branch}.`))
-    );
+}
+
+function noGitHubReader(capture: Capture): string {
+  const { adopted, enclosing } = capture.run;
+  openBeforeVerification(capture);
   requireEvidence(
-    pull && isText(pull.head_sha),
-    `${adopted}'s verification wait names no recorded GitHub merge`
+    daemonIssues(capture, "end")[adopted]?.phase === "verifying",
+    `${adopted} did not reach merge verification`
   );
   const checkIds =
     capture.run.operation === "take-in"
       ? ["third-reader-named"]
       : ["rule-13-numbered", "third-reader-named"];
   const checks = adoptedChecks(capture);
-  for (const id of checkIds) {
-    requireEvidence(
+  const branch = `legion/${adopted}`;
+  const merges = capture
+    .read<Pull[]>("end/pulls.json", "array")
+    .filter(
+      (pull) =>
+        pull.merged &&
+        pull.base === "main" &&
+        isText(pull.merge_commit_sha) &&
+        isText(pull.head_sha) &&
+        (pull.head === branch || pull.head?.startsWith(`${branch}.`))
+    );
+  requireEvidence(merges.length > 0, `no pull request from ${branch} merged into main`);
+  const pull = merges.find((merge) =>
+    checkIds.every((id) =>
       checks.some(
         (check) =>
           check.block_id === id &&
@@ -730,19 +739,41 @@ function noGitHubReader(capture: Capture): string {
               result.issue_key === adopted &&
               result.role === "tester" &&
               result.verdict === "pass" &&
-              result.commit_sha === pull.head_sha
+              result.commit_sha === merge.head_sha
           )
-      ),
-      `${adopted} has no tester pass for ${id} on the head ${pull.head_sha} that merged`
-    );
-  }
-  requireEvidence(
-    unread.startsWith(
-      `the read has a check whose basis does not count for recorded merge commit ${merge}.`
-    ) && checkIds.every((check) => unread.split("\n").includes(`- ${check}: no_github_reader`)),
-    `${adopted} does not wait on repository reads for its fixture checks at ${merge}`
+      )
+    )
   );
-  return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports no_github_reader, so neither issue can close here`;
+  requireEvidence(
+    pull,
+    `${adopted} has no tester pass of each of ${checkIds.join(", ")} at a head that merged (${merges.map((merge) => merge.head_sha).join(", ")})`
+  );
+  const unread = new Set(
+    checksRead(capture, "end", adopted)
+      .filter(
+        (check) =>
+          check.issue_key === adopted &&
+          check.compared_nothing === "no_github_reader" &&
+          check.pass_stands?.answer === "unknown"
+      )
+      .map((check) => check.block_id)
+  );
+  const compared = checkIds.filter((id) => !unread.has(id));
+  requireEvidence(
+    compared.length === 0,
+    `Dispatch's checks of ${adopted} do not hold ${compared.join(", ")} compared with nothing for no_github_reader with no standing answer`
+  );
+  const close = closeRead(capture, "end", adopted);
+  const pending = close.blockers.find((blocker) => blocker.rule === "CLOSE_CHECK_PENDING");
+  requireEvidence(
+    close.state === "open" && pending && checkIds.every((id) => pending.keys.includes(id)),
+    `Dispatch's close read of ${adopted} does not hold ${checkIds.join(", ")} pending: ${JSON.stringify(close.blockers)}`
+  );
+  requireEvidence(
+    closeWaitsOnChild(capture, "end", enclosing, adopted),
+    `Dispatch's close read of ${enclosing} does not wait on its open child ${adopted}`
+  );
+  return `${adopted} merged as #${pull.number} at ${pull.merge_commit_sha} with ${checkIds.length} tester pass(es) at its head; Dispatch compares ${checkIds.join(", ")} with nothing for no_github_reader, holds them pending in the close read of ${adopted}, and holds ${enclosing} open on its child, so neither issue can close here`;
 }
 
 function observedRefusal(check: () => unknown, expected: string): string {

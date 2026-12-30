@@ -23,6 +23,11 @@ A child carries neither, since it runs under its root's tree.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
 
+`dispatch_get_v2 PATH` reads `/api/v2/PATH` with `dispatch-auth-header`, as `dispatch_get` reads `/api/v1`.
+`issue_close_read ISSUE` prints Dispatch's close read of the issue (`GET /api/v2/issues/{key}/close`): its `state` and the `blockers` that refuse its verified close now, each `{rule, keys, count}`.
+`issue_checks_read ISSUE` prints its checks (`GET /api/v2/issues/{key}/checks`, one page of up to 200), each with `compared_nothing` and `pass_stands`, and fails where the page holds fewer checks than its `total`.
+The daemon serves no close wait, so a proof reads why an issue stays open from these two.
+
 `claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.

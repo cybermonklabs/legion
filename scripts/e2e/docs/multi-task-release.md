@@ -117,7 +117,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 | `m-two-merges` | `m-plan-taken` | two pull requests of M merged into `main`, one of `early` and one of `checks` | Dispatch's steps of M (merge runs); the daemon's record of M (each task's pull request number); GitHub's pull requests |
 | `m-done` | `m-two-merges` | M stands `done`, and its last status change is the daemon's | M's issue and event log |
 | `c1-done` | | C1 stands `done`, with a merge run that passed | C1's issue and steps |
-| `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log, by time; the daemon's record of P (`closeWait.openChildren`) |
+| `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and Dispatch holds P open on C2 | P's event log, by time; Dispatch's close read of P (`GET /api/v2/issues/{key}/close`), whose `CLOSE_CHILD_OPEN` blocker names C2 |
 | `c2-done` | | C2, which the person started, stands `done` | C2's issue |
 | `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and any `testing`, which must follow the last child's close | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
 | `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |

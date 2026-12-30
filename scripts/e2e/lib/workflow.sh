@@ -5,6 +5,19 @@ dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
   curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
 }
+dispatch_get_v2() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+}
+issue_close_read() { dispatch_get_v2 "issues/$1/close"; }
+issue_checks_read() {
+  local page
+  page=$(dispatch_get_v2 "issues/$1/checks?limit=200") || return 1
+  jq -e '(.items | type) == "array" and .total == (.items | length)' <<<"$page" >/dev/null || {
+    printf 'issue_checks_read: the checks page of %s does not hold all of its total: %s\n' "$1" "$(jq -c '{total, held: (.items | length?)}' <<<"$page")" >&2
+    return 1
+  }
+  printf '%s\n' "$page"
+}
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
   if [ -n "$dispatch_actor" ]; then

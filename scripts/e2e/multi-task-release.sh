@@ -414,17 +414,17 @@ c1_done() {
 
 
 p_quiet_while_child_open() {
-  local started events writes state
+  local started events writes close
   started=$(fact p-own-merge-start)
   [ -n "$started" ] || fail "p-own-task-ends kept no start of P's merge run"
   events=$(dispatch_events "$issue_p" | keep p-quiet-while-child-open events.json) || fail "P's event log could not be read"
   writes=$(status_changes <<<"$events" | jq -c --arg started "$started" --arg daemon "$(daemon_actor)" "$jq_time"'
     [.[] | select(.actor.id == $daemon and (.at | t) >= ($started | t))]' | keep p-quiet-while-child-open daemon-writes.json)
   [ "$writes" = '[]' ] || fail "while C2 was open and P had no open task, the daemon wrote P's status: $writes"
-  state=$(record "$issue_p" | keep p-quiet-while-child-open record.json)
-  jq -e --arg c2 "$issue_c2" 'any(.closeWait.openChildren[]?; .key == $c2)' <<<"$state" >/dev/null ||
-    fail "the daemon's record of P does not wait on C2: $(jq -c .closeWait <<<"$state")"
-  note "since P's merge run started at $started the daemon wrote no status of P, and its record of P waits on C2"
+  close=$(issue_close_read "$issue_p" | keep p-quiet-while-child-open close.json) || fail "Dispatch's close read of P could not be read"
+  jq -e --arg c2 "$issue_c2" '.state == "open" and any(.blockers[]; .rule == "CLOSE_CHILD_OPEN" and any(.keys[]; . == $c2))' <<<"$close" >/dev/null ||
+    fail "Dispatch's close read of P does not hold P open on its child C2: $(jq -c '{state, blockers}' <<<"$close")"
+  note "since P's merge run started at $started the daemon wrote no status of P, and Dispatch's close read of P holds it open on C2 (CLOSE_CHILD_OPEN)"
 }
 
 

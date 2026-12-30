@@ -60,13 +60,18 @@ type IssueEvent = {
 export type DaemonIssue = {
   tree: string;
   phase?: string;
-  closeWait?: {
-    beneath?: { key: string }[];
-    openChildren?: { key: string }[];
-    production?: { merge?: string };
-    unread?: { cause?: string };
-  } | null;
   tasks: { id: string; state?: string }[];
+};
+export type CloseRead = {
+  issue: string;
+  state: string;
+  blockers: { rule: string; keys: string[]; count: number }[];
+};
+export type CheckRead = {
+  block_id: string;
+  issue_key: string;
+  compared_nothing?: string;
+  pass_stands?: { answer?: string; reason?: string };
 };
 type CheckResult = {
   id: string;
@@ -216,6 +221,36 @@ export function daemonIssues(
     `${name} has no issue map`
   );
   return issues;
+}
+
+export function closeRead(capture: Capture, snapshot: Snapshot, key: string): CloseRead {
+  const name = `${snapshot}/${key}/close.json`;
+  const read = capture.read<CloseRead>(name);
+  requireEvidence(
+    read.issue === key &&
+      (read.state === "open" || read.state === "closed") &&
+      Array.isArray(read.blockers) &&
+      read.blockers.every((blocker) => isText(blocker?.rule) && textList(blocker.keys)),
+    `${name} is no close read of ${key}`
+  );
+  return read;
+}
+
+export function checksRead(capture: Capture, snapshot: Snapshot, key: string): CheckRead[] {
+  const name = `${snapshot}/${key}/checks.json`;
+  const { issue: owner, items, total } = capture.read<{
+    issue: string;
+    items: CheckRead[];
+    total: number;
+  }>(name);
+  requireEvidence(
+    owner === key &&
+      Array.isArray(items) &&
+      items.length === total &&
+      items.every((check) => isText(check?.block_id)),
+    `${name} is no whole checks read of ${key}`
+  );
+  return items;
 }
 
 export function timestamp(value: string | null | undefined, where: string): bigint {

@@ -422,6 +422,8 @@ capture() {
       read_to "$dir/$key/steps.json" dispatch_steps "$key"
     fi
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
+    read_to "$dir/$key/checks.json" issue_checks_read "$key"
+    read_to "$dir/$key/close.json" issue_close_read "$key"
     read_to "$dir/$key/attestations.json" dispatch_get "issues/$key/attestations"
     read_to "$dir/$key/role-holders.json" dispatch_get "issues/$key/role-holders"
     session_file="$dir/$key/architect-sessions.txt"
@@ -527,12 +529,16 @@ release_taken_in() {
   note "released by the person: the architect's own release under tmux waits for the per-pane identity PR"
 }
 close_read_unavailable() {
-  record "$issue_adopted" | jq -e '
-    .phase == "verifying" and (.closeWait.unread.cause // "" | contains("no_github_reader"))' >/dev/null || rest
+  local checks
+  record "$issue_adopted" | jq -e '.phase == "verifying"' >/dev/null || { rest; return; }
+  checks=$(issue_checks_read "$issue_adopted") || { rest; return; }
+  issue_close_read "$issue_adopted" | jq -e --argjson checks "$checks" '
+    [$checks.items[] | select(.compared_nothing == "no_github_reader") | .block_id] as $unread
+    | .state == "open" and any(.blockers[]; .rule == "CLOSE_CHECK_PENDING" and any(.keys[]; IN($unread[])))' >/dev/null || rest
 }
 await_close_stop() {
-  until_true 7200 "$issue_adopted to reach merge verification without a Dispatch App" close_read_unavailable
-  note "stop: no_github_reader; staging verifies the recorded merge and the issue close"
+  until_true 7200 "$issue_adopted to reach merge verification and Dispatch's close read to hold a check it compared with nothing for no_github_reader" close_read_unavailable
+  note "stop: Dispatch's close read of $issue_adopted holds CLOSE_CHECK_PENDING on a check it compared with nothing (no_github_reader); staging verifies the recorded merge and the issue close"
 }
 judged() {
   local control want out status
