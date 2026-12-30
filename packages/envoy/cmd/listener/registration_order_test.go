@@ -819,7 +819,11 @@ func framesCarry(frames []relayedFrame, eventID string) bool {
 // before the claim (stopInterestWatch), so at the registration's decision read L's copy of the
 // session's row does not name the lane either (checked inside that read, afterOwnLeaderRead, before
 // the read stores the leader's row in the copy), and only the decision read's row from the stream's
-// leader does (planted fault 13 snapshots none of that row's lanes). The check
+// leader does (planted fault 13 snapshots none of that row's lanes). That case also holds L's lock
+// of the session's consumer calls from before the claim until that check (holdSessionConsumerLock):
+// each read of the row that L makes on its own, such as its relay's restart after the registration
+// at order 4, takes that lock and stores the row it read in L's copy, so such a read made after the
+// claim would put the lane in the copy before the decision read. The check
 // that the leader holds the lane reads it through the other replica, which leaves L's copy as it
 // is. Control: L's copy names the claim before the registration at order 5, whose release frees it.
 func TestARegistrationThatDropsARoleLaneReleasesTheClaimALaggingRoleWatchHasNotSeen(t *testing.T) {
@@ -846,7 +850,9 @@ func TestARegistrationThatDropsARoleLaneReleasesTheClaimALaggingRoleWatchHasNotS
 			if tc.lagging {
 				stopRoleWatch(rig.deps.registry)
 			}
+			release := func() {}
 			if tc.rowLags {
+				release = holdSessionConsumerLock(t, rig, tc.session)
 				stopInterestWatch(rig.deps.registry)
 			}
 			requireStatus(t, other.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, infraRole)),
@@ -879,9 +885,11 @@ func TestARegistrationThatDropsARoleLaneReleasesTheClaimALaggingRoleWatchHasNotS
 					cached, _ := rig.deps.registry.Cached(tc.session)
 					held, err := rig.deps.registry.RolesHeldBy(tc.session)
 					decisionRead.ran, decisionRead.row, decisionRead.held, decisionRead.err = true, cached.Topics, held, err
+					release()
 				})
 			}
 			narrower := sendOnRig(rig, markedOwn(brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", rig.projectsToken(tc.session, "narrow", "PRIV"), orderedRegistration(t, tc.session, 5, privIssues))))
+			release()
 			if tc.rowLags {
 				switch {
 				case !decisionRead.ran:
@@ -2128,11 +2136,33 @@ func TestARefusedRegistrationByAnotherPersonLeavesThePrincipal(t *testing.T) {
 
 // stopInterestWatch stops the registry's watch of the interest bucket and nothing else, as
 // stopRoleWatch stops its watch of the role claims: the copy of the rows keeps what it held and stays
-// servable, and the registry's own writes still land in it, so it lags every row another listener
-// writes after this call.
+// servable. The registry's own writes still land in it, and so does each row the registry reads from
+// the bucket or its stream's leader, so it lags every row another listener writes after this call
+// until this registry reads that row (holdSessionConsumerLock keeps the listener's own reads off it).
 func stopInterestWatch(registry *store.Registry) {
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
 	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*kvwatch.Watcher).Stop()
+}
+
+// holdSessionConsumerLock takes rig's lock of sessionID's consumer calls (sessionDelivery.locks)
+// and answers its release, which runs once, and at the latest when the test ends. Each read of the
+// session's interest row that the listener makes on its own after a registration is answered is
+// made under that lock: the relay's restart and the settle of its filter (sessionRelays.restart), a
+// detached consumer create's landing and its repair (sessionDelivery.land), a filter write
+// (storedFilterWrite). Each stores the row it read in the registry's copy (readInterest in
+// internal/store). While the test holds the lock, no such read reaches the row: a read under way
+// when the lock is taken has finished, and one asked for later waits for the release. A
+// registration takes the lock only after its decision read (registerUnchanged, registerPass), so a
+// release made inside that read (afterOwnLeaderRead) holds nothing the registration waits for.
+func holdSessionConsumerLock(t *testing.T, rig *edgeRig, sessionID string) func() {
+	t.Helper()
+	unlock, err := rig.deps.consumers.locks.lockWithin(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("UNKNOWN: the lock of %s's consumer calls was not free within the wait bound: %v", sessionID, err)
+	}
+	release := sync.OnceFunc(unlock)
+	t.Cleanup(release)
+	return release
 }
 
 // roleDeleteHook runs before once, right before the first delete of key's role claim record
