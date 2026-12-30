@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"time"
 
@@ -121,11 +120,19 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
-			agentStream = agentstream.NewNATS(streamConn)
-			state.agentRelay = func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
-				return acprelay.Dial(ctx, streamConn, sessionID)
+			views, err := dispatchViews(boot, envoyConfig.Envoy.NatsURLs, env)
+			if err != nil {
+				slog.Error("dispatch: connect the views of agents", "error", err)
+				state.exitBoot()
 			}
+			closeStream = func() {
+				closeNATSOnExit(clock.Real(), "agent-stream", func() {
+					streamConn.Close()
+					views.Close()
+				})
+			}
+			agentStream = agentstream.NewNATS(streamConn)
+			state.agentRelay = views.Dial
 		}
 	}
 
@@ -208,6 +215,17 @@ func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
 		return nil, err
 	}
 	return append(serverBus(), credential), nil
+}
+
+// dispatchViews dials the agents that people look at. A connection of its own is up or is an error.
+func dispatchViews(boot bootConfig, urls []string, env settingValues) (*acprelay.Dialer, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return &acprelay.Dialer{Connect: func() (*natsgo.Conn, error) {
+		return bus.Dial("dispatch-views", urls, env.lookup, bus.WithSilentCutDetection(), credential)
+	}}, nil
 }
 
 func busCredential(c natscred.Credential) (bus.DialOption, error) {

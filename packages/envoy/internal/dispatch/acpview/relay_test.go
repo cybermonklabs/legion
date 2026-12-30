@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -80,6 +81,25 @@ func TestAnAgentBehindTheRelay(t *testing.T) {
 		t.Errorf("with nobody beside the agent the replay answered %v, want %v", err, agentstream.ErrNoResponder)
 	}
 	again.stop()
+}
+
+func TestAnAgentPastTheRelaysLimitOfViews(t *testing.T) {
+	t.Parallel()
+	full := func(context.Context, string) (io.ReadWriteCloser, error) { return nil, acprelay.ErrTooManyViewers }
+	source := New(OverRelay(full, registration{words: []string{"acp"}}), agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+	ctx := t.Context()
+	_, view := source.Replay(ctx, dispatchSession)
+	_, stop := source.Interrupt(ctx, ctx, dispatchSession, "t1", ana)
+	_, earlier := source.History(ctx, dispatchSession, contracts.AgentStreamHistoryProbe)
+	for name, err := range map[string]error{
+		"a view": view, "a stop": stop, "earlier rows": earlier, "a setting": source.Set(ctx, dispatchSession, "model", "opus", ana),
+	} {
+		if !errors.Is(err, agentstream.ErrTooManyViews) {
+			t.Errorf("%s answered %v, want %v", name, err, agentstream.ErrTooManyViews)
+		}
+	}
 }
 
 func TestASessionWithoutTheMarkIsNeverDialed(t *testing.T) {

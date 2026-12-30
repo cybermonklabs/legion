@@ -30,6 +30,9 @@ func OverRelay(dial Dial, sessions Sessions) Dial {
 		if errors.Is(err, acprelay.ErrNobody) {
 			return nil, agentstream.ErrNoResponder
 		}
+		if errors.Is(err, acprelay.ErrTooManyViewers) {
+			return nil, agentstream.ErrTooManyViews
+		}
 		return agent, err
 	}
 }

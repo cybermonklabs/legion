@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -71,6 +72,15 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		})
 		if err := relay.Flush(); err != nil {
 			t.Fatalf("agent relay flush: %v", err)
+		}
+
+		views, err := dispatchViews(boot, urls, env)
+		if err != nil {
+			t.Fatalf("views: %v", err)
+		}
+		t.Cleanup(views.Close)
+		if _, err := views.Dial(testnats.Context(t), "3b1f8b52-5a7e-4f0e-8f4f-0b6c5d1f2a90"); !errors.Is(err, acprelay.ErrNobody) {
+			t.Errorf("a view as user A of an agent that nobody serves answered %v, want %v", err, acprelay.ErrNobody)
 		}
 
 		intakeLog := &cmdtest.LockedBuffer{}
