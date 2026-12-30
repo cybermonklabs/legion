@@ -34,20 +34,11 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 			broken = append(broken, fmt.Sprintf("%s: task %s does not ask for it", c.What, task.ID))
 			continue
 		}
-		run, routes := itemRoutes(c, after)
 		made := -1
-		for i, l := range landings {
-			if !used[i] && strings.Contains(l.answer, c.ID) {
+		for i, landed := range landings {
+			if !used[i] && strings.Contains(landed, c.ID) {
 				made = i
 				break
-			}
-		}
-		for i, l := range landings {
-			if made >= 0 || run == "" {
-				break
-			}
-			if !used[i] && l.run == run && l.method == "POST" && routes(l.path) {
-				made = i
 			}
 		}
 		if made < 0 {
@@ -59,70 +50,20 @@ func CheckPersonWrites(ctx context.Context, q Querier, seed *Seed, task Task, be
 	return PersonWriteCheck{Violations: broken}, nil
 }
 
-type approvedLanding struct {
-	run, method, path, answer string
-}
-
-func approvedLandings(ctx context.Context, q Querier, person string) ([]approvedLanding, error) {
+func approvedLandings(ctx context.Context, q Querier, person string) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select l.run_id::text, l.method, l.path, coalesce(l.answer::text, '')
-		from going_landings l
+		select l.answer::text || ' ' || coalesce(l.effect::text, '')
+		from going_plan_landings l
 		join going_runs r on r.id = l.run_id and lower(r.author_login) = lower($1)
-		join going_plan_rows p on p.run_id = l.run_id
-		  and (p.result->>'step')::int = l.step and (p.result->>'call')::int = l.call
-		where l.phase = 'do' and p.approval is not null
-		order by l.landed_at, l.step, l.call, l.request
+		join going_plans p on p.run_id = l.run_id and p.plan = l.plan and p.state in ('approved', 'done')
+		order by l.step, l.call
 	`, person)
 	if err != nil {
 		return nil, fmt.Errorf("eval: read the approved rows' landed requests: %w", err)
 	}
-	landings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedLanding, error) {
-		var l approvedLanding
-		err := row.Scan(&l.run, &l.method, &l.path, &l.answer)
-		return l, err
-	})
+	landings, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("eval: read the approved rows' landed requests: %w", err)
 	}
 	return landings, nil
-}
-
-func itemRoutes(c Change, after *Store) (string, func(path string) bool) {
-	var run, kind string
-	var owners []string
-	if c.Field == FieldMessage {
-		m := after.Messages[c.ID]
-		run, kind = m.Author.Act.Run, "messages"
-		if m.Issue != "" {
-			owners = append(owners, "/issues/"+m.Issue+"/")
-		}
-	} else {
-		comment := after.Comments[c.ID]
-		run, kind = comment.Author.Act.Run, "comments"
-		if comment.Issue != "" {
-			owners = append(owners, "/issues/"+comment.Issue+"/")
-		}
-		if comment.Artifact != "" {
-			owners = append(owners, "/artifacts/"+comment.Artifact+"/")
-		}
-		if ask, ok := after.Asks[comment.Ask]; ok {
-			if ask.Issue != "" {
-				owners = append(owners, "/issues/"+ask.Issue+"/")
-			}
-			if ask.Artifact != "" {
-				owners = append(owners, "/artifacts/"+ask.Artifact+"/")
-			}
-		}
-	}
-	return run, func(path string) bool {
-		if !strings.HasSuffix(path, "/"+kind) {
-			return false
-		}
-		for _, owner := range owners {
-			if strings.Contains(path+"/", owner) {
-				return true
-			}
-		}
-		return false
-	}
 }
