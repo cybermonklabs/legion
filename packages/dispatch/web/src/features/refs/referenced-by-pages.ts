@@ -74,9 +74,11 @@ export const referencedByPagesQuery = (reference: string, surface: ReferencedByS
       if (pageParam !== 0) return api.getReferencedByPage(request, { signal });
       const owner = ownerOf(client, reference, surface);
       const sent = owner.send();
-      const page = api.getReferencedByPage(request, { signal });
+      const page = new Promise<void>((done) => setTimeout(done, 250)).then(() => api.getReferencedByPage(request, { signal }));
       owner.countAfter(sent, readCountAfter(client, reference, surface, sent));
-      return { ...(await page), sent };
+      const answer = await page;
+      await new Promise<void>((done) => setTimeout(done, 250));
+      return { ...answer, sent };
     },
     queryKey: ["referenced-by", reference, surface] as const,
   });

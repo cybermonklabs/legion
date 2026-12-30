@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type ComponentProps, type ReactNode, useRef } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { ListMoreValue } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
@@ -43,6 +43,11 @@ export function IssueReferencedBy({
   const { press } = usePressAndFocus();
   const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 250);
+    return () => clearTimeout(timer);
+  }, []);
 
   const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
     press({
@@ -52,6 +57,7 @@ export function IssueReferencedBy({
       },
       read,
     });
+  if (!shown) return null;
   return (
     <ListDrawing
       {...drawing}
