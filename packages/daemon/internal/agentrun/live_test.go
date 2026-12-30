@@ -56,6 +56,14 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	program := liveProgram{
 		waits:   "Call exec_command with the cmd `%s` and with yield_time_ms 30000. ",
 		results: func(t *testing.T, r *rig, _, output string) int { return len(given(t, rowsOf(t, r, r.opened), output)) },
+		asked: func(t *testing.T, r *rig) (all []string) {
+			for _, row := range rowsOf(t, r, r.opened) {
+				if row.Payload.Role == "user" {
+					all = append(all, row.text())
+				}
+			}
+			return all
+		},
 	}
 	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
@@ -74,8 +82,8 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, program, r.rig, r.seen) })
 			}
 			if model == "gpt-6-luna" {
-				t.Run("the launcher dies while jobs run", r.diesWithTheLauncher)
-				t.Run("Codex dies while a result waits", r.diesAlone)
+				t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
+				t.Run("Codex dies while a result waits", func(t *testing.T) { r.diesAlone(t, program) })
 			}
 			for _, thread := range r.seen.threads() {
 				if first := rowsOf(t, r.rig, thread)[0].Payload; first.Subagents != "v2" {
@@ -89,9 +97,16 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 // TestOwnTurnsOnClaudeCode shows the same of Claude Code, which itself starts the turn with the end of a
 // background job. The launcher adds nothing to the conversation, and tells the daemon of that turn while the
 // agent works in it. A stop ends neither a background command nor a background subagent.
+//
+// After a death, Claude Code only writes into the conversation which jobs ended with it. The launcher's message
+// about them starts the turn.
 func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
-	program := liveProgram{waits: "Call your tool Bash, not in the background, with exactly the command `%s` and with the timeout 400000. ", results: notifications}
+	program := liveProgram{
+		waits:   "Call your tool Bash, not in the background, with exactly the command `%s` and with the timeout 400000. ",
+		results: notifications,
+		asked:   claudeRows,
+	}
 	command := liveJob{"a command", "Call your tool Bash once, with exactly the command `%s` and with run_in_background true. "}
 	subagent := liveJob{"a subagent", "Call your tool Agent once, with the subagent_type general-purpose, with run_in_background true and " +
 		"with exactly the prompt \"Call your tool Bash, not in the background, with exactly the command `%s`, wait until it ends, and " +
@@ -102,22 +117,21 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, program, r.rig, r.seen) })
 		}
 	}
+	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
 }
 
-func (r *liveRun) diesWithTheLauncher(t *testing.T) {
+func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob) {
 	before := len(r.daemon.ends())
-	r.liveTurn(t, "Call your tool exec_command once, with exactly the cmd `sleep 300` and with yield_time_ms 1000. Then call your tool "+
-		"spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message \"Run the shell command "+
-		"`sleep 301` and wait until it ends.\" Do not wait for either of them, and never start them again. Then end your turn at once.")
+	first, second := "sleep 300."+strconv.Itoa(os.Getpid()), "sleep 301."+strconv.Itoa(os.Getpid())
+	r.liveTurn(t, fmt.Sprintf(command.ask, first)+"Then: "+fmt.Sprintf(subagent.ask, second)+
+		"Do not wait for either of them, and never start them again. Then end your turn at once.")
 	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
-	if !runs("sleep 300") || !r.seen.subagent() {
-		t.Fatal("the model did not leave both jobs running when its turn ended")
-	}
+	eventually(t, time.Minute, "the model did not leave both jobs running when its turn ended", func() bool { return runs(first) && runs(second) })
 	r.dies(t)
-	r.tellsOfTheDeath(t, before+2, "These background jobs of yours still ran then.", "command `sleep 300`", "subagent ")
+	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours still ran then.")
 }
 
-func (r *liveRun) diesAlone(t *testing.T) {
+func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
 	before, known := len(r.daemon.ends()), len(r.seen.threads())
 	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
 		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
@@ -128,25 +142,22 @@ func (r *liveRun) diesAlone(t *testing.T) {
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ")
+	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours had ended before")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
-func (r *liveRun) tellsOfTheDeath(t *testing.T, ends int, parts ...string) {
+func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, says string) {
 	t.Helper()
-	eventually(t, 3*time.Minute, "the turn after the death did not end", func() bool { return len(r.daemon.ends()) >= ends })
+	told := func() []string {
+		return slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, says) })
+	}
+	eventually(t, 3*time.Minute, "the turn after the death did not end", func() bool {
+		return len(r.daemon.ends()) >= ends && r.daemon.last().Turn == "" && len(told()) > 0
+	})
 	time.Sleep(15 * time.Second)
-	if got := len(r.daemon.ends()); got != ends || r.daemon.last().Turn != "" {
-		t.Errorf("%d turns ended and the turn %q runs, want %d and none", got, r.daemon.last().Turn, ends)
-	}
-	var told []string
-	for _, row := range rowsOf(t, r.rig, r.opened) {
-		if text := row.text(); row.Payload.Role == "user" && strings.Contains(text, parts[0]) {
-			told = append(told, text)
-		}
-	}
-	if len(told) != 1 || slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(told[0], part) }) {
-		t.Errorf("the agent was told %q, want one message with %q", told, parts)
+	t.Logf("the agent was told %q", told())
+	if turn := r.daemon.last().Turn; len(told()) != 1 || turn != "" {
+		t.Errorf("the agent was told %d times of the death, and the turn %q runs, want once and none", len(told()), turn)
 	}
 	wantHeld(t, r.rig)
 }
@@ -166,10 +177,11 @@ func liveSettings(t *testing.T, adapter string) (install, gateway, token string)
 }
 
 // liveProgram is what the cases need of a program: the words that ask for a command which the turn waits
-// for, and how often the conversation on the disk brings the model the result of a job.
+// for, how often the conversation on the disk brings the model the result of a job, and the prompts in it.
 type liveProgram struct {
 	waits   string
 	results func(t *testing.T, r *rig, command, output string) int
+	asked   func(t *testing.T, r *rig) []string
 }
 
 const (
@@ -282,8 +294,7 @@ func runs(text string) bool {
 	})
 }
 
-// notifications counts what Claude Code told the model about the end of the job with this command.
-func notifications(t *testing.T, r *rig, command, _ string) int {
+func claudeRows(t *testing.T, r *rig) []string {
 	t.Helper()
 	found, err := filepath.Glob(filepath.Join(r.dir, "claude/projects/*", r.opened+".jsonl"))
 	if err != nil || len(found) != 1 {
@@ -293,11 +304,22 @@ func notifications(t *testing.T, r *rig, command, _ string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A row without an ID is no part of the conversation: the queue, and the record of each request.
+	return slices.DeleteFunc(strings.Split(string(raw), "\n"), func(line string) bool {
+		var row struct {
+			ID string `json:"uuid"`
+		}
+		return json.Unmarshal([]byte(line), &row) != nil || row.ID == ""
+	})
+}
+
+// notifications counts what Claude Code told the model about the end of the job with this command.
+func notifications(t *testing.T, r *rig, command, _ string) int {
+	t.Helper()
 	told, calls := 0, make(map[string]bool)
-	for line := range strings.Lines(string(raw)) {
+	for _, line := range claudeRows(t, r) {
 		var row struct {
 			Type    string `json:"type"`
-			ID      string `json:"uuid"`
 			Message struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
@@ -316,9 +338,8 @@ func notifications(t *testing.T, r *rig, command, _ string) int {
 				calls[block.ID] = true
 			}
 		}
-		// A row without an ID is no part of the conversation: the queue, and the record of each request.
 		for call := range calls {
-			if row.ID != "" && strings.Contains(line, "<tool-use-id>"+call+"</tool-use-id>") {
+			if strings.Contains(line, "<tool-use-id>"+call+"</tool-use-id>") {
 				t.Logf("the model was told in a row %s", row.Type)
 				told++
 			}

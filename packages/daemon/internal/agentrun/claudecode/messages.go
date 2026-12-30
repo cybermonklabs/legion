@@ -117,6 +117,12 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		State   string `json:"state"`
 		Command string `json:"command_uuid"`
 		Status  int    `json:"error_status"`
+		Tasks   []struct {
+			ID          string `json:"task_id"`
+			Description string `json:"description"`
+			Parent      string `json:"parent_task_id"`
+			Ambient     bool   `json:"ambient"`
+		} `json:"tasks"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -133,6 +139,13 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+	case message.Subtype == "background_tasks_changed":
+		c.jobs = nil
+		for _, task := range message.Tasks {
+			if task.Parent == "" && !task.Ambient { // A subagent's own jobs are not the agent's.
+				c.jobs = append(c.jobs, agentrun.Job{ID: "job:" + task.ID, Name: task.Description + " (" + task.ID + ")"})
+			}
+		}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {

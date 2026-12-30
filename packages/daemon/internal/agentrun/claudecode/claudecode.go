@@ -62,6 +62,7 @@ type Claude struct {
 	turn    turn
 	over    []turn
 	spent   float64
+	jobs    []agentrun.Job
 
 	reading sync.Mutex
 	kept    conversation
@@ -88,9 +89,13 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
 }
 
-// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
-// its background jobs did not end.
-func (c *Claude) Background() []agentrun.Job { return nil }
+// Background gives the jobs of Claude Code's own list. When it opens the conversation again, it writes itself
+// which of them did not end, but it starts no turn for that.
+func (c *Claude) Background() []agentrun.Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jobs
+}
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -174,6 +179,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "api_retry"},
+				{"type": "system", "subtype": "background_tasks_changed"},
 			},
 		},
 	}

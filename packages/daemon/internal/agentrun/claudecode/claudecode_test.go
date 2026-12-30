@@ -127,7 +127,7 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 5 {
 				t.Fatalf("the program got %s", requests[1].Params)
 			}
 			var option struct{ ConfigID, Value string }
@@ -144,6 +144,24 @@ func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
 	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), conversation); !errors.Is(err, agentrun.ErrConversationGone) {
 		t.Errorf("got %v, want ErrConversationGone", err)
+	}
+}
+
+func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
+	t.Parallel()
+	claude, _ := prepare(t)
+	const command = `{"task_id":"btcmzsq2v","task_type":"local_bash","description":"Sleep"}`
+	list := func(tasks string) []agentrun.Job {
+		raw(claude, `{"type":"system","subtype":"background_tasks_changed","tasks":[`+tasks+`]}`)
+		return claude.Background()
+	}
+	want := []agentrun.Job{{ID: "job:btcmzsq2v", Name: "Sleep (btcmzsq2v)"}}
+	ofASubagent := `{"task_id":"b2","task_type":"local_bash","description":"Other","parent_task_id":"acca1d51b32894221"}`
+	if got := list(command + "," + ofASubagent); !reflect.DeepEqual(got, want) {
+		t.Errorf("the jobs are %+v, want %+v", got, want)
+	}
+	if got := list(""); len(got) != 0 {
+		t.Errorf("after the end of the last job, the jobs are %+v", got)
 	}
 }
 
