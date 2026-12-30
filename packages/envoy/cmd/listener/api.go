@@ -2520,11 +2520,12 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	}
 }
 
-func (d *listenerDeps) streamInspector() streamInfoLookup {
+func (d *listenerDeps) repositoryStreamInfo(ctx context.Context, stream, filter string) (*nats.StreamInfo, error) {
+	request := nats.StreamInfoRequest{SubjectsFilter: filter}
 	if d.streamInfo != nil {
-		return d.streamInfo
+		return d.streamInfo.StreamInfo(stream, &request, nats.Context(ctx))
 	}
-	return d.client.JS()
+	return d.client.StreamInfoSync(ctx, stream, request)
 }
 
 type githubRepositoryTopic struct {
@@ -2642,8 +2643,7 @@ func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string
 			streamName = bus.Stream
 		}
 		subjectsFilter := "notifications.github." + owner + "." + repo + ".>"
-		// Hold the cache's lookup slot until StreamInfo returns, even if the deadline expires first.
-		info, err := d.streamInspector().StreamInfo(streamName, &nats.StreamInfoRequest{SubjectsFilter: subjectsFilter}, nats.Context(lookupCtx))
+		info, err := d.repositoryStreamInfo(lookupCtx, streamName, subjectsFilter)
 		if err != nil {
 			logger.Warn("listener stream info failed",
 				slog.String("stream", streamName),

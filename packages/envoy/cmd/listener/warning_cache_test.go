@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +17,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -376,4 +380,72 @@ func TestRepositoryWarningsBoundConcurrentStreamInspections(t *testing.T) {
 			t.Errorf("after retrying, %d inspections had started, want %d", got, limit+1)
 		}
 	})
+}
+
+// Not parallel: the goroutine profile counts the StreamInfo calls blocked in this test.
+func TestRepositoryWarningsKeepSlotsWhileNATSIsHeld(t *testing.T) {
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	defer release()
+
+	fake := clocktest.New(time.Now())
+	cache := &repositoryWarningCache{}
+	deps := &listenerDeps{client: client, repositoryWarnings: cache, clock: fake}
+	logger := logging.New("test")
+	const limit = 8
+	answers := make(chan string, limit)
+	for repo := range limit {
+		go func() {
+			topic := fmt.Sprintf("notifications.github.example-org.held-%d.pr.>", repo)
+			answers <- unwiredRepositoryWarning(testwait.Context(t), deps, topic, logger)
+		}()
+	}
+	testwait.Until(t, "eight real StreamInfo calls to wait on the held NATS connection", func() (int, bool) {
+		var stacks bytes.Buffer
+		if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+			t.Fatal(err)
+		}
+		blocked := 0
+		for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
+			if strings.Contains(stack, "nats%2ego.(*js).StreamInfo(") && strings.Contains(stack, "sync.(*RWMutex).") {
+				blocked++
+			}
+		}
+		return blocked, blocked == limit
+	})
+	fake.Advance(unwiredRepositoryWarningTimeout)
+	for range limit {
+		warning := testwait.Receive(t, "the caller's deadline warning while StreamInfo is blocked", answers)
+		if !strings.Contains(warning, "context deadline exceeded") {
+			t.Fatalf("warning while NATS is held = %q, want its deadline", warning)
+		}
+	}
+
+	slots := func() int {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return len(cache.running)
+	}
+	if testwait.Holds(200*time.Millisecond, time.Millisecond, func() bool { return slots() < limit }) {
+		t.Fatalf("only %d of %d slots retained after the deadline while all StreamInfo calls were held", slots(), limit)
+	}
+	testnats.RequireLockHeld(t, conn)
+	const next = "notifications.github.example-org.next.pr.>"
+	if got := unwiredRepositoryWarning(testwait.Context(t), deps, next, logger); !strings.Contains(got, "checks are busy") {
+		t.Fatalf("warning with all NATS calls held = %q, want a busy warning", got)
+	}
+	release()
+	testwait.Until(t, "returning NATS calls to free all eight slots", func() (int, bool) {
+		n := slots()
+		return n, n == 0
+	})
+	if got := unwiredRepositoryWarning(testwait.Context(t), deps, next, logger); !strings.Contains(got, "no GitHub event for example-org/next") {
+		t.Errorf("warning after releasing NATS = %q, want a fresh inspection", got)
+	}
 }
