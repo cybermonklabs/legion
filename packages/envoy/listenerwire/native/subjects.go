@@ -11,6 +11,15 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
+=======
+// The subjects of an operator's two calls to the catch-up service.
+const (
+	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
+	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+)
+
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)

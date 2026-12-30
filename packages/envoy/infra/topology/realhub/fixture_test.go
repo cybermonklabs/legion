@@ -28,6 +28,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -91,6 +92,7 @@ type hub struct {
 	bin      binaries
 	dir      string
 	keys     string
+	auth     core.Authorization
 	seeds    map[string]string
 	tokens   map[string]string
 	urls     []string
@@ -127,16 +129,20 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		{"admin", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}},
 		{"topology", seededGrant},
 	}
-	var users []testnats.StaticUser
+	hubUser := func(name, public string, grant natsgrant.Permissions) core.User {
+		return core.User{Name: name, NKey: public, HasSeed: true,
+			Publish: &core.Rules{Allow: grant.Publish, Deny: grant.PublishDeny}, Subscribe: &core.Rules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny}}
+	}
+	h.auth = core.Authorization{Callout: &core.AuthCallout{Issuer: keys.IssuerPublic, XKey: keys.XKeyPublic, ServiceUser: "auth"}}
+	h.auth.Users = []core.User{hubUser("auth", keys.ServicePublic, natsgrant.Permissions{Publish: []string{"$SYS._INBOX.>"}, Subscribe: []string{"$SYS.REQ.USER.AUTH"}})}
 	for _, row := range grants {
-		require.Empty(t, row.grant.PublishDeny, "StaticUser cannot render a deny list")
-		require.Empty(t, row.grant.SubscribeDeny, "StaticUser cannot render a deny list")
 		seed, public := testnats.User(t)
 		path := filepath.Join(h.dir, row.name+".seed")
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		h.seeds[row.name] = path
-		users = append(users, testnats.StaticUser{NKey: public, Publish: row.grant.Publish, Subscribe: row.grant.Subscribe})
+		h.auth.Users = append(h.auth.Users, hubUser(row.name, public, row.grant))
 	}
+	authConf := h.authConf(t)
 	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "tokens"), 0o700))
 	for _, kind := range append(slices.Clone(serviceKinds), "unlisted") {
 		path := filepath.Join(h.dir, "tokens", account(kind))
@@ -177,7 +183,7 @@ cluster {
   routes: [ %s ]
 }
 %s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), testnats.CalloutAuthorization(keys, users...))
+				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), authConf)
 			path := filepath.Join(dir, "nats.conf")
 			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
 			h.confs = append(h.confs, path)
@@ -266,6 +272,7 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	})
 }
 
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
 func (h *hub) stopCallout(t *testing.T) {
 	t.Helper()
 	h.callout.Terminate(t)
@@ -274,6 +281,8 @@ func (h *hub) stopCallout(t *testing.T) {
 	h.callout = nil
 }
 
+=======
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
 func (h *hub) monitor(i int, path string, into any) (err error) {
 	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.monitors[i]+path, nil)
 	if err != nil {
@@ -548,6 +557,34 @@ func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string
 	})
 }
 
+func (h *hub) authConf(t *testing.T) string {
+	t.Helper()
+	conf, err := h.auth.Render(nil)
+	require.NoError(t, err)
+	return conf
+}
+
+func (h *hub) reloadOperatorMade(t *testing.T) {
+	t.Helper()
+	before := h.authConf(t)
+	h.auth.StreamsOperatorMade = true
+	for i := range h.members {
+		h.reload(t, i, before, h.authConf(t))
+	}
+}
+
+func (h *hub) reload(t *testing.T, i int, before, after string) {
+	t.Helper()
+	held, err := os.ReadFile(h.confs[i])
+	require.NoError(t, err)
+	conf := strings.Replace(string(held), before, after, 1)
+	require.NotEqual(t, string(held), conf, "member n%d's configuration does not hold the replaced text, or the new text is the same", i+1)
+	require.NoError(t, os.WriteFile(h.confs[i], []byte(conf), 0o600))
+	t.Logf("$ kill -HUP <member n%d>, whose configuration now holds:\n%s", i+1, after)
+	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
+	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+}
+
 func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 	t.Helper()
 	pooled := func(member int) ([]uint64, error) {
@@ -569,14 +606,7 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		require.NoError(t, err)
 		before[member] = rids
 	}
-	held, err := os.ReadFile(h.confs[i])
-	require.NoError(t, err)
-	conf := strings.Replace(string(held), "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size), 1)
-	require.NotEqual(t, string(held), conf, "member n%d's configuration holds no cluster block", i+1)
-	require.NoError(t, os.WriteFile(h.confs[i], []byte(conf), 0o600))
-	t.Logf("$ kill -HUP <member n%d>, its cluster block now naming pool_size: %d", i+1, size)
-	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
-	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+	h.reload(t, i, "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size))
 	for member := range before {
 		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", member+1, size, i+1), func() (string, bool) {
 			rids, err := pooled(member)

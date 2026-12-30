@@ -85,7 +85,14 @@ var (
 	githubHandleDeadline = 15 * time.Second
 )
 
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
 const githubResponseWriteReserve = 500 * time.Millisecond
+=======
+const (
+	githubResponseWriteReserve = 500 * time.Millisecond
+	githubRecordReserve        = 5 * time.Second
+)
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
 
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
@@ -165,11 +172,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, fields)
 			}
 		}
-		publishCopy := func() (copied, ok bool) {
-			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
-			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
+		store, cancelStore := context.WithDeadline(answer, workBy.Add(-githubRecordReserve))
+		defer cancelStore()
+		stored, refused := options.storeCICopy(store, failures, publisher, contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload},
+			body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			}, line.published)
+		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
+		if laneStored {
+			if laneRefused := options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published); refused == nil {
+				refused = laneRefused
+			}
 		}
 		logRecorded := func(o contracts.CIObservation, held bool) {
 			text := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
@@ -416,8 +429,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				readinessPublished = true
 			}
 		}
-		copied, ok := publishCopy()
-		if !ok {
+		if !options.tellCIFollowers(answer, w, failures, stored, event, delivery, line.published) {
+			return
+		}
+		if refused != nil {
+			refused.write(w)
 			return
 		}
 		if len(obs) > 0 {
@@ -428,10 +444,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
-			return
-		}
-		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body, line.published) {
 			return
 		}
 		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
@@ -468,7 +480,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || cachePublished || laneStored || (copied && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || laneStored || (stored != nil && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"

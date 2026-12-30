@@ -9,19 +9,17 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
-import copy_run_test
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
 from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
-from quality_judge import Judge, JudgePrompt, JudgingResult, kappa_text
+from quality_judge import Judge, JudgePrompt
 from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_score import ScoreRefused
 from quality_score_test import answer, request
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, ClassRule, classify, read_set
+from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
 from score_set import main
 
@@ -1183,6 +1181,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertNotIn(f"{prefix}/set-v1-jsonl-gz/versions/1", self.client.reads)
         self.assertIn(f"/api/v1/issues/{REFERENCE_SET_ISSUE}/artifacts/set-v2-jsonl-gz/versions/1", self.client.reads)
 
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
     def test_copy_run_gate_invocation_uses_the_same_default(self):
         excluded = self.version_three()
         index = f"/api/v1/issues/{ISSUE}/artifacts"
@@ -1238,6 +1237,8 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(receipt["gate"]["steps"], {"step-1": "build 3"})
         self.assertNotIn("synthetic-private-step", "\n".join(copy.out) + json.dumps(receipt))
 
+=======
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
     def test_gate_reads_the_list_prints_and_records_the_scored_count_and_hash(self):
         rule = ClassRule.parse(CLASS_RULE)
         repeat, prior = self.held[0], self.held[1]
@@ -1301,6 +1302,7 @@ class LeaveOutGateTest(unittest.TestCase):
                 out, err = self.gate("--leave-out-set-version", version, status=1)
                 self.assertEqual((out, err), ("", message))
                 self.assertEqual(self.records, {})
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
 
 
     def _check_copy_tuning_attribution(self, expected_judge):
@@ -1415,6 +1417,8 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertEqual(output, [])
                 self.assertNotIn(private, str(refusal.exception))
                 self.assertNotIn(held, str(refusal.exception))
+=======
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
 
 
 if __name__ == "__main__":

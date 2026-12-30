@@ -58,7 +58,7 @@ func (a *Asks) Reword(
 			who = *editor.AsPerson
 		}
 		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
-		reworded.Previous = model.NewAskEditPrevious(current.Ask)
+		reworded.Previous = current.Ask.Previous()
 		return err
 	}); err != nil {
 		return Reworded{}, err

@@ -30,6 +30,7 @@ harness_test(
 )
 
 tool_harness_test(
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
     name = "corpus_copy_test",
     size = "small",
     src = "corpus-copy.test.sh",
@@ -48,6 +49,8 @@ tool_harness_test(
 )
 
 tool_harness_test(
+=======
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -207,10 +210,7 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = [
-        "corpus-copy-tables.txt",
-        "fixtures/pg-url.json",
-    ],
+    srcs = ["fixtures/pg-url.json"],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 

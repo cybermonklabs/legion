@@ -102,7 +102,7 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
 	}
 	if pr.Mergeable == MergeableConflicting {
-		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
+		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef), Copied: true}
 	}
 	checkMode := approval.CheckMode(rules)
 	var approvalCheck ApprovalCheck
@@ -126,7 +126,7 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
 	if name, refusal := requiredChecksRefusal(pr, checks, apps, approvalCheck); refusal != "" {
-		return Readiness{Reason: refusal + " at " + short, Failed: name}
+		return Readiness{Reason: refusal + " at " + short, Failed: name, Copied: true}
 	}
 	return approved
 }
@@ -179,13 +179,17 @@ func ownersStand(pr PullRequest, set CodeOwnerSet, short string) (met bool, at t
 	case set.Team && pr.ReviewDecision == "":
 		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
 	case slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }):
-		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
+		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners, Copied: true}
 	}
 	reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
 	if set.Team {
 		reason += ", and GitHub's review decision is " + pr.ReviewDecision
 	}
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
 	return false, time.Time{}, Readiness{Reason: reason}
+=======
+	return false, time.Time{}, Readiness{Reason: reason, Copied: true}
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
 }
 
 func approvalsSince(approvals []Approval, need int, counts func(reviewer string) bool) (int, time.Time) {
@@ -238,15 +242,15 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 	}
 	run := pr.ApprovalCheck
 	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {
-		return Readiness{Reason: fmt.Sprintf("no run of the approval check %s by App %d at %s", approval.Name, approval.AppID, short)}
+		return Readiness{Reason: fmt.Sprintf("no run of the approval check %s by App %d at %s", approval.Name, approval.AppID, short), Copied: true}
 	}
 	switch cievidence.Conclusion(run.Conclusion).Class() {
 	case cievidence.ClassPass:
-		return Readiness{Ready: true, Basis: fmt.Sprintf("approval check %s passed at %s", approval.Name, short), Since: run.CompletedAt}
+		return Readiness{Ready: true, Basis: fmt.Sprintf("approval check %s passed at %s", approval.Name, short), Since: run.CompletedAt, Copied: true}
 	case cievidence.ClassNotCompleted:
-		return Readiness{Reason: fmt.Sprintf("the approval check %s is still running at %s", approval.Name, short)}
+		return Readiness{Reason: fmt.Sprintf("the approval check %s is still running at %s", approval.Name, short), Copied: true}
 	default:
-		return Readiness{Reason: fmt.Sprintf("the approval check %s concluded %s at %s", approval.Name, run.Conclusion, short)}
+		return Readiness{Reason: fmt.Sprintf("the approval check %s concluded %s at %s", approval.Name, run.Conclusion, short), Copied: true}
 	}
 }
 

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Inspect and score frozen Dispatch search-quality sets."""
 
-import argparse
 import json
 import math
 import os
@@ -17,8 +16,8 @@ from itertools import pairwise
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import (ItemReads, SetArtifacts, read_seeded_items, read_versioned_set, reference_tree,
-                              require_issue, write_artifact)
+from quality_dispatch import (ItemReads, SetArtifacts, read_versioned_set, reference_tree, require_issue,
+                              write_artifact)
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
@@ -43,7 +42,7 @@ from quality_score import (MEASURES, ScoreRefused, UngradedItems, bootstrap_summ
                            group_failure_counts, keep_items, merge_candidate, paired_differences, prepare_rankings,
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text, validate_run_queries)
 from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
-                         diagnostic_id, format_diagnostic, read_set, select_half, with_diagnostics, worker_error_record)
+                         diagnostic_id, format_diagnostic, read_set, select_half, with_diagnostics)
 
 
 def _answers_name(label):
@@ -240,8 +239,8 @@ class _Scoring:
     late_count: int
     unknown_dates: set[str]
 
-    def print_judging(self, query_set, seed, *, production=False, structured_tuning=False):
-        self.judged.report(query_set, production=production, structured_tuning=structured_tuning)
+    def print_judging(self, query_set, seed, *, production=False):
+        self.judged.report(query_set, production=production)
         if not production:
             PublicOutput(print).line(message("{}, 95% intervals", bootstrap_summary(query_set.version, seed)))
 
@@ -275,7 +274,7 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
             if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
                 raise SetRefused(f"--cache: cannot write to {directory}")
             break
-    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    items = ItemReads(client, cache)
     return _ScoringInputs(items, reference_tree(client), judging)
 
 
@@ -733,7 +732,11 @@ def _gate(args):
                           leave_out=leave_out_numbers)
     _upload_gate_runs(args, whole, steps, whole_paths, step_paths)
     save_record(target, record, protected=blind_gate)
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
     scoring.print_judging(scoring_set, args.seed, structured_tuning=args.copy_tuning_judgments)
+=======
+    scoring.print_judging(scoring_set, args.seed)
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
     print_aims(first, record["gate_runs"])
     if named != first:
         names = join(choice(name, CLASSES) for name in named) if named else phrase("none")
@@ -763,7 +766,6 @@ def _outcome_arguments(parser, *, allow_local_set=False):
         source.add_argument("--set-file", type=Path)
         parser.add_argument("--sample", type=Path, help="second-judge JSON Lines sample for --set-file")
     parser.add_argument("--baseline", type=Path, help="use local baseline answers instead of the set issue's artifact")
-    parser.add_argument("--items", type=Path)
     parser.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     parser.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     parser.add_argument("--cache", type=Path)
@@ -799,7 +801,6 @@ def main(argv=None):
     run.add_argument("--out", required=True, type=Path)
     run.add_argument("--commit")
     run.add_argument("--settings")
-    run.add_argument("--worker-diagnostics", action="store_true", help=argparse.SUPPRESS)
 
     score = commands.add_parser("score", private_errors=True, help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
@@ -810,7 +811,6 @@ def main(argv=None):
     score.add_argument("--run", metavar="LABEL=PATH", action="append", default=[])
     score.add_argument("--baseline", type=Path)
     score.add_argument("--compare", nargs=2, metavar=("A", "B"))
-    score.add_argument("--items", type=Path)
     score.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     score.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     add_judge_arguments(score)
@@ -848,9 +848,7 @@ def main(argv=None):
     gate.add_argument("--change-keywords", type=Path)
     gate.add_argument("--step", action="append", metavar="NAME=FULL,KEYWORDS", default=[])
     gate.add_argument("--dry-run", action="store_true")
-    gate.add_argument("--copy-tuning-judgments", action="store_true", help=argparse.SUPPRESS)
     gate.add_argument("--record-issue")
-    gate.add_argument("--items", type=Path)
     gate.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     gate.add_argument("--cache", type=Path)
     gate.add_argument("--seed", type=int, default=7)
@@ -895,14 +893,12 @@ def main(argv=None):
             {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
              "production": _production}[args.command](args)
     except Exception as error:
-        if getattr(args, "worker_diagnostics", False):
-            PublicOutput(lambda line: print(line, file=sys.stderr)).line(worker_error_record(error))
-        elif isinstance(error, OutputRefused):
+        if isinstance(error, OutputRefused):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(
                 error, blind=True, source=args.command))
         elif getattr(args, "blind_gate", False) or getattr(error, "blind_diagnostic", False):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(
-                error, blind=True, source=args.command, query_ids=getattr(args, "query_ids", None)))
+                error, blind=True, source=args.command, query_ids=getattr(args, "query_ids", ())))
         elif isinstance(error, (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
                                 json.JSONDecodeError)):
             print(str(error), file=sys.stderr)

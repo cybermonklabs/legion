@@ -7,7 +7,6 @@ _UNITTEST_INPUTS = glob(
     exclude = ["unittest.test.sh"],
 ) + [
     "//packages/envoy/scripts:reads_scripts_search_measure",
-    "//scripts/e2e/lib:reads_scripts_search_measure",
     # dispatch_read_test reads the server's own codes, so that a 5xx code the server adds
     # cannot quietly become a refusal the client never tries again.
     "//packages/envoy/internal/dispatch/api/apicode:sources",
@@ -18,12 +17,11 @@ _UNITTEST_INPUTS = glob(
 test_suite(
     name = "unittest_test",
     tests = [
-        ":unittest_copy_job_test",
-        ":unittest_copy_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
         ":unittest_quality_test",
     ],
+<<<<<<< 37d7e8ef4116ecbf3b122733dfbe88642ef81eb1
 )
 
 harness_test(
@@ -40,6 +38,8 @@ harness_test(
     src = "unittest.test.sh",
     args = ["copy"],
     data = _UNITTEST_INPUTS,
+=======
+>>>>>>> 7ea4788a5b15f20e9e0ec471e05d7b1ccd4ce009
 )
 
 harness_test(
