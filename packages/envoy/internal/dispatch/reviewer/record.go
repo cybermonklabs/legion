@@ -13,6 +13,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -103,6 +104,7 @@ type Subject struct {
 	AskID, ReplyTo, InReplyTo string
 	Writer                    string
 	Reader                    string
+	Viewer                    model.Viewer
 	At                        time.Time
 }
 
@@ -261,7 +263,7 @@ func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.T
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read the thread of ask %s: %w", subject.AskID, err)
 	}
-	return threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
+	return threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
 		entry := Entry{Kind: KindComment}
 		var author []byte
 		if err := row.Scan(&author, &entry.Text, &entry.At); err != nil {
@@ -298,7 +300,7 @@ func commentThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	if err != nil {
 		return nil, anchor, fmt.Errorf("reviewer: read the thread of comment %s: %w", subject.ReplyTo, err)
 	}
-	entries, err := threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
+	entries, err := threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
 		var (
 			entry         Entry
 			author        []byte
@@ -339,7 +341,7 @@ func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	if err != nil {
 		return nil, fmt.Errorf("reviewer: read the thread of message %s: %w", subject.InReplyTo, err)
 	}
-	return threadEntries(rows, subject.Writer, func(row pgx.Rows) (Entry, []byte, error) {
+	return threadEntries(rows, subject, func(row pgx.Rows) (Entry, []byte, error) {
 		var (
 			entry  Entry
 			author []byte
@@ -352,7 +354,7 @@ func messageThread(ctx context.Context, q store.Queryer, subject Subject, at *ti
 	})
 }
 
-func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
+func threadEntries(rows pgx.Rows, subject Subject, scan func(pgx.Rows) (Entry, []byte, error)) ([]Entry, error) {
 	defer rows.Close()
 	var entries []Entry
 	for rows.Next() {
@@ -364,7 +366,10 @@ func threadEntries(rows pgx.Rows, writer string, scan func(pgx.Rows) (Entry, []b
 		if err := json.Unmarshal(author, &actor); err != nil {
 			return nil, fmt.Errorf("reviewer: read the author of a thread's text: %w", err)
 		}
-		entry.Author = Author(actor, writer)
+		if entry.Kind == KindComment {
+			entry.Text = refs.ShownCommentBody(subject.Viewer, actor, entry.Text)
+		}
+		entry.Author = Author(actor, subject.Writer)
 		entries = append(entries, entry)
 	}
 	if err := rows.Err(); err != nil {
