@@ -987,6 +987,20 @@ export const restoreNotices: readonly RestoreNotice[] = [
     payload: "''",
     tables: ["artifact_versions", "issues"],
   },
+  {
+    channel: "dispatch_upkeep",
+    payload: "''",
+    tables: [
+      "artifact_versions",
+      "artifacts",
+      "check_results",
+      "components",
+      "embedding_queue",
+      "embeddings",
+      "handoffs",
+      "issues",
+    ],
+  },
 ];
 
 // The restore's notices for the snapshot in the schema `at`: e2e_tables names each table it put
