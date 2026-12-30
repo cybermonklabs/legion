@@ -188,13 +188,14 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIssueReconcileRig(t)
+			rig := newIssueReconcileRig(t).onTheTaskPath(t)
 			given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
 			rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
 			if behind {
 				rig.leaveUnread(t)
 			}
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			rig.settleAdmission(t)
 			atWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 
 			if answer := rig.replayOf(t, given, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
@@ -235,7 +236,7 @@ func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
 	t.Run("the control, the replay during the hold with no hold wired in", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
+		control := newIssueReconcileRig(t).onTheTaskPath(t)
 		done := heldDone(t, control)
 		if answer := control.replayOf(t, done, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
 			t.Fatalf("the control's replay of the done answered %+v, want it applied", answer)
@@ -245,7 +246,7 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 		}
 	})
 
-	rig := newIssueReconcileRig(t)
+	rig := newIssueReconcileRig(t).onTheTaskPath(t)
 	done := heldDone(t, rig)
 	answer := rig.replayOf(t, done, true)
 	if got := answer.Replayed[0]; got.Outcome != intake.ReplayFailed || answer.Remaining != 1 ||
@@ -439,10 +440,11 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 				linked(t, control, reconcileRunning, "the control's replay of the link", want)
 			})
 
-			rig := newIssueReconcileRig(t)
+			rig := newIssueReconcileRig(t).onTheTaskPath(t)
 			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 			rig.giveUp(t, later[read](t, rig), 12)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			rig.settleAdmission(t)
 			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
 				t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
@@ -457,10 +459,11 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 				linked(t, control, reconcileRunning, "the control's delivered link", want)
 			})
 
-			rig := newIssueReconcileRig(t)
+			rig := newIssueReconcileRig(t).onTheTaskPath(t)
 			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
 			laterEvent := later[read](t, rig)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			rig.settleAdmission(t)
 			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
 				t.Fatalf("%s after the gap's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
