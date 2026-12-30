@@ -17,9 +17,9 @@ import (
 
 // GetListedFromLeader reads a key from the stream's leader and answers nats.ErrKeyNotFound only where
 // the key's newest message is a deletion or the leader lists the key no longer. A leader that cannot
-// open the block that holds a message still lists its key and finds no message there, so a key that it
-// lists again after a second read found none answers ErrUnreadableSubject, where GetFromLeader answers
-// nats.ErrKeyNotFound.
+// open the block that holds a message still lists its key and returns no message
+// (LeaderReturnedNoMessage), so a key that it lists again after a second read returned none answers
+// ErrUnreadableSubject, where GetFromLeader answers nats.ErrKeyNotFound or the server's error.
 func (kv KeyValue) GetListedFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := pastMiss(ctx, kv, key, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, key) })
 	if err != nil {
@@ -34,13 +34,13 @@ func (kv KeyValue) GetListedFromLeader(ctx context.Context, key string) (nats.Ke
 func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() (T, error)) (T, error) {
 	var none T
 	got, err := read()
-	for reread := false; errors.Is(err, nats.ErrKeyNotFound); reread = true {
+	for reread := false; LeaderReturnedNoMessage(err); reread = true {
 		listed, listErr := kv.lists(ctx, keys)
 		switch {
 		case listErr != nil:
 			return none, listErr
 		case !listed:
-			return none, err
+			return none, nats.ErrKeyNotFound
 		case reread:
 			return none, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + keys}
 		}
@@ -110,7 +110,7 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 	}
 	if next.Error != nil {
 		eventline.APIError("KeyValue.NextFromLeader", "STREAM.MSG.GET", next.Error)
-		if errors.Is(next.Error, nats.ErrMsgNotFound) {
+		if LeaderReturnedNoMessage(next.Error) {
 			return nil, nats.ErrKeyNotFound
 		}
 		return nil, next.Error

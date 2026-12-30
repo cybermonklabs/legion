@@ -819,6 +819,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Fast batches go only where the setting is on.
 
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
+  A newer nats-server can answer the read of a message that it holds and cannot load with 500 and `err_code` 10051, where 2.15.4 answers "no message found".
+  `bus.LeaderReturnedNoMessage` takes both for one answer. Only a read with the leader's list or state behind it uses it, or one whose miss loses nothing.
+  A read whose miss lets its caller write or delete, such as `bus.KeyValue.GetFromLeader`, answers the server's error.
   A read at a known sequence (`StoredMessageAt`, `KeptMessageAt`) holds to the same rule by the leader's own state, and its request names no subject: nats-server would search for the subject from there on, with the stream locked.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
@@ -933,7 +936,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A head's CI records are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
-  A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
+  A leader that cannot open the block that holds a message still lists its key and returns no message, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
   The scan of the webhook marks goes on past such a message and reports its revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
   Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: one unread row would otherwise stop a listener from starting, which scans every role claim, and fail each list of agents, merge states and redelivery records.

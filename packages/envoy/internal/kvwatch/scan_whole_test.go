@@ -69,6 +69,9 @@ func TestAScanLeavesOutAListedKeyTheLeaderDoesNotFind(t *testing.T) {
 		{name: "deleted since the listing", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }},
 		{name: "deleted since the listing, a scan that fails on an unread key", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
 		{name: "still listed", beforeRead: func(bus.KeyValue) error { return natsgo.ErrKeyNotFound }},
+		{name: "still listed, and its store cannot read the message", beforeRead: func(bus.KeyValue) error {
+			return &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

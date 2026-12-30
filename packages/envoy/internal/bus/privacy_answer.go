@@ -50,7 +50,7 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 	switch {
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return LeaderEntry{Kind: LeaderAbsent}, nil
-	case errors.Is(err, nats.ErrMsgNotFound):
+	case LeaderReturnedNoMessage(err):
 		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}, privacyAnswerStream, privacyAnswerSubject, "")
 		switch {
 		case listErr != nil:

@@ -86,13 +86,14 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 }
 
 // NextStoredMessage reads the first message on subject at or after stream sequence seq. It answers
-// nats.ErrMsgNotFound only at the subject's end: where the stream's leader finds no message, the
-// read asks the leader for the subject's end and, where the leader lists a message at or after
-// seq, reads once more, answering ErrUnreadableSubject where that read finds none either and the
-// end, read again, still lists one. An end it cannot read answers that error. Each request the
-// read sends is asked again while ctx lasts, and the first answer to any of them taken, so a server
-// that has lost its leader holds the read for one try. The search's own try is five seconds long, so
-// a ctx that ends sooner gets no second one.
+// nats.ErrMsgNotFound only at the subject's end: where the stream's leader returns no message,
+// because it finds none or its store cannot read it, the read asks the leader for the subject's end
+// and, where the leader lists a message at or after seq, reads once more, answering
+// ErrUnreadableSubject where that read returns none either and the end, read again, still lists
+// one. An end it cannot read answers that error. Each request the read sends is asked again while
+// ctx lasts, and the first answer to any of them taken, so a server that has lost its leader holds
+// the read for one try. The search's own try is five seconds long, so a ctx that ends sooner gets
+// no second one.
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
@@ -159,13 +160,13 @@ type storedRead struct {
 
 func (c *Client) storedPastMiss(ctx context.Context, asked storedRead, read func() (StoredMessage, error), listed func(storedEnd) bool) (StoredMessage, error) {
 	stored, err := read()
-	for reread := false; errors.Is(err, nats.ErrMsgNotFound); reread = true {
+	for reread := false; LeaderReturnedNoMessage(err); reread = true {
 		end, endErr := c.storedEnd(ctx, asked)
 		switch {
 		case endErr != nil:
 			return StoredMessage{}, endErr
 		case !listed(end):
-			return StoredMessage{}, err
+			return StoredMessage{}, nats.ErrMsgNotFound
 		case reread:
 			return StoredMessage{}, c.unreadableSubject(ctx, asked, end.seq)
 		}
@@ -176,11 +177,11 @@ func (c *Client) storedPastMiss(ctx context.Context, asked storedRead, read func
 
 func (c *Client) storedEnd(ctx context.Context, asked storedRead) (storedEnd, error) {
 	end, err := c.storedEndOnce(ctx, asked.subject)
-	if !errors.Is(err, nats.ErrMsgNotFound) {
+	if !LeaderReturnedNoMessage(err) {
 		return end, err
 	}
 	end, err = c.storedEndOnce(ctx, asked.subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return storedEnd{}, c.unreadableSubject(ctx, asked, 0)
 	}
 	return end, err
@@ -423,10 +424,11 @@ const listedDeletedMax = 100_000
 // is the one the caller expects there. It names the read in the report of an unreadable message and
 // is not compared with the answer's: the caller judges a message on another subject.
 //
-// The server gives one answer for a message it removed and for one it holds and cannot read, so a
-// miss is judged by the leader's own state. It is nats.ErrMsgNotFound where seq lies outside the
-// stream or the leader lists it among the messages removed from inside it. Every other miss is read
-// once more and then answers ErrUnreadableSubject.
+// The server can give one answer for a message it removed and for one it holds and cannot read, or
+// answer the second with its store's error. Both answers are a miss, which the leader's own state
+// judges. It is nats.ErrMsgNotFound where seq lies outside the stream or the leader lists it among the
+// messages removed from inside it. Every other miss is read once more and then answers
+// ErrUnreadableSubject.
 //
 // The server's removal by age passes over a message that it cannot read. That one stays the stream's
 // first, and those that leave after it count as removed from inside the stream. The server lists them
@@ -443,7 +445,7 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 		switch {
 		case err == nil && stored.Sequence != seq:
 			return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
-		case !errors.Is(err, nats.ErrMsgNotFound):
+		case !LeaderReturnedNoMessage(err):
 			return stored, err
 		}
 		held, stateErr := c.holdsSequence(ctx, seq)
@@ -451,7 +453,7 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 		case stateErr != nil:
 			return StoredMessage{}, stateErr
 		case !held:
-			return StoredMessage{}, err
+			return StoredMessage{}, nats.ErrMsgNotFound
 		case reread:
 			return StoredMessage{}, fmt.Errorf("bus: read sequence %d: %w", seq, c.unreadableSubject(ctx, storedRead{subject: subject, read: "sequence", from: seq}, 0))
 		}
@@ -521,10 +523,10 @@ func (c *Client) StoredMessageAtInTurn(ctx context.Context, seq uint64) (StoredM
 
 // StoredCopyAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
 // that was told of that message. The read names the sequence alone, so the server searches nothing for
-// it. A server that finds none can be one that no longer leads the stream, so a miss asks the leader
-// how far the stream reaches and reads once more: nats.ErrMsgNotFound then says that the server finds
-// no message there, since it left the stream or cannot be read, and ErrStreamWentBack that the stream
-// ends before seq.
+// it. A server that returns none (LeaderReturnedNoMessage) can be one that no longer leads the stream,
+// so a miss asks the leader how far the stream reaches and reads once more: nats.ErrMsgNotFound then
+// says that the server returns no message there, since it left the stream or cannot be read, and
+// ErrStreamWentBack that the stream ends before seq.
 func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, error) {
 	read := func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
@@ -532,7 +534,7 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, e
 		}{Seq: seq}, leaderReadTry)
 	}
 	stored, err := read()
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		info, infoErr := c.leaderStreamInfo(ctx, "info", struct{}{})
 		switch {
 		case infoErr != nil:
@@ -542,10 +544,12 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, e
 		}
 		stored, err = read()
 	}
-	if err != nil {
+	switch {
+	case LeaderReturnedNoMessage(err):
+		return StoredMessage{}, nats.ErrMsgNotFound
+	case err != nil:
 		return StoredMessage{}, err
-	}
-	if stored.Sequence != seq {
+	case stored.Sequence != seq:
 		return StoredMessage{}, otherSequence(seq, stored.Sequence)
 	}
 	return stored, nil
@@ -553,8 +557,8 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, e
 
 // StoredMessageExists reports whether the notification stream answers with the message at stream
 // sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers:
-// true when the server answers that message, false when it answers nats.ErrMsgNotFound. Only the
-// answer's sequence and API error are decoded.
+// true when the server answers that message, false when it returns none (LeaderReturnedNoMessage).
+// Only the answer's sequence and API error are decoded.
 //
 // A false answer never proves the message absent on its own: nats-server v2.15.4 gives the same
 // answer for a load error and from a leader that lost its quorum (stored_header_block.go). A
@@ -572,7 +576,7 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 		Seq      uint64 `json:"seq"`
 		NoHeader bool   `json:"no_hdr"`
 	}{Seq: seq, NoHeader: true})
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return false, nil
 	}
 	if err != nil {

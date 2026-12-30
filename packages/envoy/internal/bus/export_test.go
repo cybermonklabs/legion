@@ -110,6 +110,15 @@ func WithClosedHook(hook func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closedHook = hook })
 }
 
+var (
+	SkipAsRoot         = skipAsRoot
+	GuardBucket        = guardBucket
+	RollPastFirstBlock = rollPastFirstBlock
+	FirstBlock         = firstBlock
+	MakeUnopenable     = makeUnopenable
+	RestorePermissions = restorePermissions
+)
+
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
 }

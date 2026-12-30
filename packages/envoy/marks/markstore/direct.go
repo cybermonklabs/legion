@@ -13,8 +13,8 @@ import (
 )
 
 // directGet reads the newest value of key by a direct get, which an owner may ask for its own keys alone. Any
-// server that holds the store can answer it, also with an older value, and it answers with nothing for one that it
-// cannot read. So that never proves that the key holds nothing.
+// server that holds the store can answer it, also with an older value. For a value that it cannot read, a server
+// answers 404 as for none, or 500. Both are no value here, which never proves that the key holds nothing.
 func directGet(ctx context.Context, conn *nats.Conn, bucket, key string) (marks.Found, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
@@ -24,7 +24,7 @@ func directGet(ctx context.Context, conn *nats.Conn, bucket, key string) (marks.
 	}
 	switch status := answer.Header.Get("Status"); status {
 	case "":
-	case "404":
+	case "404", "500":
 		return marks.Found{}, nil
 	default:
 		return marks.Found{}, fmt.Errorf("the answer is %s %s", status, answer.Header.Get("Description"))

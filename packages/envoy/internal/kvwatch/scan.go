@@ -272,7 +272,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 			continue
 		}
 		entry, err := read(ctx, key)
-		if errors.Is(err, nats.ErrKeyNotFound) {
+		if bus.LeaderReturnedNoMessage(err) {
 			continue
 		}
 		if err != nil {
