@@ -47,13 +47,16 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	var privateNow *string
 	switch event.Type {
 	case access.ProjectChanged:
-		change := accessChangeOf(event)
-		hidden := change.Visibility == model.ProjectPrivate
+		change, err := accessChangeOf(event)
+		if err != nil {
+			d.server.Log().Warn("dispatch: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+		}
+		hidden := err == nil && change.Visibility == model.ProjectPrivate
 		if hidden && change.Change == model.AccessVisibilityChanged {
 			if !slices.Contains(d.toldHidings, event.ID) {
 				privateNow = &change.Project
 			}
-		} else if !hidden && access.SeesEveryRow(viewer) {
+		} else if err == nil && !hidden && access.SeesEveryRow(viewer) {
 			return false, true
 		}
 	case access.GroupChanged:
@@ -73,15 +76,21 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	return true, d.follow(ctx, after, privateNow)
 }
 
-func accessChangeOf(event model.Event) (change model.ProjectAccessEventPayload) {
-	stored, ok := event.Payload.(json.RawMessage)
-	if !ok || json.Unmarshal(stored, &change) != nil {
-		return model.ProjectAccessEventPayload{}
+func accessChangeOf(event model.Event) (model.ProjectAccessEventPayload, error) {
+	stored, _ := event.Payload.(json.RawMessage)
+	payload, err := model.DecodeEventPayload(event.Type, stored)
+	if err != nil {
+		return model.ProjectAccessEventPayload{}, err
 	}
-	return change
+	event.Payload = payload
+	return model.ProjectAccessChanged.Payload(event)
 }
 
 func (d *socketEventDelivery) accessEventVisible(event model.Event) bool {
 	viewer, held := socketViewer(d.ctx)
-	return event.Type != access.ProjectChanged || !held || access.SeesEveryRow(viewer) || viewer.Reads(accessChangeOf(event).Project)
+	if event.Type != access.ProjectChanged || !held || access.SeesEveryRow(viewer) {
+		return true
+	}
+	change, err := accessChangeOf(event)
+	return err == nil && viewer.Reads(change.Project)
 }

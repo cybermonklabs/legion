@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strconv"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -121,11 +123,17 @@ type lostProjectRig struct {
 
 func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 	t.Helper()
+	return newLoggedLostProjectRig(t, noticeLost, nil)
+}
+
+func newLoggedLostProjectRig(t *testing.T, noticeLost bool, logger *slog.Logger) *lostProjectRig {
+	t.Helper()
 	database := storetest.Open(t)
 	apitest.SeedPeople(t, database, "alice", bob, carol)
 	fake := clocktest.New(time.Now())
 	options := testserver.TestServerOptions{
 		Store: database, SocketAccessClock: fake, LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
+		Logger: logger,
 	}
 	notices := apitest.NewNoticeHub(database)
 	if !noticeLost {
@@ -386,6 +394,36 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		page.through(t, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
 		if page.ends != 1 || page.names("VAULT") {
 			t.Errorf("the subscription ended %d times and named VAULT: %t, want once and never: %s", page.ends, page.names("VAULT"), page.frames)
+		}
+	})
+	t.Run("a change whose payload does not decode", func(t *testing.T) {
+		t.Parallel()
+		logs := &logtest.Recorder{}
+		rig := newLoggedLostProjectRig(t, false, slog.New(logs))
+		rig.hideVault(t)
+		hold, resume := rig.holdRelay(t)
+		page := rig.open(t, bob)
+		page.subscribe(t, nil)
+		hold()
+		listed(access.PrincipalPerson, carol)(t, rig)
+		change := apitest.EventHead(t, rig.Database)
+		apitest.SeedExec(t, rig.Database, "the access change of VAULT does not decode",
+			`update events set payload = '{"project":"OPEN","change":7,"visibility":"private"}' where id = $1 and type = 'project.access_changed'`, change)
+		resume()
+		last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+		if got := page.through(t, last); slices.Contains(got, change) || page.ends != 0 {
+			t.Errorf("the page got the events %v and %d ends, want no event %d and no end", got, page.ends, change)
+		}
+		logged := 0
+		for _, record := range logs.Records() {
+			fields := map[string]any{}
+			record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+			if record.Message == "dispatch: decode event payload" && fields["event_id"] == change && fields["event_type"] == "project.access_changed" {
+				logged++
+			}
+		}
+		if logged == 0 {
+			t.Errorf("no line of the log names the change %d that does not decode", change)
 		}
 	})
 	t.Run("a page opened before the relay reaches the loss", func(t *testing.T) {
