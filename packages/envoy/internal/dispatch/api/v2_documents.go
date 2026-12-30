@@ -634,7 +634,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err == nil {
-		err = refuseNoProjectDocument(r, artifact)
+		err = refuseNoProjectDocument(requestAPIVersion(r), artifact)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
