@@ -111,12 +111,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
   The kinds `native-session`, `notice-shown` and `operator-replay` always say `required: false`, and the projection refuses them otherwise: an older build then keeps their bytes and goes on.
+  A `notice-shown` whose notice no readable record holds counts as shown and changes nothing else, since a later build can have saved that notice in a record of which this build keeps only the bytes.
   On the native path a session takes its mail straight from Envoy, without the listener's relay; no session is on it yet.
   What the native path saves in one step is one record, since a file adapter cuts a torn tail at the last newline: a crash can keep the first records of a batch and lose the later ones.
   So a step that changes what the session follows is inside its `follow-change` record.
   A store can hold one record twice, when a host appends it again after an append that got no answer.
   The projection applies it once and keeps only the bytes of the second copy, so no reader of `view.records` applies it again.
-  An older build applies each copy, and could bring back a topic that was ended in between, so a host looks in its store for the id before it appends a record again.
+  An older build's projection applies it once too, but keeps the second copy whole, so what reads `view.records` there, such as `savedFollows`, applies it twice and could bring back a topic that was ended in between.
+  So a host looks in its store for the id before it appends a record again.
   The projection refuses a record that names another session, whatever its kind.
   A fork copies the first session's entries, so its store leaves those out before projecting them.
   So no list, change or notice of the first session counts for the fork, and a host that lets it go on with the follows saves them in a record of the fork's own.
@@ -136,16 +138,19 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
   A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
-  Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
+  On the relay, a follow or an end saves only what changed since its process last read or saved the follows (`followChange`).
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
-  A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
+
+- A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
   Each completion also notes when the log stored the oldest own message that is still open (`oldestOpenStoredAt`) and when Envoy last confirmed the session's own list (`listConfirmedAt`), since nothing else can name them after a kill.
-  For `oldestOpenStoredAt` only the last completion counts, and one without it says that none was open.
+  For `oldestOpenStoredAt` only the last completion that knows the native path counts, and one without it says that none was open.
+  A completion knows that path if it has `logStoredAt`, `messageId` or `oldestOpenStoredAt`.
+  The relay, a takeover and an older build write none of the three, so their completions leave the old value, which can then only be too early.
   For `listConfirmedAt` the newest one that any completion saved counts: the library has none from a restart until the first answer without a gap, and the one saved before is still true.
   A handled message shows that the session read its mailbox up to there, and not that its list still stood, since a direct message arrives without the list.
-  So `missingSince` never goes past `listConfirmedAt`.
-  It takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
-  While the program runs, the host also gives it the times of the library's `status()`, for this session alone: they say nothing about the mailbox of a session that it replaced.
+  So `missingSince` never goes past `listConfirmedAt`, and it takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
+  Neither holds while the session has handled nothing and the time of its first opening is known: `missingSince` then gives that time as it is, or the time of the oldest open message where that is earlier.
+  The library has no `status()` with its own times yet: once it has, the host must also give `missingSince` those times while the program runs, for this session alone, since they say nothing about the mailbox of a session that it replaced.
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
   Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
   `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.

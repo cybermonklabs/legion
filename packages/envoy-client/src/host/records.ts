@@ -20,7 +20,6 @@ import {
   type NativeSession,
   type NativeSessionPayload,
   NativeSessionPayloadSchema,
-  newsOf,
 } from "./records-native";
 
 export type Binding = { readonly sessionId: string; readonly journalId: string };
@@ -1128,7 +1127,6 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     const batch: { readonly decoded: DecodedRecord; readonly repeated: boolean }[] = [];
     const batchIds = new Map<string, string>();
     const batchCompletions = new Set<string>();
-    const batchNotices = new Set<string>();
     let boundary = initialization?.firstUpgradedAt;
     for (const input of inputs) {
       const decoded = decode(input);
@@ -1175,16 +1173,6 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         return {
           kind: "unavailable",
           reason: "Display confirmation has no matching completion",
-        };
-      for (const { id } of newsOf(record)?.notices ?? []) batchNotices.add(id);
-      if (
-        record.kind === "notice-shown" &&
-        !nativePart.native.noticeIds.has(record.payload.noticeId) &&
-        !batchNotices.has(record.payload.noticeId)
-      )
-        return {
-          kind: "unavailable",
-          reason: "Shown notice has no matching notice",
         };
       let row: RowReference | undefined;
       switch (record.kind) {

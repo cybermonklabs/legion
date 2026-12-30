@@ -131,7 +131,7 @@ export const NativeSessionPayloadSchema = z
   })
   .passthrough();
 
-export function newsOf(record: HostRecord): NativeSessionPayload | undefined {
+function newsOf(record: HostRecord): NativeSessionPayload | undefined {
   if (record.kind === "native-session") return record.payload;
   return record.kind === "follow-change" ? record.payload.native : undefined;
 }
@@ -207,9 +207,10 @@ export function createNativeProjection(): NativeProjection {
       if (news !== undefined) applyNews(news);
       switch (record.kind) {
         case "completion": {
-          const { messageId, logStoredAt, outcome } = record.payload;
+          const { messageId, logStoredAt, oldestOpenStoredAt, outcome } = record.payload;
           if (messageId !== undefined) messageIds.add(messageId);
-          native.oldestOpenStoredAt = record.payload.oldestOpenStoredAt;
+          if ((messageId ?? logStoredAt ?? oldestOpenStoredAt) !== undefined)
+            native.oldestOpenStoredAt = oldestOpenStoredAt;
           native.listConfirmedAt = record.payload.listConfirmedAt ?? native.listConfirmedAt;
           if (logStoredAt !== undefined && outcome.kind !== "refused")
             native.lastHandledStoredAt = Math.max(
@@ -219,6 +220,7 @@ export function createNativeProjection(): NativeProjection {
           break;
         }
         case "notice-shown":
+          noticeIds.add(record.payload.noticeId);
           notices.delete(record.payload.noticeId);
           break;
         case "operator-replay": {
