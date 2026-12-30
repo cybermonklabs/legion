@@ -138,6 +138,10 @@ def changed_inputs(base, head):
             if ((package == 'packages/dispatch' and path.startswith('packages/dispatch/web/src/')) or
                     (package == 'packages/proof-editor' and path.startswith('packages/proof-editor/src/'))):
                 script_tests.add('check_biome_design')
+            if (path == 'packages/daemon/internal/daemon/dispatch_broker_live_test.go' or
+                    (package == parents[0] == 'packages/daemon/internal/dispatch' and
+                     path.endswith('.go') and not path.endswith('_test.go'))):
+                script_tests.add('dispatch_broker_role_test')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):

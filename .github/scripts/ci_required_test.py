@@ -318,6 +318,51 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', changed)
         self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
 
+    def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
+        broker = '//scripts:dispatch_broker_role_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule //scripts:other',
+                     path='script_tests')
+        client = 'packages/daemon/internal/dispatch'
+        daemon = 'packages/daemon/internal/daemon'
+        for directory in (client, daemon):
+            self.write(directory + '/BUILD.bazel')
+        self.write(client + '/client.go')
+        self.base = self.commit()
+        self.write(client + '/client.go', 'changed')
+        changed = self.commit()
+        (self.root / client / 'client.go').unlink()
+        deleted = self.commit()
+        self.write(client + '/client.go')
+        self.write(client + '/new.go')
+        added = self.commit()
+        self.write(daemon + '/dispatch_broker_live_test.go')
+        both = self.commit()
+        (self.root / client / 'new.go').unlink()
+        fixture = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        for path in ('/client_test.go', '/child/client.go', '/readme.txt', '-old/client.go'):
+            self.write(client + path)
+        self.write(daemon + '/other_test.go')
+        unrelated = self.commit()
+        dispatch_rows = f'source file //{client}:BUILD.bazel\n'
+        daemon_rows = f'source file //{daemon}:BUILD.bazel\n'
+        vets = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+        workspace = self.comparison('')
+        for head, rows, tests in (
+            (changed, dispatch_rows, [broker]),
+            (deleted, dispatch_rows, [broker]),
+            (added, dispatch_rows, [broker]),
+            (fixture, daemon_rows, [broker]),
+            (both, dispatch_rows + daemon_rows, [broker]),
+            (unrelated, dispatch_rows + daemon_rows + 'source file //:BUILD.bazel\n', []),
+        ):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(vets + tests, self.select(head, rows).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', both)
+        self.assertEqual('', self.select(both, dispatch_rows + daemon_rows, mode=('larger',)).stdout)
+
     def test_design_sources_select_only_the_design_check_in_required_ci(self):
         design = '//scripts:check_biome_design'
         guides = '//scripts:bun_test_semantic_line_breaks_guides'
