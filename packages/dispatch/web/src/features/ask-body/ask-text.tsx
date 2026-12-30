@@ -15,7 +15,10 @@ export type AskTextSurface =
   | "resolved-ask";
 
 export interface AskText {
+  readonly inheritBlockProse?: boolean;
+  readonly keepsPlace?: boolean;
   readonly markdown: string;
+  readonly onCurrentRendered?: () => void;
   readonly source?: TextSource;
   readonly surface: AskTextSurface;
   readonly tree?: DisplayTree;
@@ -61,7 +64,10 @@ function DrawAskText(text: AskText): ReactNode {
 const StableAskText = memo(
   DrawAskText,
   (before, after) =>
+    before.inheritBlockProse === after.inheritBlockProse &&
+    before.keepsPlace === after.keepsPlace &&
     before.markdown === after.markdown &&
+    before.onCurrentRendered === after.onCurrentRendered &&
     before.tree === after.tree &&
     before.surface === after.surface &&
     before.variant === after.variant &&

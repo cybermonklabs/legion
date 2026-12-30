@@ -462,7 +462,7 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
   await page.addInitScript(
     ({ id, through }) => {
       const networkFetch = window.fetch.bind(window);
-      window.fetch = async (...request) => {
+      const fetchWithHeldDraft = async (...request: Parameters<typeof fetch>) => {
         const response = await networkFetch(...request);
         if (
           response.body === null ||
@@ -492,6 +492,7 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
           .pipeThrough(new TextEncoderStream());
         return new Response(stream, { headers: response.headers, status: response.status });
       };
+      window.fetch = Object.assign(fetchWithHeldDraft, { preconnect: window.fetch.preconnect });
     },
     { id: askId, through: marker }
   );
@@ -818,16 +819,17 @@ for (const { place, reduced } of ROWS) {
     const seeded = await seedPlace(place);
     const question = await recordedBody(seeded.askId);
     expect(question.length, "the seeded question is long").toBeGreaterThan(inBlock ? 1_000 : 500);
-    const plainRewrite = (body: string) => rewritten(body.replace(`${PLAIN_BACKGROUND}\n\n`, ""));
+    const firstWord = "Mirror-check.";
+    const plainRewrite = (body: string) =>
+      rewritten(body.replace(`${PLAIN_BACKGROUND}\n\n`, `${firstWord}\n\n`));
     if (inBlock) {
       expect(rewritten(question).length, "the decision rewrite is longer").toBeGreaterThan(
         question.length
       );
     }
-    const firstWord = "Mirror-check.";
     const reply = inBlock
       ? await longerDescription(seeded.askId, (body) => `${firstWord}\n\n${rewritten(body)}`)
-      : await keptRewrite(seeded.askId, (body) => `${firstWord}\n\n${plainRewrite(body)}`);
+      : await keptRewrite(seeded.askId, plainRewrite);
     await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
@@ -978,7 +980,7 @@ async function holdEditorMessages(page: Page, artifactId: string) {
 async function allowNullDraft(page: Page, askId: string): Promise<void> {
   await page.addInitScript((id) => {
     const networkFetch = window.fetch.bind(window);
-    window.fetch = async (...request) => {
+    const fetchWithNullDraft = async (...request: Parameters<typeof fetch>) => {
       const response = await networkFetch(...request);
       if (
         response.body === null ||
@@ -1001,6 +1003,7 @@ async function allowNullDraft(page: Page, askId: string): Promise<void> {
       );
       return new Response(stream, { headers: response.headers, status: response.status });
     };
+    window.fetch = Object.assign(fetchWithNullDraft, { preconnect: window.fetch.preconnect });
   }, askId);
 }
 
@@ -1277,7 +1280,8 @@ for (const scenario of [
         const settled = samples.slice(replaced, last + 1);
         expect(
           settled.every(
-            (sample) => sample.optionWords?.includes(firstSaved) && sample.optionWords.includes(long)
+            (sample) =>
+              sample.optionWords?.includes(firstSaved) && sample.optionWords.includes(long)
           ),
           "both saved descriptions stay drawn in every frame through hand-back"
         ).toBe(true);
@@ -1309,6 +1313,391 @@ for (const scenario of [
     }
   });
 }
+
+interface SavedQuestionFrame {
+  readonly t: number;
+  readonly attached: number;
+  readonly attachedFirst: string | null;
+  readonly attachedLast: string | null;
+  readonly displayed: number;
+  readonly inEditor: boolean;
+  readonly visible: string;
+  readonly questionHeight: number;
+  readonly lastParagraphBottom: number | null;
+  readonly descriptions: readonly string[];
+  readonly optionsTop: number;
+  readonly optionsGap: number;
+  readonly optionsHeight: number;
+  readonly answerTop: number;
+  readonly answerGap: number;
+  readonly answerCaret: number | null;
+}
+
+declare global {
+  interface Window {
+    __savedQuestionFrames?: SavedQuestionFrame[];
+    __savedQuestionBatch?: {
+      readonly frames: readonly SavedQuestionFrame[];
+      readonly continuedTo: number;
+    };
+  }
+}
+
+function observeSavedQuestionBatch(
+  page: Page,
+  opened: Opened,
+  first: string,
+  last: string
+): Promise<SavedQuestionFrame> {
+  return page.evaluate(
+    ({ frameSelector, cardSelector, first, last }) => {
+      const frame = document.querySelector(frameSelector);
+      const card = document.querySelector(cardSelector);
+      const answer = card?.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      const options = card?.querySelector("fieldset:has([data-ask-option])");
+      if (frame == null || answer == null || options == null) {
+        throw new Error("The mounted decision has no question frame, options or Answer field.");
+      }
+      const markdownBody = ":is(.dispatch-markdown, [data-ask-saved-body])";
+      const attachment = () =>
+        Array.from(
+          frame.querySelectorAll(
+            `:scope > [data-dispatch-ask-question] > :is([data-ask-question], [data-ask-saved-question]) ${markdownBody}`
+          )
+        ).find((body) => body.firstElementChild?.textContent === first);
+      const read = (t: number): SavedQuestionFrame => {
+        const target = attachment();
+        const drawing = frame.querySelector<HTMLElement>(
+          ":scope > [data-dispatch-ask-question] > [data-ask-question]"
+        );
+        const editor = frame.querySelector<HTMLElement>(":scope > [data-proof-block-content]");
+        const question = (drawing ?? editor)?.checkVisibility({ visibilityProperty: true })
+          ? (drawing ?? editor)
+          : null;
+        const body = question?.querySelector<HTMLElement>(markdownBody) ?? question;
+        const paragraphs = body?.querySelectorAll(":scope > p");
+        const lastParagraph = paragraphs?.[paragraphs.length - 1]?.getBoundingClientRect();
+        const questionRect = question?.getBoundingClientRect();
+        const optionsRect = options.getBoundingClientRect();
+        const frameTop = frame.getBoundingClientRect().top;
+        const answerTop = answer.getBoundingClientRect().top;
+        return {
+          t,
+          attached: target?.querySelectorAll(":scope > p").length ?? 0,
+          attachedFirst: target?.firstElementChild?.textContent ?? null,
+          attachedLast: target?.lastElementChild?.textContent ?? null,
+          displayed: paragraphs?.length ?? 0,
+          inEditor: question !== null && question === editor,
+          visible: body?.innerText.trim() ?? "",
+          questionHeight: questionRect?.height ?? 0,
+          lastParagraphBottom:
+            questionRect !== undefined && lastParagraph !== undefined && lastParagraph.height > 0
+              ? lastParagraph.bottom - questionRect.top
+              : null,
+          descriptions: Array.from(options.querySelectorAll("label:has([data-ask-option])")).map(
+            (row) =>
+              row
+                .querySelector<HTMLElement>(
+                  "[data-ask-option-description], :scope > span.min-w-0 > span + span"
+                )
+                ?.innerText.trim() ?? ""
+          ),
+          optionsTop: optionsRect.top,
+          optionsGap: optionsRect.top - frameTop,
+          optionsHeight: optionsRect.height,
+          answerTop,
+          answerGap: answerTop - frameTop,
+          answerCaret:
+            document.activeElement === answer && answer.selectionStart === answer.selectionEnd
+              ? answer.selectionStart
+              : null,
+        };
+      };
+      const frames: SavedQuestionFrame[] = [];
+      window.__savedQuestionFrames = frames;
+      let settledEditorFrames = 0;
+      const sample = (t: number) => {
+        const current = read(t);
+        frames.push(current);
+        settledEditorFrames =
+          current.inEditor && current.displayed === 260 && current.visible.includes(last)
+            ? settledEditorFrames + 1
+            : 0;
+        if (settledEditorFrames < 3) {
+          requestAnimationFrame(sample);
+        }
+      };
+      requestAnimationFrame(sample);
+
+      const schedule = window.setTimeout.bind(window);
+      const clear = window.clearTimeout.bind(window);
+      window.setTimeout = (callback, delay, ...args) => {
+        const target = delay === 0 && typeof callback === "function" ? attachment() : undefined;
+        if (target?.childElementCount !== 250 || typeof callback !== "function") {
+          return schedule(callback, delay, ...args);
+        }
+        window.setTimeout = schedule;
+        let cancelled = false;
+        const handle = schedule(() => {
+          requestAnimationFrame((start) => {
+            const initial = read(start);
+            requestAnimationFrame((end) => {
+              const next = read(end);
+              schedule(() => {
+                window.clearTimeout = clear;
+                if (cancelled) return;
+                Reflect.apply(callback, window, args);
+                window.__savedQuestionBatch = {
+                  frames: [initial, next],
+                  continuedTo: target.querySelectorAll(":scope > p").length,
+                };
+              }, 0);
+            });
+          });
+        }, 0);
+        window.clearTimeout = (timer) => {
+          if (timer === handle) {
+            cancelled = true;
+            window.clearTimeout = clear;
+          }
+          clear(timer);
+        };
+        return handle;
+      };
+      return read(performance.now());
+    },
+    { frameSelector: opened.frameSelector, cardSelector: opened.cardSelector, first, last }
+  );
+}
+
+// SLOW(>=2s): a real saved Rewrite attaches in two batches while the editor update is held.
+test("a mounted decision holds saved geometry through question DOM batches", async ({
+  browser,
+}, testInfo) => {
+  await seedProject();
+  const original = "Should the audit run before the ledger moves?";
+  const seeded = await seedBlock(original);
+  const first = "Before the move, check each ledger row.";
+  const last = "Use the final mirror count to decide.";
+  const saved = [first, ...Array.from({ length: 258 }, () => "Q."), last].join("\n\n");
+  const descriptions = [
+    "Audit every row against the export mirror.",
+    `Check the mirror after the ledger moves.${LONGER.repeat(4)}`,
+  ];
+  const options = (await askNow(seeded.askId)).options ?? [];
+  expect(options.map(({ label }) => label)).toEqual(OPTIONS.map(({ label }) => label));
+  const reply = rewriteText(
+    saved,
+    options.map((option, index) => ({ ...option, description: descriptions[index] }))
+  );
+  const rule = rewriteRule(reply);
+  await setModelRules([
+    { ...rule, reply: { ...rule.reply, pauseAfter: reply.indexOf(first) + first.length } },
+  ]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  const resumeStream = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    const room = await holdEditorMessages(page, seeded.artifactId);
+    let requestedStream = false;
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${seeded.askId}/rewrites/stream`,
+      async (route) => {
+        requestedStream = true;
+        await resumeStream.promise;
+        await route.continue().catch(() => undefined);
+      }
+    );
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const opened = await openPlace(page, "document page", seeded);
+    await expect(opened.question).toContainText(original);
+    const slot = opened.frame.locator("[data-dispatch-ask-question] > [data-ask-question]");
+    const answer = opened.card.locator("[data-ask-answer]");
+    const notes = "Keep these audit notes.";
+    const caret = 12;
+    await answer.fill(notes);
+    const composer = await answer.elementHandle();
+    await opened.card
+      .locator("[data-ask-option]")
+      .first()
+      .evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+    room.hold();
+    const at = await pressRewrite(page, seeded.askId);
+    await expect.poll(() => requestedStream).toBe(true);
+    await expect(slot).toHaveCount(0);
+    await answer.evaluate((field: HTMLTextAreaElement, offset) => {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(offset, offset);
+    }, caret);
+    const before = await observeSavedQuestionBatch(page, opened, first, last);
+    expect(before).toMatchObject({
+      answerCaret: caret,
+      attached: 0,
+      displayed: 1,
+      visible: original,
+      descriptions: options.map(({ description }) => description),
+    });
+    await expect
+      .poll(releaseModelCalls, { message: "the real model response reaches its hold" })
+      .toBe(1);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await expect.poll(room.queued).toBeGreaterThan(0);
+    await expect
+      .poll(() => page.evaluate(() => window.__savedQuestionBatch?.continuedTo), {
+        message: "the intercepted timer attaches the final ten paragraphs to the same body",
+      })
+      .toBe(260);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (last) =>
+            window.__savedQuestionFrames?.some(
+              (frame) => frame.displayed === 260 && frame.visible.includes(last)
+            ),
+          last
+        )
+      )
+      .toBe(true);
+    const { batch, frames } = await page.evaluate(() => ({
+      batch: window.__savedQuestionBatch,
+      frames: window.__savedQuestionFrames ?? [],
+    }));
+    await testInfo.attach("forced saved-question DOM batch frames", {
+      body: JSON.stringify({ before, batch, frames }, null, 2),
+      contentType: "application/json",
+    });
+    expect(batch?.frames).toMatchObject([
+      { attached: 250, attachedFirst: first, attachedLast: "Q." },
+      { attached: 250, attachedFirst: first, attachedLast: "Q." },
+    ]);
+    const [initial, next] = batch?.frames ?? [];
+    expect(next?.t ?? 0, "the held batch spans two real frames").toBeGreaterThan(
+      initial?.t ?? Infinity
+    );
+    const firstForcedFrame = frames.findIndex(({ t }) => t === initial?.t);
+    expect(
+      firstForcedFrame,
+      "the continuous sampler observes the forced frames"
+    ).toBeGreaterThanOrEqual(0);
+    expect(frames[firstForcedFrame + 1]?.t).toBe(next?.t);
+    const shown = frames.findIndex(({ visible }) => visible.includes(first));
+    expect(shown, "saved wording appears in the sampled frames").toBeGreaterThanOrEqual(0);
+    const full = frames[shown];
+    if (full === undefined) throw new Error("The sampler did not record displayed saved wording.");
+    expect(
+      full,
+      "the first visible saved words arrive with the complete question and descriptions"
+    ).toMatchObject({
+      displayed: 260,
+      inEditor: false,
+      attachedLast: last,
+      descriptions,
+      answerCaret: caret,
+    });
+    expect(full.visible).toContain(last);
+    expect(
+      full.lastParagraphBottom ?? Infinity,
+      "the first saved drawing fits the last paragraph in its visible box"
+    ).toBeLessThanOrEqual(full.questionHeight + STILL_PX);
+    expect(shown, "both forced frames precede the visible saved question").toBeGreaterThan(
+      firstForcedFrame + 1
+    );
+    for (const held of frames.slice(0, shown)) {
+      expect(held).toMatchObject({
+        displayed: before.displayed,
+        visible: original,
+        descriptions: before.descriptions,
+        answerCaret: caret,
+      });
+      for (const key of [
+        "questionHeight",
+        "optionsTop",
+        "optionsGap",
+        "optionsHeight",
+        "answerTop",
+        "answerGap",
+      ] as const) {
+        expect(
+          Math.abs(held[key] - before[key]),
+          `${key} stays fixed during the hold`
+        ).toBeLessThanOrEqual(STILL_PX);
+      }
+    }
+    expect(full.questionHeight - before.questionHeight).toBeGreaterThan(STEP_PX);
+    expect(full.optionsGap - before.optionsGap).toBeGreaterThan(STEP_PX);
+    expect(full.optionsHeight - before.optionsHeight).toBeGreaterThan(STILL_PX);
+    expect(full.answerGap - before.answerGap).toBeGreaterThan(full.optionsGap - before.optionsGap);
+    await expect(slot).toBeVisible();
+    await expect(opened.question).toHaveCount(1);
+    await expect(opened.question).toBeHidden();
+    await expect(opened.question).toContainText(original);
+    await expect(opened.question).not.toContainText(last);
+    const savedAsk = await askNow(seeded.askId);
+    expect(savedAsk.rewrite?.block_receipt?.run_at).toBe(at);
+    expect(savedAsk.options?.map(({ id }) => id)).toEqual(options.map(({ id }) => id));
+    room.release();
+    await expect(opened.question).toBeVisible();
+    await expect(opened.question).toContainText(last);
+    await expect(slot).toHaveCount(0);
+    for (const description of descriptions) {
+      await expect(opened.card.getByText(description)).toBeVisible();
+    }
+    expect(await answer.evaluate((node, original) => node === original, composer)).toBe(true);
+    await expect(answer).toHaveValue(notes);
+    await expect(answer).toBeFocused();
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (last) =>
+              window.__savedQuestionFrames
+                ?.slice(-3)
+                .filter(
+                  (frame) => frame.inEditor && frame.displayed === 260 && frame.visible.includes(last)
+                )
+                .length ?? 0,
+            last
+          ),
+        { message: "the sampler records three complete frames from the live editor" }
+      )
+      .toBe(3);
+    const settled = await page.evaluate(
+      (start) => window.__savedQuestionFrames?.slice(start) ?? [],
+      shown
+    );
+    await testInfo.attach("saved question through editor hand-back", {
+      body: JSON.stringify(settled, null, 2),
+      contentType: "application/json",
+    });
+    const handBack = settled.findIndex(({ inEditor }) => inEditor);
+    expect(handBack, "the editor takes over after the saved drawing was visible").toBeGreaterThan(0);
+    expect(settled.slice(handBack)).toHaveLength(3);
+    for (const [index, sample] of settled.entries()) {
+      expect(sample).toMatchObject({
+        answerCaret: caret,
+        displayed: 260,
+        descriptions,
+        inEditor: index >= handBack,
+      });
+      expect(sample.visible).toContain(first);
+      expect(sample.visible).toContain(last);
+      expect(
+        sample.lastParagraphBottom ?? Infinity,
+        "the visible question box contains the laid-out last paragraph"
+      ).toBeLessThanOrEqual(sample.questionHeight + STILL_PX);
+      for (const key of ["questionHeight", "optionsGap", "optionsHeight", "answerGap"] as const) {
+        expect(
+          Math.abs(sample[key] - full[key]),
+          `${key} stays fixed during editor hand-back`
+        ).toBeLessThanOrEqual(STILL_PX);
+      }
+    }
+  } finally {
+    resumeStream.resolve();
+    await resetFakeModel();
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): two real Rewrites with the second Ask read and room delivery separated.
 test("a mounted decision draws the later settled Rewrite while its room update is held", async ({

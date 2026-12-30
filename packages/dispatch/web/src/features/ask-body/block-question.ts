@@ -1,5 +1,13 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { createContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 
 import type { Ask, AskOption, TextRewrite, TextWording } from "../../api/types";
@@ -213,19 +221,33 @@ interface HeldRun {
   readonly draft: string | null | undefined;
 }
 
+interface ResizeProgress {
+  target: number;
+  step: number;
+}
+
+interface SavedQuestion {
+  readonly askId: string;
+  readonly slot: HTMLElement;
+  readonly runAt: string;
+  readonly words: string;
+  readonly snapshot: string;
+}
+
 function resizeToward(
   element: HTMLElement,
   from: number,
   target: number,
-  previous: number,
+  progress: ResizeProgress,
   property: string
-): number {
+): void {
   const distance = target - from;
-  if (Math.abs(distance) <= 0.5) return 0;
-  const limit = previous === 0 ? 7.5 : Math.min(7.5, previous + 1);
-  const step = Math.min(limit, Math.max(0.5, Math.abs(distance) / 8));
-  element.style.setProperty(property, `${from + Math.sign(distance) * step}px`);
-  return step;
+  const limit = progress.target === target && progress.step > 0 ? progress.step : 7.5;
+  const step =
+    Math.abs(distance) <= 0.5 ? 0 : Math.min(limit, Math.max(0.5, Math.abs(distance) / 8));
+  element.style.setProperty(property, `${step === 0 ? target : from + Math.sign(distance) * step}px`);
+  progress.target = target;
+  progress.step = step;
 }
 
 export function useBlockQuestionPlacement({
@@ -243,6 +265,9 @@ export function useBlockQuestionPlacement({
   readonly wording: string | undefined;
   readonly optionWording: TextWording | undefined;
   readonly saved: boolean;
+  readonly savedQuestion: SavedQuestion | undefined;
+  readonly showSaved: boolean;
+  readonly onSavedRendered: () => void;
   readonly ref: (box: HTMLElement | null) => void;
 } {
   const [box, setBox] = useState<HTMLElement | null>(null);
@@ -252,12 +277,7 @@ export function useBlockQuestionPlacement({
     slot: HTMLElement;
     at: string | undefined;
   }>();
-  const [prepared, setPrepared] = useState<{
-    askId: string;
-    slot: HTMLElement;
-    runAt: string;
-    saved: string;
-  }>();
+  const [prepared, setPrepared] = useState<{ question: SavedQuestion; instant: boolean }>();
   const lastRead = useRef<
     | {
         askId: string;
@@ -267,8 +287,8 @@ export function useBlockQuestionPlacement({
       }
     | undefined
   >(undefined);
-  const previousQuestionStep = useRef(0);
-  const previousOptionStep = useRef(0);
+  const questionProgress = useRef<ResizeProgress>({ target: 0, step: 0 });
+  const optionProgress = useRef<ResizeProgress>({ target: 0, step: 0 });
   const own = held?.askId === ask.id && held.slot === slot ? held : undefined;
   const at = rewrite?.at ?? ask.edited_at ?? undefined;
   const handedBack = released?.askId === ask.id && released.slot === slot && released.at === at;
@@ -308,51 +328,81 @@ export function useBlockQuestionPlacement({
       : !legacy || (legacyDrawn && optionsMatch(editor, ask, comparable));
   const savedRunAt = savedReceipt?.run_at;
   const savedWords = savedReceipt?.saved;
-  const preparedForReceipt =
-    prepared?.askId === ask.id &&
-    prepared.slot === slot &&
-    prepared.runAt === savedRunAt &&
-    prepared.saved === savedWords;
-  const preparing =
-    returning && reducedMotion && !ready && !preparedForReceipt && savedReceipt !== undefined;
-  useLayoutEffect(() => {
-    if (!preparing || slot === null || savedRunAt === undefined || savedWords === undefined) {
-      return undefined;
+  const savedSnapshot = savedReceipt?.snapshot;
+  const pendingQuestion = useMemo<SavedQuestion | undefined>(
+    () =>
+      slot === null ||
+      savedRunAt === undefined ||
+      savedWords === undefined ||
+      savedSnapshot === undefined
+        ? undefined
+        : { askId: ask.id, slot, runAt: savedRunAt, words: savedWords, snapshot: savedSnapshot },
+    [ask.id, savedRunAt, savedSnapshot, savedWords, slot]
+  );
+  const preparedForReceipt = pendingQuestion !== undefined && prepared?.question === pendingQuestion;
+  const staging = returning && !ready && pendingQuestion !== undefined && !preparedForReceipt;
+  const showSaved = returning && preparedForReceipt;
+  const paintSaved = showSaved && (reducedMotion || prepared?.instant === true);
+  const onSavedRendered = useCallback(() => {
+    if (pendingQuestion !== undefined) {
+      setPrepared((last) =>
+        last?.question === pendingQuestion ? last : { question: pendingQuestion, instant: false }
+      );
     }
-    return renderWithEngine(savedWords, undefined, "space", "text", ({ pending }) => {
-      if (!pending) setPrepared({ askId: ask.id, slot, runAt: savedRunAt, saved: savedWords });
-    });
-  }, [ask.id, preparing, savedRunAt, savedWords, slot]);
-  const paintSaved =
-    returning && (preparedForReceipt || (reducedMotion && savedReceipt !== undefined && ready));
+  }, [pendingQuestion]);
+  useLayoutEffect(() => {
+    if (paintSaved && prepared !== undefined && !prepared.instant) {
+      setPrepared({ question: prepared.question, instant: true });
+    }
+  }, [paintSaved, prepared]);
+  const savedQuestion = ready && !preparedForReceipt ? undefined : pendingQuestion;
   const holding =
     slot !== null &&
     (original !== undefined ||
       (growing
         ? (received !== undefined && received !== null) || box !== null
-        : !handedBack && (box !== null || ((newRead || ownReceipt) && !ready && !preparing))));
-  const draftStillShown = growing ? received : preparing && ownReceipt ? own?.draft : undefined;
+        : !handedBack && (box !== null || showSaved || (newRead && !ready && !staging))));
+  const lastDrawing = useRef<{ askId: string; slot: HTMLElement; wording: string | null }>();
+  const editorReadyBeforePaint =
+    returning && ready && pendingQuestion !== undefined && !preparedForReceipt;
+  const previousDrawing =
+    lastDrawing.current?.askId === ask.id && lastDrawing.current.slot === slot
+      ? lastDrawing.current.wording
+      : undefined;
+  const draftStillShown = growing ? received : staging && ownReceipt ? own?.draft : undefined;
   const fallback = useEditorWording(
-    holding && draftStillShown === undefined && (growing || preparing)
+    holding && draftStillShown === undefined && (growing || staging)
       ? editor?.document
       : undefined,
     undefined
   );
-  const wording = !holding
+  const drawingWording = !holding || showSaved
     ? undefined
     : (original?.body ??
-      (growing || preparing
-        ? draftStillShown === undefined
-          ? (fallback?.live ?? previous?.options.body ?? ask.question)
-          : (draftStillShown ?? "")
-        : ready && rewrite?.state !== "rewritten"
-          ? (own?.draft ?? ask.question)
-          : (savedReceipt?.saved ?? ask.question)));
+      (editorReadyBeforePaint
+        ? previousDrawing === undefined
+          ? rewrite?.original.body
+          : previousDrawing
+        : growing || staging
+          ? draftStillShown === undefined
+            ? (fallback?.live ?? previous?.options.body ?? ask.question)
+            : draftStillShown
+          : ready && rewrite?.state !== "rewritten"
+            ? (own?.draft ?? ask.question)
+            : ask.question));
+  const wording = drawingWording === null ? "" : drawingWording;
+
+  useLayoutEffect(() => {
+    lastDrawing.current =
+      slot === null || drawingWording === undefined
+        ? undefined
+        : { askId: ask.id, slot, wording: drawingWording };
+  }, [ask.id, drawingWording, slot]);
 
   useLayoutEffect(() => {
     if (slot === null) {
       lastRead.current = undefined;
-    } else if (!growing && !holding && !preparing) {
+    } else if (!growing && !holding && !staging) {
       lastRead.current = {
         askId: ask.id,
         slot,
@@ -360,7 +410,7 @@ export function useBlockQuestionPlacement({
         options: { body: ask.question, options: ask.options ?? [] },
       };
     }
-  }, [ask.id, ask.options, ask.question, at, growing, holding, preparing, slot]);
+  }, [ask.id, ask.options, ask.question, at, growing, holding, staging, slot]);
 
   useLayoutEffect(() => {
     if (slot === null) {
@@ -386,7 +436,7 @@ export function useBlockQuestionPlacement({
       });
     } else if (original !== undefined) {
       setReleased(undefined);
-    } else if (!holding && !preparing) {
+    } else if (!holding && !staging) {
       setHeld(undefined);
       setPrepared(undefined);
     }
@@ -398,39 +448,43 @@ export function useBlockQuestionPlacement({
     growing,
     holding,
     original,
-    preparing,
     previous?.options,
     runAt,
     slot,
+    staging,
   ]);
 
   const options = root?.querySelector<HTMLElement>("fieldset:has([data-ask-option])") ?? null;
   const optionBox = options?.parentElement ?? null;
+  const hasBox = box !== null;
   useLayoutEffect(() => {
-    if (frame === null || box === null || !box.isConnected) return undefined;
+    if (frame === null || slot === null || !hasBox) return undefined;
     const editor = frame.querySelector(":scope > [data-proof-block-content]");
     if (editor === null) return undefined;
-    previousQuestionStep.current = 0;
-    previousOptionStep.current = 0;
-    box.style.setProperty(
+    questionProgress.current.step = 0;
+    slot.style.setProperty(
       "--ask-question-height",
-      `${drawnHeight(editor, box.getBoundingClientRect().width)}px`
+      `${drawnHeight(editor, slot.getBoundingClientRect().width)}px`
     );
-    box.style.overflow = "clip";
-    if (optionBox !== null) {
-      optionBox.style.height = `${optionBox.getBoundingClientRect().height}px`;
-      optionBox.style.overflow = "clip";
-    }
     frame.setAttribute("data-ask-original", "");
     return () => {
       frame.removeAttribute("data-ask-original");
-      box.style.removeProperty("--ask-question-height");
-      box.style.removeProperty("--ask-question-target");
-      box.style.removeProperty("overflow");
-      optionBox?.style.removeProperty("height");
-      optionBox?.style.removeProperty("overflow");
+      slot.style.removeProperty("--ask-question-height");
+      slot.style.removeProperty("--ask-question-target");
     };
-  }, [box, frame, optionBox]);
+  }, [frame, hasBox, slot]);
+
+  const locksOptions = (holding || staging) && !paintSaved;
+  useLayoutEffect(() => {
+    if (!locksOptions || optionBox === null) return undefined;
+    optionProgress.current.step = 0;
+    optionBox.style.height = `${optionBox.getBoundingClientRect().height}px`;
+    optionBox.style.overflow = "clip";
+    return () => {
+      optionBox.style.removeProperty("height");
+      optionBox.style.removeProperty("overflow");
+    };
+  }, [ask.id, locksOptions, optionBox, slot]);
 
   const handingBack = returning && ready;
   const instantResize = reducedMotion || paintSaved;
@@ -443,7 +497,12 @@ export function useBlockQuestionPlacement({
       setReleased({ askId: ask.id, slot, at });
       return undefined;
     }
-    if (paintSaved) optionBox?.style.removeProperty("height");
+    if (staging) {
+      const heldHeight = slot.style.getPropertyValue("--ask-question-height");
+      slot.style.setProperty("--ask-question-target", heldHeight);
+      return undefined;
+    }
+    if (paintSaved) return undefined;
     let pending = 0;
     const draw = (): void => {
       pending = 0;
@@ -455,20 +514,20 @@ export function useBlockQuestionPlacement({
         ? drawnHeight(editor, current.width)
         : growing || (returning && !instantResize)
           ? Math.max(current.height, drawing.getBoundingClientRect().height)
-          : paintSaved || !returning
+          : !returning
             ? drawing.getBoundingClientRect().height
             : current.height;
       if (height > 0) {
-        box.style.setProperty("--ask-question-target", `${height}px`);
+        slot.style.setProperty("--ask-question-target", `${height}px`);
         if (instantResize) {
-          box.style.setProperty("--ask-question-height", `${height}px`);
-          previousQuestionStep.current = 0;
+          slot.style.setProperty("--ask-question-height", `${height}px`);
+          questionProgress.current.step = 0;
         } else {
-          previousQuestionStep.current = resizeToward(
-            box,
+          resizeToward(
+            slot,
             current.height,
             height,
-            previousQuestionStep.current,
+            questionProgress.current,
             "--ask-question-height"
           );
         }
@@ -476,19 +535,19 @@ export function useBlockQuestionPlacement({
       if (optionBox !== null && options !== null) {
         const wanted = options.getBoundingClientRect().height;
         if (instantResize) {
-          if (!paintSaved) optionBox.style.height = `${wanted}px`;
-          previousOptionStep.current = 0;
+          optionBox.style.height = `${wanted}px`;
+          optionProgress.current.step = 0;
         } else {
-          previousOptionStep.current = resizeToward(
+          resizeToward(
             optionBox,
             optionBox.getBoundingClientRect().height,
             wanted,
-            previousOptionStep.current,
+            optionProgress.current,
             "height"
           );
         }
       }
-      if (previousQuestionStep.current > 0 || previousOptionStep.current > 0) {
+      if (questionProgress.current.step > 0 || optionProgress.current.step > 0) {
         schedule();
       } else if (handingBack) {
         flushSync(() => {
@@ -522,12 +581,17 @@ export function useBlockQuestionPlacement({
     paintSaved,
     returning,
     slot,
+    staging,
   ]);
 
-  const holdOptions = growing || (holding && !paintSaved && (!ready || reducedMotion));
+  const holdOptions =
+    growing || staging || (holding && !showSaved && (!ready || reducedMotion));
   return {
     ref: setBox,
     wording,
+    savedQuestion,
+    showSaved,
+    onSavedRendered,
     optionWording: original ?? (holdOptions ? (previous?.options ?? own?.options) : undefined),
     saved: paintSaved,
   };

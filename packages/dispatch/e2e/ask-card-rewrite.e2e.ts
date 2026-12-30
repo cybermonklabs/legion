@@ -8,6 +8,7 @@ import {
   askNow,
   asTester,
   badgeOf,
+  BLOCK,
   callsOf,
   editsOf,
   FIRST_LINE,
@@ -130,10 +131,12 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await badge.click();
   await expect(badge).toHaveText("Rewritten");
 
+  const savedOriginal =
+    surface === "decision block" ? fixtureQuestion().replaceAll("\n", " ") : original;
   const rewrite = (await askNow(seeded.askId)).rewrite;
   expect(rewrite).toMatchObject({
     by: "person",
-    original: { body: original },
+    original: { body: savedOriginal },
     state: "rewritten",
   });
   expect(rewrite?.original.options?.map((option) => option.label)).toEqual(
@@ -143,9 +146,15 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   expect(edited?.actor.kind).toBe("system");
   expect(edited?.notify).toBe(false);
   expect(edited?.payload.quiet).toBe(true);
-  expect(edited?.payload.previous?.question).toBe(original);
+  expect(edited?.payload.previous?.question).toBe(savedOriginal);
   expect(edited?.payload.rewrite).toEqual({
     agent_answer: false,
+    ...(surface === "decision block"
+      ? {
+          block_receipt: expect.objectContaining({ block_id: BLOCK }),
+          original: expect.objectContaining({ body: savedOriginal }),
+        }
+      : {}),
     asked_by: expect.objectContaining({ id: "alice", kind: "user" }),
     by: "person",
     reason: "",

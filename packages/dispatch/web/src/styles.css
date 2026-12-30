@@ -829,6 +829,7 @@ html[data-issue-page-drawn]
 
 .proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
   height: var(--ask-question-height, auto);
+  overflow: clip;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -841,14 +842,7 @@ html[data-issue-page-drawn]
   > [data-dispatch-ask-question]
   > [data-ask-question][data-ask-wording="saved"] {
   height: auto;
-}
-
-.proof-typed-block-ask
-  > [data-dispatch-ask-question]
-  > [data-ask-question][data-ask-wording="saved"]
-  .dispatch-markdown
-  > :last-child {
-  margin-bottom: 0;
+  overflow: visible;
 }
 
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
@@ -1237,6 +1231,7 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
   .dispatch-markdown {
   font-size: var(--block-text-size, inherit);
   font-weight: var(--block-text-weight, inherit);
@@ -1247,6 +1242,7 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
   .dispatch-markdown
   :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   font-size: inherit;
@@ -1258,7 +1254,7 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
-  .dispatch-markdown
+  :is(.dispatch-markdown, [data-ask-saved-body])
   > :first-child {
   margin-top: 0;
 }
@@ -1266,7 +1262,7 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
-  > [data-ask-question]:has(.dispatch-markdown) {
+  > [data-ask-question][data-ask-wording="shown"]:not([data-ask-saved-question]):has(.dispatch-markdown) {
   margin-bottom: var(--block-text-gap, 16px);
 }
 

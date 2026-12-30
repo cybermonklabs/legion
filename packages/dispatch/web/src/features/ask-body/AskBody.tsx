@@ -361,26 +361,54 @@ export function AskBody({
   const optionWording = original ?? placement.optionWording;
   const optionsBox = useGrowingBox(!inBlock && drafting, drafting);
   const decisionQuestion =
-    questionSlot === null || placement.wording === undefined
+    questionSlot === null ||
+    (placement.wording === undefined && placement.savedQuestion === undefined)
       ? null
       : createPortal(
-          <div
-            aria-busy={growing || undefined}
-            aria-live="polite"
-            data-ask-question=""
-            data-ask-wording={placement.saved ? "saved" : "shown"}
-            ref={placement.ref}
-          >
-            <div className="flow-root">
-              {renderText({
-                markdown: placement.wording,
-                source,
-                surface: "ask-card-question",
-                tree: originalTree,
-              })}
-            </div>
-          </div>,
-          questionSlot
+          <>
+            {placement.wording === undefined ? null : (
+              <div
+                aria-busy={growing || undefined}
+                aria-live="polite"
+                data-ask-question=""
+                data-ask-wording="shown"
+                ref={placement.ref}
+              >
+                <div className="flow-root">
+                  {renderText({
+                    markdown: placement.wording,
+                    source,
+                    surface: "ask-card-question",
+                    tree: originalTree,
+                  })}
+                </div>
+              </div>
+            )}
+            {placement.savedQuestion === undefined ? null : (
+              <div
+                aria-live={placement.showSaved ? "polite" : undefined}
+                data-ask-question={placement.showSaved ? "" : undefined}
+                data-ask-saved-question=""
+                data-ask-wording={
+                  placement.showSaved ? (placement.saved ? "saved" : "shown") : undefined
+                }
+                hidden={!placement.showSaved}
+                key={`${placement.savedQuestion.runAt}:${placement.savedQuestion.snapshot}`}
+                ref={placement.showSaved ? placement.ref : undefined}
+              >
+                {renderText({
+                  inheritBlockProse: true,
+                  keepsPlace: false,
+                  markdown: placement.savedQuestion.words,
+                  onCurrentRendered: placement.onSavedRendered,
+                  source,
+                  surface: "ask-card-question",
+                })}
+              </div>
+            )}
+          </>,
+          questionSlot,
+          displayedAsk.id
         );
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
