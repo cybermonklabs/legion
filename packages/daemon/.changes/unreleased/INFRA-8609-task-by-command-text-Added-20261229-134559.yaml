@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The daemon can write an implementer's role text and task text for an agent that gets its task from the command `dispatch start-task` and reports it with `dispatch report`.
-  It refuses such a text for every other role, because those texts still send the agent to the `legion` tool.
-  No agent gets the new text yet, and the texts of today do not change.
-time: 2026-12-29T13:45:59Z
-custom:
-    Issue: INFRA-8609

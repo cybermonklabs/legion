@@ -1,14 +1,16 @@
 kind: Added
 body: |-
-    A deployment can name the issue roles whose agent the launcher runs as a program of its own
-    (`acp_roles`, for now `implementer` alone, with `worker_backends` naming `claude` and a
-    Kubernetes runtime). Without the setting nothing changes. The daemon keeps the claim's newest
-    run with such a program and the ends of its turns (store migration
-    `20261229080613_taskway_runs_and_turn_ends`), and its connection to a launcher now takes the
-    two lines of such a run, `launcher_start_task` and `launcher_turn_ended`. Until the daemon
-    decides them, every ask to start a task is answered `wait`. The daemon reads the agent's
-    login and the start and the end of each turn from the launcher's own state, and a release of
-    such a pod reads its workspace through the launcher instead of keeping it whole.
-time: 2026-12-29T11:04:27Z
+    A deployment can run Claude Code implementers through the pod launcher with `acp_roles`.
+    They read their current task with `dispatch start-task`, which answers `may-start`, `wait`
+    or `none` from Dispatch's current custody and the daemon's work holds.
+    The daemon saves the task text before it can be read, tells the session to read it,
+    and binds a task that arrived during a turn when the agent becomes idle.
+    A reserved task answers `wait` until its process session is bound.
+    The launcher supplies login and model credentials, resumes the recorded conversation,
+    saves reports until Dispatch gives a final answer, and records each turn end once.
+    Living processes keep their recorded mode across setting changes and daemon restarts;
+    roles without the setting keep their existing behavior.
+    The store migration is `20261229080613_taskway_runs_and_turn_ends`.
+time: 2026-12-30T01:16:25Z
 custom:
     Issue: INFRA-8609

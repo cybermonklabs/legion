@@ -96,6 +96,7 @@ type taskwayRunRecorder interface {
 
 type taskwayLaunchReader interface {
 	TaskProcessLaunches(ctx context.Context, token claim.Token, generation uint64) ([]store.SavedTaskLaunch, error)
+	TaskClaimLaunches(ctx context.Context, token claim.Token) ([]store.SavedTaskLaunch, error)
 }
 
 type taskwayLaunchAuthority interface {
@@ -236,11 +237,10 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			open = append(open, row)
 		}
 	}
-	if len(open) == 0 {
-		return none
-	}
-	if answer, held := t.workHeld(ctx, claimOf, hold, token, open[0].Issue, ask.ID); held {
-		return answer
+	if len(open) != 0 {
+		if answer, held := t.workHeld(ctx, claimOf, hold, token, open[0].Issue, ask.ID); held {
+			return answer
+		}
 	}
 	var current store.SavedTaskLaunch
 	var text *report.SavedTaskText
@@ -269,6 +269,24 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 		current, text, found = row, word.TaskText, true
 	}
 	if !found {
+		c, held := claimOf(token)
+		if !held || c.Generation != ask.Generation || c.Session != ask.Session || ask.Session == "" {
+			return none
+		}
+		reserved, err := launches.TaskClaimLaunches(ctx, token)
+		if err != nil {
+			return wait("The daemon could not read this run's reserved task. Ask again.")
+		}
+		for _, row := range reserved {
+			if row.Claim != token || row.EndedAt != nil || row.Session != "" ||
+				row.ProcessGeneration != 0 && row.ProcessGeneration != ask.Generation {
+				continue
+			}
+			if answer, held := t.workHeld(ctx, claimOf, hold, token, row.Issue, ask.ID); held {
+				return answer
+			}
+			return wait("The daemon has reserved this run's task and is binding its session. Ask again.")
+		}
 		return none
 	}
 	if answer, held := t.workHeld(ctx, claimOf, hold, token, current.Issue, ask.ID); held {

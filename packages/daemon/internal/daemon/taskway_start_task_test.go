@@ -34,6 +34,10 @@ func (l startTaskLaunches) TaskProcessLaunches(context.Context, claim.Token, uin
 	return l.rows, l.err
 }
 
+func (l startTaskLaunches) TaskClaimLaunches(context.Context, claim.Token) ([]store.SavedTaskLaunch, error) {
+	return l.rows, l.err
+}
+
 type startTaskAuthority struct {
 	eligible bool
 	noText   bool
