@@ -3,13 +3,12 @@ import { CountMark } from "./Count";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
-
-export type ToolbarGlyphCount = number | "unknown";
+import { pressOnce } from "./press-once";
 
 export type ToolbarGlyphValue =
   | IconName
   | { readonly text: string }
-  | { readonly words: string; readonly count: ToolbarGlyphCount };
+  | { readonly words: string; readonly count: number | undefined };
 
 export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | undefined }) {
   if (glyph === undefined) return null;
@@ -23,9 +22,7 @@ export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | un
   }
   return (
     <span aria-hidden="true" className="text-xs tabular-nums">
-      {glyph.count === "unknown"
-        ? glyph.words
-        : `${glyph.words} ${glyph.count.toLocaleString("en-US")}`}
+      {glyph.count === undefined ? glyph.words : `${glyph.words} ${glyph.count}`}
     </span>
   );
 }
@@ -42,16 +39,16 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
 };
 
-const WORDS: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: `${CONTROL_FACE} px-3`,
-  compact: `${CONTROL_FACE} px-2`,
-  toolbar: `${CONTROL_FACE} px-2`,
+const WORDS_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
+  comfortable: "px-3",
+  compact: "px-2",
+  toolbar: "px-2",
 };
 
-const GLYPH_ONLY: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: `${CONTROL_FACE} min-w-9 px-2 md:min-w-7`,
-  compact: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
-  toolbar: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
+const GLYPH_PADDING: Readonly<Record<ToolbarButtonSize, string>> = {
+  comfortable: "px-2",
+  compact: "px-1",
+  toolbar: "px-1",
 };
 
 const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
@@ -84,19 +81,16 @@ export function ToolbarButton({
   title,
   ...props
 }: ToolbarButtonProps) {
-  const counted = count > 0 ? ` · ${count.toLocaleString("en-US")}` : "";
+  const counted = count > 0 ? ` · ${count}` : "";
   const alone = glyphOnly && glyph !== undefined;
   const name = ariaLabel ?? (alone ? label + counted : undefined);
   return (
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${joined === undefined ? "" : "any-pointer-coarse:min-w-11"}`}
+      className={`${CONTROL_TARGET} ${CONTROL_FACE} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? `min-w-9 md:min-w-7 ${GLYPH_PADDING[size]}` : WORDS_PADDING[size]} ${joined === undefined ? "" : "any-pointer-coarse:min-w-11"}`}
       data-design-focus=""
-      onKeyDown={(event) => {
-        if (event.repeat && event.key === "Enter") event.preventDefault();
-        onKeyDown?.(event);
-      }}
+      onKeyDown={pressOnce(onKeyDown)}
       title={title ?? name}
       type="button"
     >

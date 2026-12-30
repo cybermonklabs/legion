@@ -4505,7 +4505,7 @@ function InboxBody({
             checked={blockedOnYou}
             filled={blockedOnYou}
             icon={{
-              count: inboxSwitch.parts[1].count ?? "unknown",
+              count: inboxSwitch.parts[1].count,
               words: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
             }}
             iconOnly

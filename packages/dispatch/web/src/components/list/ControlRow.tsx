@@ -1,4 +1,4 @@
-import { ToolbarButton } from "@legion/design/ui";
+import { CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -39,7 +39,7 @@ const FILTER_WORD = "Filter";
 
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
 
-const STACK = "flex flex-col items-start gap-2 md:any-pointer-coarse:gap-4";
+const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
 
 const SLACK_PX = 0.5;
 

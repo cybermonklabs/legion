@@ -33,7 +33,7 @@ export {
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
-export { CONTROL_ROW } from "./control-size";
+export { CONTROL_GAP, CONTROL_ROW } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -167,7 +167,6 @@ export {
   type ToolbarButtonSize,
   type ToolbarButtonTone,
   ToolbarGlyph,
-  type ToolbarGlyphCount,
   type ToolbarGlyphValue,
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
