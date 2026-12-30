@@ -431,7 +431,7 @@ jobs:
               # The docs site's checks read sources from most of the repository, which their own package
               # does not hold, so every pull request that gets the BUILD_SERVICE secret runs them: the build
               # service's cache holds their inputs. On the runner alone the build of those inputs adds about
-              # 530 s. The tag test keeps :build off an executor whatever change dropped its no-remote.
+              # 530 s. The tag test fails the run if a change drops :build's no-remote.
               if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
                 printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
               fi
