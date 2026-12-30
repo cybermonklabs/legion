@@ -330,6 +330,20 @@ test("a subagent that finished during the pause and runs again when the pause en
   expect(heard()).toEqual(["Current to-do: Write the importer."]);
 });
 
+test("a subagent that finished during the pause and left the list before it ended is still said", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  live(subagents(3, { Child: "running" }));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(4, "Write the importer"));
+    live(subagents(5, { Child: "failed" }));
+    live(subagents(6, {}));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
+});
+
 test("a turn that ends is said once, and a turn that keeps running says nothing", async () => {
   await liveView([said("Ready.", 1_000, 1), running(2)]);
   const heard = listen();

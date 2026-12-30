@@ -121,8 +121,9 @@ function wordsOf(
     words.push("The agent is waiting for your answer.");
   }
   const states = new Map(conversation.subagents?.subagents.map(({ id, state }) => [id, state]));
-  const ended = [...news.ended].flatMap(([id, { title }]) => {
-    const state = states.get(id);
+  const ended = [...news.ended].flatMap(([id, child]) => {
+    const { title } = child;
+    const state = states.get(id) ?? child.state;
     return state === "completed" || state === "failed" ? [{ state, title }] : [];
   });
   if (ended.length > 2) {
