@@ -59,7 +59,7 @@ type leanOracleCase struct {
 }
 
 // The build checks the duration of top-level tests, including their subtests.
-const leanFixtureGroups = 12
+const leanFixtureGroups = 24
 
 func TestLeanReaderMatchesLean1(t *testing.T)  { testLeanFixtures(t, 0) }
 func TestLeanReaderMatchesLean2(t *testing.T)  { testLeanFixtures(t, 1) }
@@ -73,6 +73,18 @@ func TestLeanReaderMatchesLean9(t *testing.T)  { testLeanFixtures(t, 8) }
 func TestLeanReaderMatchesLean10(t *testing.T) { testLeanFixtures(t, 9) }
 func TestLeanReaderMatchesLean11(t *testing.T) { testLeanFixtures(t, 10) }
 func TestLeanReaderMatchesLean12(t *testing.T) { testLeanFixtures(t, 11) }
+func TestLeanReaderMatchesLean13(t *testing.T) { testLeanFixtures(t, 12) }
+func TestLeanReaderMatchesLean14(t *testing.T) { testLeanFixtures(t, 13) }
+func TestLeanReaderMatchesLean15(t *testing.T) { testLeanFixtures(t, 14) }
+func TestLeanReaderMatchesLean16(t *testing.T) { testLeanFixtures(t, 15) }
+func TestLeanReaderMatchesLean17(t *testing.T) { testLeanFixtures(t, 16) }
+func TestLeanReaderMatchesLean18(t *testing.T) { testLeanFixtures(t, 17) }
+func TestLeanReaderMatchesLean19(t *testing.T) { testLeanFixtures(t, 18) }
+func TestLeanReaderMatchesLean20(t *testing.T) { testLeanFixtures(t, 19) }
+func TestLeanReaderMatchesLean21(t *testing.T) { testLeanFixtures(t, 20) }
+func TestLeanReaderMatchesLean22(t *testing.T) { testLeanFixtures(t, 21) }
+func TestLeanReaderMatchesLean23(t *testing.T) { testLeanFixtures(t, 22) }
+func TestLeanReaderMatchesLean24(t *testing.T) { testLeanFixtures(t, 23) }
 
 func testLeanFixtures(t *testing.T, group int) {
 	t.Helper()
