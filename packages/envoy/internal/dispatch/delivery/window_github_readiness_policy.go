@@ -88,7 +88,7 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 		(stored.Conflict || whole(stored) && whole(witness) && !sameRuleset(stored, witness))
 	_, err = tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as f (repo, ruleset_id, recorded_at, witness)
 		select $1, $2, clock_timestamp(),
-			case when not e.deletion and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
+			case when not e.loose and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
 				then ($3::jsonb - 'enforcement' - 'rules') || '{"unordered": true}'::jsonb else $3::jsonb end
 		from (select coalesce($3::jsonb->>'action', '') = 'deleted' as deletion,
 				coalesce($3::jsonb->>'action', '') = 'deleted' or coalesce($3::jsonb->>'enforcement', '') = '' as loose,
