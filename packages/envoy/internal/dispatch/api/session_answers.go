@@ -38,14 +38,18 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 }
 
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
-// conversation's read (refuseNamedConversationSession): the answers carry the direct messages
+// conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
 // its own person.
 func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) error {
 	if caller.Credential.Holds(model.ScopePerson) {
 		return nil
 	}
-	return s.refuseNamedConversationSession(ctx, caller, session)
+	var q core.Queryer
+	if s.Deps.Store != nil {
+		q = s.Deps.Store.Pool
+	}
+	return s.RefuseNamedConversationSession(ctx, q, caller, session)
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
