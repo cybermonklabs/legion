@@ -1,18 +1,11 @@
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
-import type {
-  Artifact,
-  ArtifactBlock,
-  IssueSteps,
-  ReferenceTarget,
-  StepRecord,
-} from "../../api/types";
+import type { Artifact, ArtifactBlock, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { useAddressParams, usePageAddress } from "../../lib/page-address";
-import { newestTimeFirst } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
@@ -32,7 +25,8 @@ import {
   taskNeedsLine,
   useStepRecords,
 } from "../steps/StepsTab";
-import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import { stepVariant } from "../steps/steps-model";
+import { newestRun, planRuns } from "./plan-runs";
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
@@ -94,19 +88,19 @@ function Pointers({
   );
 }
 
-function landingOf(disclosure: HTMLElement | null): HTMLElement | null {
-  return disclosure?.closest<HTMLElement>("[data-plan-task]") ?? disclosure;
-}
+type RunAddress = { arrival: string; readerMoved: boolean };
 
 function RunDisclosure({
-  addressed,
+  addressPosition,
+  addressReplaced = false,
   addressedTask,
   children,
   label,
   placement,
   onOpen,
 }: {
-  addressed: boolean;
+  addressPosition?: RunAddress | undefined;
+  addressReplaced?: boolean;
   addressedTask?: string | undefined;
   children: ReactNode;
   label: string;
@@ -114,52 +108,66 @@ function RunDisclosure({
   onOpen: () => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDetailsElement>(null);
-  const placed = useRef<{ target: HTMLElement; readerMoved: boolean } | null>(null);
+  const placed = useRef<{
+    addressPosition: RunAddress | undefined;
+    readerMoved: boolean;
+  } | null>(null);
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
+  const expanded = openedBy !== null && !(openedBy === "address" && addressReplaced);
   useEffect(() => {
-    if (!addressed) return;
-    setOpenedBy("address");
-    if (addressedTask === undefined)
-      landingOf(disclosure.current)?.scrollIntoView?.({ block: "start" });
-  }, [addressed, addressedTask]);
+    if (addressReplaced) setOpenedBy((source) => (source === "address" ? null : source));
+  }, [addressReplaced]);
+  useEffect(() => {
+    if (addressPosition === undefined) return;
+    setOpenedBy((source) => source ?? "address");
+  }, [addressPosition]);
   useLayoutEffect(() => {
     const previous = placed.current;
-    placed.current = null;
     const container = disclosure.current;
-    if (openedBy === null || container === null) return;
-    // Back can remove the task address before the first Steps response arrives.
-    if (openedBy === "address" && !addressed) return;
+    if (!expanded || container === null) {
+      placed.current = null;
+      return;
+    }
+    if (openedBy === "address" && addressPosition === undefined) return;
     const landing =
       addressedTask === undefined
-        ? landingOf(container)
+        ? (container.closest<HTMLElement>("[data-plan-task]") ?? container)
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
             (section) => section.dataset.stepTask === addressedTask
           );
-    if (landing == null) return;
-    // The reader can leave while either Steps or the document above it is loading.
+    if (landing === undefined) return;
     const position = {
-      target: landing,
-      readerMoved: previous?.target === landing && previous.readerMoved,
+      addressPosition,
+      readerMoved:
+        addressPosition === undefined &&
+        (previous?.addressPosition !== undefined || previous?.readerMoved === true),
     };
     placed.current = position;
-    if (position.readerMoved) return;
-    if (placement !== "loading") landing.scrollIntoView?.({ block: "start" });
-    if (placement === "ready") return;
-    const stop = watchTheReadersScroll((scrolled) => {
+    if (position.readerMoved || addressPosition?.readerMoved) return;
+    if (addressPosition !== undefined && theReaderIsScrolling()) {
+      addressPosition.readerMoved = true;
+      return;
+    }
+    if (placement !== "loading" || (addressPosition !== undefined && addressedTask === undefined)) {
+      landing.scrollIntoView?.({ block: "start" });
+    }
+    if (placement === "ready" || addressPosition !== undefined) return;
+    const readerMoved = (scrolled: boolean) => {
       position.readerMoved ||= scrolled;
-    });
+    };
+    const stop = watchTheReadersScroll(readerMoved);
     return () => {
-      position.readerMoved ||= theReaderIsScrolling();
+      readerMoved(theReaderIsScrolling());
       stop();
     };
-  }, [addressed, addressedTask, openedBy, placement]);
+  }, [addressPosition, addressedTask, expanded, openedBy, placement]);
   return (
     <details
       className="min-w-0 scroll-mt-4 space-y-2"
-      open={openedBy !== null}
+      open={expanded}
       onToggle={({ currentTarget }) => {
         if (currentTarget.open) {
-          setOpenedBy((source) => source ?? (addressed ? "address" : "reader"));
+          setOpenedBy((source) => source ?? (addressPosition === undefined ? "reader" : "address"));
           onOpen();
         } else {
           setOpenedBy(null);
@@ -168,29 +176,9 @@ function RunDisclosure({
       ref={disclosure}
     >
       <summary className="w-fit cursor-pointer text-sm font-medium">{label}</summary>
-      {openedBy !== null ? children : null}
+      {expanded ? children : null}
     </details>
   );
-}
-
-function newestRunTask(steps: IssueSteps | undefined): string | undefined {
-  let newest: StepRecord | undefined;
-  for (const task of steps?.tasks ?? []) {
-    for (const run of task.steps ?? []) {
-      if (
-        newest === undefined ||
-        run.generation > newest.generation ||
-        (run.generation === newest.generation &&
-          newestTimeFirst(
-            run.started_at ?? run.ended_at ?? "",
-            newest.started_at ?? newest.ended_at ?? ""
-          ) < 0)
-      ) {
-        newest = run;
-      }
-    }
-  }
-  return newest?.task;
 }
 
 function Task({
@@ -240,33 +228,29 @@ interface PlanTask {
 
 function Tasks({
   active,
+  addressed,
+  addressPosition,
   artifact,
   issueKey,
   documentPending = false,
+  legacy,
   markEmpty,
 }: {
   active: boolean;
+  addressed: string | undefined;
+  addressPosition: RunAddress | undefined;
   artifact: Artifact | undefined;
   issueKey: string;
   documentPending?: boolean;
+  legacy: boolean;
   markEmpty: boolean;
 }): ReactNode {
-  const { pathname } = usePageAddress();
-  const addressed = useAddressParams().get("task") || undefined;
-  const legacy = pathname.endsWith("/steps");
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
   const query = useStepRecords(
     issueKey,
     active && (runsRequested || legacy || addressed !== undefined)
   );
   const receiveRuns = () => setRunsRequested(true);
-  const runTasks = useMemo(() => {
-    const byTask = new Map<string, StepTaskRows>();
-    if (query.data !== undefined) {
-      for (const task of stepTasks(query.data)) byTask.set(task.task, task);
-    }
-    return byTask;
-  }, [query.data]);
   const blocks = useQuery({
     ...artifactBlocksQuery(artifact?.id ?? ""),
     enabled: artifact !== undefined,
@@ -304,26 +288,37 @@ function Tasks({
     [named]
   );
 
-  const [legacyTarget, setLegacyTarget] = useState<{ task: string | undefined }>();
-  useEffect(() => {
-    if (!legacy) {
-      setLegacyTarget(undefined);
-    } else if (legacyTarget === undefined && query.data !== undefined) {
-      setLegacyTarget({ task: newestRunTask(query.data) });
-    }
-  }, [legacy, legacyTarget, query.data]);
+  const [legacyTarget, setLegacyTarget] = useState<{
+    arrival: string;
+    run: StepRecord | undefined;
+  }>();
+  const legacyArrival = legacy && addressed === undefined ? addressPosition?.arrival : undefined;
+  if (
+    legacyArrival !== undefined &&
+    legacyTarget?.arrival !== legacyArrival &&
+    query.data !== undefined
+  ) {
+    setLegacyTarget({ arrival: legacyArrival, run: newestRun(query.data) });
+  }
+  const bare = legacyTarget?.arrival === legacyArrival ? legacyTarget : undefined;
+  const addressedRun = bare?.run;
   const target =
-    addressed ??
-    (legacy && legacyTarget !== undefined ? (legacyTarget.task ?? tasks[0]?.id) : undefined);
-  const otherTasks = useMemo(() => {
-    const planned = new Set(tasks.map((task) => task.id));
-    return [...runTasks.values()].filter((task) => !planned.has(task.task));
-  }, [runTasks, tasks]);
+    addressed ?? (bare === undefined ? undefined : (addressedRun?.task ?? tasks[0]?.id));
+  const { cardRuns, otherTasks } = useMemo(
+    () => planRuns(query.data, artifact, new Set(tasks.map((task) => task.id))),
+    [artifact, query.data, tasks]
+  );
+  const targetRows = target === undefined ? undefined : cardRuns.get(target)?.rows;
+  const targetInHistory =
+    addressed !== undefined
+      ? (targetRows?.length ?? 0) === 0
+      : addressedRun !== undefined && !targetRows?.some((row) => row.id === addressedRun.id);
   const loadingCards = artifact !== undefined && blocks.isPending;
   const otherTarget =
     active &&
     !loadingCards &&
     target !== undefined &&
+    targetInHistory &&
     otherTasks.some((task) => task.task === target)
       ? target
       : undefined;
@@ -346,14 +341,17 @@ function Tasks({
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
     <RunDisclosure
-      addressed={otherAddressed}
+      addressPosition={otherAddressed ? addressPosition : undefined}
+      addressReplaced={active && targetRows !== undefined && !otherAddressed}
       addressedTask={otherTarget}
       label="Other task runs"
       onOpen={receiveRuns}
       placement={placement(otherAddressed)}
     >
       {disclosureNotice}
-      {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
+      {query.data === undefined ? null : (
+        <StepHistory hasPlan={artifact !== undefined} tasks={otherTasks} />
+      )}
     </RunDisclosure>
   );
   let cards: ReactNode = null;
@@ -384,7 +382,8 @@ function Tasks({
     cards = (
       <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
         {tasks.map((task) => {
-          const runs = runTasks.get(task.id);
+          const runs = cardRuns.get(task.id);
+          const cardAddressed = active && target === task.id && otherTarget === undefined;
           return (
             <Task
               key={task.id}
@@ -393,10 +392,11 @@ function Tasks({
               targets={targets}
             >
               <RunDisclosure
-                addressed={active && target === task.id}
+                addressPosition={cardAddressed ? addressPosition : undefined}
+                addressReplaced={otherTarget === task.id}
                 label="Steps and runs"
                 onOpen={receiveRuns}
-                placement={placement(active && target === task.id)}
+                placement={placement(cardAddressed)}
               >
                 {disclosureNotice}
                 {query.data === undefined ? null : (
@@ -429,6 +429,20 @@ export function PlanTab({
   documentHasWords,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
+  const { key, pathname, search } = useLocation();
+  const legacy = pathname.endsWith("/steps");
+  const addressed = new URLSearchParams(search).get("task") || undefined;
+  const saved = active && (legacy || addressed !== undefined);
+  const addressPosition = useMemo<RunAddress | undefined>(
+    () => (saved ? { arrival: key, readerMoved: false } : undefined),
+    [key, saved]
+  );
+  useLayoutEffect(() => {
+    if (addressPosition === undefined) return;
+    return watchTheReadersScroll(() => {
+      addressPosition.readerMoved = true;
+    });
+  }, [addressPosition]);
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
@@ -443,7 +457,15 @@ export function PlanTab({
           label="Plan empty state"
           message={`${issueKey} has no plan document. Make one with:`}
         />
-        <Tasks active={active} artifact={artifact} issueKey={issueKey} markEmpty={false} />
+        <Tasks
+          active={active}
+          addressed={addressed}
+          addressPosition={addressPosition}
+          artifact={artifact}
+          issueKey={issueKey}
+          legacy={legacy}
+          markEmpty={false}
+        />
       </div>
     );
   }
@@ -456,9 +478,12 @@ export function PlanTab({
       {children}
       <Tasks
         active={active}
+        addressed={addressed}
+        addressPosition={addressPosition}
         artifact={artifact}
         documentPending={documentHasWords === undefined}
         issueKey={issueKey}
+        legacy={legacy}
         markEmpty={documentHasWords === false}
       />
     </section>

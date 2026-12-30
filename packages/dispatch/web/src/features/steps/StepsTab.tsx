@@ -190,7 +190,7 @@ export function noRunLine(task: string): string {
 
 export function TaskSection({
   standalone = false,
-  task: { needs, planned, rows, task },
+  task: { needs, planned, planVersions, rows, runsInHistory, task },
 }: {
   standalone?: boolean;
   task: StepTaskRows;
@@ -220,9 +220,11 @@ export function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>
+          {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
+        </p>
       ) : (
-        <RunsTable rows={rows} task={task} />
+        <RunsTable planVersions={planVersions} rows={rows} task={task} />
       )}
     </section>
   );
@@ -243,7 +245,15 @@ function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
   );
 }
 
-function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
+function RunsTable({
+  planVersions,
+  rows,
+  task,
+}: {
+  planVersions: StepTaskRows["planVersions"];
+  rows: readonly StepRow[];
+  task: string;
+}): ReactNode {
   return (
     <div className={`overflow-hidden rounded-lg border ${card}`}>
       <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
@@ -257,6 +267,11 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
             <TableRow key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {planVersions?.has(row.id) === true ? (
+                  <span className={`block text-xs ${textMutedOnSurface}`}>
+                    {planVersions.get(row.id)}
+                  </span>
+                ) : null}
                 {row.fixOf === null ? null : (
                   <span
                     className={`mt-1 flex min-h-5 w-fit items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
@@ -331,11 +346,17 @@ export function StepReadNotice({
   return query.data === undefined ? <p className={textMutedOnCanvas}>Loading steps…</p> : null;
 }
 
-export function StepHistory({ tasks }: { tasks: readonly StepTaskRows[] }): ReactNode {
+export function StepHistory({
+  hasPlan = false,
+  tasks,
+}: {
+  hasPlan?: boolean;
+  tasks: readonly StepTaskRows[];
+}): ReactNode {
   return tasks.length === 0 ? (
     <EmptyState
       label="Other task runs empty state"
-      message="No runs for tasks without a Plan card."
+      message={hasPlan ? "No other task runs." : "No runs for tasks without a Plan card."}
     />
   ) : (
     <div className="min-w-0 space-y-4">

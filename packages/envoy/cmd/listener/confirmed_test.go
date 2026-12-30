@@ -91,6 +91,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		keepPublish:         d.client.PublishStoredAckKeptFor,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
+		reports:             newTestReportKeeper(t, heldBoundsToTheGiveUp(t)),
 		now:                 time.Now,
 		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
 			err := d.client.ProbeConsumerCalls(ctx)

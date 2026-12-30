@@ -498,6 +498,7 @@ function MentionDeliveryLine({
   return (
     <span>
       {description.map((part, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
         <Fragment key={index}>
           {typeof part === "object" && "sessionId" in part ? (
             <DeliveryRecipient reached={reached} recipient={part} />
