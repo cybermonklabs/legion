@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,6 +135,7 @@ type crossRankRig struct {
 	db       *store.Store
 	projects map[string]bool
 	trace    *crossRankTrace
+	metrics  *metrics.Registry
 }
 
 func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
@@ -140,8 +143,34 @@ func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	if trace == nil {
 		trace = newCrossRankTrace(nil)
 	}
-	h, db, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
-	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace}
+	registry := metrics.New()
+	h, db, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace, metrics: registry})
+	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace, metrics: registry}
+}
+
+func (r *crossRankRig) renumbered() (moves, issues int) {
+	r.t.Helper()
+	text := string(r.metrics.Text(boardRenumberIssues))
+	if !strings.Contains(text, "# TYPE "+boardRenumberIssues+" histogram") {
+		r.t.Fatalf("the server registered no histogram %s:\n%s", boardRenumberIssues, text)
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if value, ok := strings.CutPrefix(line, boardRenumberIssues+"_count "); ok {
+			count, err := strconv.Atoi(value)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			moves = count
+		}
+		if value, ok := strings.CutPrefix(line, boardRenumberIssues+"_sum "); ok {
+			sum, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			issues = int(sum)
+		}
+	}
+	return moves, issues
 }
 
 func (r *crossRankTrace) txBackend(name string) uint32 {

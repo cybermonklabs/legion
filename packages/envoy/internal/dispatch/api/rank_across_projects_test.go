@@ -61,6 +61,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	})
 	run("a create that would share the rank of an issue made after it began", testCrossRankCreateBeforeALaterIssueOfItsRank)
 	run("a create that meets an issue of its rank made after each of its tries began", testCrossRankCreateAfterEveryTry)
+	run("a create's issue takes the start of the create's transaction as its created_at", testCrossRankCreatedAtIsTheCreatesStart)
 	run("children of one parent with no room after it, made at once", testCrossRankChildrenAtOnce)
 	run("a renumbering move waits for the renumber key without a queued request", testCrossRankRenumberWaits)
 	run("a move where no rank fits renumbers two ranks of two projects", testCrossRankNoRoom)
@@ -559,6 +560,38 @@ func testCrossRankCreateAfterEveryTryIn(t *testing.T, project string) {
 	}
 }
 
+func testCrossRankCreatedAtIsTheCreatesStart(t *testing.T) {
+	trace := newCrossRankTrace(nil)
+	r := newCrossRankRig(t, trace)
+	const one = "0000000000000000001"
+	parent := r.issue("TEST", one, 1)
+	r.issue("TEST", one+"0", 2)
+	var began time.Time
+	var failed error
+	trace.each = func(s crossRankStatement) {
+		if s.Request != "child" || !strings.Contains(s.SQL, "created_at >= now()") || !began.IsZero() || failed != nil {
+			return
+		}
+		failed = r.db.Pool.QueryRow(context.Background(), `select xact_start from pg_stat_activity where pid = $1`, int64(s.PID)).Scan(&began)
+	}
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	child := map[string]any{"project": "TEST", "title": "Child of " + parent, "parent": parent, "force": true}
+	created := requireCrossRank(t, "child", r.send(ctx, "child", http.MethodPost, "/api/v1/issues", child), http.StatusCreated)
+	if failed != nil || began.IsZero() {
+		t.Fatalf("read the start of the child's create transaction at its made-later check: %v (the check ran: %t)", failed, !began.IsZero())
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	var createdAt time.Time
+	if err := r.db.Pool.QueryRow(context.Background(), `select created_at from issues where key = $1`, key).Scan(&createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if !createdAt.Equal(began) {
+		t.Fatalf("%s has created_at %s, want %s, the start of the transaction that created it: the made-later check of boardrank.NewIssueRank reads created_at >= now(), so the insert must leave created_at to its default, now()",
+			key, createdAt.Format(time.RFC3339Nano), began.Format(time.RFC3339Nano))
+	}
+}
+
 func testCrossRankChildrenAtOnce(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	const one = "0000000000000000001"
@@ -653,6 +686,9 @@ func testCrossRankNoRoom(t *testing.T) {
 			t.Fatalf("%s kept its rank %s; the move needed the room of both ranks above %s", card.Key, card.Rank, a)
 		}
 	}
+	if moves, issues := r.renumbered(); moves != 1 || issues != 2 {
+		t.Fatalf("%s holds %d moves of %d issues, want 1 move that gave 2 issues new ranks", boardRenumberIssues, moves, issues)
+	}
 }
 
 func testCrossRankRenumberWindow(t *testing.T) {
@@ -702,6 +738,9 @@ func testCrossRankRenumberWindowFor(t *testing.T, hold func(*crossRankRig, strin
 		}
 		requireCrossRank(t, "move", move, http.StatusOK)
 		r.between(moved, a, b, true)
+		if moves, issues := r.renumbered(); moves != 1 || issues != 1 {
+			t.Fatalf("%s holds %d moves of %d issues, want 1 move, once however long it waited, that gave %s a new rank", boardRenumberIssues, moves, issues, b)
+		}
 		return
 	}
 	refused := requireCrossRank(t, "move", move, http.StatusConflict)
@@ -713,6 +752,9 @@ func testCrossRankRenumberWindowFor(t *testing.T, hold func(*crossRankRig, strin
 	}
 	if after := r.snapshot(); !slices.Equal(after.cards, before.cards) || after.cursor != before.cursor {
 		t.Fatalf("the refused move changed the board or wrote an event: got %v (event %d), want %v (event %d)", after.cards, after.cursor, before.cards, before.cursor)
+	}
+	if moves, _ := r.renumbered(); moves != 0 {
+		t.Fatalf("%s holds %d moves after the only move was refused, want none", boardRenumberIssues, moves)
 	}
 	testwait.Until(t, "the refused move to give up its locks while the holder keeps its own", func() (struct{}, bool) {
 		tx, err := r.db.Pool.Begin(context.Background())
@@ -785,6 +827,9 @@ func testCrossRankPlainMovePastWindow(t *testing.T) {
 	}
 	requireCrossRank(t, "move", move, http.StatusOK)
 	r.between(moved, a, b, true)
+	if moves, _ := r.renumbered(); moves != 0 {
+		t.Fatalf("%s holds %d moves after a move that gave no other issue a new rank, want none", boardRenumberIssues, moves)
+	}
 }
 
 func crossRankHoldIssueRow(r *crossRankRig, moved string) pgx.Tx {
