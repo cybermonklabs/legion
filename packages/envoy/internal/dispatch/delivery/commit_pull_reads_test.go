@@ -247,7 +247,10 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 		for _, end := range []func(repoFull, sha string, claimed time.Time){
 			func(repoFull, sha string, claimed time.Time) { reads.Complete(repoFull, sha, claimed) },
 			func(repoFull, sha string, claimed time.Time) { reads.Settle(repoFull, sha, claimed) },
-			reads.Fail, reads.Release,
+			func(repoFull, sha string, claimed time.Time) {
+				reads.Fail(t.Context(), repoFull, sha, claimed, context.DeadlineExceeded)
+			},
+			reads.Release,
 		} {
 			end("acme/widgets", "abc", start)
 			if held := reads.Held("acme/widgets", "abc", again); held != CommitPullInFlight {
