@@ -207,7 +207,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			return r.reconcileHeld(ctx, held)
 		}
 		cursor = last
-		held.settle(page, left)
+		held.settle(nil, left)
 	}
 }
 
