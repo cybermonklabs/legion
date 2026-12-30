@@ -105,7 +105,7 @@ const ON_PAGE = {
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
-const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid`;
+const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
