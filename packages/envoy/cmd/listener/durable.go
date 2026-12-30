@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -135,6 +136,7 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 	}
 	return info, "", nil
 }
+
 func openDurableMarker(ctx context.Context, client *bus.Client) error {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
@@ -147,7 +149,9 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 		if err != nil {
 			return nil, err
 		}
-		return client.JS().ConsumerInfo(bus.Stream, physical, nats.Context(ctx))
+		info, err := client.JS().ConsumerInfo(bus.Stream, physical, nats.Context(ctx))
+		eventline.APIError("createListenerDurable", "CONSUMER.INFO", err)
+		return info, err
 	}
 	if acquisition != nil {
 		readCtx, cancel := boundedContext(ctx)
@@ -163,7 +167,9 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 	if err := openDurableMarker(ctx, client); err != nil {
 		return nil, err
 	}
-	return client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+	info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
+	eventline.APIError("createListenerDurable", "CONSUMER.CREATE", err)
+	return info, err
 }
 
 func correctListenerDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
@@ -178,7 +184,9 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, consumer st
 	if err := client.MarkerUnread(); err != nil {
 		return nil, err
 	}
-	return client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
+	updated, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
+	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)
+	return updated, err
 }
 
 func listenerDurableConfig(client *bus.Client, name string) nats.ConsumerConfig {
