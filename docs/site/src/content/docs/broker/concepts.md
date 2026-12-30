@@ -3028,11 +3028,11 @@ some refusals that a connection check does not. If the release checks refuse the
 drops its values and refuses the request. A call the proxy already carries ends when its next watch
 check reads the refusal. The watch interval is 13 seconds.
 
-A person who leaves a group in the secret's `requesters` tag does not wait for the ten minutes.
-The version the proxy compares includes the group members' version, so the person's next call
-after a sync's write that drops them reads the grant again, and the release checks refuse it. A
-call the proxy already carries ends at its next watch check
-([A group's secret](#a-groups-secret)).
+A person who leaves a group in the secret's `requesters` tag, and whom no other entry of the tag
+admits, does not wait for the ten minutes. The version the proxy compares includes the group
+members' version, so the person's next call after a sync's write that drops them reads the grant
+again, and the release checks refuse it. A call the proxy already carries ends when a watch check
+reads the refusal ([A group's secret](#a-groups-secret)).
 
 The proxy checks the grant's expiry and its cached values again after reading the entire body
 of an AWS request without a payload hash or a Limited Slack post. It refuses the request if

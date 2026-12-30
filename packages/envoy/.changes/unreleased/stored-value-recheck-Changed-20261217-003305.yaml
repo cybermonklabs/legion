@@ -4,11 +4,12 @@ body: |-
   `gh` or GitLab token, for ten minutes from the read that took it, and then reads the grant
   again, which runs the release checks again. Before, it held such a value until a reread of the
   secret, a policy change or the grant's end, so a grant that only the release checks came to
-  refuse, as when its person left a Google group the secret's `requesters` tag names, went on
-  carrying the value while its connection still read as live. Now the first call ten minutes
-  after the read of such a grant is refused, a call the proxy carries is ended at its watcher's
-  next check (one 13-second watch interval and one read later), and the pod drops the value. A read that
-  fails leaves the grant holding no values, so the next request reads it again.
+  refuse went on carrying the value while its connection still read as live. Now the first call
+  ten minutes after the read of such a grant is refused, a call the proxy carries is ended when a
+  watch check reads the refusal, and the pod drops the value. A read that fails leaves the grant
+  holding no values, so the next request reads it again. A person who leaves a group in the
+  secret's `requesters` tag, and whom no other entry of the tag admits, is refused sooner, at
+  their next call after the sync's write.
 
   An AWS call the proxy signs that carries no payload-hash header, and a Limited Slack post, are
   read in whole before anything of them leaves, so the proxy now reads the grant's values again

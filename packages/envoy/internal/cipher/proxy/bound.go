@@ -57,14 +57,14 @@ func nearExpiry(expires, now time.Time) bool {
 
 // storedRecheck is how long the proxy holds a stored value - one with no expiry of its own, such
 // as a person's gh or GitLab token - from the read that took it before it reads the grant again.
-// A person who leaves a group the secret's requesters tag names does not wait for it: the version
-// the proxy compares (GrantSource.PolicyVersion) holds the group members' version, so the next
-// call after the sync's write that drops the person reads the grant again under the release
-// checks, which refuse it, and a call the proxy carries ends at its watcher's next check. Ten
-// minutes bounds the rest, a refusal that only those checks make, that moves no version the proxy
-// compares and that no connection read sees: it is how long a stored credential may outlive such a
-// refusal on a new call; a call the proxy carries ends at its watcher's first check after that, at
-// most watchInterval later.
+// A person who leaves a group the secret's requesters tag names, and whom no other entry of the
+// tag admits, does not wait for it: the version the proxy compares (GrantSource.PolicyVersion)
+// holds the group members' version, so the next call after the sync's write that drops the person
+// reads the grant again under the release checks, which refuse it, and a call the proxy carries
+// ends when a watch read reads the refusal. Ten minutes bounds the rest, a refusal that only those
+// checks make, that moves no version the proxy compares and that no connection read sees: it is
+// how long a stored credential may outlive such a refusal on a new call; a call the proxy carries
+// ends when a watch read after that reads the refusal, which watchInterval says when to expect.
 const storedRecheck = 10 * time.Minute
 
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed

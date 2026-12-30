@@ -1254,8 +1254,9 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 // while its connection still reads as live and no version the proxy compares moves, as the rows
 // here refuse it with the rig's version left as it is. So the proxy holds such a value for ten
 // minutes from the read that took it at most. A person who leaves a group the secret's requesters
-// tag names is refused sooner, at the next call after the sync's write, since that version holds
-// the group members' (TestAPersonWhoLeavesARequestersGroupIsRefusedTheStoredValueAtTheNextCall).
+// tag names, and whom no other entry of the tag admits, is refused sooner, at the next call after
+// the sync's write, since that version holds the group members'
+// (TestAPersonWhoLeavesARequestersGroupIsRefusedTheStoredValueAtTheNextCall).
 // A grant still live is read again at ten minutes and its calls keep their value; a grant the
 // release checks refuse is refused at the first call ten minutes after the read, the service is
 // sent nothing, and the pod no longer holds the value. A minted capability's value ends with its
