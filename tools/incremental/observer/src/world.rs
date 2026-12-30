@@ -1669,11 +1669,11 @@ impl World {
         self.state().spans.fork(tid);
     }
 
-    /// A priority is asked for, or set, which works or not by the one before. A process starts with the client's, so its own
-    /// is a fact of the machine (`nice`); its threads are the same process. Another process's is never kept, also where that
-    /// is one of the work's: somebody can change it at any moment.
+    /// A priority is asked for, or set, which works or not by the one before. A process starts with the one of its maker, so
+    /// that of each process of the unit is the client's, a fact of the machine (`nice`). That of another process is never
+    /// kept, also where it is one of the work's: another unit can have set it.
     fn priority(&self, tid: i32, who: i32) {
-        if who == 0 || mem::group(who) == mem::group(tid) {
+        if who == 0 || mem::group(who) == mem::group(tid) || self.state().spans.is_of_one_unit(tid, who) {
             self.host(tid, "nice");
         } else {
             self.gap(tid, "process", "it asks for the priority of another process".to_owned());

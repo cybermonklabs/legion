@@ -640,6 +640,28 @@ fn eight_programs_side_by_side_are_eight_spans() {
     }
 }
 
+/// A program that ends what it started looks at each process below it, and `stat` holds the priority too.
+#[test]
+fn the_priority_of_a_process_of_the_unit_is_a_question_and_that_of_another_one_a_gap() {
+    let unit = |name: &str, work: &str| {
+        format!("/bin/sh -c 'test -e $INCREMENTAL_MARK/begin/{name}; {work}; test -e $INCREMENTAL_MARK/end/{name}' $!")
+    };
+    let own = unit("own", "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!; wait");
+    let line =
+        format!("sleep 5 & {}; {own}; kill $!; echo ok; read stop", unit("other", "cat /proc/$0/stat > /dev/null"));
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(&line, if accepts { "priority-family" } else { "priority-of" }, accepts);
+        assert_eq!(worker.hear(), "ok");
+        let own = worker.watched.seen("own", &[], &[]);
+        assert_eq!(own.gaps, Vec::<String>::new());
+        let nice = |asked: &[(Ask, Got)]| asked.iter().any(|(ask, _)| *ask == Ask::Host("nice".to_owned()));
+        assert!(nice(&own.asked), "{:?}", own.asked);
+        let other = worker.watched.seen("other", &[], &[]);
+        assert_eq!(other.gaps, ["process: it asks for the priority of another process"], "accepts {accepts}");
+        worker.end();
+    }
+}
+
 #[test]
 fn a_program_that_the_kernel_refused_changes_no_family() {
     let (scratch, mut settings) = ready("refused-exec");

@@ -752,6 +752,20 @@ impl Spans {
         self.known.contains(&pid)
     }
 
+    /// Whether this process belongs to the unit that this thread works for, or has ended. Where no unit is marked, all the work
+    /// is one.
+    pub fn is_of_one_unit(&self, tid: i32, who: i32) -> bool {
+        let units = |tid| self.open_in(&mem::parents(tid).iter().map(|(who, _)| *who).collect::<Vec<_>>());
+        let asking = units(tid);
+        if mem::process(who).is_none() {
+            return self.is_known(who);
+        }
+        if asking.is_empty() {
+            return !self.by_family && self.open.values().all(Vec::is_empty) && mem::whose(who) == mem::Whose::Work;
+        }
+        units(who) == asking
+    }
+
     /// Every process of the work that was ever seen.
     pub fn known(&self) -> Vec<i32> {
         self.known.iter().copied().collect()

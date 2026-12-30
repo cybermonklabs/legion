@@ -93,12 +93,22 @@ pub fn cases() -> Vec<Case> {
         odd("whether another thread lives", &["probe", "tkill", &me], gap("process: it asks for a process")),
         odd("whether another group lives", &["probe", "killpg", &me], gap("process: it asks for a process")),
         odd("the same of itself and of its child", &["probe-own"], Want::Same),
-        sh(
-            "the priority of its own child",
-            &format!("sleep 5 & {} probe getpriority $!; kill $!", super::ODD),
-            gap(PRIORITY),
+        has(
+            sh(
+                "the priority of its own child",
+                &format!("sleep 5 & {} probe getpriority $!; kill $!", super::ODD),
+                Want::Same,
+            ),
+            r#"{"host":"nice"}"#,
         ),
-        sh("the priority of its own child in /proc", "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!", gap(PRIORITY)),
+        has(
+            sh(
+                "the priority of its own child in /proc",
+                "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!",
+                Want::Same,
+            ),
+            r#"{"host":"nice"}"#,
+        ),
         odd(
             "the priority of its group",
             &["own-priority", "group"],

@@ -110,8 +110,10 @@ A process starts with the client's identity, limits and priority. The identity a
 priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
 question only where the work asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
 `setpriority`, `nice` (which the C library makes of those two), the `sched_get*` and `sched_set*` calls for a priority,
-`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. The priority of another
-process, also of one of the work's, and of a group of processes is a gap: somebody can change it at any moment.
+`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. A process starts with the
+priority of its maker, so to ask for that of another process of the same unit is the same question: a program that ends what
+it started reads `/proc/<pid>/stat` of each. The priority of a process outside the unit, also of one of the work's, and of a
+group of processes is a gap: another unit, or somebody else, can have changed it.
 
 ## How it watches
 
