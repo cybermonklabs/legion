@@ -148,6 +148,20 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	if err := st.RecordTaskSession(ctx, reserved, "some-other-session"); !errors.Is(err, ErrTaskCustodyChanged) {
 		t.Fatalf("a different session replaced the existing launch session: %v", err)
 	}
+	read, found, err := st.AttemptLaunch(ctx, key.Issue, key.Attempt, key.Launch)
+	if err != nil || !found || read.TaskLaunch != key || read.BindingID != reserved.BindingID || read.Claim != worker.Token || read.Session != worker.Session {
+		t.Fatalf("the launch of the attempt = %+v, %v, %v, want the reserved one with its session", read, found, err)
+	}
+	for name, other := range map[string]claim.TaskLaunch{
+		"another issue":          {Issue: "LEGION-210", Attempt: key.Attempt, Launch: 1},
+		"another attempt":        {Issue: key.Issue, Attempt: uuid.NewString(), Launch: 1},
+		"another launch":         {Issue: key.Issue, Attempt: key.Attempt, Launch: 2},
+		"no attempt that is one": {Issue: key.Issue, Attempt: "run-1", Launch: 1},
+	} {
+		if read, found, err := st.AttemptLaunch(ctx, other.Issue, other.Attempt, other.Launch); err != nil || found {
+			t.Fatalf("%s: the launch = %+v, %v, %v, want none and no error", name, read, found, err)
+		}
+	}
 	again, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
 	if err != nil || again.BindingID != reserved.BindingID || again.Session != worker.Session {
 		t.Fatalf("lost confirmation recovered %+v, %v, want the exact launch %s and session %s", again, err, reserved.BindingID, worker.Session)

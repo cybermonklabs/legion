@@ -25,7 +25,6 @@ go_library(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/oidc",
         "@com_github_google_uuid//:uuid",

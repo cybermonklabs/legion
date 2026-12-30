@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -46,7 +45,7 @@ var (
 	ErrPodTokenRequired       = errors.New("a pod enrollment's renewal must carry its projected token")
 	ErrPodSelfEnrollOnly      = errors.New("a pod's own machine login enrols that pod alone")
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
-	ErrSessionInvalid         = errors.New("an enrolment's session name breaks the broker's rule for one: " + exchange.SessionRule + "; and " + contracts.ServiceSendTargetRule)
+	ErrSessionInvalid         = errors.New("an enrolment's session name breaks the broker's rule for one: " + exchange.SessionRule + "; and " + exchange.ReceiptSessionRule)
 	ErrSessionReserved        = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
 	ErrPodNotLaunched         = errors.New("this machine login does not launch the pods of that service account")
 	ErrMachineLoginEnded      = errors.New("the machine login that enrolled this session has ended")
@@ -387,8 +386,7 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 
 // Create records in as an enrollment. Its session, the name a caller states or the name the broker
 // gives a person's pod, is where the broker sends the receipt for each of its requests, through
-// Envoy's listener, so Create takes only a name that listener sends to
-// (contracts.ServiceSendTarget), beside the token exchange's rule (exchange.ValidSession).
+// Envoy's listener, so Create takes only a name exchange.ReceiptSession takes.
 func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
 	if in.Kind == "tmux" {
 		return s.createTmux(ctx, cred, in)
@@ -405,7 +403,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
 		return Enrollment{}, ErrSessionReserved
 	}
-	if in.SessionID != nil && *in.SessionID != "" && (!exchange.ValidSession(*in.SessionID) || !contracts.ServiceSendTarget(*in.SessionID)) {
+	if in.SessionID != nil && *in.SessionID != "" && !exchange.ReceiptSession(*in.SessionID) {
 		return Enrollment{}, ErrSessionInvalid
 	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
@@ -449,7 +447,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 				return Enrollment{}, err
 			}
 			name := podperson.SessionName(claims.PodUID)
-			if !exchange.ValidPersonPodSession(name) || !contracts.ServiceSendTarget(name) {
+			if !exchange.ReceiptSession(name) {
 				return Enrollment{}, fmt.Errorf("%w: the pod UID %q does not make a valid broker-generated session name", ErrPodIdentity, claims.PodUID)
 			}
 			if recorded := sandbox.Recorded(); exchange.ValidSession(recorded) {
@@ -1000,7 +998,7 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	if session != nil && (!exchange.ValidStoredSession(*session) || !contracts.ServiceSendTarget(*session)) {
+	if session != nil && !exchange.ReceiptSession(*session) {
 		session = nil
 	}
 	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)

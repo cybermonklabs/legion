@@ -96,20 +96,76 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
 }
 
+// taskWorkHold names what holds an issue's task work back.
+type taskWorkHold string
+
+const (
+	taskWorkFree     taskWorkHold = ""
+	taskWorkReplaced taskWorkHold = "the daemon is being replaced"
+	taskWorkReleased taskWorkHold = "the project is being released"
+	taskWorkPaused   taskWorkHold = "the project is paused"
+	taskWorkStopped  taskWorkHold = "the issue is stopped"
+	taskWorkUnread   taskWorkHold = "the daemon could not read it"
+)
+
 func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (bool, error) {
+	hold, err := w.taskWorkHold(ctx, issue)
+	return hold == taskWorkFree && err == nil, err
+}
+
+// taskWorkHold says what holds the work of an issue back, and nothing when none does. A daemon that
+// is being replaced, a project release and a pause hold the work for a while; a stopped issue ends
+// it. The answer of "may I start" tells those apart, and taskLaunchAllowed does not.
+func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskWorkHold, error) {
 	if w.releaseMark.held() {
-		return false, nil
+		return taskWorkReplaced, nil
 	}
 	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
-	if err != nil || found && release.EndedAt.IsZero() {
-		return false, err
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if found && release.EndedAt.IsZero() {
+		return taskWorkReleased, nil
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
-	if paused || err != nil {
-		return false, err
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if paused {
+		return taskWorkPaused, nil
 	}
 	stoppedBy, err := w.bootStore.IssueStopSource(ctx, issue)
-	return stoppedBy == "" && err == nil, err
+	if err != nil {
+		return taskWorkUnread, err
+	}
+	if stoppedBy != "" {
+		return taskWorkStopped, nil
+	}
+	return taskWorkFree, nil
+}
+
+// bindTaskText saves the launch's task text in Dispatch. The agent of a run that gets its task with
+// a command reads it there, so a launch without a saved text starts nothing. The text is written
+// after the first confirmation, because it is written out of what that confirmation answered.
+func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.TaskWorkflowClient,
+	launch store.SavedTaskLaunch, binding report.Binding, snapshot dispatch.WorkflowSnapshot, confirmed report.Confirmation, text string,
+) (report.Confirmation, error) {
+	binding.TaskText = &report.TaskText{Text: text, ReviewBase: confirmed.ReviewBase, ReviewComparison: confirmed.ReviewComparison}
+	if snapshot.Plan != nil {
+		binding.TaskText.PlanID = snapshot.Plan.ID
+		if snapshot.Plan.Version != nil {
+			binding.TaskText.PlanVersion = *snapshot.Plan.Version
+		}
+	}
+	bound, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
+	if err != nil {
+		return report.Confirmation{}, err
+	}
+	if bound.TaskText == nil || bound.TaskText.BoundAt == nil {
+		return report.Confirmation{}, fmt.Errorf("Dispatch saved no task text for %s attempt %s launch %d, and its agent reads its task there",
+			launch.Issue, launch.Attempt, launch.Launch)
+	}
+	return bound, nil
 }
 
 func taskCustodyRefusal(err error) bool {
@@ -252,6 +308,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
+	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
 	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
 		sum := sha256.Sum256([]byte(agent))
 		name = fmt.Sprintf("task-%x", sum[:12])
@@ -542,6 +599,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	c := m.View().Claim
+	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
 	productionInPod := podRuntime && attempt.Definition.Type == "production"
@@ -549,6 +607,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		string(c.Token) == queued.Claim && c.Issue == issue &&
 		int64(c.Pending.Generation) == queued.Generation && cmp.Or(c.Pending.Entry, c.Pending.PhaseAssignmentEntry) ==
 		cmp.Or(queued.Entry, queued.PhaseAssignmentEntry)
+	serving := c
+	if adoptQueued {
+		serving.Pending = nil
+	}
+	byCommand = supervise.TaskByCommand(serving, byCommand, processByCommand)
+	noDelivery := byCommand
+	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
+		if err := m.DropAgentRelaunch(ctx, noDelivery); err != nil {
+			return err
+		}
+		c = m.View().Claim
+	}
 	if pending := c.Pending; pending != nil && pending.TaskLaunch != nil && *pending.TaskLaunch == launch.TaskLaunch &&
 		pending.TaskLaunchProof == launch.TaskLaunchProof && pending.GitHubLeaseRole == "" &&
 		c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil {
@@ -574,13 +644,27 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	sessionOwed := readyProcess && launch.Session == ""
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
-			if !sessionOwed && (running || launch.ProcessGeneration != 0) {
+			switch {
+			case noDelivery:
+				if err := m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof); err != nil {
+					return err
+				}
+				c = m.View().Claim
+			case !sessionOwed && (running || launch.ProcessGeneration != 0):
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+			default:
+				adopted = c.Pending.ID
 			}
-			adopted = c.Pending.ID
 		} else {
 			if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil || launch.Launch <= 1 ||
 				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
+				if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
+					(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
+					return m.StartTaskProcess(ctx, "", nil)
+				}
+				if noDelivery {
+					m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
+				}
 				return nil
 			}
 			previous := launch.TaskLaunch
@@ -598,6 +682,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 					current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
 			}
 			if !recoverNotice(c) {
+				if noDelivery {
+					m.TaskMessageBlocked("the recovery notice does not match the recorded predecessor process")
+				}
 				return nil
 			}
 		}
@@ -677,6 +764,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
 	var refusal taskLaunchRefusal
 	if errors.As(err, &refusal) {
+		w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if err != nil {
@@ -697,8 +785,34 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, sup.deps.CommentReviews), PlanTask: slot.Key,
+	if binding.Session != "" || awaitingProcessSession {
+		byCommand = processByCommand
+	}
+	noDelivery = byCommand
+	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
+	if err != nil {
+		return err
+	}
+	if byCommand {
+		bound, err := w.bindTaskText(ctx, client, launch, binding, snapshot, confirmed, text)
+		if taskCustodyRefusal(err) {
+			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
+			var refused *dispatch.Error
+			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
+				return fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err)
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if bound.Placement == nil || *bound.Placement != *confirmed.Placement {
+			return store.ErrTaskCustodyChanged
+		}
+		confirmed = bound
+	}
+	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if c.Locator.HasGitHubRoleRoute() && sup.deps.GitHubLeaseRole != nil && (binding.Session != "" || adoptQueued) {
 		delivery.Role = taskRole
@@ -706,6 +820,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err != nil {
 			return err
 		}
+	}
+	if adoptQueued && noDelivery {
+		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery, true); err != nil {
+			return err
+		}
+		adopted = ""
+		c = m.View().Claim
 	}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
@@ -720,7 +841,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if adopted != "" {
 			// The recorded session opens the send of the kept delivery, so its text is written first.
-			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
+			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery, false); err != nil {
 				return err
 			}
 		}
@@ -732,6 +853,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if adopted != "" {
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+		}
+		if noDelivery {
+			return nil
 		}
 		return m.Handle(ctx, delivery)
 	}
@@ -760,7 +884,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	if adopted != "" {
-		if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
+		if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery, false); err != nil {
 			return err
 		}
 	}
