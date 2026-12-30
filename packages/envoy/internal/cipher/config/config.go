@@ -1219,9 +1219,10 @@ type Config struct {
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
 	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
-	// natscallout Start); unset, no JWT is admitted. All unset, or
-	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
-	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
+	// natscallout Start); unset, no JWT is admitted. Without BROKER_NATS_URLS the broker runs no
+	// auth service, and it refuses to start where a seed file, one of the two audiences,
+	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
+	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
 	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
@@ -1264,7 +1265,9 @@ type Config struct {
 	// an older one. The broker refuses to start where native is offered and it has no grant for a
 	// session on native or no install line, where new sessions get native and it is not offered to
 	// every session, and where session ids are named and native is not offered; with restore, only
-	// a value that is wrong on its own is refused.
+	// a value that is wrong on its own is refused. A broker without BROKER_NATS_URLS takes the four
+	// too, for the tokens that it gives out: each copy that gives out tokens needs the same four
+	// values, since a new session's token names a path before the hub has stored one.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1476,7 +1479,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_ENVOY_TOKEN_FILE", noSharedEnvoyBearer},
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
-	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
+	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only the dedicated test broker takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
 }
 
 var ignoredVars = []struct{ name, reason string }{

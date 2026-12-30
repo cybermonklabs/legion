@@ -909,9 +909,9 @@ func publicURLPortZero(publicURL string) bool {
 	return err == nil && port == 0
 }
 
-// testTimeUnitAllowed is false in every ordinary build of the broker. Only a build with the tag
-// cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
-var testTimeUnitAllowed = false
+var testTimeUnitFlag string
+
+var testTimeUnitAllowed = testTimeUnitFlag == "enabled"
 
 type testSetting struct {
 	name string

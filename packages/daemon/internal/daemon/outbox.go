@@ -780,17 +780,70 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	if errors.As(cause, &failure) {
 		wrote = failure.wrote
 	}
-	notice, err := record.NewOutboxRow(row.Issue, statusWriteRefused(row.Issue, payload, cause, wrote), r.now().UTC())
-	if err != nil {
-		return func(context.Context, pgx.Tx) error { return err }, nil, false
-	}
-	follow := func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
+	notice := statusWriteRefused(row.Issue, payload, cause, wrote)
+	follow := func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }
 	told := func() {
 		r.log.Error("outbox status write refused by Dispatch; its architect is told what the issue holds now",
 			"row", row.ID, "issue", row.Issue, "status", payload.Status,
 			"status_set", wrote.status, "reason_posted", wrote.reason, "error", storetext.FarSideError(cause.Error()))
 	}
 	return follow, told, false
+}
+
+func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice record.Notice) error {
+	enqueue := func(to string, payload record.OutboxPayload) error {
+		row, err := record.NewOutboxRow(to, payload, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}
+	issue, route, err := r.readNoticeRoute(ctx, tx, key, map[string]noticeRoute{})
+	if errors.Is(err, errNoticeUnroutable) || err == nil && notice.Kind == "message-refused" && route.root.Lingers() {
+		return enqueue(key, notice)
+	}
+	if err != nil {
+		return err
+	}
+	runs := r.ownerRuns(route.coming)
+	var failed error
+	reads := func(token claim.Token) bool {
+		owner, _ := token.IssueKey()
+		run, err := r.records.RoleRun(ctx, tx, token, route.issues[owner], claim.RoleArchitect)
+		failed = cmp.Or(failed, err)
+		held := r.supervisedClaim(token)
+		stop := workflow.ActingStop(run, route.root)
+		if slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
+			return queued.ID > max(stop, held.StoppedStartRow) && queued.Request.StartsWork()
+		}) {
+			return true
+		}
+		return stop == 0 && !held.StopHolds() && !stoppedWithTree(route.root.Lingers(), held) &&
+			(runs(token) || owner == route.root.Key && wakesRoot(route.root, held))
+	}
+	architect := func(issue string) claim.Token {
+		token, _ := claim.NewToken(route.project, issue, claim.RoleArchitect)
+		return token
+	}
+	to, payload := key, record.OutboxPayload(notice)
+	if !reads(architect(key)) {
+		above := record.OwningIssue(route.project, route.issues, issue, true, reads)
+		if above != key && reads(architect(above)) {
+			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
+			to, payload = above, notice
+		} else {
+			if notice.Kind == "close-refused" {
+				notice.Reason += " Only an architect can call close_root: for that, start one of this tree again with retry."
+			}
+			notice.Reason += fmt.Sprintf(" No architect runs to settle what this leaves undone on %s, so it is yours: settle it, or ask a person with `dispatch ask`.", key)
+			notice.Kind = record.ArchitectEscalationNotice
+			payload = record.ControllerNotice(notice)
+		}
+	}
+	if failed != nil {
+		return failed
+	}
+	return enqueue(to, payload)
 }
 
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
@@ -1308,11 +1361,8 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
-	notice, err := record.NewOutboxRow(row.Issue, record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}, r.now().UTC())
-	if err != nil {
-		return func(context.Context, pgx.Tx) error { return err }, nil
-	}
-	return func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }, func() {
+	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: told}
+	return func(ctx context.Context, tx pgx.Tx) error { return r.tellRefusal(ctx, tx, row.Issue, notice) }, func() {
 		r.log.Warn("outbox close request refused by Dispatch; its architect is told", "row", row.ID, "issue", row.Issue,
 			"error", storetext.FarSideError(cause.Error()))
 	}
@@ -3923,6 +3973,51 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 	return read && now == pod
 }
 
+var errIssueSuspensionSuperseded = errors.New("the issue suspension no longer holds for its task Pod")
+
+func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.NativeTaskScopeEndReader, issue, target string) (*string, error) {
+	if reader == nil {
+		return nil, nil
+	}
+	census, ok := r.trees.(interface {
+		NativeIssueTaskScopes(context.Context, string, string) ([]store.NativeTaskScope, error)
+	})
+	if !ok {
+		return nil, errors.New("issue suspension cannot read its native task launches")
+	}
+	launches, err := census.NativeIssueTaskScopes(ctx, r.project, issue)
+	if err != nil || len(launches) == 0 {
+		return nil, err
+	}
+	pod, err := reader.NativeIssuePod(ctx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if target != "" && pod != target {
+		return nil, errIssueSuspensionSuperseded
+	}
+	for _, launch := range launches {
+		loc := launch.ProcessLocator
+		if loc == nil || loc.Claim != launch.Claim || loc.Sandbox == nil || loc.Sandbox.PodUID == "" {
+			return nil, wait.Errorf("issue %s suspension cannot read the Pod of native task claim %s", issue, launch.Claim)
+		}
+		if loc.Sandbox.PodUID != pod {
+			continue
+		}
+		ended, err := reader.NativeTaskScopeEnd(ctx, *loc, launch.ProcessGeneration, launch.LaunchRecordedAt)
+		if errors.Is(err, runtime.ErrPodGone) {
+			return nil, errIssueSuspensionSuperseded
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !ended {
+			return nil, wait.Errorf("issue %s suspension waits for native task scope of claim %s in Pod %s", issue, launch.Claim, pod)
+		}
+	}
+	return &pod, nil
+}
+
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) (runErr error) {
 	var authorized bool
 	if r.releaseOutsideForTeam != nil {
@@ -3943,23 +4038,84 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
 		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
 	ended := true
-	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
+	scopeReader, _ := suspender.(runtime.NativeTaskScopeEndReader)
+	var nativePod *string
+	reauthorize := func(ctx context.Context) (bool, error) {
+		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
+		if err != nil || !act {
+			ended = false
+		}
+		return act, err
+	}
+	authorize := func(ctx context.Context) (bool, error) {
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
 			r.log.Info("outbox suspension finished without acting: the runtime did not confirm the target pod",
 				"issue", row.Issue, "pod", value.PodUID)
 			ended = false
 			return false, nil
 		}
-		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
-		ended = act
-		authorized = act && err == nil
-		if authorized && r.releaseOutsideForTeam != nil {
+		act, err := reauthorize(ctx)
+		if err != nil || !act {
+			return false, err
+		}
+		nativePod, err = r.checkNativeTaskScopes(ctx, scopeReader, row.Issue, value.PodUID)
+		if err != nil {
+			return false, err
+		}
+		if nativePod != nil {
+			act, err = reauthorize(ctx)
+			if err != nil || !act {
+				return false, err
+			}
+		}
+		authorized = true
+		if r.releaseOutsideForTeam != nil {
 			if err := r.releaseOutsideForTeam(ctx, row, true); err != nil {
 				return false, err
 			}
 		}
-		return act, err
-	}); err != nil {
+		return true, nil
+	}
+	settle := func(ctx context.Context, _ runtime.ActRead) error {
+		if nativePod == nil {
+			return nil
+		}
+		current, err := scopeReader.NativeIssuePod(ctx, row.Issue)
+		if err != nil {
+			return err
+		}
+		if current != *nativePod {
+			return errIssueSuspensionSuperseded
+		}
+		return nil
+	}
+	var err error
+	if resumable, ok := suspender.(runtime.IssueSuspenderWithReceipt); ok && row.LeaseToken != "" {
+		receipt := runtime.IssueSuspensionReceipt{
+			Key:               fmt.Sprintf("%d/%d", row.ID, row.CreatedAt.UnixMicro()),
+			SandboxUID:        value.SandboxUID,
+			SandboxGeneration: value.SandboxGeneration,
+			BindSandbox: func(ctx context.Context, uid string, generation int64) error {
+				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.BindIssueSuspensionSandbox(ctx, tx, row, uid, generation)
+				})
+			},
+			Reauthorize: reauthorize,
+		}
+		var resumed bool
+		resumed, err = resumable.SuspendIssueWithReceipt(ctx, row.Issue, value.Tree, receipt, authorize, settle)
+		authorized = authorized || resumed
+	} else {
+		err = suspender.SuspendIssue(ctx, row.Issue, value.Tree, authorize, settle)
+	}
+	switch {
+	case errors.Is(err, runtime.ErrSandboxChanged):
+		r.log.Info("outbox suspension left a changed Sandbox alone", "issue", row.Issue)
+		ended = false
+	case errors.Is(err, errIssueSuspensionSuperseded):
+		r.log.Info("outbox suspension finished without acting: the native task Pod changed", "issue", row.Issue)
+		ended, authorized = false, false
+	case err != nil:
 		return err
 	}
 	if ended {

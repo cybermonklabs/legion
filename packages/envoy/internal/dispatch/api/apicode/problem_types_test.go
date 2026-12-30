@@ -1,8 +1,8 @@
 package apicode
 
 import (
-	"go/parser"
-	"go/token"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -11,35 +11,28 @@ import (
 // once and sorted, and a name no route declares a condition for keeps its meaning alone.
 func TestTheConditionsTheRoutesDeclareFollowAMeaningAsOneSentence(t *testing.T) {
 	t.Parallel()
-	plain, err := ProblemTypes(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	meaning := map[string]string{}
-	for _, item := range plain {
+	for _, item := range ProblemTypes(nil) {
 		meaning[item.Code] = item.Meaning
 	}
-	declared, err := ProblemTypes([]Refusal{
+	declared := ProblemTypes([]Refusal{
 		{Condition: IssueMissing, Code: AskNotFound},
 		{Condition: AskMissing, Code: AskNotFound},
 		{Condition: AskMissing, Code: AskNotFound},
 		{Condition: IssueMissing, Code: DependencyCycle},
 		{Condition: ProjectMissing, Code: ParentCycle},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(declared) != len(plain) {
-		t.Fatalf("ProblemTypes gives %d names with the routes' conditions, and %d without them", len(declared), len(plain))
+	if len(declared) != len(meaning) {
+		t.Fatalf("ProblemTypes gives %d names with the routes' conditions, and %d without them", len(declared), len(meaning))
 	}
 	reached := 0
 	for _, item := range declared {
 		want := meaning[item.Code]
 		switch item.Code {
 		case AskNotFound.Name():
-			want, reached = strings.TrimSpace(want+" Routes answer it for: ask missing; issue missing."), reached+1
+			want, reached = want+" Routes answer it for: ask missing; issue missing.", reached+1
 		case ParentCycle.Name():
-			want, reached = strings.TrimSpace(want+" Routes answer it for: issue missing; project missing."), reached+1
+			want, reached = want+" Routes answer it for: issue missing; project missing.", reached+1
 		}
 		if item.Meaning != want {
 			t.Errorf("%s's meaning = %q, want %q", item.Code, item.Meaning, want)
@@ -58,80 +51,29 @@ func TestJoinedMeaningsHoldEachSentenceOnce(t *testing.T) {
 	}
 }
 
-// ProblemTypes takes a code's meaning from the doc comment of the var that declares
-// it, from the sentence that begins with the code's identifier to the end of that paragraph: a
-// comment that describes a run of codes, a group's comment, a later paragraph and a sentence that
-// begins with a longer identifier are not its meaning.
-func TestAMeaningStartsAtTheSentenceThatBeginsWithTheCodesIdentifier(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ name, src, ident, want string }{
-		{
-			name: "a section line, then the code's own sentence",
-			src: `
-	// The refusals writeHandlerError answers from graphstore's write checks: both versions'
-	// write paths reach writeHandlerError, so both answer each code alike.
-	// AuthorNamesNobody refuses author-only visibility when graphstore.ProvesAuthor cannot
-	// distinguish the credential's author, as with the deployment's shared bearer.
-	AuthorNamesNobody = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden)
-`,
-			ident: "AuthorNamesNobody",
-			want:  "AuthorNamesNobody refuses author-only visibility when graphstore.ProvesAuthor cannot distinguish the credential's author, as with the deployment's shared bearer.",
-		},
-		{
-			name: "a section comment above the first code of a run",
-			src: `
-	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
-	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
-	// ids answer the broker's own 404 as one of these.
-	AskNotFound               = v2Only("ASK_NOT_FOUND", http.StatusNotFound)
-	AgentTokenNotFound        = v2Only("AGENT_TOKEN_NOT_FOUND", http.StatusNotFound)
-`,
-			ident: "AskNotFound",
-			want:  "",
-		},
-		{
-			name: "the var group's comment",
-			src: `
-	AgentTokenNotFound = v2Only("AGENT_TOKEN_NOT_FOUND", http.StatusNotFound)
-`,
-			ident: "AgentTokenNotFound",
-			want:  "",
-		},
-		{
-			name: "a later paragraph",
-			src: `
-	// InternalError is a failure of the server's own.
-	//
-	// Its name is not the code's.
-	InternalError = both("INTERNAL", http.StatusInternalServerError)
-`,
-			ident: "InternalError",
-			want:  "InternalError is a failure of the server's own.",
-		},
-		{
-			name: "another identifier that the code's begins",
-			src: `
-	// InvalidAskBlock refuses an ask block.
-	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest)
-`,
-			ident: "InvalidAsk",
-			want:  "",
-		},
-	} {
-		src := "package apicode\n\n// The codes of the row.\nvar (" + row.src + ")\n"
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, "codes.go", src, parser.ParseComments)
-		if err != nil {
-			t.Fatalf("%s: %v", row.name, err)
-		}
-		line := 1 + strings.Count(src[:strings.Index(src, "\t"+row.ident+" ")], "\n")
-		ident, doc, found := declarationAt(fset, file, line)
-		if !found || ident != row.ident {
-			t.Errorf("%s: the declaration at line %d is %q, %t, want %s", row.name, line, ident, found, row.ident)
-			continue
-		}
-		if got := docMeaning(doc, ident); got != row.want {
-			t.Errorf("%s: meaning = %q, want %q", row.name, got, row.want)
+func meaninglessV2Codes(codes []Code) []string {
+	var meaningless []string
+	for _, code := range codes {
+		if code.InV2() && strings.TrimSpace(code.Meaning()) == "" {
+			meaningless = append(meaningless, fmt.Sprintf("%s declares no meaning, so its entry among the problem types says nothing of it", code))
 		}
 	}
+	return meaningless
+}
+
+// Each code /api/v2 answers declares what it means, the text ProblemTypes gives under its name.
+func TestEachV2CodeDeclaresAMeaning(t *testing.T) {
+	t.Parallel()
+	for _, meaningless := range meaninglessV2Codes(All()) {
+		t.Error(meaningless)
+	}
+	t.Run("a v2 code with an empty meaning fails it, naming the code", func(t *testing.T) {
+		t.Parallel()
+		codes := All()
+		index := slices.Index(codes, ParentCycle)
+		codes[index].meaning = " "
+		if found := meaninglessV2Codes(codes); len(found) != 1 || !strings.HasPrefix(found[0], ParentCycle.String()+" ") {
+			t.Fatalf("All() with %s's meaning blank: findings %q, want one naming it", ParentCycle, found)
+		}
+	})
 }
