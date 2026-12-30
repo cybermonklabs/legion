@@ -82,6 +82,7 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	revisionHeld      map[string]int64
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -2162,6 +2163,9 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 	revision := b.lastSeq(key)
 	for _, event := range events {
 		revision = max(revision, event.Seq)
+	}
+	if held, holding := b.revisionHeld[key]; holding {
+		revision = min(revision, held)
 	}
 	open := issue.status != record.DoneStatus
 	blockedBy := []string{}
