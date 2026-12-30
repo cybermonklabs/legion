@@ -120,27 +120,22 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				return fmt.Errorf("%w: the worker pod lacks %s", api.ErrTaskTakeRefused, lack.Names(agent, role))
 			}
 		}
-		var branch string
-		launch := baseLaunch
-		if !claim.IsBuiltin(role) {
+		launch := taskLaunchSpec{Definition: task, Outside: true}
+		if launch.usesRepositoryRole(role) {
+			var err error
+			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, 0, role)
+			if err != nil {
+				return err
+			}
+		} else if !claim.IsBuiltin(role) {
 			read, err := w.defaultBranches.Fresh(ctx, repo)
 			if err != nil {
 				return takeRepositoryReadError(repo, err)
 			}
-			branch = read.DefaultBranch
-			launch.repositoryRoles = func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error) {
-				if w.roleFiles == nil {
-					return nil, fmt.Errorf("read task role %q of %s: the daemon has no repository role reader", role, repo)
-				}
-				roles, refused, err := w.roleFiles.readDefinitions(ctx, repo, branch, []string{string(role)}, true)
-				if definition, bad := refused[string(role)]; bad {
-					return nil, fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, definition.Reason)
-				}
-				return roles, err
-			}
+			launch.DefaultBranch = read.DefaultBranch
 		}
 		worker := supervise.Claim{Issue: issue, Role: role}
-		resolved, err := launch.resolveTaskRole(ctx, worker, taskLaunchSpec{Definition: task}, repo, branch)
+		resolved, err := baseLaunch.resolveTaskRole(ctx, worker, launch, repo, launch.DefaultBranch)
 		if err != nil {
 			var undefinedRole undefinedTaskRoleError
 			if errors.As(err, &undefinedRole) {
@@ -155,7 +150,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 			return appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type}, nil
 		}}
 		credential := appauth.GitHubCredential(w.apps, w.repositories.servesRepository, s.cfg.RepositoryRenames, s.plan.installed, s.plan.left, apps, s.log)
-		scoped, err := launch.scopesTaskRepository(ctx, issue, repo)
+		scoped, err := baseLaunch.scopesTaskRepository(ctx, issue, repo)
 		if err != nil {
 			return err
 		}
@@ -191,9 +186,37 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		if !strings.EqualFold(read.Name.String(), served.String()) {
 			return fmt.Errorf("the launch credential answered for %s instead of %s", read.Name, served)
 		}
-		_, err = launch.repositoryRole(ctx, worker, repo, read.DefaultBranch)
+		_, err = baseLaunch.repositoryRole(ctx, worker, repo, read.DefaultBranch)
 		return err
 	}
+}
+
+func (w *workflowRuntime) readOutsideTaskRole(ctx context.Context, repo ghrepo.Repository, repositoryID int64, role claim.Role) (string, *stepplan.PlanRole, error) {
+	read, err := w.defaultBranches.fetch(ctx, repo)
+	if err != nil {
+		return "", nil, takeRepositoryReadError(repo, err)
+	}
+	served := w.repositories.serving(repo)
+	if !strings.EqualFold(read.Name.String(), served.String()) {
+		return "", nil, fmt.Errorf("the repository role source answered for %s instead of %s", read.Name, served)
+	}
+	if repositoryID > 0 && read.ID != uint64(repositoryID) {
+		return "", nil, fmt.Errorf("the repository role source answered for repository ID %d instead of %d", read.ID, repositoryID)
+	}
+	if w.roleFiles == nil {
+		return "", nil, fmt.Errorf("read task role %q of %s: the daemon has no repository role reader", role, repo)
+	}
+	definitions, refused, err := w.roleFiles.readDefinitions(ctx, repo, read.DefaultBranch, []string{string(role)}, true)
+	if err != nil {
+		return "", nil, err
+	}
+	if refusal, bad := refused[string(role)]; bad {
+		return "", nil, fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, refusal.Reason)
+	}
+	if len(definitions) == 0 {
+		return read.DefaultBranch, nil, nil
+	}
+	return read.DefaultBranch, &definitions[0], nil
 }
 
 func takeRepositoryReadError(repo ghrepo.Repository, err error) error {

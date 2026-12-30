@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -38,6 +40,8 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		customRole = "source-builder"
 	)
 	var takes, recoveries, sourceStatus, githubStatus, githubReads atomic.Int32
+	var wrongRepository atomic.Bool
+	var wrongRepositoryID atomic.Bool
 	var modelUnavailable, roleUnavailable, rolePublished atomic.Bool
 	var rateLimitRemaining atomic.Pointer[string]
 	var roleListingStatus, roleFileStatus, roleListings, roleFiles atomic.Int32
@@ -153,7 +157,15 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 			w.WriteHeader(int(status))
 			return
 		}
-		writeOutsideTaskTestJSON(t, w, map[string]string{"full_name": repository, "default_branch": "main"})
+		if wrongRepository.Load() {
+			writeOutsideTaskTestJSON(t, w, map[string]string{"full_name": "acme/other", "default_branch": "unexpected-branch"})
+			return
+		}
+		id := 81
+		if wrongRepositoryID.Load() {
+			id = 181
+		}
+		writeOutsideTaskTestJSON(t, w, map[string]any{"full_name": repository, "default_branch": "main", "id": id})
 	}})
 	w.defaultBranches = newDefaultBranches(w.apps, w.repositories, w.githubAPI, time.Minute, time.Now)
 	w.roleFiles = newRepositoryRoles(w.apps, w.repositories, w.githubAPI, w.defaultBranches, r.cfg.Project, nil, time.Now, quietLogger())
@@ -271,9 +283,15 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	rateLimitRemaining.Store(nil)
 	roleOverride.Store(&dispatch.WorkflowTask{Role: customRole})
 	requireFailure("undefined custom role on a readable repository", http.StatusConflict, "TASK_TAKE_REFUSED", 1)
+	wrongRepository.Store(true)
+	requireFailure("a repository read answers for another target", http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE", 1)
+	wrongRepository.Store(false)
 	repo, err := ghrepo.Parse("the source fixture", repository)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cached, err := w.defaultBranches.Named(ctx, repo); err != nil || cached.DefaultBranch != "main" {
+		t.Fatalf("the wrong source answer must not supply the cached branch: %+v (%v)", cached, err)
 	}
 	if roles, err := w.roleFiles.definedRoles(ctx, repo, "main"); err != nil || len(roles) != 0 {
 		t.Fatalf("prime the ordinary launch role listing before the outage: %v (%v)", roles, err)
@@ -321,6 +339,21 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	if view.Issue != source || view.People == nil || view.People.Status.Value != "backlog" || len(view.Tasks) != 1 || view.Tasks[0].Key != key ||
 		len(view.Attempts) != 1 || view.Attempts[0].ID != attempt {
 		t.Fatalf("the scheduler did not get exactly the granted source task: %+v", view)
+	}
+	place := report.Placement{Repository: repository, Revision: head, RepositoryID: 81}
+	spawn, err := w.selectedTaskLaunchSpec(ctx, view, view.Attempts[0], team, place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := supervise.Claim{Issue: team, Role: customRole}
+	resolved, err := launchSpecs(s.cfg, &s.plan, s.log, false, nil, nil, nil).resolveTaskRole(ctx, worker, spawn, repo, spawn.DefaultBranch)
+	if err != nil || resolved.prompt != "Build the original task.\n" {
+		t.Fatalf("the granted task must launch using the newly published role instead of the earlier cached listing: prompt %q (%v)", resolved.prompt, err)
+	}
+	wrongRepositoryID.Store(true)
+	listed := roleListings.Load()
+	if _, err := w.selectedTaskLaunchSpec(ctx, view, view.Attempts[0], team, place); err == nil || roleListings.Load() != listed {
+		t.Fatalf("launch must refuse a replaced repository ID before reading a role from it: %v", err)
 	}
 	var saved int
 	if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2 and attempt::text = $3`, source, key, attempt).Scan(&saved); err != nil || saved != 1 {

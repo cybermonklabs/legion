@@ -134,6 +134,12 @@ func roleApps(read planRoleReader) appauth.RoleApps {
 			if d.Role == string(role) && d.RolePrompt != nil {
 				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil
 			}
+			if d.Role == string(role) && task.Outside && task.usesRepositoryRole(role) {
+				if selected := task.RepositoryRole; selected != nil && selected.Name == string(role) {
+					return appauth.Planned{Defines: true, Type: selected.Type}, nil
+				}
+				return appauth.Planned{}, nil
+			}
 		}
 		defined, found, err := read.of(ctx, issue, role)
 		if err != nil {

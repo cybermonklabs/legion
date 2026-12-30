@@ -30,6 +30,16 @@ type taskLaunchSpec struct {
 	PodUID              string
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
+	RepositoryRole      *stepplan.PlanRole
+}
+
+func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
+	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.generatedRetro(role)
+}
+
+func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
+	d := task.Definition
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
 }
 
 func taskRuntimeRole(name string) claim.Role {
@@ -65,8 +75,7 @@ func (e undefinedTaskRoleError) Error() string {
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
-	if c.Role == claim.RoleRetro && d.Role == string(claim.RoleRetro) &&
-		d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/") {
+	if task.generatedRetro(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
@@ -75,10 +84,19 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
 		}
-	} else if !claim.IsBuiltin(c.Role) && s.repositoryRoles != nil && !repo.IsZero() {
-		roles, err := s.repositoryRoles(ctx, repo, branch)
-		if err != nil {
-			return claimRole{}, err
+	} else if !claim.IsBuiltin(c.Role) {
+		var roles []stepplan.PlanRole
+		switch {
+		case task.Outside:
+			if task.RepositoryRole != nil {
+				roles = []stepplan.PlanRole{*task.RepositoryRole}
+			}
+		case s.repositoryRoles != nil && !repo.IsZero():
+			var err error
+			roles, err = s.repositoryRoles(ctx, repo, branch)
+			if err != nil {
+				return claimRole{}, err
+			}
 		}
 		read = func(_ context.Context, _ string, name claim.Role) (record.PlanRole, bool, error) {
 			for _, definition := range roles {

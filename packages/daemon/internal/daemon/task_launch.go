@@ -955,6 +955,11 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
+		role := taskRuntimeRole(launch.Definition.Role)
+		if launch.usesRepositoryRole(role) {
+			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, placement.RepositoryID, role)
+			return launch, err
+		}
 		read, err := w.defaultBranches.Named(ctx, repo)
 		if err != nil {
 			return taskLaunchSpec{}, err
