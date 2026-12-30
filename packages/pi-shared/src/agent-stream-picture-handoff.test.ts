@@ -482,7 +482,7 @@ test("T9 a batch that commits a live row does not evict another row's picture", 
 });
 
 test.each(["restore", "batch"] as const)(
-  "T9 a %s reads each source message once for the picture evidence of all its rows",
+  "T9 a %s reads each source message once, and each row's own copy once more, for the picture evidence of all its rows",
   (path) => {
     let reads = 0;
     const rows = Array.from({ length: 150 }, (_, index) => toolResult(index + 1, 48));
@@ -502,7 +502,41 @@ test.each(["restore", "batch"] as const)(
     stream.noteViewer();
     if (path === "restore") stream.restore(rows);
     else stream.commitBatch(SUBJECT, rows, () => undefined);
-    expect({ held: holdBytes(stream), reads }).toEqual({ held: 0, reads: rows.length });
+    expect({ held: holdBytes(stream), reads }).toEqual({ held: 0, reads: 2 * rows.length });
     expect(replayToolResult(stream, "picture-150").result.images).toHaveLength(1);
   }
 );
+
+test("T9 a live commit with a picture reads only the source messages added since the last one", () => {
+  let reads = 0;
+  const rows = Array.from({ length: 150 }, (_, index) => toolResult(index + 1, 48));
+  const messages: unknown[] = [...rows];
+  const source = new Proxy(messages, {
+    get(target, property, receiver) {
+      if (typeof property === "string" && /^\d+$/u.test(property)) reads += 1;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const stream = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: () => materializedHistory(source) });
+  stream.noteViewer();
+  stream.restore(rows);
+  const perCommit: number[] = [];
+  for (let index = rows.length + 1; index <= rows.length + 10; index += 1) {
+    const row = toolResult(index, 48);
+    messages.push(row);
+    reads = 0;
+    stream.record(SUBJECT, row, false, undefined, "journal");
+    perCommit.push(reads);
+  }
+  expect({ held: holdBytes(stream), perCommit }).toEqual({
+    held: 0,
+    perCommit: Array.from({ length: 10 }, () => 2),
+  });
+  expect(replayToolResult(stream, "picture-160").result.images).toHaveLength(1);
+});

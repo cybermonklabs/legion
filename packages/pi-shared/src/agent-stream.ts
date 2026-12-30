@@ -291,6 +291,7 @@ interface AttachedHistory {
   readonly covers: (row: OrderedHistoryEntry, raw?: unknown) => boolean;
   readonly coversAsync: (row: OrderedHistoryEntry) => boolean | Promise<boolean>;
   readonly pageable: () => SourceCoverage | undefined;
+  readonly coverageForTests: () => AgentStreamCoverageCheck | undefined;
   readonly hasEarlier: () => boolean;
   readonly generation: number;
   readonly secret: Uint8Array;
@@ -317,6 +318,32 @@ interface PageIndex {
   readonly walk: TranscriptWalk;
   readonly rows: TranscriptRows;
   read: number;
+}
+
+interface CoverageWalk {
+  readonly walk: TranscriptWalk;
+  readonly found: Map<string, { readonly at: number | undefined; last: number }>;
+  readonly borrowed: Set<string>;
+  read: number;
+}
+
+interface KeptCoverage extends CoverageWalk {
+  readonly revision: number;
+  readonly source: WeakRef<readonly unknown[]>;
+  stale: boolean;
+}
+
+export interface AgentStreamCoverageAnswers {
+  readonly held: readonly (readonly [string, boolean])[];
+  readonly walk: readonly (readonly [
+    string,
+    { readonly at: number | undefined; readonly last: number },
+  ])[];
+}
+
+export interface AgentStreamCoverageCheck {
+  readonly kept: AgentStreamCoverageAnswers;
+  readonly fresh: AgentStreamCoverageAnswers;
 }
 
 const ENVOY_CARD = "envoy-message";
@@ -537,6 +564,7 @@ export class AgentStreamPublisher {
   #pendingWatch = false;
   #observedThrough = 0;
   #pageIndex: PageIndex | undefined;
+  #coverage: KeptCoverage | undefined;
   #conversation: AgentStreamConversationFrame | undefined;
   #seq: number;
   #cleared: ConversationCleared | undefined;
@@ -588,12 +616,20 @@ export class AgentStreamPublisher {
     const ids = new Set([...this.#toolStarts.keys(), ...this.#toolEnds]);
     let toolBytes = 0;
     for (const id of ids) toolBytes += id.length * 2;
+    let coverageBytes = 0;
+    for (const key of this.#coverage?.found.keys() ?? [])
+      coverageBytes += 2 * key.length + 3 * Float64Array.BYTES_PER_ELEMENT;
     return {
       rows: { count: this.#history.size, bytes: this.#ringBytes },
       pictures: this.#pictures.retained(),
       toolIds: { count: ids.size, bytes: toolBytes },
       pageIndex: this.#pageIndex?.rows.retained() ?? { rows: 0, bytes: 0 },
+      coverage: { rows: this.#coverage?.found.size ?? 0, bytes: coverageBytes },
     };
+  }
+
+  coverageForTests(): AgentStreamCoverageCheck | undefined {
+    return this.#historySource?.coverageForTests();
   }
 
   get generation(): number {
@@ -799,34 +835,6 @@ export class AgentStreamPublisher {
     cursorPrefix = ""
   ): void {
     this.#seq += 1;
-    const coverage = (
-      transcript: AgentStreamHistoryRead<M, Body>,
-      heldAt?: (key: string) => number | undefined
-    ): SourceCoverage => {
-      const { positionOf } = transcript;
-      const walk = transcriptWalk();
-      const found = new Map<string, { readonly at: number | undefined; last: unknown }>();
-      for (const candidate of transcript.messages) {
-        let at: number | undefined;
-        let key: string | undefined;
-        if (positionOf === undefined) {
-          const entry = this.#placeNext(walk, candidate, undefined, undefined, heldAt);
-          at = entry?.at;
-          key = entry?.key;
-        } else {
-          at = positionOf(candidate)?.at;
-          key = readSlot(candidate, at)?.key;
-        }
-        if (key === undefined) continue;
-        const seen = found.get(key);
-        if (seen === undefined) found.set(key, { at, last: candidate });
-        else seen.last = candidate;
-      }
-      return (row, raw) => {
-        const seen = found.get(row.key);
-        return seen !== undefined && seen.at === row.at && (raw === undefined || seen.last === raw);
-      };
-    };
     const readNow = (): AgentStreamHistoryRead<M, Body> | undefined => {
       const transcript = source.read();
       if (!(transcript instanceof Promise)) return transcript;
@@ -840,23 +848,31 @@ export class AgentStreamPublisher {
       covers: (row, raw) => {
         try {
           const transcript = readNow();
-          return transcript !== undefined && coverage(transcript)(row, raw);
+          return (
+            transcript !== undefined &&
+            this.#covered(this.#keptWalk(transcript), transcript.messages)(row, raw)
+          );
         } catch {
           return false;
         }
       },
       coversAsync: (row) => {
-        const kept = (key: string) => this.#heldAfterCut(key, row);
+        const proved = (read: AgentStreamHistoryRead<M, Body>) =>
+          this.#covered(
+            this.#walkCoverage(read.messages, read.positionOf, undefined, (key) =>
+              this.#heldAfterCut(key, row)
+            ),
+            read.messages
+          )(row);
         try {
           const transcript = source.read();
-          if (!(transcript instanceof Promise)) {
-            return transcript !== undefined && coverage(transcript, kept)(row);
-          }
+          if (!(transcript instanceof Promise))
+            return transcript !== undefined && proved(transcript);
           return transcript
             .then(
               async (read) =>
                 read !== undefined &&
-                coverage(read, kept)(row) &&
+                proved(read) &&
                 (await read.withMessageBodies(async () => true)) === true
             )
             .catch(() => false);
@@ -867,10 +883,27 @@ export class AgentStreamPublisher {
       pageable: () => {
         try {
           const transcript = readNow();
-          return transcript === undefined ? undefined : coverage(transcript);
+          return transcript === undefined
+            ? undefined
+            : this.#covered(this.#keptWalk(transcript), transcript.messages);
         } catch {
           return undefined;
         }
+      },
+      coverageForTests: () => {
+        const transcript = readNow();
+        if (transcript === undefined) return undefined;
+        const answers = (walk: CoverageWalk): AgentStreamCoverageAnswers => {
+          const covered = this.#covered(walk, transcript.messages);
+          return {
+            held: Array.from(this.#history.values(), (row) => [row.key, covered(row)] as const),
+            walk: [...walk.found],
+          };
+        };
+        return {
+          kept: answers(this.#keptWalk(transcript)),
+          fresh: answers(this.#walkCoverage(transcript.messages, transcript.positionOf)),
+        };
       },
       readPage: async (boundary) => {
         const revision = this.#historyRevision;
@@ -909,6 +942,7 @@ export class AgentStreamPublisher {
     this.#historyRevision += 1;
     this.#historySource = history;
     this.#pageIndex = undefined;
+    this.#coverage = undefined;
     if (this.#ordering !== undefined) {
       this.#ordering = undefined;
       this.#pendingOrder = undefined;
@@ -1007,6 +1041,7 @@ export class AgentStreamPublisher {
     this.#pendingOrder = undefined;
     this.#ordering = undefined;
     this.#pageIndex = undefined;
+    this.#coverage = undefined;
     this.#historyEvicted = false;
     this.#floor = undefined;
     this.#cutProofs = undefined;
@@ -1799,6 +1834,9 @@ export class AgentStreamPublisher {
     }
     this.#ringBytes += entry.charge - (previous?.charge ?? 0);
     this.#history.set(entry.key, entry);
+    const kept = this.#coverage;
+    const walked = kept?.found.get(entry.key);
+    if (kept !== undefined && walked !== undefined && walked.at !== entry.at) kept.stale = true;
     if (entry.live !== undefined) this.#liveKey = entry.key;
     else if (this.#liveKey === entry.key) this.#liveKey = undefined;
     if (evict) this.#evict();
@@ -1809,6 +1847,8 @@ export class AgentStreamPublisher {
     const entry = this.#history.get(key);
     if (entry === undefined) return;
     this.#pageIndex?.rows.move(entry.historyTie, entry.at);
+    const kept = this.#coverage;
+    if (kept?.borrowed.has(key)) kept.stale = true;
     this.#ringBytes -= entry.charge;
     this.#history.delete(key);
     this.#pictures.release(entry.token);
@@ -2058,6 +2098,83 @@ export class AgentStreamPublisher {
       if (row.at >= oldest && row.committed && row.live === undefined && !inBranch.has(row.key))
         this.#drop(row.key);
     }
+  }
+
+  #walkCoverage<M>(
+    messages: readonly M[],
+    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined,
+    state: CoverageWalk = {
+      borrowed: new Set(),
+      found: new Map(),
+      read: 0,
+      walk: transcriptWalk(),
+    },
+    heldAt?: (key: string) => number | undefined
+  ): CoverageWalk {
+    const borrowed = (key: string) => state.borrowed.add(key);
+    for (let index = state.read; index < messages.length; index += 1) {
+      const candidate = messages[index];
+      if (candidate === undefined) continue;
+      let at: number | undefined;
+      let key: string | undefined;
+      if (positionOf === undefined) {
+        const entry = this.#placeNext(
+          state.walk,
+          candidate,
+          undefined,
+          undefined,
+          heldAt,
+          borrowed
+        );
+        at = entry?.at;
+        key = entry?.key;
+      } else {
+        at = positionOf(candidate)?.at;
+        key = readSlot(candidate, at)?.key;
+      }
+      if (key === undefined) continue;
+      const seen = state.found.get(key);
+      if (seen === undefined) state.found.set(key, { at, last: index });
+      else seen.last = index;
+    }
+    state.read = messages.length;
+    return state;
+  }
+
+  #covered<M>(state: CoverageWalk, messages: readonly M[]): SourceCoverage {
+    return (row, raw) => {
+      const seen = state.found.get(row.key);
+      return (
+        seen !== undefined &&
+        seen.at === row.at &&
+        (raw === undefined || messages[seen.last] === raw)
+      );
+    };
+  }
+
+  #keptWalk<M, Body>(transcript: AgentStreamHistoryRead<M, Body>): CoverageWalk {
+    const { messages, positionOf } = transcript;
+    let kept = this.#coverage;
+    if (
+      kept === undefined ||
+      kept.stale ||
+      kept.revision !== this.#historyRevision ||
+      kept.source.deref() !== messages ||
+      messages.length < kept.read
+    ) {
+      kept = {
+        borrowed: new Set(),
+        found: new Map(),
+        read: 0,
+        revision: this.#historyRevision,
+        source: new WeakRef(messages),
+        stale: false,
+        walk: transcriptWalk(),
+      };
+      this.#coverage = kept;
+    }
+    this.#walkCoverage(messages, positionOf, kept);
+    return kept;
   }
 
   #passCoverage(): SourceCoverage {
@@ -2409,7 +2526,8 @@ export class AgentStreamPublisher {
     raw: M,
     positionOf: ((message: M) => { readonly at: number } | undefined) | undefined,
     indexed?: TranscriptRows,
-    heldAt: (key: string) => number | undefined = (key) => this.#history.get(key)?.at
+    heldAt: (key: string) => number | undefined = (key) => this.#history.get(key)?.at,
+    borrowed?: (key: string) => void
   ): TranscriptEntry<M> | undefined {
     const { order, walked } = walk;
     const position = positionOf?.(raw);
@@ -2420,7 +2538,15 @@ export class AgentStreamPublisher {
     if (key === walk.restartAt) order.reset();
     const tie = indexed === undefined ? undefined : historyTie({ key, at: 0 });
     const first = tie === undefined ? walked.get(key) : indexed?.atOfTie(tie);
-    const at = heldAt(key) ?? first ?? position?.at ?? order.next(message.timestamp, key);
+    const held = heldAt(key);
+    const own = first ?? position?.at;
+    const at = held ?? own ?? order.next(message.timestamp, key);
+    if (
+      borrowed !== undefined &&
+      held !== undefined &&
+      held !== (own ?? order.next(message.timestamp, key))
+    )
+      borrowed(key);
     order.count({ at, key });
     if (first === undefined && tie === undefined) walked.set(key, at);
     return { at, key, raw, ...(tie !== undefined && { historyTie: tie }) };
