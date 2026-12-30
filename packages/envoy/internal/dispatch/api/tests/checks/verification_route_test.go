@@ -313,9 +313,9 @@ func TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead(t *testing.T) {
 }
 
 // TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge merges #70 at its head
-// beside #71, another merged pull request of the issue whose time of merge Dispatch does not hold.
-// The decision reads #70 at its own head and asks no order of the issue's merges: k1's pass and c1's
-// CI run at the head both still count.
+// beside #71 at another commit and #72 at the same head, merged pull requests of the issue whose
+// times of merge Dispatch does not hold. The decision reads #70 at its own head and asks no order of
+// the issue's merges: k1's pass and c1's CI run at the head both still count.
 func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck+"\n"+gateBranchCICheck)
@@ -340,12 +340,13 @@ func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *
 	merged := time.Now().Add(-time.Minute)
 	r.Head(t, 70, gateBranch, apitest.HeadCommit, &merged)
 	r.Head(t, 71, gateBranch, apitest.NewHeadCommit, &merged)
+	r.Head(t, 72, gateBranch, apitest.HeadCommit, &merged)
 	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(),
-		`update pull_request_heads set merged_at = null, attribution_rule = $2 where repo = $1 and number = 71`,
+		`update pull_request_heads set merged_at = null, attribution_rule = $2 where repo = $1 and number in (71, 72)`,
 		r.repo, delivery.AttributionRuleVersion); err != nil {
-		t.Fatalf("leave #71 merged at no time Dispatch holds: %v", err)
+		t.Fatalf("leave #71 and #72 merged at no time Dispatch holds: %v", err)
 	}
-	decided("#70 merged beside #71, merged at no time Dispatch holds")
+	decided("#70 merged beside #71 and #72, merged at no time Dispatch holds")
 }
 
 // TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim gives #70, whose

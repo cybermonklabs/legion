@@ -44,9 +44,9 @@ func (v *VerificationReader) DesignGateOpen(ctx context.Context, issueKey string
 
 // Checks answers the issue's before-merge checks that apply to pr, each passing where the merge
 // gate's rules read a standing pass at pr.Head. The stored head row, open or merged, places pr,
-// with no merge bot claim filter: the issue that the row or a link names owns pr here. The read
-// takes only the issue's heads at pr.Head, so no order of the issue's merges holds it. A failed
-// read of a check's evidence, which leaves the gate's results unread, answers an error.
+// with no merge bot claim filter: the issue that the row or a link names owns pr here. CI is read
+// at pr.Head alone, so no order of the issue's merges holds it. A failed read of a check's
+// evidence, which leaves the gate's results unread, answers an error.
 func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr verification.PR) ([]verification.Check, error) {
 	body, gate, err := v.gate.verificationChecksAt(ctx, issueKey, pr.Head, pr.Repo, pr.Number)
 	if err != nil {

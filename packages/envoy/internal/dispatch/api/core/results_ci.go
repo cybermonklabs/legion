@@ -94,9 +94,9 @@ type CiGate struct {
 	CiOKAbsent    map[string]bool `json:"-" dispatch:"private"`
 	Records       []string        `json:"-" dispatch:"private"`
 	ListenerHeads int             `json:"-" dispatch:"private"`
-	// AtHead narrows each issue's attributed heads to those at the read's own commit, where any is:
-	// the verification decision reads one pull request at its stored head, open or merged, and no
-	// other head of its issue, so no order of the issue's merged heads is asked.
+	// AtHead reads CI at the read's own commit alone: the issue's heads there, open or merged, and
+	// no other, so no order of the issue's merged heads is asked. The verification decision reads one
+	// pull request at its stored head.
 	AtHead bool `json:"-" dispatch:"private"`
 }
 
@@ -792,6 +792,9 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		if scope != "" {
 			attributed = repositoryHeads(attributed, scope)
 		}
+		if reader.ciAtHead {
+			return withNamedCommitHeads(nil, attributed, reader.at), true, nil
+		}
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
 			if head.Open {
@@ -809,7 +812,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		if !ordered {
 			return nil, false, nil
 		}
-		if scope != "" || reader.gateHeads != nil || reader.atHead {
+		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				head := attributed[newest]
 				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})

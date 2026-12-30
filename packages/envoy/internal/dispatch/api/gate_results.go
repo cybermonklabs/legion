@@ -114,8 +114,8 @@ func (g *GateReader) checksAt(ctx context.Context, issueKey, head, repo string, 
 // verificationChecksAt reads the issue's checks at head with the merge gate's CI rules, as checksAt
 // does, for the verification decision: the issue's stored heads place the pull request, with no
 // merge bot claim filter (the stored row's fork fact still sets where a check applies); CI is read
-// at head itself where no open head holds it, with no order of the issue's merged heads; and the
-// read is read-only, so it writes no refreshed head and asks for no whole CI read.
+// at head alone, with no order of the issue's merged heads; and the read is read-only, so it writes
+// no refreshed head and asks for no whole CI read.
 func (g *GateReader) verificationChecksAt(ctx context.Context, issueKey, head, repo string, number int) (core.IssueCheckResults, *core.CiGate, error) {
 	return g.checksReadAt(ctx, issueKey, head, repo, number, &core.CiGate{AtHead: true}, true)
 }

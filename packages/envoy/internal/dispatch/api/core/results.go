@@ -160,7 +160,7 @@ func (s *Server) discoverIssueChecks(
 			return IssueCheckResults{}, reader, err
 		}
 		if gate != nil {
-			reader.gateHeads, reader.atHead = gate.Heads, gate.AtHead
+			reader.gateHeads, reader.ciAtHead = gate.Heads, gate.AtHead
 		}
 		reader.learn(ctx, checks)
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)

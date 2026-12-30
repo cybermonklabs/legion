@@ -50,28 +50,10 @@ func (c *ComparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if err == nil && c.gateHeads != nil {
 		heads, err = c.gateHeads.Heads(ctx, c.server, issueKey, heads)
 	}
-	if err == nil && c.atHead {
-		heads = headsAtCommit(heads, c.at)
-	}
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}
 	return heads, err
-}
-
-// headsAtCommit keeps the heads at commit, where any is (CiGate.AtHead); the commit compares as
-// withNamedCommitHeads compares it.
-func headsAtCommit(heads []delivery.AttributedHead, commit string) []delivery.AttributedHead {
-	var at []delivery.AttributedHead
-	for _, head := range heads {
-		if head.HeadSHA == commit {
-			at = append(at, head)
-		}
-	}
-	if len(at) == 0 {
-		return heads
-	}
-	return at
 }
 
 func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
