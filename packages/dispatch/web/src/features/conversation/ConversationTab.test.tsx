@@ -495,13 +495,16 @@ test("Conversation holds Reply while its composer sends", async () => {
     await waitFor(() =>
       expect(field.closest("fieldset")?.getAttribute("aria-disabled")).toBe("true")
     );
-    const reply = screen.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
-    expect(reply.disabled).toBe(true);
+    const reply = screen.getByRole("button", { name: "Reply" });
+    expect(reply).toHaveAttribute("aria-disabled", "true");
+    expect(reply.tabIndex).toBe(-1);
     await user.click(reply);
     expect(screen.queryByRole("button", { name: "Cancel reply" })).not.toBeInTheDocument();
 
     sent.reject(new Error("the server is down"));
     await screen.findByText("Couldn't send — network error");
+    expect(reply).not.toHaveAttribute("aria-disabled");
+    expect(reply.tabIndex).toBe(0);
     expect(createComment.mock.calls[0]).toEqual([
       "CORE-1",
       { body: "Status please" },
@@ -2747,8 +2750,8 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
     const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
       back: back.disabled,
-      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
-    }).toEqual({ back: false, reply: true });
+      reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
+    }).toEqual({ back: false, reply: "true" });
     act(() => field.focus());
 
     await user.keyboard("{Escape}");
@@ -2824,8 +2827,8 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     expect({
       back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
-      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
-    }).toEqual({ back: true, reply: true });
+      reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
+    }).toEqual({ back: true, reply: "true" });
     act(() => field.focus());
 
     await user.keyboard("{Escape}");

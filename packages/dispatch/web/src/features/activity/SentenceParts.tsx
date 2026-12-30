@@ -68,13 +68,13 @@ function isProse(part: SentencePart): part is ProsePart {
 }
 
 export function SentenceParts({
+  children,
   oneLine = false,
   parts,
-  text,
 }: {
+  children?: (part: string, index: number) => ReactNode;
   oneLine?: boolean;
   parts: readonly SentencePart[];
-  text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   const clamped = oneLine && parts.some(isProse);
   const drawn = parts.map((part, index) => {
@@ -110,7 +110,7 @@ export function SentenceParts({
     const words = (
       <AgentParts
         parts={[part]}
-        text={text === undefined ? undefined : (written) => text(written, index)}
+        text={children === undefined ? undefined : (written) => children(written, index)}
       />
     );
     return (
