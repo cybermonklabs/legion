@@ -65,7 +65,7 @@ const MAX_DRAIN_LIMIT_MS = 2 ** 31 - 1;
 let drainLimitMs = DEFAULT_DRAIN_LIMIT_MS;
 const tokenPattern = /(gh[opsur]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})/g;
 const loginPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
-const unknownSecretPattern = /UNKNOWN_SECRET|no agent secret has this name/;
+const unknownSecretPattern = /UNKNOWN_SECRET|does not serve a secret by this name to this session/;
 
 export function redactTokens(text: string): string {
   return text.replace(tokenPattern, "[redacted]");

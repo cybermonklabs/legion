@@ -782,7 +782,6 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -807,7 +806,6 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -845,7 +843,6 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [
         "cpu:3",

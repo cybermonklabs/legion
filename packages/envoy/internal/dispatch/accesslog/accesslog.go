@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -127,22 +128,42 @@ const (
 	advancesFormSeveral = "several"
 )
 
+// The pages of a continued issue list that its line names as continuation (continuationPage), so
+// a reader of the log tells a continued list's first pages and later pages apart, which query_keys
+// cannot: it names continuation=false as it names continuation=true.
+const (
+	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
+	// page_token and continuation=true: a first page that asks to keep its list.
+	ContinuationFirst = "first"
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
+	// page_token: a later page of a kept list.
+	ContinuationLater = "later"
+)
+
+const (
+	issueListRoute        = "/api/v2/issues"
+	projectIssueListRoute = "/api/v2/projects/{key}/issues"
+)
+
 type callerKey struct{}
 
 type recorder struct {
 	http.ResponseWriter
-	route                 string
-	mu                    sync.Mutex
-	caller                callerFacts
-	logID                 string
-	messageID             string
-	envoyEnvelopeID       string
-	envoyStoredAt         time.Time
-	pluginReceiptAcceptMS float64
-	advancesForm          string
-	searchKey             string
-	searchShape           string
-	searchFallback        string
+	route                  string
+	mu                     sync.Mutex
+	caller                 callerFacts
+	logID                  string
+	messageID              string
+	envoyEnvelopeID        string
+	envoyStoredAt          time.Time
+	pluginReceiptAcceptMS  float64
+	advancesForm           string
+	searchKey              string
+	searchShape            string
+	searchFallback         string
+	searchDegraded         string
+	searchDegradedCause    string
+	nearCopy, relatedCheck notedStep
 
 	uploadArtifactID      string
 	uploadArtifactVersion int
@@ -894,6 +915,112 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+const searchCausePrefix = "search_"
+
+// NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
+// of the answer's degraded member, which the line names as search_degraded, and cause, the
+// reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
+// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
+// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+func NoteSearchDegraded(ctx context.Context, reason, cause string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchDegraded, rec.searchDegradedCause = reason, cause
+	rec.mu.Unlock()
+}
+
+// The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
+// CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
+// request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
+// import of a GitHub issue, which no gate reads. The related-item check is CreateStepRan once it
+// ran after the create's commit, and CreateStepRefused for a create answered before its commit:
+// the gate's 409, or any later refusal, so no check ran.
+const (
+	CreateStepRan      = "ran"
+	CreateStepBound    = "bound"
+	CreateStepFailed   = "failed"
+	CreateStepExternal = "external"
+	CreateStepRefused  = "refused"
+)
+
+// CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
+// the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
+// step that did not run (CreateStepExternal, CreateStepRefused). AnswerMS and EmbedMS are the
+// related-item check's alone. AnswerMS is how long the check took from the moment it chose its
+// answer to the moment that answer was ready, its work after the choice (fillRelatedItems), nil
+// where it chose none. EmbedMS is how long its embedding call to the model provider ran, which
+// starts with the create's request and runs beside both steps, nil where no call ran.
+type CreateStep struct {
+	Step     string
+	MS       *int
+	AnswerMS *int
+	EmbedMS  *int
+}
+
+type notedStep struct {
+	step     string
+	ms       int
+	timed    bool
+	answerMS int
+	answered bool
+	embedMS  int
+	embedded bool
+}
+
+func noted(step CreateStep) notedStep {
+	kept := notedStep{step: step.Step}
+	if step.MS != nil {
+		kept.ms, kept.timed = *step.MS, true
+	}
+	if step.AnswerMS != nil {
+		kept.answerMS, kept.answered = *step.AnswerMS, true
+	}
+	if step.EmbedMS != nil {
+		kept.embedMS, kept.embedded = *step.EmbedMS, true
+	}
+	return kept
+}
+
+func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName, embedName string) []slog.Attr {
+	if s.step == "" {
+		return attrs
+	}
+	attrs = append(attrs, slog.String(stepName, s.step))
+	if s.timed {
+		attrs = append(attrs, slog.Int(msName, s.ms))
+	}
+	if s.answered {
+		attrs = append(attrs, slog.Int(answerName, s.answerMS))
+	}
+	if s.embedded {
+		attrs = append(attrs, slog.Int(embedName, s.embedMS))
+	}
+	return attrs
+}
+
+// NoteCreateSteps records on an issue create's line (POST /api/v1/issues, POST /api/v2/issues)
+// the two searches the create makes of its project: nearCopy, the near-copy gate before its
+// write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
+// commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
+// run, with the check's time from its choice of answer to its answer as related_answer_ms where it
+// chose one and its embedding call as related_embed_ms where one ran. The create calls it once
+// its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
+// commit names both, and again once the check has run, before it writes its answer; a later call
+// replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it
+// refuses, an import Dispatch already holds) names neither.
+func NoteCreateSteps(ctx context.Context, nearCopy, relatedCheck CreateStep) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.nearCopy, rec.relatedCheck = noted(nearCopy), noted(relatedCheck)
+	rec.mu.Unlock()
+}
+
 // NoteReadShape records on its request's line the form a route that reads in more than one form
 // read the request in, which the line names as read_shape: the line holds the path and never the
 // query, so a reader of the log tells the forms of one path apart by it. The route calls it once it
@@ -1487,6 +1614,16 @@ const (
 
 	fieldSearchFallback = "search_fallback"
 
+	fieldSearchDegraded = "search_degraded"
+
+	fieldNearCopyStep = "near_copy_step"
+	fieldNearCopyMS   = "near_copy_ms"
+
+	fieldRelatedCheckStep = "related_check_step"
+	fieldRelatedCheckMS   = "related_check_ms"
+	fieldRelatedAnswerMS  = "related_answer_ms"
+	fieldRelatedEmbedMS   = "related_embed_ms"
+
 	fieldCut = "cut"
 
 	fieldWebBuild = "web_build"
@@ -1537,6 +1674,8 @@ const (
 
 	fieldAborted = "aborted"
 
+	fieldContinuation = "continuation"
+
 	fieldRequestStartedAt = "request_started_at"
 
 	fieldMemberOf = "member_of"
@@ -1547,6 +1686,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	caller := rec.caller
 	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
+	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	advancesForm := rec.advancesForm
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1630,6 +1771,14 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if searchFallback != "" {
 		attrs = append(attrs, slog.String(fieldSearchFallback, searchFallback))
 	}
+	if searchDegraded != "" {
+		attrs = append(attrs, slog.String(fieldSearchDegraded, searchDegraded))
+		if searchDegradedCause != "" {
+			attrs = append(attrs, slog.String(searchCausePrefix+searchDegraded, searchDegradedCause))
+		}
+	}
+	attrs = nearCopy.attrs(attrs, fieldNearCopyStep, fieldNearCopyMS, "", "")
+	attrs = relatedCheck.attrs(attrs, fieldRelatedCheckStep, fieldRelatedCheckMS, fieldRelatedAnswerMS, fieldRelatedEmbedMS)
 	if ciHeadsSet {
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))
@@ -1640,7 +1789,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if build := pageBuild(rec.route, r); build != "" {
 		attrs = append(attrs, slog.String(fieldWebBuild, Clip(build)))
 	}
-	if keys := queryKeys(rec.route, r); keys != "" {
+	var query url.Values
+	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
+		query = r.URL.Query()
+	}
+	if keys := queryKeys(query); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
@@ -1691,6 +1844,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !closed {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
+	if page := continuationPage(rec.route, query); page != "" {
+		attrs = append(attrs, slog.String(fieldContinuation, page))
+	}
 	kind, key := caller.chargeKey(address)
 	shares.charge(kind, key, database)
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
@@ -1727,20 +1883,19 @@ func (rec *recorder) streamAttrs(attrs []slog.Attr, end time.Time, aborted bool)
 	return attrs
 }
 
-var issueListRoutes = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"}
+var issueListRoutes = []string{"/api/v1/issues", issueListRoute, projectIssueListRoute}
 
 var issueListQueryKeys = []string{
 	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
-	"closed_to", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent",
-	"pinned", "priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread",
-	"updated_from", "updated_since", "updated_to",
+	"closed_to", "continuation", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order",
+	"own", "page_token", "parent", "pinned", "priority", "project", "q", "ref", "roots", "route_status", "session",
+	"sort", "status", "unread", "updated_from", "updated_since", "updated_to",
 }
 
-func queryKeys(route string, r *http.Request) string {
-	if r.URL.RawQuery == "" || r.Method != http.MethodGet || !slices.Contains(issueListRoutes, route) {
+func queryKeys(query url.Values) string {
+	if len(query) == 0 {
 		return ""
 	}
-	query := r.URL.Query()
 	var used []string
 	for _, key := range issueListQueryKeys {
 		if query.Has(key) {
@@ -1748,6 +1903,19 @@ func queryKeys(route string, r *http.Request) string {
 		}
 	}
 	return strings.Join(used, ",")
+}
+
+func continuationPage(route string, query url.Values) string {
+	if route != issueListRoute && route != projectIssueListRoute {
+		return ""
+	}
+	switch {
+	case query.Has("page_token"):
+		return ContinuationLater
+	case slices.Contains(query["continuation"], "true"):
+		return ContinuationFirst
+	}
+	return ""
 }
 
 func wantsBrowserTiming(r *http.Request, route string) bool {
