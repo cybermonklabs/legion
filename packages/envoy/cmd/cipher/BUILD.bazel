@@ -489,7 +489,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_AIRLOCK_TLS, _POD_KEY_RETRY]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [
+            _AIRLOCK_TLS,
+            _POD_KEY_RETRY,
+        ]),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
