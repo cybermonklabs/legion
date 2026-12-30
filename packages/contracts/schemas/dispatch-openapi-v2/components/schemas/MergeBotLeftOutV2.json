@@ -5,9 +5,11 @@
       "type": "integer"
     },
     "check": {
+      "description": "The check that has not passed. Empty for a reader who does not see every project where no record says which pull requests it names.",
       "type": "string"
     },
     "fact": {
+      "description": "The fact that was not read. Empty for a reader who does not see every project where no record says which pull requests it names.",
       "type": "string"
     },
     "head": {

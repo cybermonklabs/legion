@@ -52,6 +52,7 @@
       ]
     },
     "staging": {
+      "description": "The staging id, or null when absent, hidden or missing for a reader who does not see every project.",
       "type": [
         "null",
         "string"

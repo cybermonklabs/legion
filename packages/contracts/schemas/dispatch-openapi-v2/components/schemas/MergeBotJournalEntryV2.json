@@ -62,6 +62,7 @@
       "type": "string"
     },
     "refused_reason": {
+      "description": "The refusal's words, or empty for none. Always empty for a reader who does not see every project, since no record says which pull requests they name.",
       "type": "string"
     },
     "staging": {

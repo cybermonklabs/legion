@@ -14,6 +14,7 @@
       "type": "array"
     },
     "tests": {
+      "description": "The labels of the failed tests. Always empty for a reader who does not see every project, since no record says which pull requests a label names.",
       "items": {
         "type": "string"
       },

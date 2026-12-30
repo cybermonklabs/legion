@@ -6,12 +6,14 @@
       "type": "string"
     },
     "group_id": {
+      "description": "The recorded group id, or null when absent, hidden or missing for a reader who does not see every project.",
       "type": [
         "null",
         "string"
       ]
     },
     "group_sha": {
+      "description": "The queue group's commit, or null when absent or no readable queue read names it for a reader who does not see every project.",
       "type": [
         "null",
         "string"
@@ -32,12 +34,14 @@
       "type": "integer"
     },
     "run": {
+      "description": "The recorded run id, or null when absent or no readable queue read names the outcome's group commit for a reader who does not see every project.",
       "type": [
         "null",
         "integer"
       ]
     },
     "test": {
+      "description": "The recorded failed test's label, or null when absent. The keys of issues that the reader cannot read are taken out of it, in capitals and in small letters.",
       "type": [
         "null",
         "string"

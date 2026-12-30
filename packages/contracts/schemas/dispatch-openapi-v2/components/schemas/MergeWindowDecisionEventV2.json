@@ -69,6 +69,7 @@
       "type": "string"
     },
     "source_id": {
+      "description": "The source event's recorded id. For group_started and group_ended, it is the staging id, or empty when hidden or missing for a reader who does not see every project.",
       "type": "string"
     },
     "verdict": {

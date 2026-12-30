@@ -5,6 +5,7 @@
       "type": "string"
     },
     "cancels": {
+      "description": "The cancelled work by its name, with a count. Always empty for a reader who does not see every project, since no record says which pull requests a name of work names.",
       "items": {
         "$ref": "#/components/schemas/MergeBotStagingCancelV2"
       },
@@ -18,9 +19,11 @@
       ]
     },
     "group_id": {
+      "description": "The recorded group id; empty when the group is hidden or missing for a reader who does not see every project.",
       "type": "string"
     },
     "half_of": {
+      "description": "The parent staging id, or null when absent, hidden or missing for a reader who does not see every project.",
       "type": [
         "null",
         "string"
@@ -48,6 +51,7 @@
       "type": "array"
     },
     "retried": {
+      "description": "The labels of the tests that a push retried. Always empty for a reader who does not see every project, since no record says which pull requests a label names.",
       "items": {
         "type": "string"
       },

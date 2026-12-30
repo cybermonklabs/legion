@@ -27,6 +27,7 @@
       "type": "string"
     },
     "retry": {
+      "description": "The tests that this push retries. Always empty for a reader who does not see every project, since no record says which pull requests a label names.",
       "items": {
         "$ref": "#/components/schemas/MergeBotRetryPairV2"
       },
