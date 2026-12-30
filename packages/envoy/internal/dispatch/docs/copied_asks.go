@@ -37,7 +37,7 @@ func copiedAskSources(
 	return readCopiedAskSources(ctx, tx, artifactID, owner, blocks, unindexed)
 }
 
-func unindexedAskBlockIDs(blocks []askBlock, rows map[string]model.Ask) []string {
+func unindexedAskBlockIDs(blocks []askBlock, rows map[string]asks.Ask) []string {
 	var unindexed []string
 	for _, block := range blocks {
 		if _, indexed := rows[block.id]; !indexed {
@@ -94,7 +94,7 @@ func readCopiedAskSources(
 			if document == artifactID {
 				continue
 			}
-			var eligible []model.Ask
+			var eligible []asks.Ask
 			for _, ask := range pending {
 				if _, stored := seen[ask.ID]; stored || ask.BlockID == nil ||
 					!slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
@@ -148,7 +148,7 @@ func readCopiedAskSources(
 	var earlier []string
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) {
+			if block.asks(candidate.ask.Previous()) {
 				break
 			}
 			earlier = append(earlier, candidate.ask.ID)
@@ -163,7 +163,7 @@ func readCopiedAskSources(
 	sources := map[string]copiedSource{}
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
+			if block.asks(candidate.ask.Previous()) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
 				sources[block.id] = candidate
 				break
 			}
@@ -173,7 +173,7 @@ func readCopiedAskSources(
 }
 
 type blockAsks struct {
-	rows    map[string]model.Ask
+	rows    map[string]asks.Ask
 	sources map[string]copiedSource
 	owner   *artifactOwner
 }
@@ -206,7 +206,7 @@ func blockAsksOf(
 	ctx context.Context,
 	tx pgx.Tx,
 	artifactID string,
-	rows map[string]model.Ask,
+	rows map[string]asks.Ask,
 	owner *artifactOwner,
 	blocks []askBlock,
 	copies copySourcesRead,
@@ -244,7 +244,7 @@ func (read blockAsks) askIDs() []string {
 }
 
 type copiedSource struct {
-	ask      model.Ask
+	ask      asks.Ask
 	document string
 }
 
@@ -331,7 +331,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 type documentAsks struct {
 	artifactID string
 	owner      artifactOwner
-	asks       []model.Ask
+	asks       []asks.Ask
 }
 
 func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
@@ -370,7 +370,7 @@ func oweIssueCopies(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
-		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
+		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask asks.Ask) bool { return ask.BlockID != nil }) {
 			projects = append(projects, document.owner.Project)
 		}
 	}
@@ -471,7 +471,7 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 	return owner, nil
 }
 
-func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
+func (s *Service) SettleCopiesOf(ctx context.Context, ask asks.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return err
@@ -488,7 +488,7 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
+func blockAskDocument(ctx context.Context, ask asks.Ask) (pgx.Tx, documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil, documentAsks{}, errUnjoined
@@ -500,7 +500,7 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 	if err != nil {
 		return nil, documentAsks{}, err
 	}
-	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []asks.Ask{ask}}, nil
 }
 
 func likeLiteral(text string) string {
@@ -552,7 +552,7 @@ type askDecision struct {
 	at    time.Time
 }
 
-func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
+func (history askHistory) shownBy(block askBlock, ask asks.Ask) bool {
 	decided, known := history.decidedAt(ask)
 	for _, wording := range history.wordings {
 		if wording.until == 0 || !block.asks(wording.content) {
@@ -565,7 +565,7 @@ func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
 	return false
 }
 
-func (history askHistory) decidedAt(ask model.Ask) (event int64, known bool) {
+func (history askHistory) decidedAt(ask asks.Ask) (event int64, known bool) {
 	decisions, at := history.answers, time.Time{}
 	switch {
 	case ask.State == "answered" && ask.Answer != nil:

@@ -77,6 +77,7 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
 export interface ShownAttempt {
   readonly body: string;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
+  readonly accepted: readonly number[];
 }
 
 async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
@@ -97,12 +98,16 @@ export async function readAttempt(
     const client = await dispatch(READ_TIMEOUT_MS);
     if (client === undefined) return undefined;
     const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
-    const delivery = stored?.deliveries?.find(
-      (sent) => sent.attempt === post.attempt && sent.session_id === sessionId
-    );
-    return stored === undefined || delivery === undefined
-      ? undefined
-      : { body: stored.body, delivery: ShownDeliverySchema.parse(delivery) };
+    const sent = (stored?.deliveries ?? []).filter(({ session_id }) => session_id === sessionId);
+    const delivery = sent.find(({ attempt }) => attempt === post.attempt);
+    if (stored === undefined || delivery === undefined) return undefined;
+    return {
+      body: stored.body,
+      delivery: ShownDeliverySchema.parse(delivery),
+      accepted: sent.flatMap((each) =>
+        ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
+      ),
+    };
   } catch (error) {
     throw new StopUnreadError(error);
   }

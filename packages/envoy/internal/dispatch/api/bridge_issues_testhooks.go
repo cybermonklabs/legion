@@ -339,8 +339,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
@@ -398,8 +396,6 @@ var ServerReadIssuePageByKeysForTest = (*server).readIssuePageByKeys
 var ServerReadIssuePageForTest = (*server).readIssuePage
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
-
-var ServerReadVerifiedCloseChecksForTest = (*server).ReadVerifiedCloseChecks
 
 var ServerRepairIssueAsksOnTickForTest = (*server).repairIssueAsksOnTick
 
