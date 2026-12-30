@@ -52,10 +52,11 @@ const CIRepairQuotaFresh = time.Minute
 
 // CIRepairClaimLease is how long a receipt's claim holds its object for a read the repair has not
 // ended: the claim commits before the object request goes out, and a process that stops between
-// the two, or before it publishes the answer, ends nothing. Each pass first releases the claims
-// older than this whose reads did not end, so their receipts are owed again. A read ends when the
-// repair releases its claim, publishes GitHub's answer, or finds the answer unprovable or not of the
-// object; the claim then stays, so an object GitHub answers with 404 is not read again every lease.
+// the two, or before it stores the answer (ci_repair_outbox), ends nothing. Each pass first releases
+// the claims older than this whose reads did not end, so their receipts are owed again. A read ends
+// when the repair releases its claim or stores GitHub's answer; an answer GitHub gave with a server
+// error is not stored. The claim of a stored answer stays, so an object GitHub answers with 404 is
+// not read again every lease.
 const CIRepairClaimLease = 30 * time.Minute
 
 // RepairStep reads the objects named by unapplied receipts only when their raw
@@ -70,13 +71,15 @@ type RepairStep struct {
 	AnswerClockSkew time.Duration
 	Logger          *slog.Logger
 
-	mu             sync.Mutex
-	owed           owedReport
-	lastPass       time.Time
-	staleHolds     staleHolds
-	searches       map[answerSearchKey]answerSearch
-	stopAfterStore func() bool
-	turnTaken      func()
+	mu                sync.Mutex
+	owed              owedReport
+	lastPass          time.Time
+	staleHolds        staleHolds
+	searches          map[answerSearchKey]answerSearch
+	stopAfterStore    func() bool
+	turnTaken         func()
+	stopBeforePublish func() bool
+	publishRefused    func() error
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
@@ -91,7 +94,9 @@ func (s *RepairStep) log() *slog.Logger {
 }
 
 // Run runs one pass, whose reads end at deadline. The delivery reconcile passes one pass interval
-// from the step's start, which Run also takes as the spacing of passes.
+// from the step's start, which Run also takes as the spacing of passes. Before its reads the pass
+// publishes the answers that earlier reads stored in ci_repair_outbox and did not see the broker
+// store.
 //
 // Each installation's reads run under an allowance of their own, so one installation's budget
 // never pays for another's reads: the requests the pass may send GitHub for it, token mints,
@@ -176,6 +181,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	start := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if err := s.publishOutbox(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
+	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}

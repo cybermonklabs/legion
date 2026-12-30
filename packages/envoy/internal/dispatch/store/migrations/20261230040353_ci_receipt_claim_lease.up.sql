@@ -1,12 +1,12 @@
--- 20261227224900_ci_receipt_claim_lease.up.sql
+-- 20261230040353_ci_receipt_claim_lease.up.sql
 --
 -- A receipt's claim (claimed_through) commits before the CI repair's object request goes out, so a
--- process that stops before it publishes the read's answer leaves the receipt claimed and unread.
+-- process that stops before it stores the read's answer leaves the receipt claimed and unread.
 -- claimed_at is when the claim's write ran (clock_timestamp()), and lease_through is the boundary of
 -- the claim that time belongs to: a row whose lease_through is not its claimed_through holds no
 -- lease of its claim. answer_after is the earliest time the claim's read answer can have been
 -- stored, NULL where that is not known: a claim the repair takes writes one reading of the clock to
--- claimed_at and answer_after. Once the broker has stored the read's answer, the repair sets
+-- claimed_at and answer_after. Once the read's answer is stored (ci_repair_outbox), the repair sets
 -- claimed_at to 'infinity', which no lapse reaches, so the claim stays. Each pass first gives each
 -- unanswered claim with no lease of its own the pass's time and no answer_after, then, for each
 -- claim older than cievents.CIRepairClaimLease, looks for its read's answer on the notification

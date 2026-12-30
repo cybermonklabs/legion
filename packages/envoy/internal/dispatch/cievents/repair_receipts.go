@@ -238,12 +238,11 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
 		return true, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
-	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
-	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
-		return true, nil
-	}
-	if err == nil && a.Status < http.StatusInternalServerError {
-		s.endLease(ctx, d, claimedTo)
+	fields := lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed}
+	if a.Status < http.StatusInternalServerError {
+		err = s.storeAndPublish(ctx, d, claimedTo, answer, fields)
+	} else {
+		_, err = s.Publisher.PublishRead(ctx, answer, fields)
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return true, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
@@ -251,27 +250,21 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	return true, err
 }
 
-func (s *RepairStep) endLease(ctx context.Context, d receiptDebt, through int64) {
-	o := d.object
-	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
-	defer cancel()
-	if err := s.endClaimLease(end, o, d.epoch, through); err != nil {
-		s.log().Warn("dispatch ci loss recovery: a handled read's claim keeps its lease and is read again once it lapses",
-			"kind", o.Kind, "repo", o.Repo, "object_id", o.ID, "error", err)
-	}
-}
-
 func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epoch, through int64) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := lockReceiptObject(ctx, tx, receiptLockKey(s.Publisher.CopyStream(), epoch, o)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `update ci_receipt_debts set claimed_at = 'infinity', lease_through = $8
-			where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
-			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, epoch, through, s.Publisher.CopyStream())
-		return err
+		return s.endLeaseIn(ctx, tx, o, epoch, through)
 	})
+}
+
+func (s *RepairStep) endLeaseIn(ctx context.Context, tx pgx.Tx, o lanerepair.Object, epoch, through int64) error {
+	_, err := tx.Exec(ctx, `update ci_receipt_debts set claimed_at = 'infinity', lease_through = $8
+		where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
+		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, epoch, through, s.Publisher.CopyStream())
+	return err
 }
 
 const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through, answer_after = null

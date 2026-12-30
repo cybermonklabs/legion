@@ -95,13 +95,17 @@ A read whose object request never went out, its first request refused or a redir
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
 It also records the earliest time the claim's read answer can have been stored (`answer_after`): for a claim this release takes, the same clock reading as `claimed_at`, and none where that time is unknown.
 A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
-Once the broker has stored GitHub's answer, unless GitHub answered with a server error, the claim's lease ends (`claimed_at` becomes `infinity`) and the claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
+The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
+The claim then stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
+Each pass first publishes the answers the outbox still holds, oldest first and at most 1,000, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
+A publish that fails ends that turn, and the answers left stay stored for the next pass.
+So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
-An answer GitHub gave with a server error (5xx) settles no receipt and keeps its lease though the broker stores it, and the search below does not count it as the claim's answer, so its object is read again once the lease lapses.
+An answer GitHub gave with a server error (5xx) goes to the broker without the outbox, settles no receipt and keeps its lease, and the search below does not count it as the claim's answer, so its object is read again once the lease lapses.
 A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time and no `answer_after` at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
 Each pass, before its reads, looks for the answer of each claim whose lease is 30 minutes or more old and not yet answered, the longest lapsed first, on the notification stream: a receipt repair answer of the object's kind, repository, head, ID, context and attempt with the claim's boundary and epoch.
-Where the stream holds it, the claim's lease ends and the claim stays, as when the process stopped after the broker stored the answer and before the lease ended, so the object is not read again and the stored answer settles the receipt once the CI intake applies it.
-Where it holds none, as when the process stopped after the claim committed or the answer was lost, the pass releases the claim under the object's lock, so its receipts are owed again and its object read once more.
+Where the stream holds it, as for a claim that an older release took and answered, the claim's lease ends and the claim stays, so the object is not read again and the stored answer settles the receipt once the CI intake applies it.
+Where it holds none, as when the process stopped after the claim committed and before the answer was stored, or the answer was lost, the pass releases the claim under the object's lock, so its receipts are owed again and its object read once more.
 The search reads the repository's repair subject from the first message stored 5 minutes before the earliest `answer_after` of the claim's unanswered receipts, since the answer is stored after that time, or from the subject's first message where any of those receipts has none or holds no lease of the claim, to the last message the subject held when the search began.
 The claim lease migration leaves `answer_after` empty, so the claims it times search from the subject's first message.
 It reads at most 1,000 of those messages for a claim in a pass, for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a process that takes over the delivery reconcile's lease starts each search again.
@@ -143,6 +147,9 @@ A secondary limit that a query sent with an installation token meets also holds 
 Each further strike within an hour of the last doubles that minute, up to 64 minutes, and a strike never shortens a hold already recorded.
 A status query GitHub answers with its data while asking for a wait before the next query, as it answers the query that spends the last point, is read, and the wait holds the next query.
 
+A rollback of Dispatch to a release without `ci_repair_outbox` runs the down file of migration `20261230040354_ci_repair_outbox` once no process of the newer release serves.
+It releases the claim of each answer the outbox still holds, so the older release, which neither publishes that answer nor reads a claimed object again, reads the object.
+
 The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
 
 ## Logs and metrics
@@ -169,6 +176,10 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass`: the pass's reading of GitHub's count failed, or after it the installation (`account`, `installation`) had no count kept for the counter (`resource`), or its highest count was one no GitHub answer named in the last minute, so the pass sends nothing more for the installation.
   Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row that stopped the installation so.
+
+- `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two.
+
+- `dispatch ci loss recovery: a stored answer does not decode and stays unpublished` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes it, and its claim holds no lease, so no pass reads its object again. An operator deletes the row and sets `claimed_at` to `now()` on the receipts whose claim it names (its object, `stream_epoch`, `raw_stream` and `claimed_through`); the first pass 30 minutes later releases the claim and reads the object again.
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 

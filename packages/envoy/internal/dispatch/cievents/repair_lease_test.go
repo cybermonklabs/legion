@@ -2,7 +2,11 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const beforeClaimLease = 20261226082000
+const beforeClaimLease = 20261229114100
 
 // A claim the release before the claim lease took, whose read's answer the broker stored before the
 // migration ran, finds that answer once it lapses after the migration, so the object is not read
@@ -669,6 +674,101 @@ func TestAServerErrorAnswerKeepsItsLeaseAndTheObjectIsReadAgain(t *testing.T) {
 	}
 	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
 		t.Errorf("the second read's answer, applied, settled %d receipts, want acme's one", settled)
+	}
+}
+
+// A read whose answer is stored ends the lease of every receipt of its claim, one that an older
+// release added during the read included. GitHub holds acme's redirect while the release before the
+// claim lease adds a second receipt of the object: it inherits claimed_through alone, so it holds no
+// lease of its claim. The read then stores its answer, and the broker refuses each publish. The next
+// pass, and one with every open lease 31 minutes older, send GitHub nothing and leave both leases
+// ended. Once the broker takes the answer, it settles both receipts. The control: a store that
+// writes the end of the lease and not the claim it belongs to leaves the second receipt with no
+// lease of its claim, so the next pass gives it a new one, as if its read had not ended.
+func TestAStoredAnswerEndsTheLeaseOfAReceiptAnOlderReleaseAddedDuringTheRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	redirected, resume, ran := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	rig.github.mu.Lock()
+	rig.github.moved["70000"] = true
+	rig.github.onRedirect = func() {
+		close(redirected)
+		<-resume
+	}
+	rig.github.mu.Unlock()
+	rig.step.publishRefused = func() error { return errors.New("the broker refuses the publish") }
+	go func() {
+		defer close(ran)
+		rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	}()
+	select {
+	case <-redirected:
+	case <-ran:
+		t.Fatal("the pass ended without reading acme's object")
+	}
+	rig.receiveAsThePreviousRelease("lease-second", 1)
+	release()
+	<-ran
+	through := rig.claimOf("budget-1")
+	if reads, ended := rig.github.reads()["70000"], rig.endedReceipts(through); reads != 1 || ended != 2 {
+		t.Fatalf("the pass read the object %d times and ended the lease of %d of its receipts, want one read and both", reads, ended)
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, ended := rig.github.reads()["70000"], rig.endedReceipts(through); reads != 1 || ended != 2 || rig.storedAnswers(acme.name) != 0 {
+		t.Fatalf("with the publish refused twice more the object was read %d times in all, %d of its receipts hold an ended lease"+
+			" and the broker holds %d answers, want one read, both and none", reads, ended, rig.storedAnswers(acme.name))
+	}
+	rig.step.publishRefused = nil
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, stored := rig.github.reads()["70000"], rig.storedAnswers(acme.name); reads != 1 || stored != 1 {
+		t.Fatalf("once the broker takes the publish the object was read %d times in all and the broker holds %d answers, want one of each",
+			reads, stored)
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 2 {
+		t.Errorf("the published answer, applied, settled %d receipts, want both", settled)
+	}
+}
+
+// A rollback loses no object whose answer was stored and never published. acme's one object is read
+// and the process stops before the publish, so only ci_repair_outbox holds the answer; then the down
+// file of its migration runs. It leaves the receipt unclaimed, so the release before reads the
+// object, and its answer settles the receipt. The control: a down file that drops the table and
+// keeps the claim leaves nothing for that release to read.
+func TestTheOutboxsDownFileLeavesAnUnpublishedAnswersObjectToTheOlderRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 1)
+	rig.step.stopBeforePublish = func() bool { return true }
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads, stored := rig.github.reads()["70000"], rig.storedAnswers(acme.name); reads != 1 || stored != 0 || rig.claimOf("budget-1") == 0 {
+		t.Fatalf("the pass read the object %d times, the broker holds %d answers and the claim is %s, want one read, none and the claim kept",
+			reads, stored, claimState(rig.claimOf("budget-1")))
+	}
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return strings.HasSuffix(m.DownName, "_ci_repair_outbox.down.sql") })
+	if at < 0 {
+		t.Fatal("no embedded migration has a down file named for ci_repair_outbox")
+	}
+	if _, err := rig.pool.Exec(ctx, set[at].Down); err != nil {
+		t.Fatalf("run %s: %v", set[at].DownName, err)
+	}
+	if claim := rig.claimOf("budget-1"); claim != 0 {
+		t.Fatalf("after %s the claim is %s, want it released", set[at].DownName, claimState(claim))
+	}
+	rig.readAsThePreviousRelease()
+	if reads := rig.github.reads()["70000"]; reads != 2 {
+		t.Errorf("the object was read %d times in all, want the older release's second read", reads)
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+		t.Errorf("the older release's answer, applied, settled %d receipts, want acme's one", settled)
 	}
 }
 
