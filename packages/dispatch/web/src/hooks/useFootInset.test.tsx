@@ -703,6 +703,93 @@ test("a list the reader moved 80 px up from its end before the pass keeps its pl
   });
 });
 
+// As a browser does, the box lays itself out again at each read of its place or its sizes, and
+// then holds its place within the end it has at that moment: a read made while its end room is
+// off moves a reader in that room up to the end without it.
+function clampedWithRoom(client: number, content: number) {
+  return (element: HTMLElement | null) => {
+    if (element === null) return;
+    let top = 0;
+    const end = () =>
+      content +
+      (Number.parseFloat(element.style.getPropertyValue("--foot-clearance")) ||
+        Number.parseFloat(element.style.paddingBottom) ||
+        0) -
+      client;
+    const laidOut = () => {
+      top = Math.max(0, Math.min(top, end()));
+      return top;
+    };
+    Object.defineProperties(element, {
+      clientHeight: {
+        configurable: true,
+        get: () => {
+          laidOut();
+          return client;
+        },
+      },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          laidOut();
+          return end() + client;
+        },
+      },
+      scrollTo: {
+        configurable: true,
+        value: (options: ScrollToOptions) => {
+          top = options.top ?? top;
+          laidOut();
+        },
+      },
+      scrollTop: {
+        configurable: true,
+        get: laidOut,
+        set: (value: number) => {
+          top = value;
+          laidOut();
+        },
+      },
+    });
+  };
+}
+
+function ClampedListUnderFloat() {
+  return (
+    <>
+      <div data-testid="list" ref={clampedWithRoom(256, 640)} style={{ overflowY: "auto" }}>
+        <p data-testid="list-row">The last row of the list.</p>
+      </div>
+      <Float />
+    </>
+  );
+}
+
+test("a change of the window's size keeps a reader 40 px above the end of a list's end room in place, and a reader at its end at the end", async () => {
+  boxes = { list: { bottom: window.innerHeight, top: window.innerHeight - 256 } };
+  under = "list-row";
+  const view = render(<ClampedListUnderFloat />);
+  const list = screen.getByTestId("list");
+  try {
+    await nextFrame();
+    expect(list.getAttribute("style")).toContain("80px");
+    const end = list.scrollHeight - list.clientHeight;
+    expect(end).toBe(464);
+    for (const [place, after] of [
+      [end - 40, end - 40],
+      [end, end],
+    ] as const) {
+      list.scrollTop = place;
+      window.dispatchEvent(new Event("resize"));
+      await nextFrame();
+      expect(list.getAttribute("style")).toContain("80px");
+      expect(list.scrollTop, `the reader at ${place}`).toBe(after);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a scroll of a scroller nested in a held box keeps the box held, and a scroll of the document after it lets the box go", async () => {
   boxes = { json: { bottom: window.innerHeight - 60, top: window.innerHeight - 316 } };
   under = "json-line";
