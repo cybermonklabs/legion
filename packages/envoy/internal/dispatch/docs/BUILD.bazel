@@ -695,6 +695,7 @@ go_test(
         "service_test.go",
         "settle_depth_test.go",
         "settle_search_vector_test.go",
+        "settlement_answers_test.go",
         "settlement_credit_test.go",
         "settlement_item_limit_plain_test.go",
         "settlement_item_limit_test.go",
