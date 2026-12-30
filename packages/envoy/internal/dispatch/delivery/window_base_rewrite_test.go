@@ -297,7 +297,9 @@ func TestARepairRecordsAParkedPushAtItsPushTime(t *testing.T) {
 		where repo = 'acme/widgets' and number in (7, 8)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'main')`); err != nil {
+	if _, err := r.pool.Exec(ctx, `
+		create function refuse_force_push() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+		create trigger refused before insert on merge_window_base_force_pushes for each row execute function refuse_force_push()`); err != nil {
 		t.Fatal(err)
 	}
 	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/main", windowTestPush("base-1", "base-0", "true", now.Add(-5*time.Minute)))
@@ -310,7 +312,7 @@ func TestARepairRecordsAParkedPushAtItsPushTime(t *testing.T) {
 	if _, err := in.parkPastCap(ctx, envelope.Topic, window); err != nil {
 		t.Fatalf("park the forced push: %v", err)
 	}
-	if _, err := r.pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
+	if _, err := r.pool.Exec(ctx, `drop trigger refused on merge_window_base_force_pushes`); err != nil {
 		t.Fatal(err)
 	}
 	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
