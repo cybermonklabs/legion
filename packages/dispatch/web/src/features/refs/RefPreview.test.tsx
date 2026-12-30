@@ -27,6 +27,7 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
+import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -632,6 +633,55 @@ test("Escape closes the card of a reference in the panel that holds the focus, a
     expect(heard).toEqual([]);
     await user.keyboard("{Escape}");
     expect(heard).toEqual(["Escape"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("one Escape closes the card of a reference in an anchored panel, and the next one the panel", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const closed: string[] = [];
+  function Panel(): ReactNode {
+    const anchor = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={anchor} type="button">
+          Recipients
+        </button>
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Recipients"
+          onDismiss={(how) => closed.push(how)}
+          role="dialog"
+        >
+          <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+            cited
+          </Link>
+        </AnchoredPanel>
+      </>
+    );
+  }
+  const view = render(<Harness />);
+  view.rerender(
+    <Harness>
+      <Panel />
+    </Harness>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "cited" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(closed, "one Escape closed the card and the panel under it").toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["escape"]);
   } finally {
     view.unmount();
     getIssue.mockRestore();

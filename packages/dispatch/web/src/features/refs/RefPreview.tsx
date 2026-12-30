@@ -719,6 +719,7 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
       if (event.key === "Escape" && state?.phase === "open") {
         const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
         if (part !== null && !part.contains(state.target.anchor)) return;
+        event.preventDefault();
         event.stopPropagation();
         closeRefPreview();
       }

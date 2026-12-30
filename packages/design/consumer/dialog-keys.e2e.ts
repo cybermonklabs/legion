@@ -11,7 +11,7 @@ async function openDialog(page: Page) {
   await windowOfThePage(page, 1440);
   await page.getByRole("button", { name: "Open dialog" }).click();
   const dialog = page.getByRole("dialog", { name: "Rename" });
-  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Name" })).toBeFocused();
   return dialog;
 }
 

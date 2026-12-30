@@ -99,6 +99,7 @@ const ABOVE_MODAL = [
   '[class~="z-(--layer-popup-in-modal)"]',
   '[style*="--layer-popup-in-modal"]',
 ].join(",");
+const IN_TAB_ORDER = ':not([tabindex="-1"])';
 const TAB_STOPS = [
   "a[href]",
   "button",
@@ -109,7 +110,7 @@ const TAB_STOPS = [
   '[contenteditable]:not([contenteditable="false"])',
   "[tabindex]",
 ]
-  .map((control) => `${control}:not([tabindex="-1"])`)
+  .map((control) => `${control}${IN_TAB_ORDER}`)
   .join(",");
 
 const openModals = new Set<HTMLElement>();
@@ -130,13 +131,23 @@ export function watchModals(watcher: () => void): () => void {
   };
 }
 
+function takesFocus(control: HTMLElement): boolean {
+  return (
+    !control.matches(":disabled") &&
+    control.closest("[inert]") === null &&
+    control.checkVisibility({ visibilityProperty: true })
+  );
+}
+
 function stopOfItsGroup(control: HTMLElement, backwards: boolean): boolean {
   if (!(control instanceof HTMLInputElement) || control.type !== "radio" || control.name === "") {
     return true;
   }
   const group = [
-    ...document.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)'),
-  ].filter((radio) => radio.name === control.name && radio.form === control.form);
+    ...document.querySelectorAll<HTMLInputElement>(`input[type="radio"]${IN_TAB_ORDER}`),
+  ].filter(
+    (radio) => radio.name === control.name && radio.form === control.form && takesFocus(radio)
+  );
   const stop =
     group.find((radio) => radio === focused()) ??
     group.find((radio) => radio.checked) ??
@@ -146,11 +157,7 @@ function stopOfItsGroup(control: HTMLElement, backwards: boolean): boolean {
 
 function tabStopsIn(root: HTMLElement, backwards: boolean): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(TAB_STOPS)].filter(
-    (control) =>
-      !control.matches(":disabled") &&
-      control.closest("[inert]") === null &&
-      control.checkVisibility({ visibilityProperty: true }) &&
-      stopOfItsGroup(control, backwards)
+    (control) => takesFocus(control) && stopOfItsGroup(control, backwards)
   );
 }
 
