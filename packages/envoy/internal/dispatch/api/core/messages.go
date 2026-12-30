@@ -206,7 +206,7 @@ func (s *Server) PrepareStoredMessage(
 	var block *NamedBlock
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
-		if parentRepair, block, err = s.PlanReplyBlock(ctx, tx, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
+		if parentRepair, block, err = s.PlanReplyBlock(ctx, tx, actor, AnsweredMessage(parent.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
 			return nil, err
 		}
 		parent.ReplyBody = MessageReplyPreview(block.Excerpt)

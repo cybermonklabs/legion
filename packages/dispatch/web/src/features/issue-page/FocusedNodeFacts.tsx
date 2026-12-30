@@ -331,7 +331,7 @@ function ItemControls({
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
       : undefined;
-  const actionFailure = actions.actionFailure?.id === item.id ? actions.actionFailure : undefined;
+  const actionFailure = actions.actionFailures.get(item.id);
   const head = comment !== undefined && comment.reply_to === null && comment.ask_id === null;
   const undecided = comment?.suggestion?.accepted === null;
   const decisionUnread = undecided && actionFailure?.decided === true;

@@ -757,7 +757,7 @@ test("a document's older open ask with a reply newer than a later ask's asking s
 });
 
 function ActionButtons() {
-  const { mutateItem, pendingActionIds, actionFailure } = useMarginItems(
+  const { mutateItem, pendingActionIds, actionFailures } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
     artifact,
@@ -765,6 +765,7 @@ function ActionButtons() {
     new Map(),
     undefined
   );
+  const [actionFailure] = actionFailures.values();
   return createElement(
     "div",
     null,

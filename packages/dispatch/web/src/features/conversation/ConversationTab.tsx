@@ -244,20 +244,19 @@ export const ConversationTab = memo(function ConversationTab({
       return read;
     },
   });
-  const { actionFailure } = commentActions;
-  const refusedAsDecided = actionFailure?.decided === true ? actionFailure.id : undefined;
+  const { actionFailures } = commentActions;
   const shown = useMemo(
     () =>
       reached.filter(
         (conversation) =>
           matchesFilter(conversation, filter) ||
           (conversation.kind === "comment" &&
-            (conversation.root.id === refusedAsDecided ||
+            (actionFailures.get(conversation.root.id)?.decided === true ||
               openThreads.has(conversation.root.id) ||
               phone.holds(conversation.root.id) ||
               heldCardReplies.some((held) => held.request.replyTo?.id === conversation.root.id)))
       ),
-    [filter, heldCardReplies, openThreads, phone.holds, reached, refusedAsDecided]
+    [actionFailures, filter, heldCardReplies, openThreads, phone.holds, reached]
   );
   const [drawnFocus, setDrawnFocus] = useState<string>();
   const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;
@@ -504,8 +503,7 @@ export const ConversationTab = memo(function ConversationTab({
     const current = item.id === focus?.id;
     const comment = item.kind === "comment" ? item : undefined;
     return {
-      actionFailure:
-        comment !== undefined && actionFailure?.id === comment.root.id ? actionFailure : undefined,
+      actionFailure: comment === undefined ? undefined : actionFailures.get(comment.root.id),
       current,
       currentReplyId: current ? focus?.replyId : undefined,
       editingCommentId: comment === undefined ? undefined : editingIn.get(comment.root.id),
@@ -661,9 +659,7 @@ export const ConversationTab = memo(function ConversationTab({
                   tabIndex={-1}
                 >
                   <CommentTurn
-                    actionFailure={
-                      actionFailure?.id === phoneThread.root.id ? actionFailure : undefined
-                    }
+                    actionFailure={actionFailures.get(phoneThread.root.id)}
                     issueArtifacts={issueArtifacts}
                     composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                     current={phoneThread.id === focus?.id}

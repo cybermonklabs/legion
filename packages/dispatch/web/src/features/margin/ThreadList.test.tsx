@@ -66,7 +66,7 @@ function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
           editingCommentId={undefined}
           savingCommentEditId={undefined}
           onEditingChange={() => {}}
-          actionFailure={undefined}
+          actionFailures={new Map()}
           artifactSlug="spec"
           expandedThreadKey={open.key}
           hoveredMarkId="open-mark"
@@ -148,11 +148,9 @@ test("a toggled resolved section contains resolved comment threads", () => {
 
 test("a refused action on a thread folded under Resolved stays in sight while Resolved is folded", () => {
   const view = renderList({
-    actionFailure: {
-      id: "resolved",
-      message: "Could not save this action.",
-      retryable: true,
-    },
+    actionFailures: new Map([
+      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
+    ]),
   });
   try {
     expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
@@ -168,7 +166,9 @@ test("a refused action on a thread folded under Resolved stays in sight while Re
 
 test("a refused thread under an open Resolved is drawn once", () => {
   const view = renderList({
-    actionFailure: { id: "resolved", message: "Could not save this action.", retryable: true },
+    actionFailures: new Map([
+      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
+    ]),
     showResolved: true,
   });
   try {
