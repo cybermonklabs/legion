@@ -1,0 +1,15 @@
+# service-end-renewal-at-the-databases-level: a renewal runs at the level that the database gives it, so it does not see the end that it waited for.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_renewal_with_the_pods_token
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_renewal_of_a_machines_own_session
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -1123,7 +1123,7 @@
+ }
+ 
+ func (s *Service) renewAttempt(ctx context.Context, id string, shown shownPod) (Renewal, error) {
+-	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.Store.Pool.Begin(ctx)
+ 	if err != nil {
+ 		return Renewal{}, err
+ 	}

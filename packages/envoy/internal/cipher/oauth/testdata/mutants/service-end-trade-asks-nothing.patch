@@ -1,0 +1,24 @@
+# service-end-trade-asks-nothing: a trade does not ask for the end of the pod or the account of its token.
+# package: ./internal/cipher/oauth/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for_a_pods_trade
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction_a_pods_trade
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for_a_pods_trade_for_reading
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction_a_pods_trade_for_reading
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for_a_machines_trade
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction_a_machines_trade
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/pods
+# must fail: TestTokensEndWithTheirOrigin/an_actor
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -411,10 +411,6 @@
+ 			_ = p.store.Rollback(txCtx)
+ 		}
+ 	}()
+-	if err := p.admitTrade(txCtx, subjectTokenType, session); err != nil {
+-		p.writeError(ctx, w, request, err)
+-		return
+-	}
+ 	if binding.ID != "" {
+ 		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
+ 			p.writeError(ctx, w, request, err)

@@ -1,0 +1,22 @@
+# service-end-unread-origin-is-an-authority-of-its-own: a stored origin that does not read makes its token one that no end can name, so it stays live.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_access_tokens/an_origin_of_null
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_access_tokens/an_empty_origin
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_narrowed_access_tokens/an_origin_that_is_a_text
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_stored_origin_that_is_missing_or_does_not_read
+--- a/packages/envoy/internal/cipher/oauthstore/origin.go
++++ b/packages/envoy/internal/cipher/oauthstore/origin.go
+@@ -114,10 +114,10 @@
+ 				when stored.machine is null and ` + textSQL(`stored.shown -> 'email'`) + ` then jsonb_build_object('account', stored.shown -> 'email',
+ 					'issued', case when ` + secondsSQL(`stored.shown -> 'iat'`) + ` then stored.shown -> 'iat' else '0' end)
+ 				else '{"own": "` + ownUnrecorded + `"}' end
+-			when num_nonnulls(stored.origin -> 'pod', stored.origin -> 'account', stored.origin -> 'own') <> 1 then null
++			when num_nonnulls(stored.origin -> 'pod', stored.origin -> 'account', stored.origin -> 'own') <> 1 then '{"own": "unrecorded"}'
+ 			when stored.origin -> 'issued' is null and (` + textSQL(`stored.origin -> 'pod'`) + ` or ` + textSQL(`stored.origin -> 'own'`) + `) then stored.origin
+ 			when ` + textSQL(`stored.origin -> 'account'`) + ` and ` + secondsSQL(`stored.origin -> 'issued'`) + ` then stored.origin
+-			end as origin
++			else '{"own": "unrecorded"}' end as origin
+ 			from (select ` + request + ` #> '{session,origin}' as origin, ` + request + ` #> '{session,subject_token}' as shown,
+ 				` + request + ` #> '{session,extra,machine}' as machine offset 0) stored
+ 			offset 0) read)`

@@ -1,0 +1,16 @@
+# service-end-conflict-asks-nothing: the answer that an enrollment exists goes to a launcher whose account has ended.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/the_answer_that_an_enrollment_exists
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/the_answer_that_an_enrollment_exists
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -794,9 +794,6 @@
+ 		return Enrollment{}, false, err
+ 	}
+ 	defer tx.Rollback(ctx)
+-	if err := s.admitCreate(ctx, tx, cred, in); err != nil {
+-		return Enrollment{}, false, err
+-	}
+ 	var existing Enrollment
+ 	var live bool
+ 	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments

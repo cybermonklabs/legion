@@ -1,0 +1,14 @@
+# service-end-token-is-stored-without-an-origin: a token whose session names no authority, or two, is stored.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestATokenIsStoredOnlyWithTheOneAuthorityThatItComesFrom
+--- a/packages/envoy/internal/cipher/oauthstore/origin.go
++++ b/packages/envoy/internal/cipher/oauthstore/origin.go
+@@ -64,7 +64,7 @@
+ 	if session, traded := request.GetSession().(*ExchangeSession); traded {
+ 		origin = session.Origin
+ 	}
+-	if !origin.whole() {
++	if false && !origin.whole() {
+ 		return nil, ErrNoOrigin
+ 	}
+ 	return json.Marshal(origin)

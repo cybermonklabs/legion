@@ -1,0 +1,14 @@
+# service-end-takes-the-last-enrollment-first: an end takes the enrollments of a pod from the last to the first.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndTakesTheEnrollmentsOfAPodInOneOrder
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -136,7 +136,7 @@
+ 	var enrollments []string
+ 	if end.Kind == serviceends.KindPod {
+ 		rows, err := tx.Query(ctx, `select id from enrollments where kind = 'pod' and runtime_id = $1
+-			and (revoked_at is null or dormant_since is not null) order by id for update`, end.Record)
++			and (revoked_at is null or dormant_since is not null) order by id desc for update`, end.Record)
+ 		if err == nil {
+ 			enrollments, err = pgx.CollectRows(rows, pgx.RowTo[string])
+ 		}

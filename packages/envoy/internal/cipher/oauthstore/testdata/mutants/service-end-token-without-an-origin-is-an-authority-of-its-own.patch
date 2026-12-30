@@ -1,0 +1,18 @@
+# service-end-token-without-an-origin-is-an-authority-of-its-own: a token that an older release stored without an origin stays live after the end of its pod or its account.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_access_tokens/an_older_token_of_the_ended_pod
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_narrowed_access_tokens/an_older_token_of_the_ended_account
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/a_stored_origin_that_is_missing_or_does_not_read
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauthstore/origin.go
++++ b/packages/envoy/internal/cipher/oauthstore/origin.go
+@@ -118,7 +118,7 @@
+ 			when stored.origin -> 'issued' is null and (` + textSQL(`stored.origin -> 'pod'`) + ` or ` + textSQL(`stored.origin -> 'own'`) + `) then stored.origin
+ 			when ` + textSQL(`stored.origin -> 'account'`) + ` and ` + secondsSQL(`stored.origin -> 'issued'`) + ` then stored.origin
+ 			end as origin
+-			from (select ` + request + ` #> '{session,origin}' as origin, ` + request + ` #> '{session,subject_token}' as shown,
++			from (select ` + request + ` #> '{session,origin}' as origin, ` + request + ` #> '{session,no_token}' as shown,
+ 				` + request + ` #> '{session,extra,machine}' as machine offset 0) stored
+ 			offset 0) read)`
+ }
