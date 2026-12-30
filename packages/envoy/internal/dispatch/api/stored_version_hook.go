@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -20,22 +21,22 @@ type storedVersionAnswer struct {
 }
 
 func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
 	var input storedVersionInput
-	if err := decodeJSONTestHook(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if input.Markdown == nil {
-		writeError(w, r, apicode.InvalidBody,
+		core.WriteError(w, r, apicode.InvalidBody,
 			`want {markdown: the text the version stores, yjs_update_v1_b64: a document's whole Yjs state in base64, or absent, task_progress: "counted", "uncounted", or absent}`)
 		return
 	}
@@ -43,15 +44,15 @@ func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 	if input.TaskProgress != nil {
 		progress = docs.SeedTaskProgress(*input.TaskProgress)
 	}
-	version, err := s.deps.Docs.SeedStoredVersionForTest(r.Context(), artifact.ID, *input.Markdown, input.YjsUpdateV1, progress)
+	version, err := s.Deps.Docs.SeedStoredVersionForTest(r.Context(), artifact.ID, *input.Markdown, input.YjsUpdateV1, progress)
 	switch {
 	case errors.Is(err, docs.ErrSeedMarkdownUncounted), errors.Is(err, docs.ErrSeedTreeRefused), errors.Is(err, docs.ErrSeedTaskProgress):
-		writeError(w, r, apicode.InvalidBody, err.Error())
+		core.WriteError(w, r, apicode.InvalidBody, err.Error())
 	case errors.Is(err, docs.ErrSeedTreeOverContent):
-		writeError(w, r, apicode.PreconditionFailed, err.Error())
+		core.WriteError(w, r, apicode.PreconditionFailed, err.Error())
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	default:
-		WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
+		core.WriteJSON(w, http.StatusOK, storedVersionAnswer{Version: version})
 	}
 }
