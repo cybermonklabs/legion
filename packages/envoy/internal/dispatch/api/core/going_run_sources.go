@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -67,8 +68,8 @@ func (g *goingSources) UnmarshalJSON(encoded []byte) error {
 }
 
 type goingReadRows struct {
-	kind, id, replies       string
-	nothing, events, unheld bool
+	kind, id, replies                 string
+	nothing, events, unheld, projects bool
 }
 
 var goingReadSources = map[string]goingReadRows{
@@ -77,7 +78,7 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v1/limits":                           {nothing: true},
 	"/api/v1/people":                           {nothing: true, unheld: true},
 	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
-	"/api/v2/projects":                         {nothing: true, unheld: true},
+	"/api/v2/projects":                         {nothing: true, unheld: true, projects: true},
 	"/api/v2/projects/{key}/labels":            {},
 	"/api/v2/projects/{key}/architecture":      {},
 	"/api/v2/projects/{key}/issues":            {},
@@ -248,11 +249,67 @@ type goingMadeFrom struct {
 type goingSourceList struct {
 	mu             sync.Mutex
 	saved, unsaved goingSources
+	offered        map[string]string
+}
+
+// offer holds, by key and name, the projects that the program reads to find the one a question
+// is about. One becomes a source from the words that name it, so that a person who loses a project
+// keeps the answers that hold nothing of it. The list also names the projects that its reader does
+// not see, and none of those is a source.
+func (l *goingSourceList) offer(answer []byte, seen func(project string) bool) error {
+	var list struct{ Items []struct{ Key, Name string } }
+	if err := json.Unmarshal(answer, &list); err != nil {
+		return fmt.Errorf("read the projects of a list: %w", err)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.offered == nil {
+		l.offered = make(map[string]string)
+	}
+	for _, project := range list.Items {
+		if seen(project.Key) {
+			l.offered[project.Key] = project.Name
+		}
+	}
+	return nil
+}
+
+func (l *goingSourceList) passOn(words string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	named, lower := make(goingSources), strings.ToLower(words)
+	for key, name := range l.offered {
+		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+			named.add(sourceProject, key)
+		}
+	}
+	l.add(named)
+}
+
+func (l *goingSourceList) passOnFrames(frames ...agentwire.Frame) error {
+	for _, frame := range frames {
+		words, err := GoingFrameWords(frame.Data)
+		if err != nil {
+			return err
+		}
+		l.passOn(words)
+	}
+	return nil
+}
+
+func holdsWord(words, word string) bool {
+	word = strings.TrimSpace(word)
+	return word != "" && strings.Contains(words, word) &&
+		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
 func (l *goingSourceList) record(read goingSources) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.add(read)
+}
+
+func (l *goingSourceList) add(read goingSources) {
 	if l.unsaved == nil {
 		l.unsaved = make(goingSources)
 	}
@@ -269,9 +326,12 @@ func (l *goingSourceList) wantsSaving() bool {
 func (l *goingSourceList) all() goingSources {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	all := make(goingSources, len(l.saved)+len(l.unsaved))
+	all := make(goingSources, len(l.saved)+len(l.unsaved)+len(l.offered))
 	maps.Copy(all, l.saved)
 	maps.Copy(all, l.unsaved)
+	for key := range l.offered {
+		all.add(sourceProject, key)
+	}
 	return all
 }
 
@@ -307,6 +367,12 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before 
 		return err
 	}
 	sees := slices.Concat(before.Sees, after.Sees)
+	seen := func(project string) bool { return access.SeesEveryRow(before) || slices.Contains(sees, project) }
+	if goingReadSources[pattern].projects {
+		if err := w.sources.offer(answer.Body, seen); err != nil {
+			return err
+		}
+	}
 	if everyProject {
 		for _, project := range sees {
 			read.add(sourceProject, project)
@@ -319,9 +385,9 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before 
 		}
 		maps.Copy(read, projects)
 	}
-	if unheld && !access.SeesEveryRow(before) {
+	if unheld {
 		maps.DeleteFunc(read, func(source goingSource, _ bool) bool {
-			return source.kind == sourceProject && !slices.Contains(sees, source.id)
+			return source.kind == sourceProject && !seen(source.id)
 		})
 	}
 	w.sources.record(read)
@@ -362,6 +428,9 @@ func (w *changeWork) saveSources(ctx context.Context) error {
 }
 
 func (w *changeWork) modelStep(ctx context.Context, note string, frames ...agentwire.Frame) error {
+	if err := w.sources.passOnFrames(frames...); err != nil {
+		return err
+	}
 	body, err := w.sources.take()
 	if err != nil {
 		return err

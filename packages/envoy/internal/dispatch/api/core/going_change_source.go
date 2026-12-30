@@ -289,6 +289,7 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 }
 
 func (w *changeWork) Write(ctx context.Context, system, input string) (string, error) {
+	w.sources.passOn(input)
 	var written string
 	err := w.whileSeen(ctx, func(ctx context.Context) (err error) {
 		var tokens int

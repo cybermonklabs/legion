@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -172,8 +175,133 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 	}
 }
 
+type streamingWriter struct{ apitest.RecordedWriter }
+
+func (w *streamingWriter) Run(context.Context, going.Request, func(going.Event) error) error {
+	return nil
+}
+
+func (w *streamingWriter) Prose(ctx context.Context, system, input string, _ func(string) error) (string, int, error) {
+	return w.Write(ctx, system, input)
+}
+
+func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProject(t *testing.T) {
+	t.Parallel()
+	writesOfTheVault := func(t *testing.T, run core.QuestionWorkForTest) error {
+		_, err := run.Write(t.Context(), "rules", "Dispatch found no issue\nVAULT holds none.", nil)
+		return err
+	}
+	for name, tc := range map[string]struct {
+		before  func(*testing.T, core.QuestionWorkForTest) error
+		reply   string
+		streams bool
+		kept    bool
+	}{
+		"by its key":  {reply: "It holds VAULT."},
+		"by its name": {reply: "One is called Harbour code " + apitest.HarbourCode + "."},
+		"in the title of a table": {reply: "There are none.", before: func(t *testing.T, run core.QuestionWorkForTest) error {
+			return run.Show(t.Context(), question.FrameBlock, going.BlockData{Kind: "table", Title: "Issues in VAULT"})
+		}},
+		"in what the writer was given":            {reply: "It has no issues.", before: writesOfTheVault},
+		"in what a writer that streams was given": {reply: "It has no issues.", before: writesOfTheVault, streams: true},
+		"not at all":                      {reply: "Only " + apitest.CommandWitnessProject + " moves goods.", kept: true},
+		"only as a part of a longer word": {reply: "The thief vaulted the gate.", kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+			apitest.SeedExec(t, w.Db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, "Harbour code "+apitest.HarbourCode)
+			api.ServerDepsForTest(w.Server).ChangeWriter = &apitest.RecordedWriter{Answer: tc.reply}
+			if tc.streams {
+				api.ServerDepsForTest(w.Server).Answerer = &streamingWriter{apitest.RecordedWriter{Answer: tc.reply}}
+			}
+			run := w.Claimed(t, w.Bob, "what does the vault hold")
+			testserver.Reads(run, t, "/api/v2/projects?limit=200", "VAULT")
+			if tc.before != nil {
+				if err := tc.before(t, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishes(run, t, tc.reply)
+			if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != tc.reply {
+				t.Fatalf("while bob sees VAULT he reads %q", reply)
+			}
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			want := core.GoingWordsHiddenForTest
+			if tc.kept {
+				want = tc.reply
+			}
+			if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != want {
+				t.Errorf("after bob lost VAULT he reads %q, want %q", reply, want)
+			}
+		})
+	}
+}
+
+func TestAListedProjectThatItsReaderNeverSawStopsNoRunOfTheirs(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	const reply = "Dispatch holds nothing of VAULT that you can see."
+	api.ServerDepsForTest(w.Server).ChangeWriter = &apitest.RecordedWriter{Answer: reply}
+	run := w.Claimed(t, w.Bob, "what does VAULT hold")
+	testserver.Reads(run, t, "/api/v2/projects?limit=200", "VAULT")
+	if _, err := run.Write(t.Context(), "rules", "The question: what does VAULT hold", nil); err != nil {
+		t.Fatalf("the writer of bob's answer is refused: %v", err)
+	}
+	finishes(run, t, reply)
+	if got := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); got != reply {
+		t.Errorf("bob reads %q", got)
+	}
+}
+
+func TestAReaderWhomNoListOfProjectsNamesLosesWhatTheyReadOfEach(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v2/projects", "/api/v2/priorities"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			w := testserver.NewCookieCommandWitness(t, db, false, func(options *testserver.TestServerOptions) {
+				options.Identity = identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(db.Pool)}
+			})
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
+			apitest.SeedExec(t, w.Db, "forget bob", `delete from people where email = $1`, apitest.CommandWitnessBob)
+			run := w.Claimed(t, w.Bob, "what is there")
+			testserver.Reads(run, t, path, "VAULT")
+			finishes(run, t, "It holds VAULT.")
+			if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != "It holds VAULT." {
+				t.Fatalf("while every project is open bob reads %q", reply)
+			}
+			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			apitest.RequireCommandStatus(t, "an issue of the project that bob lost", apitest.DispatchRequest(t, w.Bob, http.MethodGet, "/api/v2/issues/VAULT-1", nil, ""), http.StatusNotFound)
+			if reply := barRunReply(t, w.Bob, core.QuestionWorkRunForTest(&run).ID); reply != core.GoingWordsHiddenForTest {
+				t.Errorf("an answer from what bob lost is shown to him: %q", reply)
+			}
+		})
+	}
+}
+
 func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct{ path, held, given string }{
+		{"/api/v2/issues/VAULT-1", apitest.HarbourCode, apitest.HarbourCode},
+		{"/api/v2/projects?limit=200", "VAULT", "It names no project."},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			requireNoModelIsGivenWhatIsLost(t, tc.path, tc.held, tc.given)
+		})
+	}
+}
+
+func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held, given string) {
+	t.Helper()
 	w := testserver.NewCommandWitness(t)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode)
@@ -188,15 +316,15 @@ func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
-	testserver.Reads(run, t, "/api/v2/issues/VAULT-1", apitest.HarbourCode)
+	testserver.Reads(run, t, path, held)
 	calls := map[string]func() error{
 		"the writer of a change": func() error {
-			_, err := core.QuestionWorkChangeWorkForTest(&run).Write(t.Context(), "rules", apitest.HarbourCode)
+			_, err := core.QuestionWorkChangeWorkForTest(&run).Write(t.Context(), "rules", given)
 			return err
 		},
-		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", apitest.HarbourCode, nil); return err },
+		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", given, nil); return err },
 		"the decision model": func() error {
-			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+apitest.HarbourCode+`"}`), question.AsksQuestions())
+			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+given+`"}`), question.AsksQuestions())
 			return err
 		},
 	}

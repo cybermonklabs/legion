@@ -121,6 +121,36 @@ func TestATableShowsWhoHoldsTheClaimOfAnIssue(t *testing.T) {
 		!strings.Contains(got, `{"claim":"First agent","issues":1}`) {
 		t.Errorf("the table of the claims by holder drew %s, %v", got, err)
 	}
+	if got, err := draw(t, steps+`"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`, issues); err != nil ||
+		got != `[{"claim":"First agent","issues":1},{"claim":"none","issues":2},{"claim":"s-2","issues":1}]` {
+		t.Errorf("the count of the claims of each holder drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim","order":"desc"}],"columns":["key","claim"]}`, issues); err != nil ||
+		got != `[{"claim":"s-2","key":"DEMO-2"},{"claim":"First agent","key":"DEMO-1"}]` {
+		t.Errorf("the claimed issues in the order of their holders drew %s, %v", got, err)
+	}
+}
+
+func TestTwoHoldersOfOneNameAreTwoHolders(t *testing.T) {
+	holder := func(id, title string) map[string]any {
+		return map[string]any{"actor": map[string]any{"kind": "session", "id": id, "origin": map[string]any{"session_title": title}}}
+	}
+	issues := issueList(t, 2, "DEMO", []map[string]any{
+		{"key": "DEMO-1", "claim": holder("s-2", "Worker")}, {"key": "DEMO-2", "claim": holder("s-1", "Worker")}, {"key": "DEMO-3", "claim": holder("s-2", "Worker")},
+		{"key": "DEMO-4", "claim": holder("s-3", "Other")}, {"key": "DEMO-5", "claim": holder("s-3", "Other")}, {"key": "DEMO-6", "claim": nil}})
+	const steps = `{"kind":"table","title":"Claims","steps":[{"step":2,"call":1}],`
+	for _, c := range []struct{ name, rest, want string }{
+		{"the count of each holder", `"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`,
+			`[{"claim":"Other","issues":2},{"claim":"Worker (s-1)","issues":1},{"claim":"Worker (s-2)","issues":2},{"claim":"none","issues":1}]`},
+		{"the issues in the order of their holders", `"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim"}],"columns":["key","claim"]}`,
+			`[{"claim":"Other","key":"DEMO-4"},{"claim":"Other","key":"DEMO-5"},{"claim":"Worker (s-1)","key":"DEMO-2"},{"claim":"Worker (s-2)","key":"DEMO-1"},{"claim":"Worker (s-2)","key":"DEMO-3"}]`},
+		{"the issues of the holders of one name", `"chain":[{"op":"filter","field":"claim","is":"Worker"}],"columns":["key","claim"]}`,
+			`[{"claim":"Worker (s-2)","key":"DEMO-1"},{"claim":"Worker (s-1)","key":"DEMO-2"},{"claim":"Worker (s-2)","key":"DEMO-3"}]`},
+	} {
+		if got, err := draw(t, steps+c.rest, issues); err != nil || got != c.want {
+			t.Errorf("%s drew %s, %v, want %s", c.name, got, err, c.want)
+		}
+	}
 }
 
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {

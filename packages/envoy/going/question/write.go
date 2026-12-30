@@ -250,8 +250,12 @@ func (a *answer) finish(ctx context.Context, text string) (Outcome, error) {
 
 // fallback is the answer Dispatch writes for itself when nothing is left of the model's two
 // answers. The opening says why, where Dispatch drew nothing, read everything it asked for, and
-// holds no item that answers.
+// holds no item that answers. A number that Dispatch counted is an answer, so it takes the place
+// of the words that say there is none.
 func (a *answer) fallback(opening string) string {
+	if opening == NoAnswer && a.counted != "" {
+		opening = a.counted
+	}
 	var b strings.Builder
 	for at, block := range a.blocks {
 		if at > 0 {
@@ -366,6 +370,9 @@ func (a *answer) check(text string) string {
 	}
 	if len(a.blocks) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer under the " + blockWords(a.blocks[0].Kind) + " Dispatch drew from what it read: answer from the rows in it."
+	}
+	if a.none && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "it says Dispatch holds no answer, but Dispatch counted, and the answer is that there are none: " + a.counted + "."
 	}
 	if len(a.answering) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but the items " + refsWords(a.answering) + " answer the question."

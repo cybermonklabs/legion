@@ -61,7 +61,7 @@ var groupings = map[string]grouping{
 	"label":          {field: "labels", words: "by label"},
 	"project":        {field: "project", words: "by project"},
 	"parent":         {field: "parent", words: "by parent", held: "that have a parent"},
-	"claim":          {field: "claim.actor.origin.session_title", words: "by claim holder"},
+	"claim":          {field: going.FieldClaim, words: "by claim holder"},
 	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", held: "that are closed", time: true},
 	"created_week":   {field: "created_at", per: going.PerWeek, words: "created per week", time: true},
 	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", held: "that are closed", time: true},
@@ -470,7 +470,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		} else {
 			l.countable = false
 		}
-		noun += " " + verb + " " + cmp.Or(s.title, withoutYear(s.words))
+		noun += " " + verb + " " + cmp.Or(s.title, s.words)
 	} else if a.namesTime() {
 		a.facts = append(a.facts, "The question names a time, and Dispatch could not hold the items to it. The items below are of every time. Say which time the answer covers, and never say that Dispatch holds nothing about the time asked for.")
 	}
@@ -522,8 +522,6 @@ func groupColumn(id string, group grouping) string {
 	switch {
 	case group.per != "":
 		return group.per
-	case id == "claim":
-		return "claim"
 	case id == "label":
 		return "label"
 	}
@@ -534,20 +532,6 @@ var standaloneDigit = regexp.MustCompile(`(^|[^\p{L}\p{N}_])\p{Nd}`)
 
 func numberless(words string) string {
 	return strings.Join(slices.DeleteFunc(strings.Fields(words), standaloneDigit.MatchString), " ")
-}
-
-func withoutYear(words string) string {
-	fields := strings.Fields(words)
-	if len(fields) > 0 && len(fields[len(fields)-1]) == 4 && strings.Trim(fields[len(fields)-1], "0123456789") == "" {
-		fields = fields[:len(fields)-1]
-	}
-	kept := fields[:0]
-	for _, field := range fields {
-		if strings.Trim(field, "0123456789") != "" {
-			kept = append(kept, field)
-		}
-	}
-	return strings.Join(kept, " ")
 }
 
 func sentenceCase(words string) string {
@@ -579,6 +563,10 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		if one || group.time {
 			l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
 		}
+		if l.shape == shapeChart {
+			l.shape = shapeNumber
+			a.facts = append(a.facts, fmt.Sprintf("None of the %s can be grouped %s, because Dispatch holds that for none of them, so no chart is shown. Say so in the answer.", l.described[0], group.words))
+		}
 	}
 	noun := l.noun()
 	if err := a.countFact(ctx, l, len(matched)); err != nil {
@@ -593,8 +581,11 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		return nil
 	case grouped:
 		kind := going.BlockTable
-		if l.shape == shapeChart {
+		switch {
+		case l.shape == shapeChart && len(groups) > 1:
 			kind = going.BlockChart
+		case l.shape == shapeChart:
+			a.facts = append(a.facts, "All of these "+a.oneGroup(l.group, groups[0])+", so a table of one row is shown in place of a chart. Say it in the answer, and name it.")
 		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
 	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
@@ -611,12 +602,8 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: columns[0], Order: "asc"})
 		if within != "" {
 			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
-			shown := within
-			if l.group == "claim" {
-				shown = going.FieldClaim
-			}
-			if !slices.Contains(columns, shown) {
-				columns = append(columns, shown)
+			if !slices.Contains(columns, within) {
+				columns = append(columns, within)
 			}
 		}
 		if len(matched) > listedMax {
@@ -625,6 +612,17 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: chain, Columns: columns}, len(matched))
 	}
 	return nil
+}
+
+// oneGroup says where the items of a listing are when they are all in one group. A chart is refused
+// fewer than two points.
+func (a *answer) oneGroup(id string, row map[string]any) string {
+	group := groupings[id]
+	value := when(fmt.Sprint(row[groupColumn(id, group)]), a.request.Now)
+	if group.time {
+		return "fall in the " + group.per + " of " + value
+	}
+	return "are in one group " + group.words + ", " + value
 }
 
 // askColumns are the columns of a table of asks. A row whose ask waits on nobody holds no
@@ -641,6 +639,7 @@ func askColumns(rows []map[string]any) []string {
 // counted it: the list read was whole, or a count read of the same filters answers it.
 func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 	if l.source.whole {
+		a.keepCount(l.described[0], matched)
 		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], matched))
 		return nil
 	}
@@ -654,6 +653,7 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 			return err
 		}
 		if counted {
+			a.keepCount(l.described[0], total)
 			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count. The items and any block below are the %d rows Dispatch read, not all of them.",
 				l.described[0], total, matched))
 			return nil
@@ -667,6 +667,13 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
 	return nil
+}
+
+func (a *answer) keepCount(described string, count int) {
+	a.counted, a.none = fmt.Sprintf("The number of %s is %d", described, count), count == 0
+	if a.none {
+		a.counted = "There are no " + described
+	}
 }
 
 func (a *answer) askWaiters(rows []map[string]any) map[string]string {

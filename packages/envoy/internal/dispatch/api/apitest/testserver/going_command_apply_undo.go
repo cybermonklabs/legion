@@ -37,14 +37,18 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 	return NewCookieCommandWitness(t, storetest.Open(t), false)
 }
 
-func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
+func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool, adjust ...func(*TestServerOptions)) CommandWitness {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := NewRegisteredTestServer(t, TestServerOptions{Store: db, TestHooks: testHooks, Identity: identity.CookieIdentity{
+	options := TestServerOptions{Store: db, TestHooks: testHooks, Identity: identity.CookieIdentity{
 		SigningKey: apitest.TestSigningKey, Sessions: sessions,
 		Membership: &identity.Membership{People: people},
-	}})
+	}}
+	for _, change := range adjust {
+		change(&options)
+	}
+	mux, _, _, served := NewRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
 		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {

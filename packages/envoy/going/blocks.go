@@ -451,22 +451,11 @@ func flattened(rows []map[string]any, columns ...string) []map[string]any {
 	for _, row := range rows {
 		copied := maps.Clone(row)
 		for _, column := range read {
-			value, held := chainValue(row, column)
-			if column == FieldClaim {
-				value, held = claimHolder(row)
-			}
-			if held {
+			if value, held := shownValue(row, column); held {
 				copied[column] = value
 			}
 		}
 		out = append(out, copied)
 	}
 	return out
-}
-
-func claimHolder(row map[string]any) (any, bool) {
-	if title, _ := fieldValue(row, "claim.actor.origin.session_title"); title != nil && title != "" {
-		return title, true
-	}
-	return fieldValue(row, "claim.actor.id")
 }
