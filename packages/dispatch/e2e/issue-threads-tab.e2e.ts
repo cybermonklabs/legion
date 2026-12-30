@@ -611,6 +611,26 @@ test("the Threads tab draws 20 threads at a time with a control that says how ma
   }
 });
 
+// SLOW(>=2s): it seeds 45 threads, three pages of the list.
+test("the address of a thread past the first 20 rows opens that thread at once, with no press on Show more", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(45);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(key, nth(newest, 40)));
+    await expect(
+      pane(page).getByText("Mirror 5 caught up after the restart.").first()
+    ).toBeVisible();
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    await expect(list(page).getByRole("button", { name: "Show more (25 left)" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
 function nth(ids: readonly string[], index: number): string {
   const id = ids[index];
   if (id === undefined) throw new Error(`no thread at ${index}`);
