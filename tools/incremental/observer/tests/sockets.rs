@@ -668,10 +668,39 @@ fn pass_on(from: u16, to: u16) -> Result<String, String> {
             ["-p", "tcp", "-d", "127.0.0.1", "--dport", from.as_str(), "-j", "REDIRECT", "--to-ports", to.as_str()];
         [program, "-t", "nat", "-A", "OUTPUT"].into_iter().chain(rest).map(str::to_owned).collect()
     };
+    first_of(vec![
+        vec!["nft".to_owned(), nft],
+        iptables("iptables-nft"),
+        iptables("iptables-legacy"),
+        iptables("iptables"),
+    ])
+}
+
+/// Makes a packet rule in this network that refuses each call over TCP to 127.0.0.1:`port` with a reset, as a firewall can,
+/// in the same way as [`pass_on`].
+fn refuse(port: u16) -> Result<String, String> {
+    let port = port.to_string();
+    let nft = format!(
+        "add table ip refuse; add chain ip refuse out {{ type filter hook output priority 0; }}; \
+         add rule ip refuse out ip daddr 127.0.0.1 tcp dport {port} reject with tcp reset"
+    );
+    let iptables = |program: &'static str| -> Vec<String> {
+        let rest =
+            ["-p", "tcp", "-d", "127.0.0.1", "--dport", port.as_str(), "-j", "REJECT", "--reject-with", "tcp-reset"];
+        [program, "-A", "OUTPUT"].into_iter().chain(rest).map(str::to_owned).collect()
+    };
+    first_of(vec![
+        vec!["nft".to_owned(), nft],
+        iptables("iptables-nft"),
+        iptables("iptables-legacy"),
+        iptables("iptables"),
+    ])
+}
+
+/// Runs the first of these programs that succeeds. Gives its words, or what each one said.
+fn first_of(rules: Vec<Vec<String>>) -> Result<String, String> {
     let mut tried = Vec::new();
-    for rule in
-        [vec!["nft".to_owned(), nft], iptables("iptables-nft"), iptables("iptables-legacy"), iptables("iptables")]
-    {
+    for rule in rules {
         match std::process::Command::new(&rule[0]).args(&rule[1..]).output() {
             Ok(done) if done.status.success() => return Ok(rule.join(" ")),
             Ok(done) => tried.push(format!("{}: {}", rule[0], String::from_utf8_lossy(&done.stderr).trim())),
@@ -679,6 +708,40 @@ fn pass_on(from: u16, to: u16) -> Result<String, String> {
         }
     }
     Err(tried.join("; "))
+}
+
+/// What the recorder's own call found at the unit's call is the answer, and its next look does not stand in for it. A
+/// server that comes after that call and before the next look would else be the answer, `somebody`, with no gap: the record
+/// would then hold while that server is there, for a unit whose call reached a server that is in no record. So it is a
+/// change while the work ran. Here the planted table stands for the look before the server came, and a rule that refuses
+/// each call to the port stands for the recorder's call before it came; the server is there at the next look.
+#[test]
+#[ignore = "it needs nft or iptables, which the build image lacks: a build Job fetches one and runs it with --ignored"]
+fn a_server_after_the_recorders_call_is_a_change_while_the_work_ran() {
+    if !is_in_its_own_network("a_server_after_the_recorders_call_is_a_change_while_the_work_ran") {
+        return;
+    }
+    Change::Up.happens();
+    let at = "127.0.0.1:7107";
+    let what = format!("listens tcp {at}");
+    let server = TcpListener::bind(at).unwrap();
+    let rule = refuse(7107).unwrap_or_else(|why| panic!("UNKNOWN: no packet rule could be made here: {why}"));
+    // The scene: the kernel lists the server, and a call there is refused all the same.
+    assert!(matches!(observer::answer::listeners_of(&what), Some(Ok(all)) if !all.is_empty()), "{rule}");
+    let refused = TcpStream::connect(at).map(drop).map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::ConnectionRefused), "{rule}");
+    let scratch = Scratch::new("sockets-after-call");
+    let whole = scratch.at.join("whole");
+    tables(&whole, false);
+    let mut settings = settings(&scratch.at);
+    settings.sockets = Some(whole);
+    settings.results = vec![scratch.at.join("said")];
+    settings.variables = vec!["PATH".to_owned()];
+    let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} tcp {at} > said"));
+    let said = std::fs::read_to_string(scratch.at.join("said")).expect("what it said");
+    assert!(!said.trim().starts_with("Ok") && said.contains("efused"), "{rule}: the unit's call said {said}");
+    assert_eq!(seen.gaps, vec![format!("host: {what}: it changed while the work ran")], "{rule}");
+    drop(server);
 }
 
 /// The kernel's list of sockets shows nobody at a port that a packet rule passes on to a server elsewhere, as a container that
