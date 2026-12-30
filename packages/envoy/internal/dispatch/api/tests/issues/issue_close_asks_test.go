@@ -516,9 +516,15 @@ func pastedBlockAsk(t *testing.T, handler http.Handler, issue, document string) 
 
 func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
-	second := storetest.SecondProcess(t, database)
+	handler, _ := otherProcess(t, storetest.SecondProcess(t, database), docs.Deps{Settle: time.Hour})
+	return handler
+}
+
+func otherProcess(t *testing.T, second *store.Store, with docs.Deps) (http.Handler, *docs.Service) {
+	t.Helper()
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: apitest.TestOrigins, Settle: time.Hour})
+	with.Store, with.Events, with.Origins = second, broker, apitest.TestOrigins
+	documentService := docs.New(with)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:       second,
@@ -533,7 +539,7 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	}
 	mux := http.NewServeMux()
 	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
-	return mux
+	return mux, documentService
 }
 
 func TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind(t *testing.T) {
