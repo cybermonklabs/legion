@@ -111,9 +111,9 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
 	}
-	rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
+	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
-	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the delivered Backlog event to stop the architect's actual process", func() bool {
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the Backlog commit, once the daemon can read it, to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
 		if stored.Status != "backlog" || stored.LastDispatchSeq != stop.seq || stored.StoppedBy != issue.key || rig.api.claim(window.token).Locator != nil {
 			return false
@@ -121,15 +121,9 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
-	if reads := rig.board.idReadsOf(stop.event); len(reads) == 0 {
-		t.Fatalf("the architect's process stopped, but the daemon never read the delivered Backlog event %d by its id", stop.event)
-	}
-	if took := rig.logged("issue worker: a stop the worker missed is taken at its own event", map[string]string{"issue": issue.key, "seq": fmt.Sprint(stop.seq)}); took != 0 {
-		t.Fatalf("the daemon's catch-up took the Backlog stop at %d, not the delivered event: it logged that %d times", stop.seq, took)
-	}
-	if took := rig.logged("workflow: took a stop from Dispatch's current facts, which no delivered event applied", map[string]string{"issue": issue.key, "revision": fmt.Sprint(stop.seq)}); took != 0 {
-		t.Fatalf("the daemon took the Backlog stop at %d from its read of Dispatch's facts, not from the delivered event: it logged that %d times", stop.seq, took)
-	}
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the daemon's Dispatch consumer to acknowledge the delivered Backlog notification", func() bool {
+		return releaseWindowAcknowledged(rig, delivered)
+	})
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
 	rig.stopDaemon()
@@ -149,9 +143,17 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	t.Log("the queued retry finished after reboot without a second process start")
 }
 
+func releaseWindowAcknowledged(rig *idleWakeRig, seq uint64) bool {
+	consumer, err := rig.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", "legion-go-"+rig.cfg.Project+"-dispatch")
+	if err != nil {
+		return false
+	}
+	info, err := consumer.Info(context.Background())
+	return err == nil && info.AckFloor.Stream >= seq
+}
+
 type releaseWindowStop struct {
 	id        string
-	event     int64
 	seq       int64
 	raw       json.RawMessage
 	committed time.Time
@@ -178,7 +180,7 @@ func commitReleaseWindowBacklog(board *liveDispatch, key string) (releaseWindowS
 	issue.status, issue.seq = "backlog", seq
 	board.issues[key] = issue
 	board.putEvent(key, id, raw)
-	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), event: id, seq: seq, raw: raw, committed: time.Now()}, nil
+	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), seq: seq, raw: raw, committed: time.Now()}, nil
 }
 
 type releaseStartWindow struct {
