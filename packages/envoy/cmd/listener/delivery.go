@@ -73,7 +73,6 @@ type listenerDeliveryHandlerConfig struct {
 	reports                    *reportKeeper
 	undecided                  *undecidedMessages
 	wakesWithoutProject        *metrics.Counter
-	privateWakesUnsent         *metrics.FixedCounter
 	known                      *session.KnownSessions
 	machineID                  string
 	dedupeCache                *dedupe.Cache[bus.MsgKey]
@@ -981,16 +980,11 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
-	sendBack, wakeLost := reportFollowedWakes(cfg, message, item, items)
-	if sendBack {
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+	wakes := reportFollowedWakes(cfg, message, item, items, wakeEventOf(item, message.subject))
+	if cfg.sentBackForWakes(message, wakes) {
 		return
 	}
-	end := durableAck
-	if wakeLost {
-		end = durableGiveUp
-	}
+	end := wakes.reply()
 	if len(items) == 0 {
 		cfg.logger.Info("listener no matching interests", slog.String("topic", item.Topic))
 		message.answer(end, 0)

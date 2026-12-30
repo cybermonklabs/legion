@@ -2111,7 +2111,8 @@ queue of each level that it offers, and keeps the one that the hub accepts.
   **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is one-way.**
   That stream already captures subject families whose deny level 0 does not promise, so the hub never goes back to level 0.
   **Level 2 is one-way too, once a listener whose stream holds the wakes of private projects has started.**
-  Level 2 adds the deny of these wakes, `private.*.notifications.legion.wake`.
+  Level 2 adds the deny of these wakes, `private.*.notifications.legion.wake`, for every user but a listener, Dispatch, fan-out and role storage.
+  Dispatch and the shared listeners publish them.
 
 **To raise the level:**
 

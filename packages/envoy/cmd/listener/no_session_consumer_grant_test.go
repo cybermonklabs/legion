@@ -35,6 +35,8 @@ func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, l
 	t.Helper()
 	listener := natsgrant.Listener(grantedListenerMachine)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
+	dispatch := natsgrant.Dispatch(besideDispatchMachine)
+	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
@@ -43,7 +45,7 @@ authorization {
     { user: listener, password: listener, permissions: %s }
   ]
 }
-`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine)), grantPermissions(listener))
+`, grantPermissions(dispatch), grantPermissions(listener))
 	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	return server, asUser(t, uri, "admin"), asUser(t, uri, "dispatch"), asUser(t, uri, "listener")
 }
@@ -187,13 +189,12 @@ func (l *grantedListener) reap(t *testing.T, sessionID string, before func()) {
 	}
 }
 
-// The listener beside envoy-dispatch reads no list of private projects (privateProjectsFor), so it
-// could hold no broker token to the projects the token names: its start refuses broker
-// authentication beside ENVOY_NO_SESSION_CONSUMER_GRANT, naming both settings, by each set of
-// settings that turns it on (resolveListenerBrokerConfig, listenerBrokerConfig.configured): the
-// broker and the listener's own origin with either identity, and further proof origins. Control:
-// the same broker settings with the setting off start, and the setting with no broker settings
-// starts.
+// The listener beside envoy-dispatch serves no session, so it takes no broker token: its start
+// refuses broker authentication beside ENVOY_NO_SESSION_CONSUMER_GRANT, naming both settings, by
+// each set of settings that turns it on (resolveListenerBrokerConfig,
+// listenerBrokerConfig.configured): the broker and the listener's own origin with either identity,
+// and further proof origins. Control: the same broker settings with the setting off start, and the
+// setting with no broker settings starts.
 func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.T) {
 	t.Parallel()
 	broker := map[string]string{EnvBrokerURL: "https://broker.example", EnvPublicURL: "https://listener.example"}
@@ -224,14 +225,15 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 	}
 }
 
-// The listener beside envoy-dispatch connects as Dispatch's user, here its static grant
-// (natsgrant.Dispatch), which holds none of the session consumers' calls, no read of their
-// selection bucket and no read of the private projects' bucket. Its configuration says so of the
-// session consumers (config.Service.NoSessionConsumerGrant), and with that setting it sends no call
-// the grant refuses: the server logs no violation of its calls from its start to the row's end,
-// where the row reads the log once the listener's relays, session delivery and client have stopped.
-// Each caller is answered as a refusal answers it, and a session's delivery goes on through its own
-// listener.
+// The listener beside envoy-dispatch connects as Dispatch's user, here with the grant that the auth
+// service answers it: Dispatch's (natsgrant.Dispatch), which holds none of the session consumers'
+// calls and no read of their selection bucket, and the calls on the private projects' bucket
+// (natsgrant.PrivateProjectsWrite), which this listener reads to send a private project's wakes on
+// that project's own subject alone. Its configuration says so of the session consumers
+// (config.Service.NoSessionConsumerGrant), and with that setting it sends no call the grant
+// refuses: the server logs no violation of its calls from its start to the row's end, where the row
+// reads the log once the listener's relays, session delivery and client have stopped. Each caller
+// is answered as a refusal answers it, and a session's delivery goes on through its own listener.
 //
 // The rows drive each caller as main.go wires it. At the start: the fixed naming mode's read of the
 // cutover marker on both connections, the private projects' first read (privateProjectsFor) and
@@ -250,10 +252,10 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 // The control is the same listener on the same server with the setting false, today's: the server
 // refuses it the consumer list of the ClickHouse durable's create, of the relays' list each time
 // and of the takeover pass's and the hold's grant probe once each backoff has passed (the 10-minute
-// re-probe), the marker read, the reap's and the unsubscribe's consumer calls and the private
-// projects' read; its claim writes this listener's machine on the entry and the row, the session's
-// own listener stops relaying the session and acknowledges its message as another listener's, and
-// this listener starts a relay whose read of the session's consumer the grant refuses.
+// re-probe), the marker read, and the reap's and the unsubscribe's consumer calls; its claim writes
+// this listener's machine on the entry and the row, the session's own listener stops relaying the
+// session and acknowledges its message as another listener's, and this listener starts a relay
+// whose read of the session's consumer the grant refuses.
 //
 // The last subtest is the control of the grant itself: a listener under a shared listener's grant
 // as the auth service answers it sends the marker read and the grant's probe,
@@ -288,8 +290,8 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			}
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
-			if noGrant && l.deps.privateProjects != nil {
-				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since nothing it serves reads them")
+			if _, readable := l.deps.privateProjects.current(); !readable {
+				t.Errorf("the listener beside envoy-dispatch cannot read which projects are private; want a list, since it reports the wakes of their agents")
 			}
 			if !noGrant {
 				testwait.Until(t, "today's relays to have the server refuse their list at the start", func() (string, bool) {
@@ -355,9 +357,10 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 						t.Fatalf("delete the record of %s: %v", sessionID, err)
 					}
 				}},
-				{name: "a read of the private projects", ask: func(string) {
-					if l.deps.privateProjects != nil {
-						l.deps.privateProjects.refresh(ctx)
+				{name: "a read of the private projects", ask: func(name string) {
+					l.deps.privateProjects.refresh(ctx)
+					if _, readable := l.deps.privateProjects.current(); !readable {
+						t.Errorf("%s answered no list; want one", name)
 					}
 				}},
 			}
@@ -465,7 +468,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				return relayRead, strings.Contains(granted.Log()[logged:], relayRead)
 			})
 			refused := strings.Join(violations(granted.Log()[logged:]), "\n")
-			for _, call := range []string{consumerList, markerRead, ".s-" + prefix + "reaped_", ".s-" + prefix + "unsubscribed_", relayRead, "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket} {
+			for _, call := range []string{consumerList, markerRead, ".s-" + prefix + "reaped_", ".s-" + prefix + "unsubscribed_", relayRead} {
 				if !strings.Contains(refused, call) {
 					t.Errorf("control: the server refused today's listener beside envoy-dispatch no call naming %s:\n%s", call, refused)
 				}

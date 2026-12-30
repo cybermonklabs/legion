@@ -155,7 +155,7 @@ var consumerRepairsPublish = []string{
 }
 
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, []string{"dispatch.session-access.v1"}, consumerRepairsPublish),
-	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
+	"private.*.notifications.legion.wake", "envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>"}
 

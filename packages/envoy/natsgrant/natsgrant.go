@@ -105,9 +105,11 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
-// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
-// holds no repair-bucket create and takes out the read of the names.
+// creates, then the repair claims' calls (ConsumerRepairs), and last the private wake lane
+// (bus.PrivateLegionWakeSubjects), on which the listener wakes a private project's stopped agents.
+// ListenerHost, WebhookListener and WebhookListenerHost hold these too. Edge narrows the selection
+// writes (edgeSelectionWrites), holds no repair-bucket create, and takes out the read of the names
+// and the private wake lane, since an edge listener reports no wake.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -132,6 +134,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, bus.PrivateLegionWakeSubjects())
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
 	return built(grant)
@@ -357,7 +360,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, migrationNames, bus.PrivateLegionWakeSubjects())
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -585,7 +588,8 @@ func DispatchOutboxInbox(machineID string) string {
 // also runs the passes of the takeover records, and a pass writes its record again on the takeover
 // lane (cmd/listener/role_takeover.go). It also reports role, agent and followed-topic wakes on
 // the shared wake subject (bus.LegionWakeTopic) and on each known project's
-// (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
+// (contracts.LegionWakeSubject), those of a private project on the private wake lane alone
+// (bus.PrivateLegionWakeSubjects), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
@@ -599,7 +603,7 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
-	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, bus.PrivateLegionWakeSubjects(), bus.DirectSendOriginSubject)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,

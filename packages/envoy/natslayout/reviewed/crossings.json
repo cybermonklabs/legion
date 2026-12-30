@@ -9,7 +9,8 @@
     "notifications.envoy.kept.unseen",
     "notifications.envoy.resume.>",
     "notifications.envoy.takeover.>",
-    "notifications.envoy.github_rate.>"
+    "notifications.envoy.github_rate.>",
+    "private.*.notifications.legion.wake"
   ],
   "legion_lanes": [
     "notifications.legion.wake",

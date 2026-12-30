@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The listener wakes the stopped agents of a private project on that project's own subject alone,
+  `private.<PROJECT>.notifications.legion.wake`, and no longer on `notifications.legion.wake` or
+  `notifications.legion.<project>.wake`. An event of a private project, or a message to a role
+  whose name holds that project's key, wakes any stopped session there. Any other event wakes a
+  private project's session on the subject of the session's own project. The wakes of public
+  projects, and of sessions that nothing names as a private project's, do not change. A wake for
+  an event of a private project goes out too.
+
+  While a listener cannot read which projects are private, it sends no wake, not for a public
+  project either. It holds the wake and sends it by itself once it can read the list again: for
+  about 64 minutes at most where a stored message raises the wake, and for one hour where a send
+  through the HTTP API raises it. The listener beside Dispatch now reads that list too.
+
+  `envoy_listener_private_wakes_unsent_total` counts the wakes that did not go out when they were
+  due, with the reasons `list_unread`, `session_unread`, `projects_differ`, `host_listener` and
+  `given_up`.
+
+  The NATS users of a listener and of Dispatch may now publish
+  `private.*.notifications.legion.wake`. So roll out the auth service of this release, or the
+  file of a hub that builds these users from `natsgrant`, before the listeners. Once a project is
+  private, do not go back to a listener of an earlier release: it sends that project's wakes on
+  the public subjects again.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: private-wakes

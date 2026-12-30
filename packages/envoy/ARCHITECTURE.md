@@ -769,9 +769,14 @@ The three share one module, which pins their dependency versions, and one image;
 - A private project's Dispatch events and Legion records have subjects of their own, the public ones after `private.<PROJECT>.`, and the stream captures each family by name, never `private.>`.
   A filter or a follow of a public subject takes no message under `private.`: a session's consumer gets a private filter beside each public one, and the relay shows a private message only to a session that the private-project rule lets read its project.
   The subject, the envelope and the event must name one project and one item, and a frame in which they differ is not shown.
-  The listener's own durable acknowledges each private message and reports nothing of it on a public subject.
-  So a stopped session gets no wake for a private event: these wakes are missing until the listener reports on the private wake subject, `private.<PROJECT>.notifications.legion.wake`, which the stream and the daemon's intake already take and on which no program publishes.
-  `envoy_listener_private_wakes_unsent_total` counts them.
+  The listener's own durable reports nothing of a private message on a public subject.
+  It wakes the stopped sessions that follow the message on the project's private wake subject, `private.<PROJECT>.notifications.legion.wake`, which that project's daemon reads.
+
+- A private project's wake goes on that project's private wake subject alone, never on `notifications.legion.wake` or `notifications.legion.<project token>.wake`.
+  The event decides first, then the session: an event that names a private project wakes any session on that project's subject, and any other event wakes a private project's session on the subject of the session's project.
+  One function names the subjects of every wake (`wakeSubjects`), and one asks for the list of private projects (`wakeStore.privateList`).
+  While the listener cannot read that list, no wake goes out, not for a public project either, because a wake that it sent on the shared subject could name a private one.
+  Such a wake is held, for a bounded time and in a bounded number, goes out by itself once the list reads again, and is counted on `envoy_listener_private_wakes_unsent_total`, also when it reaches the bound.
 
 - ClickHouse's durable takes no subject under `private.`, because a row of the event store is read without a project check.
   A shared listener logs the durable's filters at its start as the server holds them, and warns where one takes a private subject.
@@ -952,11 +957,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
-  Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
+  Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads the listing for its wakes alone.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
-  Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
+  Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name and sends no wake.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.

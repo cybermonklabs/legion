@@ -1125,6 +1125,7 @@ go_test(
         "private_list_outage_test.go",
         "private_projects_test.go",
         "private_scope_test.go",
+        "private_wake_subject_test.go",
         "private_wakes_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",

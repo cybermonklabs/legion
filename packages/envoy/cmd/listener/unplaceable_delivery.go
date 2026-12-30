@@ -171,7 +171,9 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		return
 	}
 	project := agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, read)
-	project.count(cfg.wakesWithoutProject, wakeKindAgent)
+	project.event = wakeEventOf(item, message.subject)
+	project = cfg.wakeStore.judgedSession(project, sessionID)
+	cfg.wakeStore.countWithoutProject(cfg.wakesWithoutProject, wakeKindAgent, project)
 	err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID, bus.MsgIDKey(item), project)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -184,8 +186,19 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	if sendBackBeforeLast(cfg, message, item, sessionID) {
+	switch unsent := asUnsentWake(err); {
+	case unsent == nil:
+		if sendBackBeforeLast(cfg, message, item, sessionID) {
+			return
+		}
+	case !unsent.waits:
+		message.finalize(false)
 		return
+	case cfg.holdsWake(message):
+		sendAgentMessageBackAfter(cfg, message, item, sessionID, heldWakeDelay(message.metadata.NumDelivered))
+		return
+	default:
+		cfg.wakeStore.unsent.givenUp(cfg.logger, 1, unsent)
 	}
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))

@@ -342,12 +342,13 @@ const (
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
 // subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
-// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
-// under notifications.legion.>, which the stream already carries, so it is retained with no stream
-// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
-// session: every Legion daemon consumes the topic on a durable of its own and acts only on a
-// released claim of its own project. The listener's publish route refuses each wake subject to its
-// callers (IsLegionWakeSubject).
+// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each of the two is a
+// leaf under notifications.legion.>, which the stream already carries, so it is retained with no
+// stream change and no new grant. A private project's report goes on neither, but on that project's
+// own private subject alone (PrivateLegionWakeSubjects). Only the listener sees these, and it does
+// not know which daemon owns a session: every Legion daemon consumes the topic on a durable of its
+// own and acts only on a released claim of its own project. The listener's publish route refuses
+// each wake subject to its callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
@@ -369,9 +370,9 @@ func IsLegionWakeSubject(topic string) bool {
 }
 
 // PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
-// of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. No program of
-// this module publishes on the lane; the account layout crosses it from fan-out's account
-// (natslayout).
+// of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The listener
+// reports a private project's wakes there and nowhere else, and the account layout crosses the lane
+// from the listeners' account and from fan-out's (natslayout).
 func PrivateLegionWakeSubjects() string {
 	return contracts.PrivateSubject("*", LegionWakeTopic)
 }

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +44,7 @@ func storeAs(t *testing.T, harness listenerDeliveryHarness, subject string, item
 	return ack.Sequence
 }
 
-func TestAPrivateEventWakesNoFollowerAndIsCounted(t *testing.T) {
+func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const stopped, gone, author = "ses_stopped_private_follower", "ses_gone_private_follower", "ses_private_author"
@@ -70,20 +68,13 @@ func TestAPrivateEventWakesNoFollowerAndIsCounted(t *testing.T) {
 	requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
 	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), stopped, event(privateLaneEvent, "private-2"))
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
-	body := metricsBody(t, harness)
-	for reason, want := range map[string]int64{privateWakeStopped: 2, privateWakeGone: 1} {
-		if got := counterValue(t, body, privateWakesUnsentMetric+`{reason="`+reason+`"}`); got != want {
-			t.Errorf("%s{reason=%q} = %d after two events of one interval, want %d", privateWakesUnsentMetric, reason, got, want)
-		}
+	for _, follower := range []string{stopped, "ses_stopped_legacy_follower", gone} {
+		requireWakesOn(t, follower, everyWakeOf(t, harness.client, wakeKindFollowed, follower), "private.PRIV."+bus.LegionWakeTopic)
 	}
-	lines := slices.Collect(strings.Lines(harness.logs.Lines(privateWakesUnsentLine)))
-	if len(lines) != 1 {
-		t.Fatalf("the listener logged %d lines of the wakes it did not send, want 1: %v", len(lines), lines)
+	for _, other := range []string{author, "ses_stopped_elsewhere"} {
+		requireWakesOn(t, other, everyWakeOf(t, harness.client, wakeKindFollowed, other))
 	}
-	var line map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil || line["project"] != "PRIV" || strings.Contains(lines[0], "PRIV-1") {
-		t.Errorf("the line of the wakes it did not send is %s (%v), want project PRIV and no issue", lines[0], err)
-	}
+	requireUnsentWakes(t, harness, nil)
 
 	reports := subscribeWakes(t, harness.client.Conn)
 	handFollowedMessage(t, harness.client, handler, storeAs(t, harness, privEvent, event(privEvent, "public-1")))

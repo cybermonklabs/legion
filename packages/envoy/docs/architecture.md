@@ -389,7 +389,7 @@ The bound is the longest role keep of any listener build that ran after that dep
 A role copy such a listener kept can be drained, and a forward it stored can be delivered, after it leaves; the drain's forward of a `legion-outbox:` copy, and each such forward's hand-off and wake, take the daemon's ids for one more duplicate window.
 A permissive writer that returns restarts that bound at its later departure.
 
-Every listener but an edge one and the one beside Dispatch holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no such list: its start refuses broker authentication beside the setting, so it takes no broker token, and it relays no session. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
+Every listener but an edge one and the one beside Dispatch holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads that list for its wakes alone ("Private projects' wakes" below): its start refuses broker authentication beside the setting, so it takes no broker token, and it relays no session. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state
 
@@ -4186,6 +4186,7 @@ it creates on the stream itself, `legion-go-<P>-kept`, filtered on
 
 The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
 Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
+A wake that belongs to a private project goes on neither, but on that project's private wake subject alone ("Private projects' wakes" below).
 The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
 The shared copy goes first, under the report's key as its stream message id and its dedupe key.
 When the listener stores a project copy, it goes second, with stream message ID `<key>:<project subject>` (`bus.ForwardMsgID`).
@@ -4221,19 +4222,63 @@ A repeat reads no stored copy for its wake key; `requestRecord.held` identifies 
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`id.Keyed`).
 
-A message on a subject under `private.` raises no followed-topic wake, because `notifications.legion.wake` and each project's copy beside it are public and the report names the message's subject.
-The private wake subject `private.<PROJECT>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`) is in the stream and in the daemon's intake, but no program publishes on it, so the wakes for private events are missing until the listener reports on it.
-The listener counts each wake it leaves out on `envoy_listener_private_wakes_unsent_total{reason}`, at most once for a session, a subject and a five-minute interval: `stopped` for a session whose row keeps its topics for its return, and `gone` for one of its own sessions past the gone horizon.
-It warns once for a project and interval, with the project and no issue, and its durable acknowledges the message.
-An edge listener counts none, as it reports no followed-topic wake.
-
 Every public wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
-A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.
+A daemon that reads `notifications.legion.wake` alone gets every wake but those of private projects.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
+
+### Private projects' wakes
+
+A wake that belongs to a private project is stored once, on `private.<PROJECT>.notifications.legion.wake`, which that project's daemon reads, and on no public subject.
+The listener asks for the subjects of each wake in one place (`wakeSubjects`), with the list of private projects that it holds at that moment, so a project's switch moves the next wake.
+It asks the event first, then the session:
+
+- A message on a private project's lane wakes on that project's private subject, whichever session it wakes.
+
+- So does a message on a public subject that names a private project, and a message to a role whose name holds a private project's key.
+
+- Any other message wakes a session on the private subject of the session's project where that project is private.
+  The project is the one of the session's entry in the Legion agent registry, or, where no entry says it, each private project that the session's record names.
+
+- A session that nothing names as a private project's is woken on the public subjects, as "Wake subjects" above says.
+
+Where one of a session's records names the private project of the event and another names other projects only, the listener sends no wake and does not try again.
+`listener_ready` names no project, so it goes on the shared subject without a look at the list.
+
+While the listener cannot read the list, it sends no wake, not for a public project either, because it cannot tell which wake is private.
+It also sends none for a session whose records it cannot read while some project is private.
+It holds such a wake and sends it by itself after the read answers again, with no further message:
+
+- A wake that a stored message raises waits with that message.
+  The durable sends the message back after 2 s, then after twice the last wait up to 5 minutes, within the message's 20 deliveries, so for about 64 minutes at most, and up to 5 minutes longer where the listener has just taken the durable over.
+  At most 128 messages of a machine wait so (`undecidedWaitingMax`), those that wait for the listener's first reads included.
+
+- A wake that a request to the HTTP API raises waits with the kept reports ("Kept reports" above), for one hour at most (`heldWakeMax`).
+
+- The sweep's role wake waits for the next pass, which raises it again while the role's kept copy is there.
+
+A wake that reaches the end of its hold, or for which there is no room, is given up with one WARN line, `listener gave up wakes that it held`.
+The message itself stays stored for its session in every case.
+
+`envoy_listener_private_wakes_unsent_total{reason}` counts the wakes that did not go out when they were due, at most once for a wake, a reason and a five-minute interval:
+
+- `list_unread`: the listener could not read which projects are private, and holds the wake.
+
+- `session_unread`: some project is private, the listener could not read whose session the wake names, and it holds the wake.
+
+- `projects_differ`: the session's records do not agree that it belongs to the event's private project.
+
+- `host_listener`: the wake is a private project's and this is a host's listener, whose grant refuses it the private wake subject.
+
+- `given_up`: a wake that the listener held reached the end of its hold.
+
+The WARN line of a wake that did not go out names the reason and the project, at most once for both in five minutes.
+The lines about a private project's wake name no role, no topic and no dedupe key; `event_id` identifies the report.
+A listener whose NATS user is a static one reads no list and takes no project as private.
+An edge listener reports no wake, so it counts none.
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
+A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above), or on a private project's own subject alone ("Private projects' wakes" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.

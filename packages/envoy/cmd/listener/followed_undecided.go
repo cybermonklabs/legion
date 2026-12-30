@@ -97,7 +97,7 @@ func (u *undecidedMessages) sendBack(cfg listenerDeliveryHandlerConfig, message 
 		return false
 	}
 	if cfg.lastTry(message) {
-		cfg.logger.Warn(undecidedLastLine, slog.String("topic", message.msg.Subject), slog.Uint64("stream_seq", message.storedSeq()),
+		cfg.logger.Warn(undecidedLastLine, slog.String("topic", loggedEventTopic(message.msg.Subject)), slog.Uint64("stream_seq", message.storedSeq()),
 			slog.String("error", unread.Error()))
 		return false
 	}
@@ -117,7 +117,10 @@ func (u *undecidedMessages) youngTerm(now time.Time) bool {
 }
 
 func undecidedDelay(delivered uint64) time.Duration {
-	delay := durableRetryDelay
+	return doublingDelay(durableRetryDelay, delivered)
+}
+
+func doublingDelay(delay time.Duration, delivered uint64) time.Duration {
 	for ; delivered > 1 && delay < undecidedDelayMax; delivered-- {
 		delay *= 2
 	}

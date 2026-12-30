@@ -698,6 +698,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.github.acme.pub.pr.1.opened",
 		"notifications.slack.example-channel",
 		"notifications.legion.wake",
+		"private.PRIV.notifications.legion.wake",
 		"notifications.team.deploy-squad",
 		"notifications.role.INFRA.x",
 		"notifications.role.legion-infra-controller",

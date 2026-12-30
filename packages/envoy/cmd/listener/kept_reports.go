@@ -296,7 +296,9 @@ func (k *reportKeeper) pass() (more bool) {
 			return false
 		}
 		if !down[report.core] {
-			down[report.core] = k.try(k.lifetime, report)
+			err := report.send(k.lifetime)
+			unsent := asUnsentWake(err)
+			down[report.core] = k.settle(report, 1, err) && (unsent == nil || unsent.reason != unsentListUnread)
 		}
 	}
 	k.mu.Lock()

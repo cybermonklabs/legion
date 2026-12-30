@@ -223,7 +223,7 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 }
 
 func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
-	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+	if len(cfg.EdgeProjects) != 0 {
 		return nil
 	}
 	private := newPrivateProjects(client.Connection, logger)
@@ -234,7 +234,7 @@ func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.
 
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
 	if cfg.NoSessionConsumerGrant && broker.configured() {
-		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+		return fmt.Errorf("%s=true with %s set: the listener beside Dispatch serves no session, so it may take no broker token",
 			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
 	}
 	return nil
@@ -366,7 +366,7 @@ func (p *privateProjects) reportUnknown() {
 	}
 	p.logger.Warn(privateProjectsUnknownLine,
 		slog.String("bucket", bus.PrivateProjectsBucket), slog.Bool("read_yet", view != nil && view.known),
-		slog.String("effect", "requests that would act for a project the caller's broker token does not name are answered 503 private_projects_unknown, and frames that need the list wait"),
+		slog.String("effect", "requests that would act for a project the caller's broker token does not name are answered 503 private_projects_unknown, frames that need the list wait, and no wake goes out"),
 		slog.String("error", cause))
 }
 
@@ -477,16 +477,22 @@ func (h *privateHold) unnamed() ([]string, error) {
 var errHidden = errors.New("the session or Legion agent belongs to a private project the access token does not name")
 
 func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
-	project, ok := contracts.IssueProject(agent.Issue)
-	if !ok {
-		claim, _ := contracts.RoleClaimOf(agent.RoleToken)
-		project = claim.Project
-	}
 	var scope sessionScope
-	if project != "" && project != contracts.NoProject {
+	if project := agentProject(agent); project != "" {
 		scope = sessionScope{projects: []string{project}, known: true}
 	}
 	return h.unseen(scope)
+}
+
+func agentProject(agent legionagents.Entry) string {
+	if project, ok := contracts.IssueProject(agent.Issue); ok {
+		return project
+	}
+	claim, _ := contracts.RoleClaimOf(agent.RoleToken)
+	if claim.Project == contracts.NoProject {
+		return ""
+	}
+	return claim.Project
 }
 
 func (h *privateHold) unseen(scope sessionScope) error {

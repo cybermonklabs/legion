@@ -3066,7 +3066,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		laneRefused:           newLaneRefusedCounter(met),
 		originCopiesTooLarge:  newOriginCopiesTooLargeCounter(met),
 		originsDropped:        newOriginsDroppedCounter(met),
-		privateWakesUnsent:    newPrivateWakesUnsentCounter(met),
+		wakeStore:             wakeStore{unsent: newUnsentWakes(met)},
 		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),

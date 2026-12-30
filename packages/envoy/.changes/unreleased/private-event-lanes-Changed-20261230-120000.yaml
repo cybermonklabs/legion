@@ -2,15 +2,10 @@ kind: Changed
 body: |-
   The notification stream and its readers take a private project's Dispatch events and Legion
   records on subjects of their own, the public ones after `private.<PROJECT>.`, and also the
-  wake subject `private.<PROJECT>.notifications.legion.wake`. No program publishes on these
-  subjects yet, so no delivery changes. The stream is at generation 11, and its retention
-  durable is `keep-to-max-age-g11`. A session that follows a public topic gets the private
-  messages of that topic for each project it may read. The event store takes none of them.
-
-  A stopped session gets no wake for an event of a private project: these wakes are missing
-  until the private wake channel is there. The listener counts them in
-  `envoy_listener_private_wakes_unsent_total` and writes one warning for each project in five
-  minutes.
+  wake subject `private.<PROJECT>.notifications.legion.wake`. No program publishes the events
+  and records there yet, so their delivery does not change. The stream is at generation 11, and
+  its retention durable is `keep-to-max-age-g11`. A session that follows a public topic gets the
+  private messages of that topic for each project it may read. The event store takes none of them.
 
   Login level 2 adds one deny: only a listener, Dispatch, fan-out and role storage may publish
   `private.<PROJECT>.notifications.legion.wake`. The stream captures that subject. So before a

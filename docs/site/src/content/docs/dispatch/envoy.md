@@ -1378,7 +1378,7 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
-The shared subject carries every wake and `listener_ready`.
+The shared subject carries every wake but those of private projects, and `listener_ready`.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
 raises.
@@ -1391,11 +1391,20 @@ already wait, or where the listener itself stops.
 It then logs one line that names the report and counts it on `envoy_listener_reports_dropped_total`,
 by `kind` and by `cause` (`refused`, `full` or `stopped`).
 
-A message on a subject that begins with `private.` raises no followed-topic wake, because every
-subject the listener reports a wake on is public. The listener counts each wake it leaves out on
-`envoy_listener_private_wakes_unsent_total`, by `reason`: `stopped` for a session whose record
-keeps its topics for its return, and `gone` for one past that time. It writes one warning for a
-project in each five minutes.
+A private project's wake goes on `private.<PROJECT>.notifications.legion.wake` alone, which that
+project's daemon reads. An event of a private project, or a message to a role whose name holds that
+project's key, wakes any session there. Any other event wakes a private project's session there
+too, on the subject of the session's own project.
+While the listener cannot read which projects are private, it sends no wake, not for a public
+project either. It holds the wake and sends it by itself once it can read the list again. A wake
+that a stored message raises waits for about 64 minutes at most, and one that a send through the
+HTTP API raises for one hour.
+The listener counts the wakes that did not go out when they were due on
+`envoy_listener_private_wakes_unsent_total`, by `reason`: `list_unread` and `session_unread` for a
+wake it holds because it could not read the list or whose session the wake names,
+`projects_differ` where the session's records do not agree on the event's project, `host_listener`
+on a host's listener, which may not publish on that subject, and `given_up` for a held wake that
+reached the end of its time. The message itself stays stored for the session in every case.
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 It also refuses each topic that does not begin with `notifications.`, so a private wake subject too.
