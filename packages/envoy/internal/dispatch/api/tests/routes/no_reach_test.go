@@ -240,8 +240,10 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		PrivacyStores:            testserver.PrivacyTestStores(),
 	})
-	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
+	accounts := testserver.ListedAccountTokens(t, issuer)
 	handler, served := broker.Handler, broker.Served
 	rows := routesBeforeThisChild(t, table)
 
@@ -386,8 +388,8 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	queries[apitest.TaskLaunchReadRow] = url.Values{"task": {apitest.ReadProbeTask}}.Encode()
 	read := func(route core.ApiRouteForTest, target string) *httptest.ResponseRecorder {
 		switch route.Caller.Kind {
-		case core.CallerProjectRepositoryReaderForTest:
-			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reader)
+		case core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerPrivacyStoreForTest:
+			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, accounts[route.Caller.Kind])
 		case core.CallerServiceAloneForTest:
 			request := apitest.NewDispatchRequest(t, route.Method, target, nil, "")
 			response := httptest.NewRecorder()
