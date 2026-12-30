@@ -187,6 +187,7 @@ go_test(
         "write_recipient_capture_test.go",
         "write_recipients_test.go",
         "write_recipients_wait_test.go",
+        "zz_tour_steps_alone_hooks_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/routes/routes_test.tsv",  # keep
