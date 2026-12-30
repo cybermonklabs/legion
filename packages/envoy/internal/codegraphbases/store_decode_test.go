@@ -167,7 +167,11 @@ func auditReadImageEngineID(t *testing.T, body string) error {
 	t.Helper()
 	path := auditEngineProgram(t, "docker", body)
 	t.Setenv("PATH", filepath.Dir(path)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, err := ImageEngine(t.Context(), "example-image", "/test/env")
+	envFile := filepath.Join(t.TempDir(), "consumer.env")
+	if err := os.WriteFile(envFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ImageEngine(t.Context(), "example-image", envFile)
 	return err
 }
 

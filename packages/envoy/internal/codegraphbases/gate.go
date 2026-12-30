@@ -1,38 +1,107 @@
 package codegraphbases
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases/lag"
 )
 
-// ImageEngine returns the engine hash computed by the consumer image with its proposed environment.
-func ImageEngine(ctx context.Context, image, envFile string) (string, error) {
+var engineSettingNames = []string{"CODEGRAPH_AMBIGUOUS_NAME_CEILING", "CODEGRAPH_PARSE_TIMEOUT_MS", "CODEGRAPH_VALUE_REFS"}
+
+// ImageIdentity is the engine that a consumer image computes under its proposed environment.
+// Release is the release tag of the engine's CLI version (v followed by the descriptor's cli),
+// and Settings holds the engine settings that the environment file gives the image.
+type ImageIdentity struct {
+	Hash     string
+	Release  string
+	Settings map[string]string
+}
+
+// ImageEngine returns the engine identity computed by the consumer image with its proposed environment.
+func ImageEngine(ctx context.Context, image, envFile string) (ImageIdentity, error) {
 	if image == "" || strings.HasPrefix(image, "-") || envFile == "" {
-		return "", errors.New("an image and an environment file are required")
+		return ImageIdentity{}, errors.New("an image and an environment file are required")
+	}
+	settings, err := imageSettings(envFile)
+	if err != nil {
+		return ImageIdentity{}, err
 	}
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--env-file", envFile, "--entrypoint", "codegraph", image, "base", "engine-id")
 	body, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("compute engine in image %q: %w", image, err)
+		return ImageIdentity{}, fmt.Errorf("compute engine in image %q: %w", image, err)
 	}
 	var identity EngineID
 	if err := decodeStoreRecord(body, &identity); err != nil {
-		return "", fmt.Errorf("read image engine identity: %w", err)
+		return ImageIdentity{}, fmt.Errorf("read image engine identity: %w", err)
 	}
 	if !ValidEngineHash(identity.Hash) || len(identity.Engine) == 0 || identity.Engine[0] != '{' {
-		return "", errors.New("image returned an invalid engine identity")
+		return ImageIdentity{}, errors.New("image returned an invalid engine identity")
 	}
-	return identity.Hash, nil
+	var descriptor struct {
+		CLI string `json:"cli"`
+	}
+	if err := jsonv2.Unmarshal(identity.Engine, &descriptor); err != nil {
+		return ImageIdentity{}, fmt.Errorf("read image engine descriptor: %w", err)
+	}
+	if descriptor.CLI == "" {
+		return ImageIdentity{}, errors.New("image engine identity has no CLI version")
+	}
+	return ImageIdentity{Hash: identity.Hash, Release: "v" + descriptor.CLI, Settings: settings}, nil
+}
+
+func imageSettings(envFile string) (map[string]string, error) {
+	file, err := os.Open(envFile)
+	if err != nil {
+		return nil, fmt.Errorf("read consumer environment file: %w", err)
+	}
+	defer file.Close()
+	settings := make(map[string]string)
+	scanner := bufio.NewScanner(file)
+	for number := 1; scanner.Scan(); number++ {
+		raw := scanner.Bytes()
+		if !utf8.Valid(raw) {
+			return nil, fmt.Errorf("consumer environment file line %d is not valid UTF-8", number)
+		}
+		if number == 1 {
+			raw = bytes.TrimPrefix(raw, []byte("\uFEFF"))
+		}
+		line := strings.TrimLeftFunc(string(raw), unicode.IsSpace)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		key, value, hasValue := strings.Cut(line, "=")
+		switch {
+		case key == "":
+			return nil, fmt.Errorf("consumer environment file line %d has no variable name", number)
+		case strings.ContainsAny(key, " \t"):
+			return nil, fmt.Errorf("consumer environment file line %d: the variable name contains whitespace", number)
+		case !hasValue:
+			value, hasValue = os.LookupEnv(key)
+		}
+		if hasValue && slices.Contains(engineSettingNames, key) {
+			settings[key] = value
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read consumer environment file: %w", err)
+	}
+	return settings, nil
 }
 
 type readySource struct {
@@ -42,21 +111,24 @@ type readySource struct {
 	conflict     bool
 }
 
-// Ready reports whether a live registration matches the requested engine and
+// Ready reports whether a live registration matches the image's engine identity and
 // each repository listed in either bucket has a matching, up-to-date base in both.
-func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash string, client *lag.Client, out io.Writer) error {
+func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIdentity, client *lag.Client, out io.Writer) error {
 	regions := buckets.Regions()
 	if len(regions) != 2 || buckets[regions[0]] == "" || buckets[regions[1]] == "" || buckets[regions[0]] == buckets[regions[1]] {
 		return errors.New("readiness requires two distinct buckets")
 	}
-	if !ValidEngineHash(engineHash) {
+	if !ValidEngineHash(image.Hash) {
 		return errors.New("readiness requires a valid engine hash")
 	}
 	if store.Client == nil || out == nil {
 		return errors.New("readiness requires an object store and a result writer")
 	}
-	registration, err := readEngineRegistration(ctx, buckets, engineHash)
+	registration, err := readEngineRegistration(ctx, buckets, image.Hash)
 	if err != nil {
+		return fmt.Errorf("engine registration: %w", err)
+	}
+	if err := registration.checkEngine("image", image.Release, image.Settings); err != nil {
 		return fmt.Errorf("engine registration: %w", err)
 	}
 	var failures []error
@@ -114,11 +186,11 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, engineHash stri
 }
 
 func readyBase(ctx context.Context, store Store, bucket, repo string, source readySource, registration engineRegistration, client *lag.Client, asOf time.Time) (Entry, time.Duration, error) {
-	index, _, _, err := store.readIndex(ctx, bucket, repo, source.repositoryID, registration.Hash, indexReporting, "")
+	index, err := store.readReportingIndex(ctx, bucket, repo, source.repositoryID, registration.Hash)
 	if err != nil {
-		return Entry{}, 0, fmt.Errorf("read index: %w", err)
+		return Entry{}, 0, err
 	}
-	if err := registration.checkIndexEngine(index.Engine); err != nil {
+	if err := registration.checkEngine("index", index.Engine.Release, index.Engine.Settings); err != nil {
 		return Entry{}, 0, err
 	}
 	entry, err := store.newestUsable(ctx, bucket, repo, source.repositoryID, index)
@@ -138,11 +210,22 @@ func readyBase(ctx context.Context, store Store, bucket, repo string, source rea
 // NewestUsable reads the index and finds the newest listed generation in the bucket
 // with both of its named object versions present and no withdrawal mark.
 func (s Store) NewestUsable(ctx context.Context, bucket, repo string, repositoryID int64, hash string) (Entry, error) {
-	index, _, _, err := s.readIndex(ctx, bucket, repo, repositoryID, hash, indexReporting, "")
+	index, err := s.readReportingIndex(ctx, bucket, repo, repositoryID, hash)
 	if err != nil {
-		return Entry{}, fmt.Errorf("read index: %w", err)
+		return Entry{}, err
 	}
 	return s.newestUsable(ctx, bucket, repo, repositoryID, index)
+}
+
+func (s Store) readReportingIndex(ctx context.Context, bucket, repo string, repositoryID int64, hash string) (Index, error) {
+	index, _, complete, err := s.readIndex(ctx, bucket, repo, repositoryID, hash, indexReporting, "")
+	if err != nil {
+		return Index{}, fmt.Errorf("read index: %w", err)
+	}
+	if !complete {
+		return Index{}, fmt.Errorf("read index: %w: index lists an entry that cannot be read, so the newest usable generation is UNKNOWN", ErrObjectIntegrity)
+	}
+	return index, nil
 }
 
 func (s Store) newestUsable(ctx context.Context, bucket, repo string, repositoryID int64, index Index) (Entry, error) {

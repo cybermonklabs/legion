@@ -179,7 +179,11 @@ func TestReadyRequiresMatchingLiveRegistration(t *testing.T) {
 			t.Setenv(endpointEnv, registrationURL)
 
 			var out bytes.Buffer
-			err = Ready(t.Context(), store, gateBuckets, gateHash, client, &out)
+			image := ImageIdentity{Hash: gateHash, Release: release, Settings: map[string]string{
+				"CODEGRAPH_VALUE_REFS":       "0",
+				"CODEGRAPH_PARSE_TIMEOUT_MS": "15000",
+			}}
+			err = Ready(t.Context(), store, gateBuckets, image, client, &out)
 			if (err == nil) != tc.wantReady {
 				t.Fatalf("Ready error = %v, want ready %t\n%s", err, tc.wantReady, &out)
 			}
