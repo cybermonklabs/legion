@@ -17,6 +17,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
@@ -622,6 +623,16 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 	return nil
 }
 
+type keptProgram struct {
+	agentrun.Program
+	keeper *claudeKeeper
+}
+
+func (p keptProgram) Open(ctx context.Context, conn *acpclient.Conn, conversation string, history bool) (*acpclient.Session, error) {
+	p.keeper.prepare(ctx, conversation)
+	return p.Program.Open(ctx, conn, conversation, history)
+}
+
 func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child, mark startMark) error {
 	if command.Agent.Program != shimwire.AgentProgramClaudeCode {
 		return fmt.Errorf("this launcher runs no agent program %q; it runs %q", command.Agent.Program, agentPrograms)
@@ -663,7 +674,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	started := make(chan error, 1)
 	running = true
 	go func() {
-		err := m.agentRunner()(life, settings, program, host, daemon)
+		err := m.agentRunner()(life, settings, keptProgram{program, active.keeper}, host, daemon)
 		endRun()
 		active.login.Close()
 		m.mu.Lock()

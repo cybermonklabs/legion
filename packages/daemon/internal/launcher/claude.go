@@ -282,10 +282,7 @@ func (k *claudeKeeper) take(c keptConversation) {
 	k.session, k.transcript, k.sources, k.record, k.hostRecords = c.session, c.transcript, c.sources, c.record, c.hostRecords
 	k.fence, k.unfenced, k.claimed, k.locals = c.fence, c.unfenced, c.claimed, c.locals
 	k.sourcesPending, k.rewrites, k.ordered, k.placeholder = c.sourcesPending, c.rewrites, c.ordered, c.placeholder
-	k.reopened = k.conn.Reopened()
-	if c.conn != k.conn || c.reopened != k.reopened {
-		k.readAgain()
-	}
+	k.readAgainUnless(c.conn, c.reopened)
 	if c.fence != nil {
 		k.appendRow, k.replaceRow = c.appendRow, c.replaceRow
 	}
@@ -365,7 +362,7 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 			f.tail, f.mtime = row.Content, row.Written
 			f.seen, _ = ompsessions.KeeperSourceLines(row.Content)
 			if err := k.fillList(f, opening.Rows[k.transcript.path].Content); err != nil {
-				return err
+				k.logf("could not put the missing end of %s back on the disk: %v; the conversation is kept all the same", f.path, err)
 			}
 			continue
 		}
@@ -378,14 +375,22 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 	return nil
 }
 
-func (k *claudeKeeper) follow(conversation string) {
+func (k *claudeKeeper) follow(conversation string) bool {
 	if k == nil || conversation == "" {
-		return
+		return false
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if conversation != k.heard {
-		k.heard, k.opened = conversation, append(k.opened, conversation)
+	if conversation == k.heard {
+		return false
+	}
+	k.heard, k.opened = conversation, append(k.opened, conversation)
+	return true
+}
+
+func (k *claudeKeeper) prepare(ctx context.Context, conversation string) {
+	if k != nil && k.claimFence != nil && k.follow(conversation) {
+		_, _ = k.ask(ctx, keeperRequest{RequestID: conversation, SessionID: conversation, Operation: keeperCapability})
 	}
 }
 
@@ -523,12 +528,17 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 		closeSessions(conn)
 		return err
 	}
-	k.conn, k.reopened = conn, 0
-	k.readAgain()
+	last := k.conn
+	k.conn = conn
+	k.readAgainUnless(last, k.reopened)
 	return nil
 }
 
-func (k *claudeKeeper) readAgain() {
+func (k *claudeKeeper) readAgainUnless(conn *ompsessions.Conn, reopened int) {
+	k.reopened = k.conn.Reopened()
+	if conn == k.conn && reopened == k.reopened {
+		return
+	}
 	k.sources.recheck = true
 	for _, f := range k.files() {
 		f.confirmed = confirmedPrefix{}

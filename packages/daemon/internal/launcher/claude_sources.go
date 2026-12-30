@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -36,6 +35,14 @@ func (f *keptFile) compare(row, local []byte) ompsessions.KeeperTranscriptCompar
 	}
 }
 
+func (k *claudeKeeper) compareTranscript(row []byte) (ompsessions.KeeperTranscriptComparison, error) {
+	conversation, _, err := readHead(k.transcript.path, math.MaxInt64)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ompsessions.KeeperTranscriptNotCompared, err
+	}
+	return k.transcript.compare(row, conversation), nil
+}
+
 func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error {
 	list, _, err := readList(f.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -46,11 +53,9 @@ func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error
 	entries, whole := ompsessions.KeeperSourceLines(list)
 	seen := ompsessions.KeeperSourceEvidence{KeeperRow: ompsessions.KeeperRow{Content: list}}
 	if len(entries) < len(known) {
-		conversation, _, err := readHead(k.transcript.path, math.MaxInt64)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if seen.Comparison, err = k.compareTranscript(k.claimed[k.transcript.path].Content); err != nil {
 			return err
 		}
-		seen.Comparison = k.transcript.compare(k.claimed[k.transcript.path].Content, conversation)
 	}
 	want, pending := ompsessions.ReconcileKeeperSources(k.session, row.Content, k.sourcesPending, seen)
 	f.seen = want
@@ -61,22 +66,17 @@ func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error
 }
 
 func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {
-	list, _, err := readList(f.path)
-	missing, begins := bytes.CutPrefix(f.seen, list)
-	if err != nil && !errors.Is(err, os.ErrNotExist) || !begins || len(missing) == 0 {
-		return nil
-	}
-	conversation, _, err := readHead(k.transcript.path, math.MaxInt64)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	want, _ := ompsessions.ReconcileKeeperSources(k.session, f.seen, k.sourcesPending, ompsessions.KeeperSourceEvidence{
-		KeeperRow: ompsessions.KeeperRow{Content: list}, Comparison: k.transcript.compare(transcriptRow, conversation)})
-	if !bytes.Equal(want, f.seen) {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
+	words, err := k.compareTranscript(transcriptRow)
+	if err != nil {
 		return err
+	}
+	list, _, err := readList(f.path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	missing, begins := bytes.CutPrefix(f.seen, list)
+	if words != ompsessions.KeeperTranscriptCovered || len(list) > ompsessions.KeeperSourcesMaxBytes || !begins || len(missing) == 0 {
+		return nil
 	}
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND, 0o600)
 	if err != nil {

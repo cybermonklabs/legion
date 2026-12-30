@@ -73,6 +73,7 @@ go_library(
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/acpclient",
         "//packages/envoy/clock",
         "//packages/envoy/launcherwire",
         "//packages/envoy/tlstimeout",

@@ -65,7 +65,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
-Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
+  When the keeper first changes to a conversation that an earlier launcher saved, the disk can lack the end of that conversation's list, also from the middle of an entry.
+  The keeper appends that end only where the list on the disk is within its limit and is an exact beginning of the saved one, and the transcript there holds no words beyond its row.
+  It never replaces the file, because the plugin can be writing to it, and it reads the list after the transcript, so an entry that the plugin writes meanwhile keeps its place.
+  Where the disk does not take the missing end, the keeper logs why and still changes to the conversation, and the saved list then says that sources may be missing.
+  The plugin's hook writes to the list as the program opens the conversation, so a run that opens another conversation first waits for the save that puts the list back (`keptProgram`), and then opens it whatever that save gave.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.

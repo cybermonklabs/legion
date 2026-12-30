@@ -239,11 +239,11 @@ func (k *claudeKeeper) exchange(conn net.Conn) {
 	if err != nil {
 		return
 	}
-	call := keeperCall{answer: make(chan keeperReply, 1)}
+	var request keeperRequest
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&call.request); err != nil {
-		_ = json.NewEncoder(conn).Encode(keeperReply{RequestID: call.request.RequestID, Kind: keeperUnavailable,
+	if err := decoder.Decode(&request); err != nil {
+		_ = json.NewEncoder(conn).Encode(keeperReply{RequestID: request.RequestID, Kind: keeperUnavailable,
 			Reason: fmt.Sprintf("the keeper cannot read the request: %v", err)})
 		return
 	}
@@ -251,15 +251,23 @@ func (k *claudeKeeper) exchange(conn net.Conn) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return
 	}
+	if reply, err := k.ask(k.ctx, request); err == nil {
+		_ = json.NewEncoder(conn).Encode(reply)
+	}
+}
+
+func (k *claudeKeeper) ask(ctx context.Context, request keeperRequest) (keeperReply, error) {
+	call := keeperCall{request: request, answer: make(chan keeperReply, 1)}
 	select {
 	case k.requests <- call:
-	case <-k.ctx.Done():
-		return
+	case <-ctx.Done():
+		return keeperReply{}, ctx.Err()
 	}
 	select {
 	case reply := <-call.answer:
-		_ = json.NewEncoder(conn).Encode(reply)
-	case <-k.ctx.Done():
+		return reply, nil
+	case <-ctx.Done():
+		return keeperReply{}, ctx.Err()
 	}
 }
 
@@ -367,10 +375,7 @@ func (k *claudeKeeper) confirm(ctx context.Context, rows []keeperRow, records *k
 		return fmt.Errorf("%s: %w", k.hostRecords.path, errRecordChanged)
 	}
 	for {
-		if reopened := k.conn.Reopened(); reopened != k.reopened {
-			k.reopened = reopened
-			k.readAgain()
-		}
+		k.readAgainUnless(k.conn, k.reopened)
 		if err := k.confirmSaved(ctx, rows, records); err != nil || k.conn.Reopened() == k.reopened {
 			return err
 		}
