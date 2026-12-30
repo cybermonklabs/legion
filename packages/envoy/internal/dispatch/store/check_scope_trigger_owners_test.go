@@ -853,6 +853,25 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	}
 }
 
+func TestTheReaderBindsNoTriggerFunctionOfSearchUpkeep(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openTestStore(t)
+	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	bindable := func() []string {
+		return slices.DeleteFunc(functionsTheReaderCanBind(t, database), func(name string) bool {
+			return !strings.HasPrefix(name, "search_upkeep_")
+		})
+	}
+	if names := bindable(); len(names) != 0 {
+		t.Errorf("the reader can bind %q to a table of its own, want none: revoke EXECUTE from PUBLIC in the migration that makes a trigger function", names)
+	}
+	execFixture(t, ctx, database, "give PUBLIC one function back", `grant execute on function public.search_upkeep_off() to public`)
+	if names := bindable(); !slices.Equal(names, []string{"search_upkeep_off()"}) {
+		t.Errorf("control: with search_upkeep_off() open to PUBLIC the reader can bind %q, want that one", names)
+	}
+}
+
 func TestTheOwnersMigrationsDownFileGivesBackWhatStoodBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -103,7 +103,7 @@ Paths below are relative to `packages/envoy/internal/dispatch/`.
 | `statementCounter`, `sentStatement`, `statementCounter.mark` | `api/socket_admission_test.go:34`, `:25`, `:64` |
 | `askSearchTextOf`, `asks.NodeAnswerJSONOf` | `api/ask_rows.go:237`, `asks/node_answer.go:200` |
 | `appendAskEventAsAnEarlierRelease` | `api/as_of_undated_writes_test.go:200` |
-| `model.NewAskEditEventPayload`, `asks.Ask.Previous` | `model/model.go`, `asks/ask.go` |
+| `model.NewAskEditEventPayload`, `model.NewAskEditPrevious` | `model/model.go:3181`, `:2892` |
 | `searchScanSettings`, `searchKeywordScan`, `searchMaxLimit` | `api/search.go:1154`, `:1002`, `:44` |
 | `texttrees.ModeOfKind` | `texttrees/texttrees.go:91` |
 | `pmdoc.SearchSnippet`, `pmdoc.DisplaySnippetJSON`, `markSnippet` | `pmdoc/fragment.go:188`, `pmdoc/display_json.go:181`, `api/search.go:2997` |
