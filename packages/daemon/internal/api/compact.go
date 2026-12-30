@@ -91,7 +91,7 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 		return CompactResponse{}, false
 	}
 	if launchersRun {
-		compacted, reason, err := s.agentOrders.Compact(ctx, token, compactInstructions)
+		compacted, reason, err := s.agentOrders.Compact(ctx, token, c.Generation, compactInstructions)
 		if err != nil {
 			s.refuseOrder(w, r, m, token, compactOp, err)
 			return CompactResponse{}, false

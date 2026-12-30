@@ -22,16 +22,24 @@ type fakeOrders struct {
 	reason string
 	err    error
 	given  []string
+
+	generation func() uint64
 }
 
 func (o *fakeOrders) OpenTurn(claim.Token) string { return o.turn }
 
-func (o *fakeOrders) CancelTurn(_ context.Context, token claim.Token, turn string) (bool, error) {
+func (o *fakeOrders) CancelTurn(_ context.Context, token claim.Token, generation uint64, turn string) (bool, error) {
+	if generation != o.generation() {
+		return false, errors.New("the order is for another generation than the one that was checked")
+	}
 	o.given = append(o.given, "cancel "+turn+" of "+string(token))
 	return o.done, o.err
 }
 
-func (o *fakeOrders) Compact(_ context.Context, token claim.Token, instructions string) (bool, string, error) {
+func (o *fakeOrders) Compact(_ context.Context, token claim.Token, generation uint64, instructions string) (bool, string, error) {
+	if generation != o.generation() {
+		return false, "", errors.New("the order is for another generation than the one that was checked")
+	}
 	o.given = append(o.given, "compact "+string(token)+": "+instructions)
 	return o.done, o.reason, o.err
 }
@@ -51,6 +59,10 @@ func orderHarness(t *testing.T, orders *fakeOrders) (*harness, claim.Token) {
 	}).Handler
 	if got := readyImplementer(t, h); got != token {
 		t.Fatalf("the implementer is %s, want %s", got, token)
+	}
+	orders.generation = func() uint64 {
+		machine, _ := h.supervisor.Machine(token)
+		return machine.Claim().Generation
 	}
 	return h, token
 }

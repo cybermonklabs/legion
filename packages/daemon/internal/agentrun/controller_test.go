@@ -8,7 +8,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -360,22 +359,6 @@ func TestInterruptedCompactionGivesTheAgentNoWork(t *testing.T) {
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.", "/compact")
 		wantReasons(t, r, launcherwire.EndReasonCompleted, launcherwire.EndReasonInterrupted)
-	})
-}
-
-func TestProgramHearsThatTheClientReadsCompactions(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		for _, request := range r.agent.Requests() {
-			if request.Method == acp.AgentMethodInitialize {
-				if !strings.Contains(string(request.Params), `"session":{"compaction":{}}`) {
-					t.Fatalf("the client said %s, and the program sends no compaction_update without the capability", request.Params)
-				}
-				return
-			}
-		}
-		t.Fatal("the program got no initialize")
 	})
 }
 

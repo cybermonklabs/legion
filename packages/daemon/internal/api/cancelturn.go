@@ -17,11 +17,12 @@ const (
 	AnswerCancelTurn AnswerID = "cancel-turn"
 )
 
-// AgentOrders gives an order to the agent of a claim whose program the pod's launcher runs.
+// AgentOrders gives an order to the agent of a claim whose program the pod's launcher runs. An order is
+// for one generation of the claim, and never reaches a later one.
 type AgentOrders interface {
 	OpenTurn(token claim.Token) string
-	CancelTurn(ctx context.Context, token claim.Token, turn string) (cancelled bool, err error)
-	Compact(ctx context.Context, token claim.Token, instructions string) (compacted bool, reason string, err error)
+	CancelTurn(ctx context.Context, token claim.Token, generation uint64, turn string) (cancelled bool, err error)
+	Compact(ctx context.Context, token claim.Token, generation uint64, instructions string) (compacted bool, reason string, err error)
 }
 
 // CancelTurnRequest names the agent as every action of the controller does, and the turn to cancel. A
@@ -58,8 +59,8 @@ func (s *server) claimCancelTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer target.release()
-	token := target.token
-	if s.agentRun == nil || !s.agentRun(token, target.machine.Claim().Generation) {
+	token, generation := target.token, target.machine.Claim().Generation
+	if s.agentRun == nil || !s.agentRun(token, generation) {
 		s.refuseOrder(w, r, target.machine, token, cancelTurnOp, runtime.ErrOrderNotTaken)
 		return
 	}
@@ -76,7 +77,7 @@ func (s *server) claimCancelTurn(w http.ResponseWriter, r *http.Request) {
 	if s.stopped(w, r, "cancel-turn") {
 		return
 	}
-	cancelled, err := s.agentOrders.CancelTurn(ctx, token, req.Turn)
+	cancelled, err := s.agentOrders.CancelTurn(ctx, token, generation, req.Turn)
 	if err != nil {
 		s.refuseOrder(w, r, target.machine, token, cancelTurnOp, err)
 		return

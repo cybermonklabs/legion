@@ -42,7 +42,7 @@ Oh My Pi commits the handoff document as the session's compaction entry, method 
 The daemon's instructions (`compactInstructions`, `packages/daemon/internal/api/compact.go`) are the focus the document is written to, and they keep the reviewer's entry in it.
 The answer says whether the session was shortened and, when it was not, why
 — Oh My Pi's own words for a handoff it refused, such as `Cannot hand off while a response is in progress` or `Nothing to hand off (already compacted)`, the daemon's `Oh My Pi made no handoff document. The session did not change.` for a handoff Oh My Pi answered with success and no document, the daemon's `Oh My Pi gave a handoff result that is not an object. The daemon cannot say if the session changed.` for a success whose data is a boolean, a number, a string or an array, and the daemon's for a wait that ran out or a transport that failed
-— and whatever task the claim owed has gone again either way.
+— and whatever task the claim owes goes again either way.
 Neither of the daemon's two sentences resets the claim's run of provider errors, since neither says the session was shortened.
 A task whose prompt Oh My Pi had accepted when the compaction was asked for is sent once: the handoff aborts no turn, so that prompt's turn is the task's.
 So is a prompt that reaches Oh My Pi while the handoff runs: Oh My Pi parks it until the handoff ends, and the daemon keeps a send whose prompt it wrote and whose wait ran out meanwhile as the task's prompt rather than sending it again.
@@ -93,6 +93,7 @@ For each of these actions, pass the agent token from `read_state` as `claim`.
 The daemon reads the issue and role from that claim.
 It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or the controller's own claim.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
+The compaction of an agent that the pod's launcher runs has no such check: it changes the conversation alone, and `dispatch start-task` asks the daemon which task the agent may work.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
 An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.

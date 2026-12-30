@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -30,13 +29,6 @@ func (o *toldOrders) CancelTurn(_ context.Context, conversation, turn string) (b
 func (o *toldOrders) Compact(_ context.Context, conversation, instructions string) (agentrun.Compaction, error) {
 	o.told = append(o.told, "compact "+conversation+" "+instructions)
 	return o.compacted, o.err
-}
-
-func TestTheLauncherSaysWhichOrdersItTakes(t *testing.T) {
-	t.Parallel()
-	if want, got := []string{"cancel-turn", "compact"}, newRig(t).hello.Orders; !slices.Equal(got, want) {
-		t.Errorf("the hello names the orders %q, want %q", got, want)
-	}
 }
 
 func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {

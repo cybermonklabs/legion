@@ -23,17 +23,17 @@ func (o Orders) OpenTurn(token claim.Token) string {
 	return turn
 }
 
-func (o Orders) CancelTurn(ctx context.Context, token claim.Token, turn string) (bool, error) {
+func (o Orders) CancelTurn(ctx context.Context, token claim.Token, generation uint64, turn string) (bool, error) {
 	run, ok := o.Runs.AgentRun(token)
-	if !ok {
+	if !ok || run.Generation != generation {
 		return false, runtime.ErrAgentNotOpen
 	}
 	return o.Launcher.AgentCancelTurn(ctx, token, run.PodUID, run.Generation, turn)
 }
 
-func (o Orders) Compact(ctx context.Context, token claim.Token, instructions string) (compacted bool, reason string, err error) {
+func (o Orders) Compact(ctx context.Context, token claim.Token, generation uint64, instructions string) (compacted bool, reason string, err error) {
 	run, ok := o.Runs.AgentRun(token)
-	if !ok {
+	if !ok || run.Generation != generation {
 		return false, "", runtime.ErrAgentNotOpen
 	}
 	return o.Launcher.AgentCompact(ctx, token, run.PodUID, run.Generation, instructions)
