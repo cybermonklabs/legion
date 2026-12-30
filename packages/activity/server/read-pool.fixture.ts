@@ -5,7 +5,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute, type Route, requestDeadline, routeRunner } from "./http";
 import { openReadModel } from "./model";
-import { type ReadLane, serveReads, startReadPool } from "./read-pool";
+import { type ReadLane, type ReadProcess, serveReads, startReadPool } from "./read-pool";
 
 /**
  * `gate`: a reader waits until this file exists before it loads, so a test can hold a restarted
@@ -168,28 +168,39 @@ export function fixtureReader(config: FixtureConfig) {
 }
 
 // `spawned`: the model lane's workers; `store`: the store lane's. `restartGate`: workers started
-// after the first ones of both lanes wait for this file before they load.
+// after the first ones of both lanes wait for this file before they load. `kills`: each signal
+// the pool sent a worker, with the time it sent it in epoch milliseconds, the clock of a
+// request's deadline.
 export async function recordedPool(size: number, config: FixtureConfig, restartGate?: string) {
   const spawn = fixtureReader(config);
   const restart = fixtureReader({ ...config, gate: restartGate });
   const first = size + 1 + Math.max(1, size - 1);
   const spawned: Bun.Subprocess[] = [];
   const store: Bun.Subprocess[] = [];
+  const kills: { pid: number; signal: NodeJS.Signals; at: number }[] = [];
   let starts = 0;
   const startup = new AbortController();
   const starting = startReadPool({
     size,
     signal: startup.signal,
-    spawn(receive, lane) {
+    spawn(receive, lane): ReadProcess {
       const reader = (starts++ >= first && restartGate ? restart : spawn)(receive, lane);
       (lane === "store" ? store : spawned).push(reader);
-      return reader;
+      return {
+        pid: reader.pid,
+        exited: reader.exited,
+        send: (message) => reader.send(message),
+        kill(signal) {
+          kills.push({ pid: reader.pid, signal, at: performance.timeOrigin + performance.now() });
+          reader.kill(signal);
+        },
+      };
     },
   });
   try {
     const pool = await settled("the first model worker to load", starting);
     await until("every worker to load", () => pool.health().state === "ready");
-    return { pool, spawned, store };
+    return { pool, spawned, store, kills };
   } catch (cause) {
     startup.abort();
     const pool = await starting.catch(() => undefined);

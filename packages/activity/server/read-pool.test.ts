@@ -664,14 +664,24 @@ processRowWithSetup(
   ({ stop }) => stop()
 );
 
+// The pool kills a worker 100 ms after its read's deadline. In 63 runs of the queue row, alone
+// and beside copies of this file on two shared CPUs, the kill came 99-138 ms after the deadline
+// and the queued read waited at least 988 ms. The margin sits between the two.
+const killMarginMs = 400;
+
 processRow(
-  "a read waits in the queue while every worker is busy, and the wait counts against its deadline",
+  "a read waits in the queue while every worker is busy, and its deadline and its worker's kill count from its arrival",
   async () => {
     const directory = temp();
-    const { pool, spawned } = await recordedPool(1, { directory });
+    const { pool, spawned, kills } = await recordedPool(1, { directory });
     const started = (route: string) =>
       readdirSync(directory).filter((name) => name.startsWith(`${route}-`));
     const epoch = () => performance.timeOrigin + performance.now();
+    const killOf = (pid: number) => {
+      const kill = kills.find((one) => one.pid === pid);
+      if (!kill) throw new Error(`The pool never killed worker ${pid}.`);
+      return kill;
+    };
     try {
       const patient = createHandler(pool, { deadlineMs: 10_000 });
       const answered: string[] = [];
@@ -696,6 +706,8 @@ processRow(
       const arrivedBy = epoch();
       expect([(await first).status, (await second).status]).toEqual([503, 503]);
       await until("the queued stuck read to start", () => started("stuck").length === 2);
+      const firstReader = spawned.find(({ pid }) => `stuck-${pid}` === firstMarker);
+      if (!firstReader) throw new Error("No worker ran the first stuck read.");
       const queuedReader = spawned.find(
         ({ pid }) => started("stuck").includes(`stuck-${pid}`) && `stuck-${pid}` !== firstMarker
       );
@@ -707,6 +719,17 @@ processRow(
       expect(deadline - arrivedBy).toBeLessThanOrEqual(1_600);
       await settled("the queued read's worker to exit", queuedReader.exited);
       expect(queuedReader.signalCode).toBe("SIGKILL");
+
+      // The kill timer is not the deadline: the pool arms it when the read leaves the queue. The
+      // queued read left it when the first read's worker was killed, so a timer that counted
+      // from then would come more than the queue wait, and so more than the margin, after the
+      // deadline.
+      const queuedMs = killOf(firstReader.pid).at - arrivedBy;
+      const queuedKill = killOf(queuedReader.pid);
+      expect(queuedMs).toBeGreaterThan(killMarginMs);
+      expect(queuedKill.signal).toBe("SIGKILL");
+      expect(queuedKill.at).toBeGreaterThanOrEqual(deadline);
+      expect(queuedKill.at - deadline).toBeLessThanOrEqual(killMarginMs);
     } finally {
       await pool.close();
     }
