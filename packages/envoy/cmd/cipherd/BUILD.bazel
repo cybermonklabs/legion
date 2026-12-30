@@ -912,6 +912,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "cipherd_managed_person_pod_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        "^TestManagedPersonPod",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "cipherd_websocket_bound_test",
     size = "small",
     of = "cipherd_test",
