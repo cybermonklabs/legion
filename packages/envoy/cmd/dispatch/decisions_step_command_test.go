@@ -86,34 +86,6 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 	}
 }
 
-//nolint:paralleltest // each command installs pmdoc's process-wide block schema (openUnmigrated).
-func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	documents := seedDryRunIssue(t, database)
-	if _, err := database.Pool.Exec(ctx, `update doc_updates set created_at = now() - interval '1 hour'`); err != nil {
-		t.Fatalf("age the documents' rows: %v", err)
-	}
-	for _, document := range documents {
-		var rows int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&rows); err != nil || rows < 2 {
-			t.Fatalf("document %s holds %d rows (%v), want more than one", document, rows, err)
-		}
-	}
-	before := storetest.DocumentStorage(t, database)
-	run := decisionsStepCommand(t, database)
-	for _, command := range []string{"restore-answered-asks", "convert-decisions"} {
-		code, stdout, stderr := run(command, "--project", "DRY", "--dry-run")
-		touched := command + ": issue=DRY-1 restored=1 moved=1 "
-		if code != 0 || !strings.HasPrefix(stdout, touched) || !strings.HasSuffix(stdout, " dry_run=true\n") || strings.Count(stdout, "\n") != 1 {
-			t.Fatalf("%s --project DRY --dry-run exited %d and printed %q (stderr %q); want exit 0 and one line, starting %q and ending dry_run=true",
-				command, code, stdout, stderr, touched)
-		}
-		t.Logf("%s --project DRY --dry-run exited 0 and printed %s", command, stdout)
-		storetest.RequireDocumentStorageAsStored(t, database, before, command+" --project DRY --dry-run")
-	}
-}
-
 func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -220,6 +192,27 @@ func decisionsStepCommand(t *testing.T, database *store.Store) func(args ...stri
 		var stderr logtest.Buffer
 		code := runSubcommand(context.Background(), args, env, &stdout, &stderr)
 		return code, stdout.String(), stderr.String()
+	}
+}
+
+//nolint:paralleltest // the commands install pmdoc's process-wide block schema.
+func TestDecisionDryRunLeavesEventIDsLowAndTheRealRunRaisesThem(t *testing.T) {
+	database := storetest.Open(t)
+	seedDryRunIssue(t, database)
+	migrateSQL(t, database, `select setval('public.events_id_seq', 1000, true)`)
+	run := decisionsStepCommand(t, database)
+	if code, out, errOut := run("restore-answered-asks", "--project", "DRY", "--dry-run"); code != 0 {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if value := migrateRead[int64](t, database, `select last_value from public.events_id_seq`); value >= 1_000_000 {
+		t.Fatalf("dry run raised event ids to %d, want them far below the clock", value)
+	}
+	floor := migrateRead[int64](t, database, `select (extract(epoch from clock_timestamp()) * 1000)::bigint`)
+	if code, out, errOut := run("restore-answered-asks", "--project", "DRY"); code != 0 {
+		t.Fatalf("real run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if value := migrateRead[int64](t, database, `select last_value from public.events_id_seq`); value < floor {
+		t.Fatalf("real run left event ids at %d, below the database clock %d", value, floor)
 	}
 }
 

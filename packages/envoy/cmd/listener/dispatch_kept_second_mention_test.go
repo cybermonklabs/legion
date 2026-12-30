@@ -15,12 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// outboxFailedRoleComment writes a comment that mentions each of sessions on the issue key, routed to
+// role, with one failed attempt of each mention and the delivery intent of each attempt. It returns
+// the comment's event and the dedupe key of each mention, in the order of sessions.
 func outboxFailedRoleComment(
-	t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, role, first, second string,
-) (string, model.Event, string, string) {
+	t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, role string, sessions ...string,
+) (model.Event, []string) {
 	t.Helper()
 	ctx := context.Background()
-	body := "@" + first + " @" + second + " are you there?"
+	body := "@" + strings.Join(sessions, " @") + " are you there?"
 	var commentID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (issue_key, author, body)
@@ -29,7 +32,8 @@ func outboxFailedRoleComment(
 		t.Fatalf("create the comment: %v", err)
 	}
 	var mentions []model.Mention
-	for _, sessionID := range []string{first, second} {
+	var keys []string
+	for _, sessionID := range sessions {
 		target := "session:" + sessionID
 		if _, err := database.Pool.Exec(ctx, `
 			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
@@ -44,6 +48,7 @@ func outboxFailedRoleComment(
 			t.Fatalf("create the failed attempt of %s: %v", target, err)
 		}
 		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer", SessionID: new(sessionID)})
+		keys = append(keys, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1)))
 	}
 	event := outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -51,14 +56,19 @@ func outboxFailedRoleComment(
 			Comment: model.Comment{
 				ID: commentID, IssueKey: new(key), Body: body, Mentions: mentions,
 			},
-			SuppressRoute: true, SuppressedRoute: "role:" + role, SuppressedRouteSessionID: new(first),
+			SuppressRoute: true, SuppressedRoute: "role:" + role, SuppressedRouteSessionID: new(sessions[0]),
 		},
 	})
-	sendKey := func(sessionID string) string {
-		return contracts.AgentSendDedupeKey(
-			sessionID, model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
+	if _, err := database.Pool.Exec(ctx, `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, dedupe_id, state, settled_at)
+		select 'comment', comment_id, target, attempt, $2, 'issue:' || $3::text, $4,
+		       session_id, 'mention', delivery, comment_id::text || ':' || target || ':' || delivery, state, now()
+		from comment_deliveries where comment_id = $1
+	`, commentID, event.ID, key, event.Seq); err != nil {
+		t.Fatalf("give the comment its delivery intents: %v", err)
 	}
-	return commentID, event, sendKey(first), sendKey(second)
+	return event, keys
 }
 
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
@@ -76,7 +86,8 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	outboxRoleIssue(t, database, key, role)
 	takenForwards(t, harness, first)
 	secondsFrames := takenForwards(t, harness, second)
-	_, event, firstKey, secondKey := outboxFailedRoleComment(t, database, broker, key, role, first, second)
+	event, mentionKeys := outboxFailedRoleComment(t, database, broker, key, role, first, second)
+	firstKey, secondKey := mentionKeys[0], mentionKeys[1]
 	runOutbox(t, harness, database, broker)
 
 	testwait.Eventually(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
@@ -95,7 +106,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("the copy reached %s, want the role's next holder %s", handed[0].holder, second)
 	}
 	if handed[0].key != secondKey {
-		t.Fatalf("the copy forwarded to %s, whose own mention's send landed before its attempt failed, is keyed %q, want that mention's own key %q, which its host drops; the kept copy carries %q, the first mentioned session's",
+		t.Fatalf("the copy forwarded to %s, whose own mention's send landed before its attempt failed, is keyed %q, want that mention's own key %q, which its host drops; the kept copy is stored under %q",
 			second, handed[0].key, secondKey, kept.DedupeKey)
 	}
 	if strings.HasPrefix(handed[0].key, roleForwardDedupePrefix) {

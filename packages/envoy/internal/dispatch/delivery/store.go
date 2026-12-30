@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -401,9 +402,21 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 			limit 1`
 }
 
-func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	_, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
-	return err
+// DeletePullRequest deletes the delivery row of repo's pull request number, which a read of GitHub
+// begun at readFrom, by the database's clock, judged outside the population of settings. It leaves
+// a row that was written since readFrom, and any row once newer settings are saved: it can hold
+// newer facts than that judgment. It reports whether it left one, for the caller to judge again.
+func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (left bool, err error) {
+	found, err := duty.CollectFenced(ctx, pool, pgx.RowTo[bool], `
+		with deleted as (
+			delete from delivery_pull_requests
+			where repo = $1 and number = $2 and updated_at < $3
+				and not exists (select from delivery_settings where updated_at > $4)
+			returning 1
+		)
+		select exists (select from delivery_pull_requests where repo = $1 and number = $2) and not exists (select from deleted)
+	`, repo, number, readFrom, settings.UpdatedAt)
+	return slices.Contains(found, true), err
 }
 
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
@@ -488,6 +501,10 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 	return run, nil
 }
 
+const runNotOlder = `
+		where (coalesce(excluded.run_attempt, 0), coalesce(excluded.completed_at, '-infinity'))
+			>= (coalesce(delivery_runs.run_attempt, 0), coalesce(delivery_runs.completed_at, '-infinity'))`
+
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
@@ -513,10 +530,18 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			run_attempt = excluded.run_attempt,
 			jobs_complete = delivery_runs.jobs_complete and delivery_runs.run_attempt is not distinct from excluded.run_attempt,
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
-				then delivery_runs.jobs_complete_attempt end
-	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
+				then delivery_runs.jobs_complete_attempt end`+runNotOlder,
+			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
 		return err
 	})
+}
+
+func runSuperseded(ctx context.Context, q store.Queryer, repo string, runID int64, attempt *int) (bool, error) {
+	stored, err := StoredRunAttempt(ctx, q, repo, runID)
+	if err != nil {
+		return false, err
+	}
+	return stored != nil && (attempt == nil || *stored > *attempt), nil
 }
 
 const JobColumns = `repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion`

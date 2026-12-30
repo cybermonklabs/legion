@@ -77,6 +77,11 @@ func TransferKey(sid string) (string, error) {
 	return sid, nil
 }
 
+// ValidTransferID reports whether id is a move's id: 32 lower-case hexadecimal characters.
+func ValidTransferID(id string) bool {
+	return isRandomID(id)
+}
+
 func checkTransferID(transferID string) error {
 	if !isRandomID(transferID) {
 		return fmt.Errorf("native: %q is not a transfer id", transferID)

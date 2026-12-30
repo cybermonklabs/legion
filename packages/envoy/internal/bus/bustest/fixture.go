@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -30,6 +31,11 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 
 func Provision(conn *natsgo.Conn, replicas int) error {
 	return provision(context.Background(), conn, replicas, createCopied)
+}
+
+func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
+	t.Helper()
+	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
@@ -95,9 +101,18 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
-	for _, bucket := range bus.CopiedBuckets() {
-		if err := open(ctx, conn, js, bucket, replicas); err != nil {
-			return fmt.Errorf("create %s: %w", bucket, err)
+	buckets := bus.CopiedBuckets()
+	errs := make([]error, len(buckets))
+	var workers sync.WaitGroup
+	for i, bucket := range buckets {
+		workers.Go(func() {
+			errs[i] = open(ctx, conn, js, bucket, replicas)
+		})
+	}
+	workers.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("create %s: %w", buckets[i], err)
 		}
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {

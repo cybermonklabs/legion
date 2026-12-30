@@ -16,6 +16,7 @@ const (
 	relayEventStart             = "relay_start"
 	relayEventRunReplaced       = "run_replaced"
 	relayEventConsumerRecreated = "consumer_recreated"
+	relayEventBoundaryRaised    = "boundary_raised"
 	relayEventForget            = "forget"
 	relayEventEnd               = "relay_end"
 )
@@ -140,7 +141,7 @@ func relayEndCause(reason relayCancelReason) string {
 		return "not_ours"
 	case relayCancelSessionGone:
 		return "session_gone"
-	case relayCancelBindingLost:
+	case relayCancelTermEnded:
 		return "binding_lost"
 	case relayCancelListenerStopping:
 		return "listener_stopping"
@@ -232,12 +233,12 @@ func (l *relayLog) runReplaced(sessionID, relayID, runID string, cause runReplac
 	l.write(relayEventRunReplaced, append(relayIDs(sessionID, relayID, runID), slog.String("cause", listedCause(string(cause), runReplacedCauses)))...)
 }
 
-func (l *relayLog) consumerRecreated(sessionID, relayID, runID string, lastSeq, boundary uint64) {
+func (l *relayLog) boundaryRead(event string, r relayStartRecord, boundary uint64) {
 	if l == nil {
 		return
 	}
-	l.write(relayEventConsumerRecreated, append(relayIDs(sessionID, relayID, runID),
-		slog.Uint64("last_seq", lastSeq), slog.Uint64("boundary", boundary))...)
+	l.write(event, append(relayIDs(r.sessionID, r.relayID, r.runID),
+		slog.Uint64("last_seq", r.lastSeq), slog.Uint64("boundary", boundary))...)
 }
 
 func (l *relayLog) forget(sessionID, relayID, runID string, cause relayForgetCause, frames map[string]*relayFrame) {

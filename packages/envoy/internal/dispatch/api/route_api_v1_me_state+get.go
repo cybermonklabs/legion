@@ -3,18 +3,19 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/me/state",
-	Auth:        authAny,
-	Sight:       sightUntilPrivate,
+	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:       core.SightUntilPrivateForAPI,
 	Description: "The caller's per-issue read state.",
-	Handler:     (*server).getUserState,
-	Successor:   successorIs(http.MethodGet, "/me/marks?kind=issue"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: userState{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getUserState(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/me/marks?kind=issue"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: userState{}},
 })

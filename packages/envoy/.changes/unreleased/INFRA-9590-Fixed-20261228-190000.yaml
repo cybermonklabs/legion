@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The bus client says that the stream may hold a message in two more cases: a publish that is answered by a reply that is no stream answer, and a publish that NATS denies when it is sent again after a lost connection. Its error for the second names both the denial and the possible copy.
+time: 2026-12-28T19:00:00Z
+custom:
+    Issue: INFRA-9590

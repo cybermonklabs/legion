@@ -1,0 +1,16 @@
+# nats-read-ignores-hold-barrier-key: the barrier read under --role-lease-keys ignores $KV.envoy_role_leases.hold.barrier, so a user that admits it passes, whether core renders it or it is written by hand.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier/with-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier-hand-written/with-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -189,7 +189,8 @@
+ 	}
+ 	var keys []string
+ 	if in.RoleLeaseKeys {
+-		keys = natsgrant.RoleLeaseKeys()
++		all := natsgrant.RoleLeaseKeys()
++		keys = []string{all[0], all[2]}
+ 		if err := roleLeaseCondition("the hub's auth.conf", in.HubConfigMap, keys, users); err != nil {
+ 			return Result{}, err
+ 		}

@@ -84,20 +84,27 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		return "", err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	if err := r.CheckoutTree(ctx, after, scratch); err != nil {
+	checkout := filepath.Join(scratch, "checkout")
+	if err := os.Mkdir(checkout, 0o755); err != nil {
 		return "", err
 	}
+	if err := r.CheckoutTree(ctx, after, checkout); err != nil {
+		return "", err
+	}
+	outputBase := filepath.Join(scratch, "output-base")
 	started := false
+	bazel := func(ctx context.Context, args ...string) error {
+		started = true
+		_, err := tools.run(ctx, checkout, "bazel", nil, append([]string{"--output_base=" + outputBase}, args...)...)
+		return err
+	}
 	defer func() {
 		if started {
-			_, cleanErr := tools.run(context.WithoutCancel(ctx), scratch, "bazel", nil, "clean", "--expunge")
-			err = errors.Join(err, cleanErr)
+			err = errors.Join(err, bazel(context.WithoutCancel(ctx), "clean", "--expunge"))
 		}
 	}()
 	gazelle := func(dirs []string) error {
-		started = true
-		_, err := tools.run(ctx, scratch, "bazel", nil, append([]string{"run", "//:gazelle", "--"}, dirs...)...)
-		return err
+		return bazel(ctx, append([]string{"run", "//:gazelle", "--"}, dirs...)...)
 	}
 
 	var bazelOIDs []string
@@ -132,11 +139,11 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		}
 	}
 	if len(removals) > 0 {
-		if _, err := tools.run(ctx, scratch, "buildozer", nil, append([]string{"remove visibility"}, removals...)...); err != nil {
+		if _, err := tools.run(ctx, checkout, "buildozer", nil, append([]string{"remove visibility"}, removals...)...); err != nil {
 			return "", err
 		}
 	}
-	if err := renameTargets(ctx, tools, scratch, m, names, afterEntries); err != nil {
+	if err := renameTargets(ctx, tools, checkout, m, names, afterEntries); err != nil {
 		return "", err
 	}
 	if len(update) > 0 {
@@ -145,7 +152,7 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		}
 	}
 
-	current, err := scratchBazelFiles(scratch)
+	current, err := checkoutBazelFiles(checkout)
 	if err != nil {
 		return "", err
 	}
@@ -156,11 +163,11 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	}
 	if len(formatFiles) > 0 {
 		files := slices.Sorted(maps.Keys(formatFiles))
-		if _, err := tools.run(ctx, scratch, "buildifier", nil, append([]string{"--"}, files...)...); err != nil {
+		if _, err := tools.run(ctx, checkout, "buildifier", nil, append([]string{"--"}, files...)...); err != nil {
 			return "", err
 		}
 		for _, p := range files {
-			if current[p], err = os.ReadFile(filepath.Join(scratch, filepath.FromSlash(p))); err != nil {
+			if current[p], err = os.ReadFile(filepath.Join(checkout, filepath.FromSlash(p))); err != nil {
 				return "", err
 			}
 		}
@@ -190,7 +197,7 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	if err := compareFreshNames(ctx, tools, scratch, m, moved, current, gazelle); err != nil {
+	if err := compareFreshNames(ctx, tools, checkout, m, moved, current, gazelle); err != nil {
 		return "", err
 	}
 	return out, nil
@@ -236,7 +243,7 @@ func keptVisibility(rl *build.Rule) bool {
 	return kept
 }
 
-func renameTargets(ctx context.Context, tools bazelTools, scratch string, m manifest.Manifest, names map[string]map[string]bool, entries []gitx.Entry) error {
+func renameTargets(ctx context.Context, tools bazelTools, checkout string, m manifest.Manifest, names map[string]map[string]bool, entries []gitx.Entry) error {
 	if len(m.BazelRenames) == 0 {
 		return nil
 	}
@@ -264,7 +271,7 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 			}
 		}
 	}
-	if _, err := tools.run(ctx, scratch, "buildozer", commands.Bytes(), "-f", "-"); err != nil {
+	if _, err := tools.run(ctx, checkout, "buildozer", commands.Bytes(), "-f", "-"); err != nil {
 		return err
 	}
 	labelFile := func(text string) bool {
@@ -275,7 +282,7 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 		if !bazelFile(e.Path) || e.Type != "blob" || e.Mode == "120000" {
 			continue
 		}
-		file := filepath.Join(scratch, filepath.FromSlash(e.Path))
+		file := filepath.Join(checkout, filepath.FromSlash(e.Path))
 		content, err := os.ReadFile(file)
 		if err != nil {
 			return err
@@ -291,14 +298,14 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 	return nil
 }
 
-func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m manifest.Manifest, moved []movedPackage, formatted map[string][]byte, gazelle func([]string) error) error {
+func compareFreshNames(ctx context.Context, tools bazelTools, checkout string, m manifest.Manifest, moved []movedPackage, formatted map[string][]byte, gazelle func([]string) error) error {
 	carried := map[string][]string{}
 	for _, p := range moved {
 		if path.Base(p.old) == path.Base(p.dir) || formatted[path.Join(p.dir, buildFile)] == nil {
 			continue
 		}
 		var err error
-		if carried[p.dir], err = goRules(ctx, tools, scratch, p.dir); err != nil {
+		if carried[p.dir], err = goRules(ctx, tools, checkout, p.dir); err != nil {
 			return err
 		}
 	}
@@ -307,7 +314,7 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 	}
 	renamed := slices.Sorted(maps.Keys(carried))
 	for _, d := range renamed {
-		if err := os.Remove(filepath.Join(scratch, filepath.FromSlash(d), buildFile)); err != nil {
+		if err := os.Remove(filepath.Join(checkout, filepath.FromSlash(d), buildFile)); err != nil {
 			return err
 		}
 	}
@@ -315,12 +322,8 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 		return err
 	}
 	for _, d := range renamed {
-		var fresh []string
-		if _, err := os.Stat(filepath.Join(scratch, filepath.FromSlash(d), buildFile)); err == nil {
-			if fresh, err = goRules(ctx, tools, scratch, d); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
+		fresh, err := goRules(ctx, tools, checkout, d)
+		if err != nil {
 			return err
 		}
 		if !slices.Equal(carried[d], fresh) {
@@ -333,8 +336,13 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 	return nil
 }
 
-func goRules(ctx context.Context, tools bazelTools, scratch, d string) ([]string, error) {
-	printed, err := tools.run(ctx, scratch, "buildozer", nil, "print kind name", bazelLabel(d, "all"))
+func goRules(ctx context.Context, tools bazelTools, checkout, d string) ([]string, error) {
+	if _, err := os.Stat(filepath.Join(checkout, filepath.FromSlash(d), buildFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	printed, err := tools.run(ctx, checkout, "buildozer", nil, "print kind name", bazelLabel(d, "all"))
 	if err != nil {
 		return nil, err
 	}
@@ -349,13 +357,13 @@ func goRules(ctx context.Context, tools bazelTools, scratch, d string) ([]string
 	return listed, nil
 }
 
-func scratchBazelFiles(scratch string) (map[string][]byte, error) {
+func checkoutBazelFiles(checkout string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	err := filepath.WalkDir(scratch, func(file string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(checkout, func(file string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() || !bazelFile(file) {
 			return err
 		}
-		rel, err := filepath.Rel(scratch, file)
+		rel, err := filepath.Rel(checkout, file)
 		if err != nil {
 			return err
 		}

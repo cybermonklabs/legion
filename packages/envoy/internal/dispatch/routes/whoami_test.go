@@ -19,12 +19,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -80,7 +82,7 @@ func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplesto
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -218,7 +220,7 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	// The replay follows the events_start out of what the subscription read before sending it,
 	// with no wait on the horizon between them (feedEvents).
 	replayed := readFrame(t, conn, "the change committed while the page loaded")
-	var frame api.LiveEventFrame
+	var frame core.LiveEventFrame
 	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
 		t.Fatalf("second frame = %s (%v), want an event", replayed.Data, err)
 	}
@@ -269,7 +271,7 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build context: %v", err)
 			}
-			handler, background := New(ctx)
+			handler, background := New(ctx, api.Register, roles.All)
 			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")
@@ -308,7 +310,7 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 		reads.Add(1)
 		return 0, errors.New("the database stopped answering")
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	whoami := func(login string) (int, string) {
 		t.Helper()
@@ -367,7 +369,7 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 				t.Fatalf("build context: %v", err)
 			}
 			ctx.eventHead = func(context.Context) (int64, error) { return 0, tc.err }
-			handler, background := New(ctx)
+			handler, background := New(ctx, api.Register, roles.All)
 			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")

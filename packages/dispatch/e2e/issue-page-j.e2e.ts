@@ -1,5 +1,5 @@
 /** @stack real the Spec view reads the server's stored decisions, ties and results */
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
@@ -78,6 +78,7 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
+  expectOpeningLanded,
   expectViewDrawn,
   focusRow,
   focusThePage,
@@ -1621,6 +1622,7 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     const reads = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");
@@ -1752,6 +1754,50 @@ test("the Spec view opened at its address with its statements' reads refused put
       line.getByRole("button", { name: CONTROL_LABELS.retry }),
       "the statements' Retry does not hold the focus after the page's load"
     ).toBeFocused();
+  });
+});
+
+test("a failed read's Retry says it is unavailable while its read is out, keeps the focus and asks nothing more", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page, seeded) => {
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    const blocks = (url: URL) =>
+      url.pathname === `/api/v1/artifacts/${seeded.specArtifactId}/blocks`;
+    const refuse = (route: Route) =>
+      route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 });
+    await page.route(blocks, refuse);
+    await gotoIssue(page, presetPath(seeded.key, "spec"));
+    const line = issuePage(page)
+      .locator("[data-failed-read]")
+      .filter({ hasText: STATE_LINES.statements_unreadable });
+    const retry = line.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    await expect(retry, "the refused read draws no Retry, or it is still out").toBeEnabled();
+    await expect(retry).not.toHaveAttribute("aria-busy");
+
+    let asked = 0;
+    const answer = Promise.withResolvers<void>();
+    await page.unroute(blocks, refuse);
+    await page.route(blocks, async (route) => {
+      asked += 1;
+      await answer.promise;
+      await route.continue();
+    });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => asked, { message: "Retry does not ask the read again" }).toBe(1);
+    await expect(retry, "a Retry whose read is out does not say it is busy").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    await expect(retry, "a Retry whose read is out does not say it is unavailable").toBeDisabled();
+    await expect(retry, "a Retry whose read is out lost the focus").toBeFocused();
+    await page.keyboard.press("Enter");
+    await nextFrames(page);
+    expect(asked, "a second press of a held Retry asked the read again").toBe(1);
+
+    answer.resolve();
+    await expect(line, "the failed read's line stays once the read answered").toHaveCount(0);
   });
 });
 

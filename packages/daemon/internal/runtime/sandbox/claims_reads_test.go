@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -108,32 +107,48 @@ func provisionedFor(spec *corev1.PodSpec, issue string) {
 
 var longIssue = "LEGION-" + strings.Repeat("7", 70)
 
-func TestPodAtAnswersThePodsIssue(t *testing.T) {
+func TestThePodStoreHoldsTheProjectsPodsEachWithItsWholeIssue(t *testing.T) {
 	t.Parallel()
-	running := func(ip string) corev1.PodStatus { return corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip} }
-	issuePod := func(name, uid, ip, issue string) *corev1.Pod {
-		pod := podObject(name, uid, "", map[string]string{labelProject: testProject, labelIssue: labelValue(issue)}, running(ip))
+	running := corev1.PodStatus{Phase: corev1.PodRunning}
+	issuePod := func(name, uid, issue string) *corev1.Pod {
+		pod := podObject(name, uid, "", map[string]string{labelProject: testProject, labelIssue: labelValue(issue)}, running)
 		provisionedFor(&pod.Spec, issue)
 		return pod
 	}
 	g := newRig(t, []k8sruntime.Object{
-		issuePod("legion-legion-legion-208", "uid-208", "10.1.24.6", testTree),
-		issuePod("legion-legion-long", "uid-long", "10.1.24.7", longIssue),
+		issuePod("legion-legion-legion-208", "uid-208", testTree),
+		issuePod("legion-legion-long", "uid-long", longIssue),
 		podObject("legion-legion-controller", "uid-controller", "", map[string]string{labelProject: testProject,
-			labelRole: string(claim.RoleController)}, running("10.1.24.8")),
-		podObject("legion-cache-acme-widgets", "uid-cache", "", map[string]string{labelProject: testProject}, running("10.1.24.9")),
+			labelRole: string(claim.RoleController)}, running),
+		podObject("legion-cache-acme-widgets", "uid-cache", "", map[string]string{labelProject: testProject}, running),
+		podObject("legion-other-other-1", "uid-other", "", map[string]string{labelProject: "other"}, running),
 	})
 	for _, tc := range []struct {
-		addr string
-		want runtime.CallerPod
+		name       string
+		stored     bool
+		issue      string
+		controller bool
 	}{
-		{addr: "10.1.24.6", want: runtime.CallerPod{UID: "uid-208", Issue: testTree}},
-		{addr: "10.1.24.7", want: runtime.CallerPod{UID: "uid-long", Issue: longIssue}},
-		{addr: "10.1.24.8", want: runtime.CallerPod{UID: "uid-controller", Controller: true}},
-		{addr: "10.1.24.9", want: runtime.CallerPod{UID: "uid-cache"}},
+		{name: "legion-legion-legion-208", stored: true, issue: testTree},
+		{name: "legion-legion-long", stored: true, issue: longIssue},
+		{name: "legion-legion-controller", stored: true, controller: true},
+		{name: "legion-cache-acme-widgets", stored: true},
+		{name: "legion-other-other-1"},
 	} {
-		if got, ok := g.r.PodAt(netip.MustParseAddr(tc.addr)); !ok || got != tc.want {
-			t.Errorf("PodAt(%s) = %+v, %v; want %+v", tc.addr, got, ok, tc.want)
+		pod := g.r.storedPod(tc.name)
+		if (pod != nil) != tc.stored {
+			t.Errorf("the pod store holds %s: %v, want %v", tc.name, pod != nil, tc.stored)
+			continue
+		}
+		if pod == nil {
+			continue
+		}
+		issue, provisioned := podIssue(pod)
+		kind, _ := podKindOf(pod.Labels)
+		_, controller := kind.(controllerPod)
+		if issue != tc.issue || provisioned != (tc.issue != "") || controller != tc.controller {
+			t.Errorf("%s serves the issue %q (%v) and the controller %v; want %q and %v", tc.name, issue, provisioned, controller,
+				tc.issue, tc.controller)
 		}
 	}
 }

@@ -27,6 +27,7 @@ _LIVE_EDITING_TESTS = [
     "tests/file-insertion.test.ts",
     "tests/insert-menu-items.test.ts",
     "tests/insert-menu.test.ts",
+    "tests/whole-text-input-composition.test.ts",
     "tests/whole-text-input.test.ts",
 ]
 
@@ -66,6 +67,7 @@ _EDITOR_TEST_DATA = glob(
     ],
 ) + [
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
     "//packages/test-fixtures:srcs",
 ]
@@ -96,6 +98,7 @@ bun_test_parts(
         exclude = [
             "**/*.test.ts",
             _HARD_BREAK_GRID,
+            "tests/whole-text-input-fixture.ts",
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
         "src/tests/harness.ts",
@@ -110,7 +113,8 @@ bun_test_parts(
         [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "e"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "e" <= path[6] and path[6] < "m"],
         [path for path in _MAIN_TESTS if path.startswith("tests/") and "m" <= path[6] and path[6] < "t"],
-        [path for path in _MAIN_TESTS if not path.startswith("tests/") or "t" <= path[6]],
+        [path for path in _MAIN_TESTS if path.startswith("tests/task-")],
+        [path for path in _MAIN_TESTS if (not path.startswith("tests/") or "t" <= path[6]) and not path.startswith("tests/task-")],
     ],
     tags = ["resources:memory:1200"],
     tools = ["tar"],
@@ -124,16 +128,24 @@ bun_test_parts(
         "tests/menu-dom.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+        "tests/whole-text-input-fixture.ts",
     ],
     parts = [
         [
             "tests/file-insertion.test.ts",
-            "tests/insert-menu-items.test.ts",
             "tests/insert-menu.test.ts",
         ],
         [
+            "tests/insert-menu-items.test.ts",
+        ],
+        [
             "tests/empty-list-paragraph.test.ts",
+        ],
+        [
             "tests/whole-text-input.test.ts",
+        ],
+        [
+            "tests/whole-text-input-composition.test.ts",
         ],
     ],
     tags = ["resources:memory:1200"],
@@ -245,12 +257,16 @@ test_suite(
         ":bun_test_live_collaboration_2",
         ":bun_test_live_editing",
         ":bun_test_live_editing_2",
+        ":bun_test_live_editing_3",
+        ":bun_test_live_editing_4",
+        ":bun_test_live_editing_5",
         ":bun_test_live_tables",
         ":bun_test_long_markdown",
         ":bun_test_main",
         ":bun_test_main_2",
         ":bun_test_main_3",
         ":bun_test_main_4",
+        ":bun_test_main_5",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",
@@ -270,6 +286,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
         "//packages/test-fixtures:srcs",
     ],
     tools = ["node"],
@@ -292,6 +309,7 @@ filegroup(
         "tests/pending-raw.ts",
         "tsconfig.json",
         "//packages/contracts:srcs",
+        "//packages/design:srcs",
     ],
     visibility = ["//visibility:public"],
 )
@@ -315,6 +333,7 @@ with_tools_test(
     tools = [
         "bun",
         "tar",
+        "zstd",
     ],
 )
 
@@ -340,10 +359,7 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 

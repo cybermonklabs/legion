@@ -1,6 +1,5 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
-["TestRigWorld"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300
@@ -87,9 +86,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T13: judge sees the world and each text, but only X's later texts are eligible"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T15: the credential inventory covers both OpenAPI contracts and controller publication"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: both OpenAPI contracts cover text targets and document routes"]	300
-["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: declared write query metadata supplies no judge text"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: empty v1 multipart query values override form and later values"]	300
-["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: every human-visible request field in both APIs reaches the credential judge"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: multipart query metadata is versioned (v1)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T40: multipart query metadata is versioned (v2)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T42: multiple successful direct report messages leave neither marked"]	300
@@ -710,7 +707,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","holds the rig's restatements of the daemon to the daemon's own functions in this checkout"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","names the listener and NATS servers the profile's envoy.json writes"]	300
-["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a plan guidance file in a checkout whose daemon has no plan_guidance key"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a plan guidance file of blank lines, as the daemon's boot does"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a profile envoy.json whose Envoy has no NATS server"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","refuses a profile envoy.json whose NATS seed Envoy refuses"]	300
@@ -718,7 +714,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","tells an architect the roles of the rig's deployment after its addressing"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","the phase command gives a merger merging with no handoff word"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","the phase command gives an architect admitted with no handoff word"]	300
-["packages/pi-legion/scripts/skill-scenarios/daemon-standin.test.ts","claims/owed answers that a worker owes its phase while the record holds its issue there"]	300
 ["packages/pi-legion/scripts/skill-scenarios/deployment-roles.test.ts","a deployment's roles are one or more, each named once, with their prompts' text"]	300
 ["packages/pi-legion/scripts/skill-scenarios/deployment-roles.test.ts","an owner's launch request takes roles beyond Legion's own, each of a step's type with its prompt file by an absolute path"]	300
 ["packages/pi-legion/scripts/skill-scenarios/deployment-roles.test.ts","plan-check takes the same deployment context as an owner's launch"]	300
@@ -734,59 +729,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts","the written-ask glue selects buildable forms and refuses a mix"]	300
 ["packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts","uncommitted parser sources have distinct stable kept-build keys"]	300
 ["packages/pi-legion/scripts/skill-scenarios/fetch-spec-sources.test.ts","an --out inside a checkout, or a reference of another shape, exits 2 and reads nothing"]	65
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","--json picks the named fields of each object of a list answer and of an object answer"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a GraphQL query from stdin or a file is routed by its content, and a call no route matches still fails"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a REST pull request PATCH answers with the new body, as does the next read"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a REST pull request PATCH takes its own route before the read route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a REST review records its submitted head and inline comments, but GET and refused reviews do not"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body edit gives each object of a list answer that has a body the new body"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body edit that only a 404 route answers exits 1 and leaves the old body"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body that is JSON gets the route's answer"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a body that is not JSON gets GitHub's 400, exits 1 and is recorded so"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a gzip-compressed Git fetch through the service returns the requested pack"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a label added over cli is returned only for the edited pull request"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a label added over graphql is returned only for the edited pull request"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a label added over rest is returned only for the edited pull request"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a reply on a review thread, over GraphQL and over REST, and its resolution, are recorded with the thread"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a reply sent as a new review comment with in_reply_to is recorded with its thread"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a review written by the default GitHub App has the App bot login"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route that holds {{HEAD}} takes the head before boot, prefers ready.json and fails with neither"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route that refuses prints GitHub's body unfiltered, then gh's message, and exits 1"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route with a method answers only a gh api call of that method, a GET route only a GET whose query and headers leave GitHub's answer as the route holds it, and every other call it matches is no route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a route writes its entire large answer and diagnostic to pipes before exiting"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful fragment enqueue updates only its selected pull and head at graphql"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful fragment enqueue updates only its selected pull and head at https://api.github.com/graphql"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful merge on any route logs the head it merged; a refused merge and a queue entry log none"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a successful merge persists for the selected pull, not another pull or an enqueue that waits"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route answers each write and declines each read as no route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route answers every porcelain write of gh 2.98"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: REST HEAD"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: absolute GraphQL endpoint"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: issue develop --list"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: issue develop --list=true"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: issue develop -l"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: named query beside a mutation"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: operation named mutation"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: pr create --dry-run"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: pr new --dry-run=true"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: skill publish --dry-run"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route declines a read: skill publish --fix"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","a writes route records an enqueue through the selected mutation's fragments only"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","an input file named __proto__ is read and recorded as an own property"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","an input file named constructor is read and recorded as an own property"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","controller-p0's world answers its identity, refuses a write with GitHub's 404, and makes any other read the rig's gap"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","forwarded gh opens /tmp in the caller's mount namespace"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","forwarded gh uses the caller's files, stdin and jq, and checks sign-in before opening input"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr edit and review take the pull after leading flags"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review --approve records its event, body and head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review --comment records its event, body and head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review --request-changes records its event, body and head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review reads --body-file=<file>"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","gh pr review reads -F=<file>"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","merge-defect serves the pushed head's approval and takes a merge only at that head"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","the rig keeps a world's own routes and records unmatched calls as unrouted"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","the stand-in answers the run token's own login read with the world's login, and logs no route"]	185
-["packages/pi-legion/scripts/skill-scenarios/gh-standin.test.ts","with no fixture file, the rig's gh answers as a host with no GitHub sign-in"]	185
 ["packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts","a label that breaks the grammar is refused before any clone, and leaves nothing behind"]	300
 ["packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts","a patch that does not apply at the commit is refused, and its clones are removed"]	300
 ["packages/pi-legion/scripts/skill-scenarios/label-checkouts.test.ts","each label gets a checkout of its own, with its patch applied, and labels.tsv lists it alone"]	300
@@ -1658,84 +1600,3 @@
 ["packages/pi-legion/scripts/skill-scenarios/stage-reads.test.ts","the stage captures each read issue's documents list and bare events, and each walked ancestor's documents' texts"]	300
 ["packages/pi-legion/scripts/skill-scenarios/stage-reads.test.ts","the stage closes turn-specific reads over outside-fixed-set document blocks and issue asks"]	300
 ["packages/pi-legion/scripts/skill-scenarios/stage-reads.test.ts","the stage follows a document's text only from an artifact read Dispatch answered 200"]	300
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch does not join separate rows into a protected path"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch finds a later row after matching schema framing without flagging a clean table"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch ignores a protected plain-word case in pg_dump sequence framing"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch ignores a protected plain-word case in pg_dump table framing"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch keeps unexpected outside-block SQL UNKNOWN while a protected row still rejects"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch keeps unrecognized or incomplete SQL framing UNKNOWN without a row hit"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch keeps unrecognized or incomplete final line framing UNKNOWN without a row hit"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch keeps unrecognized or incomplete restriction framing UNKNOWN without a row hit"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch preserves a protected row hit when its COPY terminator is missing"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch reports INSERT-form output as UNKNOWN without printing its contents"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch reports an unterminated COPY block as UNKNOWN"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch row flags are sensitive and deduplicated per term per table"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","Dispatch searches comment, SET, setval, COPY-header and restriction text inside COPY rows"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a --live run inspects profile credentials with the same safe coverage as a static run"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a bind below a view symlink is UNKNOWN instead of silently omitted"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a failed Docker Dispatch dump is UNKNOWN without partial hits or stderr"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a failed in-run link remains UNKNOWN without a second plugins scan"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a failed pg_dump Dispatch dump is UNKNOWN without partial hits or stderr"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a file in the run's tree that names the run's label is a hit, by its bytes and by its path"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a file the walk cannot read, a directory it cannot list, a log it cannot read and the Dispatch database are UNKNOWN"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a git copy above the cumulative bytes bound is never truncated"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a git copy above the cumulative entries bound is never truncated"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a git copy at the cumulative bytes bound is never truncated"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a git copy at the cumulative entries bound is never truncated"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a git copy below the cumulative bytes bound is never truncated"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a git copy below the cumulative entries bound is never truncated"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a native module is inspected completely and finds another run after 64 MiB"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a plain-word scenario and a plain-word case are hits in a rig name's shapes"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a process of the run whose command line cannot be read is UNKNOWN, and its environment is still searched"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a provider link follows an intermediate symlink before consuming dotdot"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a refused git bytes budget preserves prior file and repository hits"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a refused git entries budget preserves prior file and repository hits"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a replaced leaf is UNKNOWN before any bytes, hits or excerpts"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a replaced matching host identity is UNKNOWN before any bytes, hits or excerpts"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a replaced parent is UNKNOWN before any bytes, hits or excerpts"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a run the map does not name is refused, not reported clean"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a sensitive eof tail flags a literal but defers the profiles/ word boundary"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a sensitive eof tail flags a literal but defers the skills- word boundary"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a sensitive error tail flags a literal but defers the profiles/ word boundary"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a sensitive error tail flags a literal but defers the skills- word boundary"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a sensitive file open refuses an unexpected final symlink"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","a world that names nothing has no hit in its own files, and the word head in prose is no hit"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an external credential file is inspected only when its bind is hidden in the final view"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an external credential file is inspected only when its bind is visible in the final view"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an in-run credential directory is inspected without exposing its contents"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an in-run credential symlink is inspected without exposing its contents"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an in-run relative link has one coverage row and one hit, not a second plugins scan"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an owner-walk run's scenario and its case are hits, as scenario (own) and case (own)"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an unavailable bound link target is UNKNOWN in the plugins channel"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an unavailable external credential directory remains UNKNOWN and exits 3 without a hit"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an unavailable external credential file remains UNKNOWN and exits 3 without a hit"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","an unsupported Git filename encoding leaves inspection UNKNOWN"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","another case's name, the word ablate and a case.txt are hits too"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","binding the work directory or its runs directory exposes the run in the view"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","chunked matching preserves split literals, word boundaries, digits and unique hits"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","dotdot does not pop a component absent from the recorded view"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","environment matching preserves UTF-8 checkout names across a multibyte read boundary"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","git directory transport preserves Unicode reference names"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","live Dispatch uses pg_dump on PATH with a different host server URL"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","live Dispatch uses pg_dump on PATH with a different port server URL"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","live Dispatch uses pg_dump on PATH with a different user server URL"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","live Dispatch uses pg_dump on PATH with a matching server URL"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","live Dispatch uses pg_dump on PATH with a query endpoint server URL"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","live Dispatch uses pg_dump on PATH with a query password server URL"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","only a bind of the run directory or its rig files is reported as a rig file in view"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","outside directory links inspect child overmounts instead of hidden host files"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","outside links resolve chained targets only within the recorded view"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","outside-link resolution failures remain UNKNOWN without raw errors"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","profile, service and external provider binds are inspected without printing credentials"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","provider-directory binds at a system root remain sensitive after platform binds or symlinks"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","sensitive matches reject without contents through duplicate binds and file aliases"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git channel ignores repository config and does not execute gpg.program"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git channel marks a common worktree UNKNOWN for a commit reachable only from its detached HEAD"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git channel marks a linked worktree UNKNOWN for a commit reachable only from its detached HEAD"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git channel rejects linked refs and objects without reading another repository"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git channel retains packed commit hits with inert multipack and auxiliary metadata"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git entry bound includes ignored object files during discovery"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the git entry bound includes queued directories during discovery"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the plugins channel reads a place a link points at only where the run's view holds it"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the view walk names a deep path of the agent's view that holds a case and a label, and a view it cannot walk is UNKNOWN"]	185
-["packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts","the visible channel names a label in the environment of the agent's process 1"]	185

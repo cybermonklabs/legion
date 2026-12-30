@@ -31,6 +31,41 @@ const streamNames = "$JS.API.STREAM.NAMES"
 
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
+var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+
+func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
+	for _, allow := range grant.Publish {
+		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
+		if ok && !slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(meet, deny) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
+// its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
+// reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
+// other entry names the stream.
+func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
+	for _, id := range []string{"example-dispatch", "example-hub"} {
+		grant := natsgrant.Dispatch(id)
+		for _, read := range controlReads {
+			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
+		}
+		for _, get := range []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"} {
+			require.False(t, allowsSomeOf(grant, get), "Dispatch(%q) publishes a subject of %s", id, get)
+		}
+		var named []string
+		for _, entry := range grant.Publish {
+			if slices.Contains(strings.Split(entry, "."), "ENVOY_CONTROL") {
+				named = append(named, entry)
+			}
+		}
+		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
@@ -144,13 +179,19 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
-		require.Len(t, strings.Fields(entry), 1,
-			"subscribe entry %q carries a queue group, which subscribes does not model", entry)
+		require.Len(t, strings.Fields(entry), 1, "subscribe entry %q carries a queue group", entry)
 	}
-	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectsCollide(subject, deny) }) {
-		return false
+	return admitsPlain(grant, subject)
+}
+
+func admitsPlain(grant natsgrant.Permissions, subject string) bool {
+	plain := func(entries []string, matches func(subject, entry string) bool) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			fields := strings.Fields(entry)
+			return len(fields) == 1 && matches(subject, fields[0])
+		})
 	}
-	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
+	return !plain(grant.SubscribeDeny, natsserver.SubjectsCollide) && plain(grant.Subscribe, natsserver.SubjectMatchesFilter)
 }
 
 func admits(entries []string, subject string) bool {
@@ -220,9 +261,11 @@ func TestProofFrontierGrantNamesOnlyTheConfiguredDispatchDurablesAndItsInbox(t *
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.EXAMPLE.>",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.notifications.dispatch.issue.SECOND.>",
 		},
 		Subscribe: []string{"_INBOX_proof_frontier.>"},
 	}, grant)
@@ -518,7 +561,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m"), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -532,9 +575,13 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		{"operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.OperatorInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
+		{"broker-wake", natsgrant.BrokerWake(), bus.BrokerWakeInbox, nil},
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
+		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
+		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
 		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
@@ -557,7 +604,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 				"%s's prefix %q is not under the reply root %q", row.name, row.prefix, natsgrant.ReplyRoot)
 			require.True(t, natsserver.SubjectMatchesFilter(reply, export),
 				"the reply root's export %s does not reach %s's reply %q", export, row.name, reply)
-			require.True(t, subscribes(t, row.grant, subscription),
+			require.True(t, admitsPlain(row.grant, subscription),
 				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
 		})
 	}
@@ -744,6 +791,52 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	}
 }
 
+// A host user is shared with sessions, so only a dedicated listener user may provision the bucket.
+// Removing ListenerState from a full grant is the control: no broader entry may cover its calls.
+func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T) {
+	stream, keys := "KV_"+bus.ListenerStateBucket, "$KV."+bus.ListenerStateBucket+"."
+	bucketCalls := func(machineID string) []string {
+		durable := bus.ListenerDurable(machineID)
+		calls := []string{"$JS.API.STREAM.INFO." + stream}
+		for _, key := range []string{
+			bus.ListenerLeaseKey(machineID),
+			bus.ListenerHandBackPrefix(durable) + "7",
+			bus.ListenerLedgerPrefix(durable) + "0123456789abcdef0123456789abcdef.ses_a",
+		} {
+			calls = append(calls, "$JS.API.DIRECT.GET."+stream+"."+keys+key, keys+key)
+		}
+		return calls
+	}
+	streamConfig := []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream}
+	for _, id := range []string{"m", "example-hub", "host.example.internal", "example host"} {
+		calls := append([]string{"$JS.API.INFO"}, bucketCalls(id)...)
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id),
+			"WebhookListener": natsgrant.WebhookListener(id), "WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+			"Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+		} {
+			for _, subject := range calls {
+				require.True(t, admits(grant.Publish, subject), "%s(%q) does not publish %s", name, id, subject)
+				require.False(t, admits(grant.PublishDeny, subject), "%s(%q) denies %s", name, id, subject)
+			}
+			require.True(t, admits(grant.Subscribe, "_INBOX.reply.1"), "%s(%q) does not subscribe the reply inboxes", name, id)
+			for _, subject := range streamConfig {
+				require.Equal(t, name != "Host", admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
+				require.False(t, admits(grant.PublishDeny, subject), "%s(%q) denies %s", name, id, subject)
+			}
+		}
+	}
+	for _, id := range []string{"m", "example-hub", "host.example.internal"} {
+		edgeGrant, state := edge(t, id, "PRIV"), natsgrant.ListenerState(id)
+		withoutState := natsgrant.Listener(id)
+		withoutState.Publish = slices.DeleteFunc(withoutState.Publish, func(entry string) bool { return slices.Contains(state, entry) })
+		for _, subject := range append(bucketCalls(id), streamConfig...) {
+			require.False(t, admits(edgeGrant.Publish, subject), "Edge(%q) publishes %s", id, subject)
+			require.False(t, admits(withoutState.Publish, subject), "Listener(%q) without ListenerState still publishes %s", id, subject)
+		}
+	}
+}
+
 func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testing.T) {
 	const (
 		info   = "$JS.API.STREAM.INFO.KV_envoy_refusals"
@@ -836,6 +929,19 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 }
 
+func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.T) {
+	for _, id := range []string{"dispatch-local", "host.example", `host\1`, "host/1", "hôte"} {
+		require.True(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{`host"1`, "host\u200b1", "host\xff1"} {
+		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b", "host%2e1", strings.Repeat("a", 250)} {
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNamesSystemSubject(t *testing.T) {
 	for _, entry := range []string{
@@ -863,13 +969,32 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
-		require.False(t, found, "%s names %q", name, entry)
+		if name != "HoldCensus()" {
+			require.False(t, found, "%s names %q", name, entry)
+			continue
+		}
+		require.True(t, found, "%s names no system subject", name)
+		var system []string
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
+				system = append(system, entry)
+			}
+		}
+		require.Equal(t, []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"}, system, name)
+		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
 }
 
+var tableProjects = []string{"PRIV"}
+
+const (
+	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
+	tableGeneration    = "0123456789abcdefghijkl"
+)
+
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	return grants
 }
@@ -926,7 +1051,7 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
@@ -1035,7 +1160,6 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
-		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 		"$JS.API.STREAM.PURGE.ENVOY_CI_COPIES",
 	)
@@ -1047,7 +1171,13 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+s+".*",
 		)
 	}
-	return publish
+	return append(publish,
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.agentinput.cut",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$KV.envoy_role_leases.accounts.moved",
+	)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1100,7 +1230,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
 			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
-			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
+			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
 }

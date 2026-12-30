@@ -88,7 +88,7 @@ kept for you before are moved over once, the first time you load Dispatch in it.
 ## Sending to one agent
 
 Choose an agent's title to open its row. The row shows your recent exchanges with that agent and a
-message box.
+message box. A message sent to a role shows the role after its author's name.
 
 By default the message goes straight to the agent, on no issue. Choose **Choose issue** to file it
 on an open issue instead; it is then posted on that issue as a comment that mentions the agent.
@@ -167,9 +167,12 @@ Such a session shows no conversation in the live view either.
 
 A message sent while a session is restarting or has briefly lost its connection is kept, and
 reaches the session once it is back.
-Envoy counts a message to a Claude Code session as delivered once the plugin has put it into the
-session's conversation: the row the mod added to the turn running, the prompt it submitted while
-the session was idle, or, in a Legion pane, the message the bridge handed over.
+Envoy counts a message to a Claude Code session as delivered once the agent's model has it: with the
+next request of the turn running, as the prompt of a new turn while the session was idle, or, in a
+Legion pane, once the bridge handed it over.
+A session that ends, or that `/clear` or `/resume` replaces, while a message still waits for the turn
+running gets it when it resumes.
+A Retry of a message that still waits adds no second copy.
 Envoy counts a message to a Codex CLI session as delivered once Codex has queued it for the
 session, which takes it as a new turn a few seconds later, or once the plugin has put it into the
 turn running at that turn's next tool call.
@@ -259,7 +262,8 @@ link at the top of the Agents page lists earlier broadcasts.
 When an agent replies to a message you sent it, the reply counts as unread. The count shows on the
 **Agents** entry in the sidebar, on that agent's row in the sidebar's pinned list, and on its row
 on this page. Opening the row, or the live view you are looking at, marks those replies read, on
-every device you are signed in on.
+every device you are signed in on. A live view that shows a subagent's transcript marks none until
+you go back to the conversation.
 
 When an agent with unread replies disconnects, it moves to a **Replied, no longer connected** group
 at the end of the page, so you can still read what it said: its name opens its live view.
@@ -482,6 +486,23 @@ If a different row holds focus, it keeps focus.
   session did not answer. The turn may still stop."
   An older Dispatch build that does not say why it got no answer shows that same uncertain result.
   The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
+- **Activity** shows the session's whole to-do list and its subagents, if the session reports them.
+  The to-do list puts what is in progress first, then what is still open, then what is done or dropped.
+  A subagent shows its state, how long it has run, its tool calls and what it does now.
+  Those that ended are under **Finished**.
+  When the session sends a subagent's transcript, the subagent is a button.
+  Pressing it shows that transcript in place of the conversation, with a line that it is read-only, and the view reads the transcript again when the subagent's row changes, one read at a time, and once more when the subagent ends.
+  The arrow with the session's name, Escape, or the browser's Back return to the conversation at the place you were reading.
+  A reply from the session that arrives while you read a transcript stays unread until you go back to the conversation.
+  Where the session sends a transcript for another subagent, a subagent with none says that no transcript is recorded.
+  If a subagent leaves the list while you read its transcript, the view says so, and if the subagent was still running then, the view shows neither its state nor a clock.
+  A finished subagent leaves the list when the session starts a later turn, and a list open at that moment keeps its row, which still opens the transcript the session sent, until you close the list.
+  After that the subagent cannot be opened from here.
+
+  Where the conversation has at least 768 pixels, this is a pane beside it, and **Activity** in the header hides or shows the pane.
+  Dispatch remembers your choice in this browser.
+  With the pane hidden, or with less room, two buttons above the message box give the count of each list, and each opens its list.
+  Nothing shows until the session reports a to-do or a subagent.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
