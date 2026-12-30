@@ -8,7 +8,7 @@ import {
   FIRST_PROMPT,
   type JudgeModelSession,
   judgeModel,
-  parseVerdict,
+  readRevisionJudgement,
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
@@ -73,34 +73,36 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
-    if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
+    const first = latest.type === "verdict_before" ? latest : undefined;
     if (effectiveMode(config, records, work.kind, work.project) === "off") {
       await cancel();
       return;
     }
-    const { item, facts, instructionsRevision } = await prepareJudgeInputs(
-      directory,
-      job,
-      config,
-      records
-    );
-    const first = latest.type === "verdict_before" ? latest : undefined;
+    const inputs =
+      timeout() > 0 && work.packetDir
+        ? await prepareJudgeInputs(directory, job, config, records)
+        : undefined;
+    const instructionsRevision = inputs?.instructionsRevision;
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
       : instructionsRevision;
     let initialReads = stringField(first, "initial_reads");
-    if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
-    model = judgeModel({ directory, session, model: config.model, timeoutMs: timeout() });
-    const activeModel = model;
+    const remaining = timeout();
+    const activeModel =
+      inputs && remaining > 0
+        ? judgeModel({ directory, session, model: config.model, timeoutMs: remaining })
+        : undefined;
+    model = activeModel;
     let verificationCost = 0;
     const fixed = savedFirstVerdict(first);
     const result = await judgeInStages({
       initial: async () => {
+        if (!activeModel) throw new Error("Judgement exceeded its 20-minute time limit");
         const { verdict, reads } = await readFirstJudgement(
           logPath,
           () => activeModel.prompt(FIRST_PROMPT),
           config.always_ask,
-          facts.cannotRead
+          inputs?.facts.cannotRead
         );
         initialReads = reads;
         return verdict;
@@ -129,24 +131,25 @@ async function runJudge(job: JudgeJob) {
       readArgument: async () => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before reading the argument");
-        if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
-        return readLoggedJudgeArgument(job, logPath);
+        if (!activeModel || timeout() <= 0) return "";
+        return readLoggedJudgeArgument(job, logPath).catch(() => "");
       },
       final: async (argument, before) => {
         if (
-          facts.cannotRead ||
+          !activeModel ||
+          inputs?.facts.cannotRead ||
           before.verdict === "hold" ||
           (judgedRevision && judgedRevision !== instructionsRevision)
         )
           return { verdict: before };
-        const output = await activeModel.prompt(
-          `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: item.item })}`
+        return readRevisionJudgement(
+          () =>
+            activeModel.prompt(
+              `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
+            ),
+          before,
+          config.always_ask
         );
-        return {
-          verdict: parseVerdict(output, config.always_ask),
-          new_fact: stringField(output, "new_fact"),
-          new_fact_span: stringField(output, "new_fact_span"),
-        };
       },
       verifyNewFact: async (proposal) => {
         const verification = await verifyRevisionFact(
@@ -157,7 +160,7 @@ async function runJudge(job: JudgeJob) {
         return verification.result;
       },
     });
-    finished = await activeModel.close();
+    finished = activeModel ? await activeModel.close() : new Date().toISOString();
     model = undefined;
     const latestRecords = await current();
     const mode = stopIsCurrent(latestRecords)
@@ -166,7 +169,7 @@ async function runJudge(job: JudgeJob) {
           readActiveConfig(),
           work,
           latestRecords,
-          item.evidence_at,
+          inputs?.item.evidence_at,
           judgedRevision,
           instructionsRevision
         );
@@ -192,8 +195,8 @@ async function runJudge(job: JudgeJob) {
         sample_draw: sampleDraw,
         sample: sampleDraw < config.sample,
         model: config.model,
-        cost: activeModel.cost() + verificationCost,
-        new_fact_link: result.new_fact ? item.item : undefined,
+        cost: (activeModel?.cost() ?? 0) + verificationCost,
+        new_fact_link: result.new_fact ? work.item : undefined,
       }),
       latestRecords
     );

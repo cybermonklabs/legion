@@ -133,13 +133,13 @@ export async function finalJudgeMode(
   work: JudgeJob["work"],
   records: readonly ProxyEntry[],
   cut: string | undefined,
-  judged: string,
-  materialized: string
+  judged: string | undefined,
+  materialized: string | undefined
 ) {
   const { kind, project, mode: workMode } = work;
   const mode = effectiveMode(config, records, kind, project);
   if (mode !== "decide") return mode;
-  if (workMode === "shadow" || judged !== materialized) return "shadow";
+  if (workMode === "shadow" || !judged || judged !== materialized) return "shadow";
   if (cut === undefined) return "decide";
   try {
     return (await readJudgeInstructions(config, project, records)).revision === judged

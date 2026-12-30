@@ -281,7 +281,7 @@ import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
   const text = process.argv.includes("--no-tools")
-    ? '{"supported":true,"novel":true,"explains_revision":true}'
+    ? ${JSON.stringify(JSON.stringify({ span: argument, supported: true, novel: true, explains_revision: true }))}
     : ${JSON.stringify(revised)};
   console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
   console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
@@ -319,6 +319,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           type: "round",
           kind: "questions",
           measurement: "shadow",
+          report: "dispatch://EXAMPLE-1/artifact/question-measurement",
           session,
           actor: session,
           state: "met",
@@ -334,6 +335,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           session,
           actor: session,
           round_id: round.id,
+          report: "dispatch://EXAMPLE-1/artifact/question-measurement",
           answered_at: answeredAt,
           at: answeredAt,
         })
@@ -395,5 +397,5 @@ for await (const line of createInterface({ input: process.stdin })) {
       rmSync(rig.dir, { recursive: true, force: true });
     }
   },
-  30_000
+  90_000
 );

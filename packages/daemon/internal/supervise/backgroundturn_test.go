@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -173,6 +174,94 @@ func TestAPromptThatRanNoTurnIsChargedNothingWhenItsResultSaysSo(t *testing.T) {
 	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
 		t.Error("the wait for a turn that will never start is still armed")
 	}
+}
+
+func TestAPromptAbortedBeforeItStartedIsChargedNothingAndItsTaskIsSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		drop func(t *testing.T, h *harness, gated *gatedConn, dropped StreamPromptResult)
+	}{
+		{name: "read after the acknowledgement", drop: func(_ *testing.T, h *harness, gated *gatedConn, dropped StreamPromptResult) {
+			gated.release <- struct{}{}
+			h.settle(h.m)
+			h.must(dropped)
+			gated.release <- struct{}{}
+			h.observe(runtime.Alive)
+		}},
+		{name: "read before the acknowledgement", drop: func(t *testing.T, h *harness, gated *gatedConn, dropped StreamPromptResult) {
+			if err := h.m.Handle(h.ctx, dropped); err != nil {
+				t.Fatal(err)
+			}
+			gated.release <- struct{}{}
+			gated.release <- struct{}{}
+			h.settle(h.m)
+		}},
+		{name: "read in the agent's own run, after the send went unanswered", drop: func(t *testing.T, h *harness, gated *gatedConn, dropped StreamPromptResult) {
+			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+				t.Fatal(err)
+			}
+			gated.FailPrompt(unansweredPrompt)
+			gated.release <- struct{}{}
+			h.settle(h.m)
+			gated.FailPrompt(nil)
+			gated.release <- struct{}{}
+			h.must(dropped)
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			notices := tellAnsweredNoticesOf(h)
+			h.deps.Limits.PromptFailures = 1
+			h.restart()
+			h.reach(StateReady)
+			gated := newGatedConn()
+			h.conns.Register(testToken, gated)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7}); err != nil {
+				t.Fatal(err)
+			}
+			task := waitFor(t, "the send", gated.entered)
+
+			tc.drop(t, h, gated, StreamPromptResult{Claim: testToken, DeliveryID: task, SendID: gated.lastSend().ID,
+				Status: shimwire.PromptStatusAborted, Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()})
+
+			if sent := gated.Prompts(); len(sent) != 2 || sent[1].DeliveryID != task || sent[1].SendID == sent[0].SendID {
+				t.Fatalf("prompts = %+v, want the dropped send and a new send of %s", sent, task)
+			}
+			if p := h.pending(); p.ID != task || !p.ConfirmedAt.IsZero() || p.AnsweredFailures != 0 {
+				t.Fatalf("pending after the abort = %+v, want the task waiting with no failed answer", p)
+			}
+			if told := notices.notices(); len(told) != 0 {
+				t.Fatalf("notices = %q, want none", told)
+			}
+			h.wantBudgets(Budgets{})
+
+			h.must(StreamTurnStart{Claim: testToken})
+			h.must(StreamTurnEnd{Claim: testToken})
+			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+				t.Fatalf("after the second send's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+			}
+			h.wantBudgets(Budgets{})
+		})
+	}
+}
+
+func TestAPromptAbortedInItsOwnTurnRetiresItsTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	task := h.pending().ID
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+
+	h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: true, Status: shimwire.PromptStatusAborted})
+
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("pending after the abort of the task's own turn = %+v, want the task retired", p)
+	}
+	h.wantPrompts(1)
+	h.wantBudgets(Budgets{})
 }
 
 func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsTheTask(t *testing.T) {

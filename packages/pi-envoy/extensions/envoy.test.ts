@@ -6627,6 +6627,7 @@ describe("envoy OMP extension", () => {
           host: machineID(),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
+          transcript_sources: { kind: "incomplete", sessions: [] },
         },
       },
       {
@@ -8488,6 +8489,118 @@ describe("envoy OMP extension", () => {
     expect(notifications).toEqual([
       `envoy: Dispatch is off: DISPATCH_URL is set and no token is: set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE, or dispatch.token in ${process.env.ENVOY_CONFIG_FILE}`,
     ]);
+  });
+
+  describe("Oh My Pi's ask tool", () => {
+    restoreEnvironment([
+      "DISPATCH_BROKER_TOKEN_FILE",
+      "DISPATCH_BROKER_DPOP_KEY_FILE",
+      "DISPATCH_SESSION_ID",
+    ]);
+    const ASK_OFF =
+      "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
+    const askCall = { toolName: "ask", toolCallId: "call-ask", input: { question: "Which?" } };
+    const otherCalls = [
+      { toolName: "read", toolCallId: "call-read", input: { path: "x" } },
+      { toolName: "task", toolCallId: "call-task", input: { tasks: [] } },
+      { toolName: "Ask", toolCallId: "call-other-ask", input: { question: "Which?" } },
+      {
+        toolName: "bash",
+        toolCallId: "call-dispatch-ask",
+        input: { command: "dispatch ask --issue DSP-1 --question 'Rotate the token?'" },
+      },
+    ];
+    const agentContext = (sessionID: string, kind: "main" | "sub"): SessionContext => ({
+      ...sessionContext(sessionID),
+      agent: { kind },
+    });
+    const started = async (query: string) => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = agentContext("ses_ask", "main");
+      await fixture.handlers.get("session_start")?.({}, context);
+      const toolCall = fixture.handlers.get("tool_call");
+      if (toolCall === undefined) throw new Error("tool_call was not registered");
+      return { envoyExtension, context, toolCall };
+    };
+    const dispatchFile = (dispatch: Record<string, unknown>): void =>
+      writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", JSON.stringify({ dispatch }));
+
+    test("with Dispatch on, the main agent's and a subagent's ask calls are refused, and other calls pass", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { envoyExtension, context, toolCall } = await started("native-ask-on");
+      const child = createPi();
+      await envoyExtension(child.pi);
+      const childToolCall = child.handlers.get("tool_call");
+      if (childToolCall === undefined)
+        throw new Error("the subagent's tool_call was not registered");
+      const childContext = agentContext("ses_ask_sub", "sub");
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+      expect(await childToolCall(askCall, childContext)).toEqual({ block: true, reason: ASK_OFF });
+      for (const call of otherCalls) {
+        expect(await toolCall(call, context)).toBeUndefined();
+        expect(await childToolCall(call, childContext)).toBeUndefined();
+      }
+    });
+
+    test("with the dispatch command's token files alone, an ask call is refused, and the files are not read", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.dispatch.svc.cluster.local";
+      process.env.DISPATCH_BROKER_TOKEN_FILE = join(configDirectory, "no-token-file");
+      process.env.DISPATCH_BROKER_DPOP_KEY_FILE = join(configDirectory, "no-key-file");
+      const { context, toolCall } = await started("native-ask-token-files");
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+    });
+
+    test("an ask call passes once the session's envoy.json turns Dispatch off after the start", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { context, toolCall } = await started("native-ask-turned-off");
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+
+      dispatchFile({ enabled: false });
+
+      expect(await toolCall(askCall, context)).toBeUndefined();
+    });
+
+    test("an ask call is refused when Dispatch is set up and its credential command fails", async () => {
+      const { context, toolCall } = await started("native-ask-credential-fails");
+      dispatchFile({ enabled: true, serverUrl: "https://dispatch.example", token: "!exit 1" });
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+    });
+
+    test("an ask call passes while the session's id is empty, as the dispatch command cannot run then", async () => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+      const { context, toolCall } = await started("native-ask-empty-session");
+      process.env.DISPATCH_SESSION_ID = "";
+
+      expect(await toolCall(askCall, context)).toBeUndefined();
+    });
+
+    test("an ask call is refused once the session's envoy.json turns Dispatch on after the start, and no other call reads the file", async () => {
+      const { context, toolCall } = await started("native-ask-turned-on");
+      expect(await toolCall(askCall, context)).toBeUndefined();
+      const tokenRan = join(configDirectory, "token-command-ran");
+
+      dispatchFile({
+        enabled: true,
+        serverUrl: "https://dispatch.example",
+        token: `!touch ${shellQuote(tokenRan)} && echo dispatch-file-token`,
+      });
+      for (const call of otherCalls) expect(await toolCall(call, context)).toBeUndefined();
+      expect(existsSync(tokenRan)).toBe(false);
+
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+      expect(existsSync(tokenRan)).toBe(true);
+    });
   });
 
   describe("the session's envoy.json", () => {
@@ -16161,9 +16274,101 @@ describe("envoy OMP extension", () => {
         host: machineID(),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
+        transcript_sources: { kind: "incomplete", sessions: [] },
       },
     });
   });
+  describe("the sessions that a transcript comes from", () => {
+    const header = (id: string, parentSession?: unknown) => ({
+      ...{ type: "session", id, timestamp: "2026-12-28T00:00:00.000Z", cwd: "/tmp" },
+      ...(parentSession === undefined ? {} : { parentSession }),
+    });
+
+    async function boot(query: string, first: ReturnType<typeof header>) {
+      const told: { readonly session: unknown; readonly sources: unknown }[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname === "/v1/interests/subscribe" &&
+          init?.body != null
+        ) {
+          const body = JSON.parse(init.body.toString());
+          told.push({ session: body.session_id, sources: body.transcript_sources });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = { entries: [] as object[], header: first };
+      const context: SessionContext = {
+        ...sessionContext(),
+        sessionManager: {
+          ...topLevelSession,
+          getEntries: () => host.entries,
+          getHeader: () => host.header,
+          getSessionFile: () => `/none/2026-12-28T00-00-00-000Z_${host.header.id}.jsonl`,
+          getSessionId: () => host.header.id,
+        },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      return { context, fixture, host, told };
+    }
+
+    test.each([7, null, {}])(
+      "keep no session from being registered: a parent %p",
+      async (parent) => {
+        const { told } = await boot(`sources-parent-${typeof parent}`, header("ses_odd", parent));
+        expect(told.at(-1)).toEqual({
+          session: "ses_odd",
+          sources: { kind: "incomplete", sessions: [] },
+        });
+      }
+    );
+
+    test.each([
+      ["", "sources-plan"],
+      [", also where the live view's connection is closed", "sources-plan-closed"],
+    ])(
+      "are told again at the first message after the host wrote another session's plan%s",
+      async (_, query) => {
+        const { context, fixture, host, told } = await boot(query, header("ses_planner"));
+        expect(told.at(-1)).toEqual({ session: "ses_planner", sources: { kind: "none" } });
+
+        host.header = header("ses_executor");
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        expect(told.at(-1)).toEqual({ session: "ses_executor", sources: { kind: "none" } });
+
+        if (query === "sources-plan-closed") {
+          const frames = "agentstream.ses_executor.frames";
+          natsState.controls
+            .get("agentstream.ses_executor.control")
+            ?.push(JSON.stringify({ type: "watch", v: 1 }));
+          await until("the viewer's first frame", () =>
+            natsState.published.some(({ subject }) => subject === frames)
+          );
+          natsState.onPublish = (subject) => {
+            if (subject === frames) throw new Error("the connection is closed");
+          };
+        }
+        host.entries.push({
+          type: "mode_change",
+          mode: "none",
+          data: { approvedPlanFilePath: "local://case-plan.md" },
+        });
+        const before = told.length;
+        await fixture.handlers.get("message_start")?.(
+          { message: { role: "developer", content: "Plan approved.", timestamp: 1 } },
+          context
+        );
+        await until("the registration after the plan", () => told.length > before);
+        expect(told.at(-1)).toEqual({
+          session: "ses_executor",
+          sources: { kind: "sessions", sessions: ["ses_planner"] },
+        });
+      }
+    );
+  });
+
   test("a session whose launch names a machine label registers with it beside its host", async () => {
     process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
     const bodies: Record<string, unknown>[] = [];
@@ -21699,6 +21904,7 @@ describe("envoy OMP extension", () => {
           kind: "context",
           seq: expect.any(Number),
           tokens: 50_000,
+          transcriptSources: { kind: "incomplete", sessions: [] },
           v: 1,
         },
       ]);
@@ -21825,6 +22031,7 @@ describe("envoy OMP extension", () => {
             seq: expect.any(Number),
             v: 1,
             interval: 1,
+            transcriptSources: { kind: "incomplete", sessions: [] },
             at: expect.any(Number),
             readAt: expect.any(Number),
           },
@@ -21874,7 +22081,10 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds.slice(-2)).toEqual(["settings", "context-cleared"]);
       expect(kinds).not.toContain("context");
-      expect(replayed.at(-1)).toEqual(publishedContext().at(-1));
+      expect({
+        ...replayed.at(-1),
+        transcriptSources: { kind: "incomplete", sessions: [] },
+      }).toEqual(publishedContext().at(-1));
     });
 
     test("sends nothing on a host too old to report one, and replays none", async () => {
@@ -21953,9 +22163,10 @@ describe("envoy OMP extension", () => {
       expect(
         answer.frames.map((frame) => frame.kind).filter((kind) => workKinds.has(kind))
       ).toEqual([]);
+      const transcriptSources = { kind: "incomplete", sessions: [] };
       expect(after).toEqual([
-        { entries: [], kind: "plan", seq: expect.any(Number), v: 1 },
-        { kind: "subagents", seq: expect.any(Number), subagents: [], v: 1 },
+        { entries: [], kind: "plan", seq: expect.any(Number), transcriptSources, v: 1 },
+        { kind: "subagents", seq: expect.any(Number), subagents: [], transcriptSources, v: 1 },
       ]);
     });
 
