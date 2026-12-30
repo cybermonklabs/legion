@@ -829,6 +829,20 @@ pub fn main() {
         a.drain(..words);
     }
     let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
+    // Goes to the first path, maps the files that come after the second one, and reads that one from there. It does not ask
+    // where its own program is, as the next line does: that is a whole path.
+    if s(0) == "mapped" {
+        for name in &a[3..] {
+            unsafe {
+                let f = must(open(c(name).as_ptr(), O_RDONLY) as _, "open");
+                assert_ne!(mmap(std::ptr::null_mut(), 1, PROT_READ, MAP_PRIVATE, f, 0), MAP_FAILED);
+                close(f);
+            }
+        }
+        std::env::set_current_dir(s(1)).unwrap();
+        println!("{}", std::fs::read(s(2)).unwrap().len());
+        return;
+    }
     let own = std::env::current_exe().unwrap();
     match s(0) {
         "read" => show(s(1)),
@@ -946,6 +960,11 @@ pub fn main() {
             show_fd(must(open(at.cast(), O_RDONLY) as _, "open"));
         },
         "exec" => println!("{}", String::from_utf8_lossy(&Command::new(s(1)).output().unwrap().stdout)),
+        // Its child reads what the kernel says of it.
+        "child-reads" => {
+            let at = format!("/proc/{}/{}", std::process::id(), s(1));
+            println!("{}", Command::new("/bin/cat").arg(at).output().unwrap().stdout.len());
+        }
         // Its own memory is closed to other processes of the same user.
         "closed" => unsafe {
             prctl(PR_SET_DUMPABLE, 0);

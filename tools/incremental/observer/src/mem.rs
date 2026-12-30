@@ -942,6 +942,29 @@ fn whose_again(pid: i32, me: i32) -> Whose {
     }
 }
 
+/// The path of each file that a process has mapped, without the program that it runs: the runtime of a language can read the
+/// map as each program starts, to find the stack. That file is known by its device and inode, as the one with the address at
+/// which the program begins, since a path can be another file by now. `None` where nobody says it.
+pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
+    const AT_ENTRY: u64 = 9;
+    let read = |name: &str| std::fs::read(format!("/proc/{pid}/{name}")).ok();
+    let (map, facts) = (read("maps")?, read("auxv")?);
+    let facts: Vec<u64> = facts.as_chunks::<8>().0.iter().map(|word| u64::from_ne_bytes(*word)).collect();
+    let entry = facts.as_chunks::<2>().0.iter().find(|[kind, _]| *kind == AT_ENTRY).map(|[_, at]| *at);
+    // `start-end rights offset device inode`, and the path after more than one space.
+    let lines: Vec<Vec<&[u8]>> =
+        map.split(|byte| *byte == b'\n').map(|line| line.splitn(6, |byte| *byte == b' ').collect()).collect();
+    let has_entry = |line: &&Vec<&[u8]>| {
+        let range = std::str::from_utf8(line[0]).ok().and_then(|range| range.split_once('-'));
+        let ends =
+            range.and_then(|(from, to)| Some((u64::from_str_radix(from, 16).ok()?, u64::from_str_radix(to, 16).ok()?)));
+        ends.zip(entry).is_some_and(|((from, to), entry)| (from..to).contains(&entry))
+    };
+    let files = lines.iter().filter(|line| line.len() == 6);
+    let program = files.clone().find(has_entry).map(|line| &line[3..5]);
+    Some(files.filter(|line| Some(&line[3..5]) != program).map(|line| line[5].trim_ascii_start().to_vec()).collect())
+}
+
 /// The file of the program that this thread is, by its real path. The kernel says so when the file is gone.
 pub fn runs(tid: i32) -> Option<Vec<u8>> {
     link(&format!("/proc/{tid}/exe")).ok()
