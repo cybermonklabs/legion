@@ -13,6 +13,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
+  A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`.
   The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
@@ -54,6 +55,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
   Dispatch telemetry runs with the server tests so they share the ClickHouse setup.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
+  The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   One `main-cache` job builds and tests each nonempty part.
