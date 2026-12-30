@@ -13,7 +13,7 @@ var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstr
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
 		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
