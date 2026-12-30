@@ -339,8 +339,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
