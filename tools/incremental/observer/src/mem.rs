@@ -1,6 +1,7 @@
 //! Reads of a process that waits in a call: its memory, its working directory, its descriptors.
 
-use crate::answer::errno;
+use crate::answer::{errno, open, path as path_of, read_link};
+use crate::looks::{self, look as look_at};
 use crate::span::Files;
 use libc::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -107,15 +108,21 @@ fn clean(p: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What is in a file of `/proc`.
+pub fn bytes_of(path: impl AsRef<Path>) -> Result<Vec<u8>, i32> {
+    let path = path.as_ref();
+    look_at(looks::PROCESS, path.as_os_str().as_bytes(), || std::fs::read(path))
+}
+
 /// What the kernel says of a process. The name of its program is in it, cut behind 15 bytes, so that half a letter can stand
 /// there. That is no reason to say nothing of the process.
-pub fn text_of(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let all = std::fs::read(path)?;
+pub fn text_of(path: impl AsRef<Path>) -> Result<String, i32> {
+    let all = bytes_of(path)?;
     Ok(String::from_utf8(all).unwrap_or_else(|half| String::from_utf8_lossy(half.as_bytes()).into_owned()))
 }
 
 fn link(p: &str) -> Result<Vec<u8>, i32> {
-    std::fs::read_link(p).map(|p| p.into_os_string().into_vec()).map_err(|e| e.raw_os_error().unwrap_or(EIO))
+    read_link(p.as_bytes())
 }
 
 pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
@@ -135,14 +142,14 @@ fn is_opening(tid: i32) -> bool {
     if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|(_, is_ending)| is_ending) {
         return false;
     }
-    match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
+    match text_of(format!("/proc/{tid}/syscall")) {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
             let call = now.split_ascii_whitespace().next().and_then(|word| word.parse().ok());
             call.is_none_or(|call: c_long| OPENS.contains(&call))
         }
         // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
-        Err(error) if error.raw_os_error() == Some(ENOENT) => state != Some('S'),
+        Err(ENOENT) => state != Some('S'),
         Err(_) => true,
     }
 }
@@ -150,13 +157,13 @@ fn is_opening(tid: i32) -> bool {
 /// Adds the regular file at a name in `/proc/<tid>/fd`. `None` where nobody can tell which one it is.
 fn add_open(name: &Path, held: &mut Files) -> Option<()> {
     use std::os::unix::fs::MetadataExt;
-    match std::fs::metadata(name) {
+    match look_at(looks::PLACE, name.as_os_str().as_bytes(), || std::fs::metadata(name)) {
         Ok(there) if !there.is_file() => {}
         // It is another file for each who looks.
-        Ok(_) if std::fs::read_link(name).is_ok_and(|to| to.starts_with("/proc")) => return None,
+        Ok(_) if read_link(name.as_os_str().as_bytes()).is_ok_and(|to| to.starts_with(b"/proc/")) => return None,
         Ok(there) => drop(held.insert((there.dev(), there.ino()))),
         // The process goes on meanwhile, so one can be closed by now.
-        Err(error) if matches!(error.raw_os_error(), Some(ENOENT | ESRCH)) => {}
+        Err(ENOENT | ESRCH) => {}
         Err(_) => return None,
     }
     Some(())
@@ -187,7 +194,7 @@ fn add_mapped(tid: i32, maps: &[u8], held: &mut Files) -> Option<()> {
 
 /// Adds what one process holds.
 fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
-    let threads: Vec<i32> = threads(pid).collect();
+    let threads = threads(pid)?;
     for tid in &threads {
         while is_opening(*tid) {
             if Instant::now() > by {
@@ -198,10 +205,11 @@ fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
     }
     // A thread can have a table of its own, and the first one can have ended before the others.
     for tid in &threads {
-        match std::fs::read_dir(format!("/proc/{pid}/task/{tid}/fd")) {
+        let dir = format!("/proc/{pid}/task/{tid}/fd");
+        match entries(&dir) {
             Ok(names) => {
-                for name in names.flatten() {
-                    add_open(&name.path(), held)?;
+                for name in names {
+                    add_open(&Path::new(&dir).join(name), held)?;
                 }
             }
             Err(_) if is_ending(*tid) => {}
@@ -210,10 +218,8 @@ fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
     }
     // Their memory is one, and a thread that has ended says nothing of it.
     let maps = |tid: &i32| {
-        std::fs::read(format!("/proc/{pid}/task/{tid}/maps"))
-            .ok()
-            .filter(|maps| !maps.is_empty())
-            .map(|maps| (*tid, maps))
+        let maps = bytes_of(format!("/proc/{pid}/task/{tid}/maps")).ok();
+        maps.filter(|maps| !maps.is_empty()).map(|maps| (*tid, maps))
     };
     match threads.iter().find_map(maps) {
         Some((tid, maps)) => add_mapped(tid, &maps, held),
@@ -290,22 +296,19 @@ pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
 }
 
 pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
-    std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|p| p.into_os_string().into_vec())
+    look_at(looks::TARGET, p, || std::fs::canonicalize(path_of(p))).ok().map(|p| p.into_os_string().into_vec())
 }
 
 /// Where a link points.
 pub fn link_text(p: &[u8]) -> Option<Vec<u8>> {
-    std::fs::read_link(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|to| to.into_os_string().into_vec())
+    read_link(p).ok()
 }
 
 /// Where a chain of links that ends at nothing ends.
 pub fn link_end(p: &[u8]) -> Vec<u8> {
     let mut at = p.to_vec();
     for _ in 0..40 {
-        let Ok(to) = std::fs::read_link(Path::new(std::ffi::OsStr::from_bytes(&at))) else {
-            break;
-        };
-        let to = to.into_os_string().into_vec();
+        let Ok(to) = read_link(&at) else { break };
         at = if to.starts_with(b"/") {
             to
         } else {
@@ -321,17 +324,16 @@ pub fn head(p: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     // Only a file can be a program. A FIFO would keep the recorder waiting for somebody who writes to it.
-    let f = std::fs::File::options()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(Path::new(std::ffi::OsStr::from_bytes(p)))
-        .ok()?;
-    if !f.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut b = Vec::with_capacity(PAGE);
-    f.take(PAGE as u64).read_to_end(&mut b).ok()?;
-    Some(b)
+    let read = || {
+        let f = std::fs::File::options().read(true).custom_flags(O_NONBLOCK).open(path_of(p))?;
+        if !f.metadata()?.is_file() {
+            return Ok(None);
+        }
+        let mut b = Vec::with_capacity(PAGE);
+        f.take(PAGE as u64).read_to_end(&mut b)?;
+        Ok(Some(b))
+    };
+    look_at(looks::BYTES, p, read).ok().flatten()
 }
 
 /// The loader that a dynamic program names (PT_INTERP), which the kernel opens itself.
@@ -351,7 +353,7 @@ pub fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
         if num(ph, 4)? == 3 {
             let (at, len) = (num(ph + 8, 8)?, num(ph + 32, 8)? as usize);
             let mut b = vec![0u8; len.min(PAGE)];
-            let f = std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(p))).map_err(|_| ())?;
+            let f = open(p).map_err(|_| ())?;
             f.read_exact_at(&mut b, at).map_err(|_| ())?;
             return Ok(Some(b.split(|c| *c == 0).next().unwrap_or(b"").to_vec()));
         }
@@ -417,9 +419,9 @@ fn seen(pid: i32) -> Result<Option<(i32, u64)>, i32> {
     let text = match text_of(format!("/proc/{pid}/stat")) {
         Ok(text) => text,
         Err(error) => {
-            return match error.raw_os_error() {
-                Some(ENOENT | ESRCH | EPERM | EACCES) => Ok(None),
-                error => Err(error.unwrap_or(EIO)),
+            return match error {
+                ENOENT | ESRCH | EPERM | EACCES => Ok(None),
+                error => Err(error),
             };
         }
     };
@@ -445,7 +447,7 @@ pub fn look(pid: i32) -> Option<(i32, (u64, u64))> {
     };
     let (parent, (began, stack)): (_, (_, u64)) = of(&pid.to_string())?;
     let another = |tid| of(&format!("{pid}/task/{tid}")).map(|(_, (_, stack))| stack).filter(|stack| *stack != 0);
-    let stack = if stack == 0 { threads(pid).find_map(another).unwrap_or(0) } else { stack };
+    let stack = if stack == 0 { threads(pid).into_iter().flatten().find_map(another).unwrap_or(0) } else { stack };
     Some((parent, (began, stack)))
 }
 
@@ -460,8 +462,8 @@ pub fn now() -> u64 {
 /// Every process that is there now, with its parent and when it began. `None` where the recorder could not look at each.
 fn tree() -> Option<HashMap<i32, (i32, u64)>> {
     let mut all = HashMap::new();
-    for name in std::fs::read_dir("/proc").ok()? {
-        if let Some(pid) = name.ok()?.file_name().to_str().and_then(|name| name.parse().ok())
+    for name in entries("/proc").ok()? {
+        if let Some(pid) = name.to_str().and_then(|name| name.parse().ok())
             && let Some(one) = seen(pid).ok()?
         {
             all.insert(pid, one);
@@ -602,8 +604,8 @@ fn who(it: &str) -> Option<(String, bool)> {
         .collect();
     let has_any =
         said.iter().any(|line| line.strip_prefix("CapEff:").is_some_and(|all| all.trim().bytes().any(|b| b != b'0')));
-    let space = std::fs::read_link(format!("/proc/{it}/ns/user")).ok()?;
-    said.push(space.to_str()?);
+    let space = link(&format!("/proc/{it}/ns/user")).ok()?;
+    said.push(std::str::from_utf8(&space).ok()?);
     Some((said.join("; "), has_any))
 }
 
@@ -635,10 +637,18 @@ pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     chain
 }
 
-/// The threads of a process. None where it has ended and is buried.
-pub fn threads(pid: i32) -> impl Iterator<Item = i32> {
-    let all = std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten();
-    all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+/// The names in a directory of `/proc`.
+pub fn entries(dir: &str) -> Result<Vec<std::ffi::OsString>, i32> {
+    let names = || std::fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name())).collect();
+    look_at(looks::PROCESS, dir.as_bytes(), names)
+}
+
+/// The threads of a process: no thread where it has ended and is buried, and `None` where nobody can tell.
+pub fn threads(pid: i32) -> Option<Vec<i32>> {
+    match entries(&format!("/proc/{pid}/task")) {
+        Ok(all) => Some(all.iter().filter_map(|name| name.to_str()?.parse().ok()).collect()),
+        Err(_) => is_gone(pid).then(Vec::new),
+    }
 }
 
 /// Whether a process has ended, also where nobody has buried it yet. Its first thread can end before the others.
@@ -656,10 +666,9 @@ pub fn is_over(pid: i32) -> bool {
     is_ending(pid) && all_of(pid, is_ending)
 }
 
-/// Whether this is so of each thread of a process. Where nobody can list them, only of one that is buried.
+/// Whether this is so of each thread of a process. Where nobody can list them it is not.
 fn all_of(pid: i32, is_so: fn(i32) -> bool) -> bool {
-    let Ok(all) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return is_gone(pid) };
-    all.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).all(is_so)
+    threads(pid).is_some_and(|all| all.into_iter().all(is_so))
 }
 
 /// Whether a thread has ended, also where nobody has buried it yet.
@@ -898,7 +907,7 @@ fn whose_again(pid: i32, me: i32) -> Whose {
 /// which the program begins, since a path can be another file by now. `None` where nobody says it.
 pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
     const AT_ENTRY: u64 = 9;
-    let read = |name: &str| std::fs::read(format!("/proc/{pid}/{name}")).ok();
+    let read = |name: &str| bytes_of(format!("/proc/{pid}/{name}")).ok();
     let (map, facts) = (read("maps")?, read("auxv")?);
     let facts: Vec<u64> = facts.as_chunks::<8>().0.iter().map(|word| u64::from_ne_bytes(*word)).collect();
     let entry = facts.as_chunks::<2>().0.iter().find(|[kind, _]| *kind == AT_ENTRY).map(|[_, at]| *at);
@@ -1273,7 +1282,7 @@ mod tests {
         let top = stack.as_mut_ptr_range().end;
         let before = now();
         let pid = forked(|| unsafe {
-            open(path.as_ptr(), O_RDONLY);
+            libc::open(path.as_ptr(), O_RDONLY);
             let shares = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_SYSVSEM | CLONE_THREAD;
             if clone(waits, top.cast(), shares, std::ptr::null_mut()) > 0 {
                 syscall(SYS_exit, 0);

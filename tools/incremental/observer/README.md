@@ -175,6 +175,11 @@ has more than half as many sockets as there are ports to pick from, nobody can s
 
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
+"Nothing is there" and "nobody may" are answers, and the work gets the same ones. Every other error of a look says only that the
+recorder could not look: the disk failed, the recorder had no descriptor or no memory left, or its path is too long where the
+work gave a shorter one from its own directory. That is the gap `look`, with the path and the error. Where the recorder itself
+lacked something, it can have missed more than that one look. So then it is the gap `recorder`, for every unit.
+
 ## How it watches
 
 | Way | Where | What it costs |
