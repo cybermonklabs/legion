@@ -473,6 +473,10 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first, and the
 //     merge bot has not read the results of #2's issue. Where the bot takes #2, #2 lends #1 its
 //     rank and #1 holds #3, so #3's title and line name #1 for that fact of #2.
+//   - The same stack, where #2's checks were read only at an older head and the merge bot has not
+//     said whether it takes #2. Where #2 is a fork or its issue key names no issue, the bot never
+//     takes #2, so #2 lends #1 no rank, and #3 is free and its line names no possible holder. The
+//     control is #2 with no refusal, where #3 is not judged and its line names #1.
 //   - #1 is held by #2, which is in the merge queue, and its own issue is unread. #3 has no
 //     Dispatch issue and #4 to #7 each have one; all five conflict with #1, and their checks were
 //     read only at older heads. That is more facts than the replay tries, so the line keeps the
@@ -588,6 +592,31 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 		check(t, s, answer(s, edge{headOf(3), headOf(1)}), 3, "the Dispatch results of #2's issue", 1,
 			named{"Not judged: #3 waits for whether #1 holds it; the Dispatch results of #2's issue", true})
 	})
+	t.Run("an upper layer the merge bot refuses on its own facts lends no rank", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name   string
+			refuse func(*mergewindow.PullRequest)
+			want   mergewindow.VerdictKind
+		}{
+			{"a control with no refusal", func(*mergewindow.PullRequest) {}, mergewindow.NotJudged},
+			{"a fork", func(p *mergewindow.PullRequest) { p.CrossRepository = true }, mergewindow.Free},
+			{"an issue key that names no issue", func(p *mergewindow.PullRequest) { p.ClaimIssueMissing = true }, mergewindow.Free},
+		} {
+			s := window(
+				pull(1, issueAt("ACME", 30), layerOf(5, "main")),
+				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), func(p *mergewindow.PullRequest) { p.ChecksHead = "older" }, row.refuse),
+				pull(3, issueAt("ACME", 20)),
+			)
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 3: {Take: true}}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(1)})).Heads, 3)
+			namesOne := slices.Contains(possibleHolders(v.Line), 1)
+			if v.Kind != row.want || namesOne != (row.want == mergewindow.NotJudged) {
+				t.Fatalf("%s: #3 = kind %v, title %q, line %q; want kind %v, and the line naming #1 %t",
+					row.name, v.Kind, h.Title, v.Line, row.want, row.want == mergewindow.NotJudged)
+			}
+		}
+	})
 	t.Run("no issue beside a holder in the queue, past the facts the replay tries", func(t *testing.T) {
 		t.Parallel()
 		peer := func(rank mergewindow.DeliveryRank) mergewindow.Snapshot {
@@ -620,8 +649,6 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 	})
 }
 
-// possibleHolders is the pull requests a line names as ones the window cannot tell from a holder
-// of its pull request, in the order it names them.
 func possibleHolders(line string) []int {
 	_, clause, found := strings.Cut(line, "annot tell whether ")
 	if !found {
@@ -646,7 +673,7 @@ func possibleHolders(line string) []int {
 // it asks BotRefuses. The control is #2 with no refusal: the bot leaves it out on its unread
 // checks, and the window names it.
 //
-// It does not run in parallel: the refusal it adds holds for the whole package until it ends.
+// Not parallel: the refusal it adds holds for the whole package until it ends.
 func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 	const added, label = mergewindow.BotRefusal("refused_by_this_test"), "refused by this test"
 	mergewindow.AddBotRefusal(t, added, func(p mergewindow.PullRequest) bool { return slices.Contains(p.Labels, label) })

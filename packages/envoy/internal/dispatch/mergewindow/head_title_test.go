@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // A Not judged title starts with the pull request its check covers and then names the fact it
@@ -74,6 +76,7 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 		{[]string{"the owners of docs/of #3 notes/x in #30"}, `#3 waits for the owners of "docs/of #3 notes/x" in #30`},
 		{[]string{"the owners of docs/line#3/\n修正\t\r\u0085.go in #30"}, `#3 waits for the owners of "docs/line#3/\n修正\t\r\u0085.go" in #30`},
 		{[]string{`the owners of docs/a\nb.go in #30`}, `#3 waits for the owners of "docs/a\\nb.go" in #30`},
+		{[]string{"the owners of docs/\xff.go in #30"}, `#3 waits for the owners of "docs/\xff.go" in #30`},
 		{[]string{`the owners of docs/say "hi" in #3.md in #30`}, `#3 waits for the owners of "docs/say \"hi\" in #3.md" in #30`},
 		{[]string{"the delivery rank of the Dispatch issue of #3 (board\u2028read)"}, `#3 waits for the delivery rank of its Dispatch issue (board\u2028read)`},
 		{[]string{"the notes of x#3x"}, "#3 waits for the notes of x#3x"},
@@ -251,30 +254,39 @@ func TestAFactKeepsTheNumberItsFirstWriterGave(t *testing.T) {
 }
 
 // A conflict fact of the replay keeps the number of the layer whose conflict it asks about, the
-// first pull request its words name, and that layer is its one member.
+// first pull request its words name, and that layer is its one member, also where the layer is the
+// lower layer of the subject's stack: #2 is the upper layer of #1, and #3 ranks above both.
 func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
 	t.Parallel()
-	w := newWindow(carryStack())
-	x := w.completionIndex()
-	found := 0
-	for i := range w.prs {
-		inputs, _ := w.relevantFacts(x, []int{i}, Answers{}, false)
-		for _, f := range inputs {
-			if f.key.kind != replayConflict {
-				continue
-			}
-			found++
-			var layer, other int
-			if _, err := fmt.Sscanf(f.key.name, "the conflict of #%d with #%d", &layer, &other); err != nil {
-				t.Fatalf("the conflict fact %q: %v", f.key.name, err)
-			}
-			if f.pull != layer || len(f.members) != 1 || w.prs[f.members[0]].Number != layer {
-				t.Fatalf("%q has the number %d and the members %v, want %d and #%d alone", f.key.name, f.pull, f.members, layer, layer)
-			}
+	pull := func(number int, head, branch, base, rank string) PullRequest {
+		place := deliveryrank.Base{Board: rank}
+		return PullRequest{
+			Number: number, Head: head, HeadRef: branch, BaseRef: base, FactsHead: head, ChecksHead: head,
+			Rank:      DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
+			Approvals: []Approval{{Reviewer: "alice", Commit: head}}, StackKnown: true,
 		}
 	}
-	if found == 0 {
-		t.Fatal("no pull request's replay has a conflict fact, so this test checks nothing")
+	lower, upper := pull(1, "lower", "one", "main", "50"), pull(2, "upper", "two", "one", "50")
+	lower.Stack, upper.Stack = &StackPlace{Number: 7, Trunk: "main"}, &StackPlace{Number: 7, Trunk: "main"}
+	w := newWindow(Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base",
+		PullRequests: []PullRequest{lower, upper, pull(3, "peer", "three", "main", "10")}})
+	inputs, _ := w.relevantFacts(w.completionIndex(), []int{1}, Answers{}, false)
+	layers := map[int]bool{}
+	for _, f := range inputs {
+		if f.key.kind != replayConflict {
+			continue
+		}
+		var layer, other int
+		if _, err := fmt.Sscanf(f.key.name, "the conflict of #%d with #%d", &layer, &other); err != nil {
+			t.Fatalf("the conflict fact %q: %v", f.key.name, err)
+		}
+		if f.pull != layer || len(f.members) != 1 || w.prs[f.members[0]].Number != layer {
+			t.Fatalf("%q has the number %d and the members %v, want %d and #%d alone", f.key.name, f.pull, f.members, layer, layer)
+		}
+		layers[layer] = true
+	}
+	if !layers[1] || !layers[2] {
+		t.Fatalf("#2's replay has conflict facts of the layers %v, want #1 and #2", layers)
 	}
 }
 

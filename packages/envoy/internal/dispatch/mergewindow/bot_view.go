@@ -41,7 +41,7 @@ type BotTake struct {
 // BotRefusal is a refusal of the merge bot that rests on a pull request's own facts alone, which
 // no read of another fact can lift. The bot leaves a pull request it refuses out with the refusal
 // as its reason (mergebot.Ready), and while the bot decides, the window names no pull request it
-// refuses as one that may hold another.
+// refuses as one that may hold another, and counts none as an upper layer that may lend its rank.
 type BotRefusal string
 
 // The merge bot's refusals, in the order BotRefuses tries them.
@@ -63,8 +63,7 @@ var botRefusals = []struct {
 }
 
 // BotRefuses is the first refusal of the merge bot that p's own facts give, or "" where they give
-// none. The bot's readiness and the window's names both ask it, so a refusal added here reaches
-// both.
+// none. The bot's readiness and the window ask it, so a refusal added here reaches both.
 func BotRefuses(p PullRequest) BotRefusal {
 	for _, r := range botRefusals {
 		if r.holds(p) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -316,6 +317,76 @@ func TestAnUnreadCarryOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T)
 				return
 			}
 			t.Fatal("no verdict for #2")
+		})
+	}
+}
+
+// The window names a possible holder under the unread carry of a lender's approval only where that
+// lender's rank can lift the holder above the subject. #1's rank is unread, #2 has an issue and
+// conflicts with #1, and #3, the upper layer of #2, has an approval that may not carry to its head.
+// The worker has not answered whether #1 conflicts with #4, so the replay does not run. Where #3
+// has no issue, its rank can at best tie with #1's and cannot lift #2; where #3's issue ranks below
+// #2's, #2 keeps its own rank whatever #3 lends. In both, #3's carry is not a fact that decides
+// whether #2 holds #1. The control is #3 with an issue above #2.
+func TestACarryFactNamesAHolderOnlyWhereItsLenderCanLiftIt(t *testing.T) {
+	t.Parallel()
+	issue := func(board string) DeliveryRank {
+		place := deliveryrank.Base{Board: board}
+		return DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}}
+	}
+	pull := func(number int, head, branch, base string, rank DeliveryRank, approved string) PullRequest {
+		return PullRequest{
+			Number: number, Head: head, HeadRef: branch, BaseRef: base, FactsHead: head, ChecksHead: head,
+			Rank: rank, Approvals: []Approval{{Reviewer: "alice", Commit: approved}}, StackKnown: true,
+		}
+	}
+	const fact = "whether the approval of #3 carries to its head"
+	for _, row := range []struct {
+		name  string
+		rank  DeliveryRank
+		named bool
+	}{
+		{"a lender with an issue above the holder", issue("05"), true},
+		{"a lender with no issue", DeliveryRank{Known: true}, false},
+		{"a lender with an issue below the holder", issue("40"), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, lender := pull(2, "holder", "two", "main", issue("20"), "holder"), pull(3, "lender", "three", "two", row.rank, "older")
+			holder.Stack, lender.Stack = &StackPlace{Number: 7, Trunk: "main"}, &StackPlace{Number: 7, Trunk: "main"}
+			s := Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{
+				pull(1, "subject", "one", "main", DeliveryRank{Unread: "the Dispatch issue of #1"}, "subject"),
+				holder, lender,
+				pull(4, "pending", "four", "main", issue("30"), "pending"),
+			}}
+			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{{From: "older", To: "lender"}: rankCarryUnread}
+			w := newWindow(s)
+			answers := Answers{}
+			for _, q := range w.needed() {
+				key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+				switch {
+				case q.Head == "subject" && q.Protected == "pending":
+				case q.Head == "subject" && q.Protected == "holder":
+					answers[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict}
+				default:
+					answers[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean}
+				}
+			}
+			for _, head := range w.evaluate(answers).Heads {
+				for _, v := range head.PullRequests {
+					if v.Number != 1 {
+						continue
+					}
+					if v.Kind != NotJudged || !slices.Contains(v.Unread, fact) {
+						t.Fatalf("#1 = kind %v on %q; want Not judged on %s", v.Kind, v.Unread, fact)
+					}
+					if got := v.Asked[fact] == 2; got != row.named {
+						t.Fatalf("#1 records %v and its line is %q; want %s asked about #2 %t", v.Asked, v.Line, fact, row.named)
+					}
+					return
+				}
+			}
+			t.Fatal("no verdict for #1")
 		})
 	}
 }

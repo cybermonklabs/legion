@@ -356,9 +356,6 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			pull(12, issueAt("ACME", 3)),
 		)
 		edges := []edge{{"h1", "h12"}}
-		// #3's code owners decide #2's own rank, a fact of its own stack, so #2 names no possible holder
-		// for them. Where they read ready, #2 judges the head at #3's rank and #12 holds #11 there too,
-		// so the title names #12 for #11.
 		requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, mergewindow.NotJudged, "Not judged: #2 waits for whether #12 holds #11; the code owners of #3")
 		requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 2, mergewindow.Free, freeTitle(11))
 		s.PullRequests[2].Unread = nil
@@ -943,9 +940,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	// would be held by #2, which is in #3's stack and lands #3's head with it, so #3's check would
 	// fail and the stack could not merge.
 	// A pull request at a layer's head imports no holder from that layer's stack; a holder outside
-	// the stack still holds the head, and a stack whose facts were not read frees nothing. No read
-	// of #2's stack makes #2 a holder of that head: it lands on the default branch only through
-	// #3's head, so the title names no possible holder.
+	// the stack still holds the head, and a stack whose facts were not read frees nothing.
 	t.Run("a pull request at a layer's head imports no holder from its stack", func(t *testing.T) {
 		const shared = "shared"
 		upper := func(change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {

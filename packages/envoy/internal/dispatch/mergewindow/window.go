@@ -356,7 +356,7 @@ func (w *window) lend() {
 
 func (w *window) mayLendUnreadRank(i int) bool {
 	p := &w.prs[i]
-	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch {
+	if p.Draft || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch || w.s.Bot != nil && BotRefuses(*p) != "" {
 		return false
 	}
 	if w.unreadLayer[i].Unread == "" {
@@ -1233,7 +1233,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
 						fact := w.carryFact(lender)
 						unread.add(fact, "", w.prs[lender].Number)
-						if mayLand {
+						if mayLand && couldBeAbove(w.prs[lender].Rank, w.prs[q.q].Rank) {
 							mayHold = recordAsked(mayHold, other.Number, fact)
 						}
 					}
