@@ -472,8 +472,11 @@ func (k SearchKinds) versionsOn(column string) string {
 			read = append(read, "'"+kind+"'")
 		}
 	}
-	if len(read) == 0 {
+	switch len(read) {
+	case 0:
 		return "false"
+	case len(SearchIndexedKinds) - 1:
+		return "true"
 	}
 	return column + " in (" + strings.Join(read, ", ") + ")"
 }
