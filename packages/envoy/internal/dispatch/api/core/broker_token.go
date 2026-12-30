@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -106,7 +107,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	verified, err := s.Deps.BrokerTokens.VerifyHeld(r.Context(), r)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(err)
+		return model.Actor{}, false, s.VerifyRefusal(r.Context(), err)
 	}
 	if err := s.BrokerTokenHold(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
@@ -122,7 +123,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
-		return model.Actor{}, false, s.VerifyRefusal(err)
+		return model.Actor{}, false, s.VerifyRefusal(r.Context(), err)
 	}
 	if caller.Held {
 		return model.Actor{}, false, BrokerReportedHold(caller.Person)
@@ -140,10 +141,8 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = ServiceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
-	if s.Deps.BrokerTokenAdmitted != nil {
-		s.Deps.BrokerTokenAdmitted(r.Context())
-	}
+	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
+	s.Deps.TestHooks.noteBrokerTokenAdmission(r.Context())
 	return actor, false, nil
 }
 
@@ -222,6 +221,13 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	return actor
 }
 
+func notedSession(session string, credential *model.Credential) string {
+	if credential != nil && credential.Delegated {
+		return credential.ActingSession
+	}
+	return session
+}
+
 func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
@@ -245,7 +251,7 @@ func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	return nil, false
 }
 
-func (s *Server) VerifyRefusal(err error) error {
+func (s *Server) VerifyRefusal(ctx context.Context, err error) error {
 	if refusal, refused := BrokerTokenRefusal(err); refused {
 		return refusal
 	}
@@ -256,7 +262,7 @@ func (s *Server) VerifyRefusal(err error) error {
 		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
-	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(ctx, err))
 	refusal := Errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 	refusal.RetryAfter = 1
@@ -337,11 +343,11 @@ func (records *sessionRecords) Forget() {
 	records.forgotten++
 }
 
-func proofStoreFault(err error) string {
+func proofStoreFault(ctx context.Context, err error) string {
 	var refused *pgconn.PgError
 	var unconnected *pgconn.ConnectError
 	switch {
-	case errors.Is(err, context.Canceled):
+	case store.ClientLeft(ctx, err):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
 		return "timeout"

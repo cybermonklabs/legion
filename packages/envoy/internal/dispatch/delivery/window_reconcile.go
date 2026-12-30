@@ -828,7 +828,7 @@ type windowGraphQLError struct {
 	Path    []any  `json:"path"`
 }
 
-func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
+func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars any, dest any, cost *windowPassCost) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1192,7 +1192,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 	for {
 		var data windowOpenRead
 		started, err := r.query(ctx, repo, query,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return nil, err
 		}
@@ -1307,12 +1307,11 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 	var failed []error
 	for start := 0; start < len(numbers); start += perQuery {
 		batch := numbers[start:min(start+perQuery, len(numbers))]
-		vars := map[string]any{"owner": repo.owner, "name": repo.name}
+		vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: batch}
 		var declared, fields strings.Builder
-		for i, number := range batch {
+		for i := range batch {
 			fmt.Fprintf(&declared, ",$n%d:Int!", i)
 			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, r.selection)
-			vars["n"+strconv.Itoa(i)] = number
 		}
 		var data windowDirectRead
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
@@ -1483,7 +1482,7 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 		} `json:"repository"`
 	}
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
-		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
+		windowReviewPageVariables{Owner: repo.owner, Name: repo.name, Number: number, Cursor: cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
 		}

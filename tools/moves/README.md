@@ -100,7 +100,7 @@ The carry's existing non-Go text rewrite follows each old label throughout `BUIL
 List every library, binary and test whose name follows a changed last path element.
 
 For each moved package whose last path element changed, the carry then compares the kinds and names of its Go rules with those that Gazelle writes in a fresh file.
-It refuses the map as `bad-move-map` where they differ, which shows a name that `bazel_renames` lacks or gets wrong.
+It refuses the map as `bad-move-map` where they differ, for example because a `bazel_renames` entry is missing or wrong, or because the package carries a Go rule that a fresh Gazelle run does not write; the two lists alone do not show which cause applies.
 
 ### Formatting left pending by a patch conflict
 
