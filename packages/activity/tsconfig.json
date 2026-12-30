@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["bun", "vite/client"]
   },
-  "include": ["conformance", "perf", "server", "shared", "web/src", "vite.config.ts"]
+  "include": ["conformance", "perf", "scripts", "server", "shared", "web/src", "web/test", "vite.config.ts"]
 }
