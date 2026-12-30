@@ -176,7 +176,10 @@ export const natsState = {
   presented: [] as string[],
   timeline: [] as string[],
   closedNames: [] as string[],
-  connections: [] as { readonly close: () => Promise<void> }[],
+  connections: [] as {
+    readonly close: () => Promise<void>;
+    readonly reconnect: () => Promise<void>;
+  }[],
   failConnects: 0,
   failError: (): unknown => new errors.ConnectionError("connection refused"),
   closeError: undefined as Error | undefined,
