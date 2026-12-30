@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Selection } from "../../../../shared/contract";
 import type { OpenPull } from "../../pulls/holds";
+import { migrations as pullsMigrations } from "../../pulls/schema";
 import {
   type Checkin,
   checkinPageSchema,
@@ -10,6 +11,91 @@ import {
 } from "./contract";
 import { bounds, cut, dispatch, epoch, failure, fixture, iso, selection } from "./fixture";
 import type { IssueHoursReader, PullHoldsReader } from "./index";
+
+test.each([false, true])(
+  "Done first and continuation pages include build time only on opt-in %s",
+  async (withTime) => {
+    const repository = "example/one";
+    const ref = "a".repeat(40);
+    const merges = Array.from({ length: 12 }, (_, index) => ({
+      repo: repository,
+      number: 100 + index,
+      title: `Change ${100 + index}`,
+      issueKeys: [`MAPLE-${3001 + index}`],
+      mergedAt: iso(55),
+      behind: false,
+      url: `https://github.com/example/one/pull/${100 + index}`,
+    }));
+    const f = await fixture([], () => ({
+      open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
+      merged: { rows: merges, next: null, total: merges.length },
+      behind: null,
+      coverage: [],
+    }));
+    try {
+      for (const { sql } of pullsMigrations) f.db.exec(sql);
+      for (const { number, issueKeys } of merges) {
+        const key = issueKeys[0] ?? expect.unreachable();
+        f.db.run("INSERT OR IGNORE INTO issues (issue_key, project) VALUES (?, 'MAPLE')", [key]);
+        f.db.run("INSERT INTO pulls_credit VALUES (?, ?, ?, 'MAPLE', 'merged', ?)", [
+          key,
+          repository,
+          number,
+          epoch + 55,
+        ]);
+        f.db.run("INSERT INTO overview_deploy_merged VALUES (?, ?, ?, ?)", [
+          repository,
+          number,
+          ref,
+          epoch + 56,
+        ]);
+        f.db.run("INSERT INTO overview_deploy_merge VALUES (?, ?, ?, ?, 2, 1, NULL)", [
+          repository,
+          number,
+          ref,
+          epoch + 55,
+        ]);
+      }
+      f.db.run("INSERT INTO overview_deploy_publication VALUES ('first', ?, ?)", [
+        epoch + 245,
+        epoch,
+      ]);
+      const headers: Record<string, string> = withTime ? { "Activity-Build-Observation": "1" } : {};
+      const query = new URLSearchParams({
+        root: "MAPLE-3001",
+        ...bounds,
+        since: iso(30),
+        observedAt: iso(250),
+      });
+      for (const merge of merges.slice(1))
+        query.append("related", merge.issueKeys[0] ?? expect.unreachable());
+      const first = await f.get("", query, headers);
+      expect(first.status).toBe(200);
+      const firstPage = checkinSchema.parse(await first.json()).doneByIssue ?? expect.unreachable();
+      expect(firstPage.rows).toHaveLength(10);
+      query.set("section", "doneByIssue");
+      query.set("cursor", firstPage.next ?? expect.unreachable());
+      const continuation = await f.get("/page", query, headers);
+      expect(continuation.status).toBe(200);
+      const tail = checkinPageSchema.parse(await continuation.json());
+      if (tail.section !== "doneByIssue") throw new Error("Expected the continuation of Done");
+      expect(tail.page.rows).toHaveLength(2);
+      const rows = [...firstPage.rows, ...tail.page.rows].flatMap(({ pulls }) => pulls);
+      expect(rows.map(({ number }) => number)).toEqual([
+        100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+      ]);
+      for (const { production } of rows)
+        expect(production).toEqual({
+          deployed: 1,
+          affected: 2,
+          reason: null,
+          ...(withTime ? { observedAt: iso(245) } : {}),
+        });
+    } finally {
+      f.close();
+    }
+  }
+);
 
 /**
  * One page of a Pulls list as readPullHolds gives it: at most `limit` rows, with a default page
