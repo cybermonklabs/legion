@@ -15,6 +15,7 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
+import { DispatchQueryClient } from "./api/query-client";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
@@ -23,6 +24,7 @@ import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import { inboxIssue, widenToReadingPane } from "./features/inbox/inbox-page-fixture";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -245,6 +247,65 @@ test("a sign-in from another tab drops every write of the person before, stops i
     whoAmI.mockRestore();
     for (const spy of spies) spy.mockRestore();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+test("a sign-in from another tab leaves nothing that the person before had read", async () => {
+  const narrow = widenToReadingPane();
+  const sockets = installFakeLiveSockets();
+  let login = "alice";
+  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => ({
+    event_head: "0",
+    kind: "user",
+    login,
+  }));
+  const spies = [
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(() =>
+    login === "alice"
+      ? Promise.resolve([
+          inboxIssue("ask-alice", "CORE-1", "Does Alice ship it?", { asked_of: "alice" }),
+        ])
+      : new Promise(() => {})
+  );
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const otherTab = new BroadcastChannel("dispatch-sign-in");
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    expect((await screen.findAllByText("Does Alice ship it?")).length).toBeGreaterThan(0);
+    act(() => otherTab.postMessage("alice"));
+    await waitFor(() => expect(whoAmI).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText("Does Alice ship it?").length).toBeGreaterThan(0);
+
+    login = "bob";
+    act(() => otherTab.postMessage("bob"));
+    await screen.findByText(wholeText("Signed in as bob"));
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(JSON.stringify(queryClient.getQueriesData({}))).not.toContain("Does Alice ship it?");
+  } finally {
+    otherTab.close();
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    queryClient.clear();
+    sockets.restore();
+    whoAmI.mockRestore();
+    getInbox.mockRestore();
+    for (const spy of spies) spy.mockRestore();
+    narrow();
   }
 });
 

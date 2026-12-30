@@ -1284,11 +1284,6 @@ export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
-  useEffect(() => {
-    if (!signedOut) return;
-    setGitHubSnippetReader("");
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
-  }, [queryClient, signedOut]);
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
@@ -1303,6 +1298,7 @@ export function AuthGate(): ReactNode {
   useLayoutEffect(() => {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
+  const readsOf = useRef<string>(undefined);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
@@ -1311,6 +1307,11 @@ export function AuthGate(): ReactNode {
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
     signIns.signedIn(login ?? null);
+    if (login === undefined || (readsOf.current ?? login) !== login) {
+      setGitHubSnippetReader("");
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    }
+    readsOf.current = login;
     if (login !== undefined) setShellFor(login);
   }, [known, login, queryClient]);
   useEffect(() => {

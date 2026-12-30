@@ -13,12 +13,20 @@ import {
 
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
-import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
+import {
+  baseUrl,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  getIssue,
+  mintAgentToken,
+  userHeaders,
+} from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 async function createAskWithToken(issue: string, token: string): Promise<Response> {
   return fetch(new URL(`/api/v1/issues/${issue}/asks`, baseUrl), {
@@ -124,6 +132,29 @@ test("a personal agent token attributes its ask, remains private, and is revoked
   } finally {
     await alice.close();
     await bob.close();
+  }
+});
+
+// SLOW(>=2s): signs two people in to one browser, one after the other, and loads a tab for each.
+test("another person's sign-in from another tab leaves no token of the person before in Settings", async ({
+  browser,
+}) => {
+  await mintAgentToken("Alice's helper", "alice");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/settings");
+    const revoke = page.getByRole("button", { name: "Revoke Alice's helper" });
+    await expect(revoke).toBeVisible();
+
+    await signIn(context, "bob");
+    const otherTab = await context.newPage();
+    await otherTab.goto("/");
+    await expect(page.getByText("Signed in as bob")).toBeVisible();
+    await expect(page.getByText("No agent tokens yet.")).toBeVisible();
+    await expect(revoke).toHaveCount(0);
+  } finally {
+    await context.close();
   }
 });
 
