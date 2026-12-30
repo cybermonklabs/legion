@@ -46,7 +46,9 @@ export function ChildBlockers({
           >
             {title === undefined ? key : `${key} · ${title}`}
           </Link>
-          {status === undefined ? null : <StatusPill status={status}>{statusText(status)}</StatusPill>}
+          {status === undefined ? null : (
+            <StatusPill status={status}>{statusText(status)}</StatusPill>
+          )}
         </span>
       ))}
     </span>
@@ -129,12 +131,13 @@ export function ChildRows({
   return (
     <ul
       aria-label="Child issues"
-      className={
-        level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"
-      }
+      className={level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"}
     >
       {items.map((child, index) => (
-        <li className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"} key={child.key}>
+        <li
+          className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"}
+          key={child.key}
+        >
           <div
             className={`flex flex-wrap gap-x-3 gap-y-1 ${level === 0 ? "items-center" : "items-baseline"}`}
           >
