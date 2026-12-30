@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "envoy-empty-disk_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-empty-disk",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/emptydisk",
+        "//packages/envoy/hubcompare",
+        "//packages/envoy/internal/redirects",
+    ],
+)
+
+go_binary(
+    name = "envoy-empty-disk",
+    embed = [":envoy-empty-disk_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy-empty-disk_test",
+    size = "small",
+    srcs = [
+        "main_live_test.go",
+        "main_test.go",
+    ],
+    embed = [":envoy-empty-disk_lib"],
+    deps = select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/emptydisk",
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
+        ],
+        "//conditions:default": [],
+    }),
+)

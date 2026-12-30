@@ -1229,7 +1229,8 @@ func (b *lapsingKeyBody) Read(p []byte) (int, error) {
 
 func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	memory := filestest.NewMemory()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const key = "lapsing-upload"
 	if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
@@ -1249,9 +1250,13 @@ func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *t
 	request.Header.Set("Content-Type", bodyType)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	stored := memory.Len()
 	response := testserver.AnsweredWhileHeld(t, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("the upload to %s: status=%d body=%s, want 404", unborn, response.Code, response.Body.String())
+	}
+	if left := memory.Len() - stored; left != 0 {
+		t.Errorf("the refused upload to %s left %d stored files, want none", unborn, left)
 	}
 }
 
