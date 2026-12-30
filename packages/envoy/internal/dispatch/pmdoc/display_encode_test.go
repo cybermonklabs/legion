@@ -72,6 +72,34 @@ func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	}
 }
 
+func displayEncodingCorpus(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	for _, corpus := range []string{"corpus", "corpus-display"} {
+		found, err := filepath.Glob(filepath.Join("testdata", corpus, "*.md"))
+		if err != nil || len(found) == 0 {
+			t.Fatalf("testdata/%s: %d documents, %v", corpus, len(found), err)
+		}
+		paths = append(paths, found...)
+	}
+	return paths
+}
+
+func fillSchemaDefaults(tree *Node) {
+	Walk(tree, func(node *Node) bool {
+		if c, ok := nodeAttrCodecs[node.Type]; ok {
+			node.Attrs.Core = c.fill(node.Attrs.Core, node.Attrs.carried)
+		}
+		for index := range node.Marks {
+			mark := &node.Marks[index]
+			if c, ok := markAttrCodecs[mark.Type]; ok {
+				mark.Attrs.Core = c.fill(mark.Attrs.Core, mark.Attrs.carried)
+			}
+		}
+		return true
+	})
+}
+
 func TestNodeDisplayJSONBoundedPreservesAttributeEncoding(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -196,32 +224,4 @@ func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
 	if refusedAllocs >= expandedAllocs/2 {
 		t.Fatalf("refusal allocated %.0f times, full conversion %.0f; refusal must stop before expanded conversion", refusedAllocs, expandedAllocs)
 	}
-}
-
-func displayEncodingCorpus(t *testing.T) []string {
-	t.Helper()
-	var paths []string
-	for _, corpus := range []string{"corpus", "corpus-display"} {
-		found, err := filepath.Glob(filepath.Join("testdata", corpus, "*.md"))
-		if err != nil || len(found) == 0 {
-			t.Fatalf("testdata/%s: %d documents, %v", corpus, len(found), err)
-		}
-		paths = append(paths, found...)
-	}
-	return paths
-}
-
-func fillSchemaDefaults(tree *Node) {
-	Walk(tree, func(node *Node) bool {
-		if c, ok := nodeAttrCodecs[node.Type]; ok {
-			node.Attrs.Core = c.fill(node.Attrs.Core, node.Attrs.carried)
-		}
-		for index := range node.Marks {
-			mark := &node.Marks[index]
-			if c, ok := markAttrCodecs[mark.Type]; ok {
-				mark.Attrs.Core = c.fill(mark.Attrs.Core, mark.Attrs.carried)
-			}
-		}
-		return true
-	})
 }
