@@ -102,19 +102,19 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 }
 
 type heldDurable struct {
-	nats         *bus.Client
-	leases       DurableLeases
-	holder       uuid.UUID
-	throttle     *bindThrottle
-	config       func(*intakeTuning) natsgo.ConsumerConfig
-	name         string
-	tuning       *intakeTuning
-	fencedHold   bool
-	key          func(*natsgo.Msg) (string, *contracts.Envelope, bool)
-	handle       func(delivery *intakeDelivery, message intakeMessage)
-	fallback     func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
-	createdAtTip func(ctx context.Context) error
-	missed       func(missed, after, at uint64)
+	nats        *bus.Client
+	leases      DurableLeases
+	holder      uuid.UUID
+	throttle    *bindThrottle
+	config      func(*intakeTuning) natsgo.ConsumerConfig
+	name        string
+	tuning      *intakeTuning
+	fencedHold  bool
+	key         func(*natsgo.Msg) (string, *contracts.Envelope, bool)
+	handle      func(delivery *intakeDelivery, message intakeMessage)
+	fallback    func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdPast func(ctx context.Context, recorded uint64) error
+	missed      func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool
@@ -360,10 +360,11 @@ func (d *heldDurable) check(ctx context.Context) {
 	case err != nil:
 		return
 	case info.Config.DeliverSubject == d.subject:
-		d.observeAckFloor(ctx, info)
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
+			d.recordFloor(ctx)
 		}
+		d.observeAckFloor(ctx, info)
 		switch {
 		case d.fenced():
 			if d.holds() {
@@ -445,6 +446,20 @@ func durableFilters(config natsgo.ConsumerConfig) []string {
 // durable: it stopped, or it lost its hold.
 func (d *heldDurable) forgetAckFloor() {
 	d.tuning.metrics.ackFloorAge(d.name, 0)
+}
+
+func (d *heldDurable) recordFloor(ctx context.Context) {
+	if d.resumeAt <= d.recorded.start {
+		return
+	}
+	floor := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}
+	write, end := d.withinHold(ctx, intakeHoldRenew)
+	defer end()
+	if err := d.hold.SetToken(write, floor.String()); err != nil {
+		d.tuning.log.Warn("dispatch delivery: record the NATS consumer's floor", "name", d.name, "start_seq", d.resumeAt, "error", err)
+		return
+	}
+	d.recorded = floor
 }
 
 func (d *heldDurable) recordLoss(ctx context.Context) {
