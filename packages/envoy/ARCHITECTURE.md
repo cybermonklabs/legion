@@ -1047,6 +1047,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each walk looks at the listed copies first, oldest first.
   A listed copy that nobody can decide about stays listed, and a copy leaves the list when it is delivered, when it ends or when the stream no longer holds it.
   The mark of an end that began stands in the copy's own entry, so the walk's later writes of the cursor keep it, and such a copy is ended and never forwarded.
+  The mark for a copy that is not listed stands beside the lane's claim on it, and such a copy too is ended and never forwarded.
   A walk takes its own new mark back when the notice of that end was certainly not sent, since nobody was told.
   The list holds 100 copies: with a full list the walk stops at the next copy that it would have to pass, and the lane waits there until a listed copy leaves.
   One question that gets no answer ends the questions of that walk, and each further copy that needs one is undecided, since a Dispatch that is away would take the walk's whole time.

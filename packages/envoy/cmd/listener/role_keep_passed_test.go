@@ -325,29 +325,28 @@ func TestAKeptCopyWhoseRoleMovesDuringItsForwardReachesOneSession(t *testing.T) 
 	p.require(t, "the next holder's drain", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: kept.sequence})
 }
 
-func TestAPassedCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
-	t.Parallel()
-	p := newPassedLane(t, "passed-end-began")
+func afterTheClaim() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Second) }
+
+func (p *passedLane) keepSteering(t *testing.T) (steering keptRoleCopy, takes session.SessionEntry) {
+	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+p.lane.role, "steering")
 	item.Source, item.Payload = "dispatch", `{"delivery":{"mode":"steer"}}`
 	steering, err := keepRoleMessage(p.cfg, p.lane.role, item, bus.Keep{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	takes, refuses := passedEntry(), passedEntry()
+	takes = passedEntry()
 	takes.Capabilities = []string{"steer"}
-	afterTheClaim := func() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Second) }
-	p.refuse("steering")
-	if _, err := p.walk(t, passedHolder, takes, time.Now); err != nil {
-		t.Fatal(err)
-	}
-	p.require(t, "refused by Dispatch", p.cursor(t), bus.KeptRoleCursor{Kept: steering.sequence, Passed: passedCopies(steering)})
+	return steering, takes
+}
 
+func (p *passedLane) loseTheEndsAnswer(t *testing.T, takes session.SessionEntry) {
+	t.Helper()
 	tell := p.cfg.publishExpiryNotice
 	p.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
 		return errors.Join(tell(ctx, notice), context.DeadlineExceeded)
 	}
-	if _, err := p.walk(t, passedHolder, refuses, time.Now); err == nil || len(p.ended) != 1 {
+	if _, err := p.walk(t, passedHolder, passedEntry(), time.Now); err == nil || len(p.ended) != 1 {
 		t.Fatalf("the walk told Dispatch of %v and ended with %v, want one notice whose answer was lost", p.ended, err)
 	}
 	unsent := unsentRequest(t, testnats.URL(t))
@@ -355,10 +354,39 @@ func TestAPassedCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
 	if _, err := p.walk(t, passedHolder, takes, afterTheClaim); !errors.Is(err, unsent) {
 		t.Fatalf("the walk that could not send the second notice ended with %v, want %v", err, unsent)
 	}
+	p.cfg.publishExpiryNotice = tell
+}
+
+func TestALanesOwnCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
+	t.Parallel()
+	p := newPassedLane(t, "own-end-began")
+	_, takes := p.keepSteering(t)
+	p.loseTheEndsAnswer(t, takes)
+
+	behind := p.keep(t, "agent", "behind")
+	if _, err := p.walk(t, passedHolder, takes, afterTheClaim); err != nil {
+		t.Fatal(err)
+	}
+	p.require(t, "a holder that could take the copy", p.cursor(t), bus.KeptRoleCursor{Kept: behind.sequence}, "behind")
+	if !slices.Equal(p.ended, []string{"steering", "steering"}) {
+		t.Fatalf("Dispatch was told of the ends of %v, want the copy's told again", p.ended)
+	}
+}
+
+func TestAPassedCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
+	t.Parallel()
+	p := newPassedLane(t, "passed-end-began")
+	steering, takes := p.keepSteering(t)
+	p.refuse("steering")
+	if _, err := p.walk(t, passedHolder, takes, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	p.require(t, "refused by Dispatch", p.cursor(t), bus.KeptRoleCursor{Kept: steering.sequence, Passed: passedCopies(steering)})
+
+	p.loseTheEndsAnswer(t, takes)
 	began := bus.PassedKeptCopy{Sequence: steering.sequence, DeadLetter: "delivery_mode"}
 	p.require(t, "the second notice was never sent", p.cursor(t),
 		bus.KeptRoleCursor{Kept: steering.sequence, Claiming: steering.sequence, Passed: []bus.PassedKeptCopy{began}})
-	p.cfg.publishExpiryNotice = tell
 
 	behind := p.keep(t, "agent", "behind")
 	reachable := p.cfg.client
