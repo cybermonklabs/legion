@@ -378,7 +378,7 @@ func recordCIPurgeLoss(ctx context.Context, tx pgx.Tx, epoch int64, from, throug
 	if marked == 0 {
 		return false, nil
 	}
-	return true, cievents.MarkOpenHeadsOwed(ctx, tx)
+	return true, cievents.MarkOpenHeadsCIStateOwed(ctx, tx)
 }
 
 func insertCIGap(ctx context.Context, tx pgx.Tx, gap ciGap) (int64, error) {

@@ -209,7 +209,10 @@ var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
 
-var DueMarksOfForTest = dueMarksOf
+func DueMarksOfForTest(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
+	marks, failures, _, err := dueMarksOf(ctx, pool, issue)
+	return marks, failures, err
+}
 
 var EndGoingRunForTest = endGoingRun
 

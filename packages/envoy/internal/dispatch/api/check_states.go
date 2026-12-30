@@ -391,7 +391,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
 	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
-	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
+	marks, failures, taskGateOwed, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
 	}
@@ -437,7 +437,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err != nil {
 			return false, err
 		}
-		if c.taskGate != nil && len(marks) != 0 {
+		if c.taskGate != nil && taskGateOwed {
 			err := c.taskGate.settleJoinedTaskMerges(ctx, issue)
 			switch {
 			case errors.Is(err, core.ErrReportStale):
@@ -447,7 +447,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 				computed.retry = true
 			}
 		}
-		if c.taskGate != nil && len(marks) != 0 {
+		if c.taskGate != nil && taskGateOwed {
 			held, err := c.taskGate.returnUncarriedTaskHeads(ctx, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
@@ -461,6 +461,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		}
 		computed.basisOwed = basisOwed
 		computed.parentBasisOwed = parentBasisOwed
+		computed.ciOnly = len(marks) != 0 && !taskGateOwed
 		computed.pullScopeOwed = pullScopeOwed
 		computed.legacySerialMoved = legacySerialMoved
 		if c.hooks.AfterCompute != nil {
@@ -469,8 +470,10 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
-			return false, err
+		if !computed.ciOnly {
+			if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+				return false, err
+			}
 		}
 		heads = len(computed.heads)
 		settled, err = c.publish(ctx, issue, marks, failures, computed)
@@ -510,15 +513,16 @@ func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (boo
 	return more, nil
 }
 
-func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
+func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, bool, error) {
 	var marks []int64
 	var failures int64
+	var taskGateOwed bool
 	if err := pool.QueryRow(ctx, `
-		select coalesce(array_agg(id), '{}'), coalesce(max(failures), 0)
-		from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&marks, &failures); err != nil {
-		return nil, 0, fmt.Errorf("read the due marks of %s: %w", issue, err)
+		select coalesce(array_agg(id), '{}'), coalesce(max(failures), 0), coalesce(bool_or(not ci_only), false)
+		from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&marks, &failures, &taskGateOwed); err != nil {
+		return nil, 0, false, fmt.Errorf("read the due marks of %s: %w", issue, err)
 	}
-	return marks, failures, nil
+	return marks, failures, taskGateOwed, nil
 }
 
 func holdsCheckStatesToPublish(ctx context.Context, q core.Queryer, issue string) (bool, error) {
@@ -573,6 +577,7 @@ type checkStatesComputed struct {
 	pullScopeOwed     []string
 	legacySerialMoved bool
 	heads             []headStates
+	ciOnly            bool
 	retry             bool
 	recheckJoined     bool
 	ciReadErr         error
@@ -1352,22 +1357,23 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `
 			with mark as (
-				insert into check_states_owed (issue_key, due_at, failures)
-				values ($1, now() + make_interval(secs => $2), $3) returning due_at
+				insert into check_states_owed (issue_key, due_at, failures, ci_only)
+				values ($1, now() + make_interval(secs => $2), $3, $4) returning due_at
 			)
 			select pg_notify('dispatch_check_states_owed', '') from mark where due_at <= now()`,
-			issue, delay.Seconds(), failures+1); err != nil {
+			issue, delay.Seconds(), failures+1, computed.ciOnly); err != nil {
 			return settled, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
 	}
 	if !computed.expiresAt.IsZero() {
 		if _, err := tx.Exec(ctx, `
 			with due as (select greatest($2::timestamptz, now()) + interval '1 second' as at)
-			insert into check_states_owed (issue_key, due_at)
-			select $1, due.at from due
+			insert into check_states_owed (issue_key, due_at, ci_only)
+			select $1, due.at, $3 from due
 			where not exists (
 				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
+				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at
+				  and (not owed.ci_only or $3))`, issue, computed.expiresAt, computed.ciOnly); err != nil {
 			return settled, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
@@ -1413,7 +1419,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					changed = append(changed, task)
 				}
 			}
-			if len(changed) != 0 && hasJoinedMerge(workflow) {
+			if !computed.ciOnly && len(changed) != 0 && hasJoinedMerge(workflow) {
 				if _, err := tx.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
 					return settled, err
 				}
