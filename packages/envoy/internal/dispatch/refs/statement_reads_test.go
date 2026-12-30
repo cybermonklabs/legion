@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -46,7 +47,17 @@ func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx
 }
 
 func boundsAStatement(sql string) bool {
-	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select set_config('statement_timeout', ")
+	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select pg_catalog.set_config('statement_timeout', ")
+}
+
+func loadNodes(
+	ctx context.Context, q store.Queryer, load nodeLoader, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode,
+) error {
+	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx)}
+	if err := load(read, kind, byRefKey, ids, nodes); err != nil {
+		return err
+	}
+	return read.send(ctx, q)
 }
 
 func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]any) {
