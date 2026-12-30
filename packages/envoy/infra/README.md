@@ -20,12 +20,15 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 
 ## Commands and runbooks
 
-- <a name="envoy-infra-buckets"></a>`envoy-infra buckets`: create copied key-value buckets, diagnose missing buckets, and prepare a restore.
+- <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
   The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
+  Every command outcome exits zero, including a refused read and a failed stdout write.
+  An exit of zero is not a usable reading.
+  A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
@@ -75,7 +78,7 @@ Its three inputs, all required, come from the environment: `GENERATION_TEST_RELE
 
 Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
 It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
-Then it verifies the archive's provenance with the constraints of The command, plus `--source-digest` set to the tag's commit.
+Then it verifies the archive's provenance with `--repo cybermonklabs/legion`, `--cert-identity` set to this repository's `release-envoy-infra.yaml` read from `main`, `--source-ref refs/heads/main` and `--deny-self-hosted-runners`, plus `--source-digest` set to the tag's commit.
 `gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
 Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
 A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.

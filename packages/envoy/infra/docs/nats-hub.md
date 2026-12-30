@@ -2684,8 +2684,8 @@ restarted again and again.
 The durable allows 200 deliveries of a message (`MaxDeliver`). The listener itself makes the 20th
 delivery, or a later one, the last try once its receive term is five minutes old
 (`cmd/listener/README.md`, "The delivery lease").
-The module's README lists the five objects the listener's name carries
-(The session listener).
+Five objects carry the listener's name `<n>-listener`: its ServiceAccount, Deployment, Service,
+NetworkPolicy and PodDisruptionBudget (`gcp/clusteredhub_listener.go`).
 
 How it is reached. Each host forwards the Tailscale Service's port 9020 to the Service
 `<n>-listener` in the hub's namespace, and the pods of `clientNamespaces` dial that Service at
