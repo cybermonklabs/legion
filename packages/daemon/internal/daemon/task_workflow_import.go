@@ -155,8 +155,11 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 			if p.Claim != string(c.Token) || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 				continue
 			}
+			p.ReleasedAt = nil
+			// A claim on another session or generation no longer holds the captured process. The import keeps
+			// that process unbound, as an import of a live claim does, and the claim's own launch goes on.
 			if c.Session != p.Session || c.Generation != p.Generation {
-				return store.ErrTaskWorkflowImportSourceChanged
+				continue
 			}
 			ended, err := w.releasedTaskImportEnd(ctx, c)
 			if err != nil {
@@ -168,6 +171,11 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 	})
 }
 
+// releasedTaskImportEnd answers when the captured process of a released architect ended. The release that
+// stopped it started after its launch and lists the claim. That release, or a later one an operator runs
+// after it left the issue's Sandbox, deleted the Sandbox and was ended by a boot. The stop line may lack its
+// end when the release was interrupted or could not read its claims; the deleted Sandbox still ended the
+// process. Without that evidence the import waits, since the old process may still run on the kept session.
 func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise.Claim) (*time.Time, error) {
 	if !c.ProjectReleaseStopped && (c.State != supervise.StateQueued || c.Locator != nil) {
 		return nil, nil
@@ -178,41 +186,59 @@ func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise
 		noProof = waiting
 	}
 	return store.ReadOnly(ctx, w.pool, "read end evidence for the released task process", func(ctx context.Context, tx pgx.Tx) (*time.Time, error) {
-		release, found, err := w.bootStore.ReadProjectReleaseTx(ctx, tx, c.Project)
+		rows, err := tx.Query(ctx, `select r.id, coalesce(r.ended_by = $2 and r.ended_at is not null, false),
+				coalesce(r.finished_at, r.ended_at), r.result
+			from project_releases r
+			join processed_events l on l.source = $3 and l.event_id = $4 and l.processed_at <= r.started_at
+			where r.project = $1 order by r.id`,
+			c.Project, store.ProjectReleaseEndedByBoot, terminalSource, launchEventID(c.Token, c.Generation))
 		if err != nil {
 			return nil, err
 		}
-		if !found || release.EndedBy != store.ProjectReleaseEndedByBoot {
-			return nil, noProof
+		defer rows.Close()
+		listed := false
+		for rows.Next() {
+			var (
+				id     int64
+				ended  bool
+				at     *time.Time
+				raw    []byte
+				result api.ProjectReleaseResult
+			)
+			if err := rows.Scan(&id, &ended, &at, &raw); err != nil {
+				return nil, err
+			}
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &result); err != nil {
+					return nil, fmt.Errorf("read the result of project release %d: %w", id, err)
+				}
+			}
+			if !listed {
+				held := slices.IndexFunc(result.Claims, func(held api.ReleasedClaim) bool {
+					return held.Token == c.Token && held.Issue == c.Issue && held.Role == c.Role && held.Session == c.Session
+				})
+				if held < 0 {
+					continue
+				}
+				listed = true
+				if stop := result.Claims[held].Ended; stop != "" && stop != api.ReleasedClaimStopped ||
+					!c.ProjectReleased() || c.Locator != nil || supervise.ClaimOver(&c) {
+					return nil, waiting
+				}
+			}
+			if ended && at != nil && slices.ContainsFunc(result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+				return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue && pod.Deleted()
+			}) {
+				return at, nil
+			}
 		}
-		view, err := api.ProjectReleaseResponseOf(release)
-		if err != nil {
+		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		held := slices.IndexFunc(view.Result.Claims, func(held api.ReleasedClaim) bool {
-			return held.Token == c.Token && held.Issue == c.Issue && held.Role == c.Role && held.Session == c.Session
-		})
-		pod := slices.IndexFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
-			return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == c.Issue
-		})
-		if held < 0 || pod < 0 {
+		if !listed {
 			return nil, noProof
 		}
-		var launchedBeforeRelease bool
-		err = tx.QueryRow(ctx, `select exists (select from processed_events
-			where source = $1 and event_id = $2 and processed_at <= $3)`,
-			terminalSource, launchEventID(c.Token, c.Generation), release.StartedAt).Scan(&launchedBeforeRelease)
-		if err != nil {
-			return nil, err
-		}
-		if !launchedBeforeRelease {
-			return nil, noProof
-		}
-		if release.FinishedAt.IsZero() || !c.ProjectReleased() || c.Locator != nil || supervise.ClaimOver(&c) ||
-			view.Result.Claims[held].Ended != api.ReleasedClaimStopped || !view.Result.Sandboxes[pod].Deleted() {
-			return nil, waiting
-		}
-		return &release.FinishedAt, nil
+		return nil, waiting
 	})
 }
 
