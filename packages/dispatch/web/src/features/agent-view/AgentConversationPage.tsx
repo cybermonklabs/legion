@@ -22,7 +22,13 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
+import {
+  ApiError,
+  agentMessageRequest,
+  agentSettingRequest,
+  apiErrorMessage,
+  interruptRequest,
+} from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
@@ -77,7 +83,12 @@ import {
   useKeyboardOverlay,
 } from "./use-keyboard-overlay";
 import type { LineHold } from "./use-live-follow";
-import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
+import {
+  type SwitchAnswer,
+  type SwitchRequest,
+  switchMessageInput,
+  useSessionSwitch,
+} from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed";
@@ -102,6 +113,7 @@ function connectionPresence(dot: string, label: string): PresenceView {
 
 const STATUS: Record<Presence, PresenceView> = {
   connecting: connectionPresence(connectionDotConnecting, "Connecting to the session"),
+  crowded: connectionPresence(connectionDotFailed, "Too many open views"),
   live: connectionPresence(liveDotBg, "Live"),
   "not-answering": connectionPresence(connectionDotFailed, "Not answering"),
   "not-listed": {
@@ -128,6 +140,13 @@ function livePresence(
   return listFact === "gone" ? "not-listed" : status;
 }
 
+function unansweredChange(refusal: Error): string | undefined {
+  if (!(refusal instanceof ApiError) || refusal.code !== "AGENT_NO_ANSWER") return undefined;
+  return refusal.stopNoAnswerCause === "no_responder"
+    ? "The change reached no session. Nothing changed."
+    : "The session did not answer the change. The header shows the model and thinking level it last reported.";
+}
+
 const NOT_ANSWERING_WHY =
   "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running.";
 
@@ -136,6 +155,9 @@ export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears he
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
 
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
+
+export const TOO_MANY_VIEWS_TEXT =
+  "Too many live views are open in Dispatch, so this one waits. New turns appear here when there is room.";
 
 export const MISSED_HEARTBEATS_TEXT =
   "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
@@ -156,19 +178,20 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
 
 function silenceTexts(
   relaySilent: boolean,
+  crowded: boolean,
   streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
   if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
-  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
-  if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
-  }
-  return {
-    empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${notice} ${listed}`,
-  };
+  const { empty, notice } = crowded
+    ? { empty: TOO_MANY_VIEWS_TEXT, notice: TOO_MANY_VIEWS_TEXT }
+    : {
+        empty: NOT_ANSWERING_EMPTY_TEXT,
+        notice: streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE,
+      };
+  if (listed === undefined) return { empty, notice };
+  return { empty: `${empty} ${listed}`, notice: `${notice} ${listed}` };
 }
 
 const MODE_ORDER: Record<MessageDeliveryMode, number> = { aside: 1, btw: 2, steer: 0 };
@@ -210,6 +233,7 @@ export function AgentConversationPage({
 
   const {
     conversation,
+    crowded,
     hasReplayOrCommands,
     history,
     pictureReports,
@@ -276,7 +300,12 @@ export function AgentConversationPage({
         ? "gone"
         : undefined;
   const shown = livePresence(status, listFact);
-  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
+  const texts = silenceTexts(
+    responding === false,
+    crowded,
+    conversation.messages.length > 0,
+    listFact
+  );
   const settings = sessionSettingsView(conversation, responding, replays);
   const modes = useMemo(
     () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
@@ -297,18 +326,22 @@ export function AgentConversationPage({
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<SwitchAnswer, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
         ? `Switch ${label}'s model to ${request.value}`
         : `Switch ${label}'s thinking level to ${request.value}`,
-    onSuccess: (_message, { session }) => {
+    onSuccess: (_answer, { request, session }) => {
+      if (request.settable) return;
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
       void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) =>
+      request.settable
+        ? agentSettingRequest(session, { setting: request.kind, value: request.value })
+        : agentMessageRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{
     turnId: string;
@@ -424,12 +457,15 @@ export function AgentConversationPage({
     },
     [mode, sends, sessionId]
   );
+  const settable = settings.reported ? settings.settings.settable : undefined;
   const onPick = useCallback(
-    (request: SwitchRequest) =>
+    (picked: SwitchRequest) => {
+      const request = { ...picked, settable };
       void sessionSwitch
         .run(request, () => switchWrite.mutateAsync({ request, session: sessionId }))
-        .catch(() => {}),
-    [sessionId, sessionSwitch, switchWrite]
+        .catch(() => {});
+    },
+    [sessionId, sessionSwitch, settable, switchWrite]
   );
   const switchRefusal =
     switchWrite.isError && switchWrite.variables?.session === sessionId ? switchWrite.error : null;
@@ -546,7 +582,8 @@ export function AgentConversationPage({
             ? stoppedWriteNote("the switch", "sent", {
                 anew: "Picking a model or thinking level again sends a new switch.",
               })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+            : (unansweredChange(switchRefusal) ??
+              `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`)}
         </p>
       )}
       {}
@@ -560,7 +597,9 @@ export function AgentConversationPage({
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
-          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
+          firstScreenReady={
+            replays > 0 || ["crowded", "not-answering", "unavailable"].includes(status)
+          }
           front={threadFront}
           history={history}
           lineHold={lineHold}

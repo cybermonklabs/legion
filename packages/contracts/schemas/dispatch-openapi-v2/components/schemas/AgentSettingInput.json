@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "setting": {
+      "enum": [
+        "model",
+        "thinking"
+      ],
+      "type": "string"
+    },
+    "value": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "setting",
+    "value"
+  ],
+  "type": "object"
+}

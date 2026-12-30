@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, a person can stop the running turn, and the agent's log names the person who did. The view says who wrote each message: a person, another agent with a link to its session, Legion, or an unknown writer. A message that the agent has not read says whether it waits for the next turn, was set aside by a stop and goes in again, or was refused and why.
+time: 2026-12-30T08:24:48Z
+custom:
+  Issue: INFRA-8609

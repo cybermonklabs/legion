@@ -30,6 +30,10 @@ type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
 type AgentInterruptResponseForTest = agentInterruptResponse
 
+type AgentSettingInputForTest = agentSettingInput
+
+type AgentSettingResponseForTest = agentSettingResponse
+
 const AgentLastActivityQueryForTest = agentLastActivityQuery
 
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {

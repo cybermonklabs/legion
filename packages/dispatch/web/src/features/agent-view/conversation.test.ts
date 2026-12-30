@@ -607,6 +607,33 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
+  test("the guard refuses a writer and a send state that it cannot draw", () => {
+    const row = (fields: object) => {
+      const frame = deliveredCard("u20", undefined, "Look at this");
+      return { ...frame, message: { ...(frame as { message: object }).message, ...fields } };
+    };
+    for (const fields of [
+      { author: { id: "ana", kind: "user" } },
+      { state: { at: 20, name: "waiting" } },
+      {
+        state: { at: 20, name: "refused", reason: "x".repeat(AGENT_STREAM_LIMITS.stopReasonChars) },
+      },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(true);
+    }
+    for (const fields of [
+      { author: "ana" },
+      { author: { id: "ana", kind: "robot" } },
+      { author: { kind: "user" } },
+      { state: "waiting" },
+      { state: { at: 20, name: "lost" } },
+      { state: { at: 20, name: "refused" } },
+      { state: { at: 20, name: "refused", reason: "x".repeat(300) } },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(false);
+    }
+  });
+
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -1038,6 +1065,8 @@ describe("the session's settings", () => {
       settingsFrame(15, { thinking: ["auto"] }),
       settingsFrame(16, { seq: "16" }),
       settingsFrame(17, { v: 2 }),
+      settingsFrame(18, { settable: false }),
+      settingsFrame(19, { settable: "yes" }),
     ];
     const before = settingsFrame(1);
     const state = applyRenderableFrame(EMPTY_CONVERSATION, before);
@@ -1053,6 +1082,7 @@ describe("the session's settings", () => {
       settingsFrame(3, { thinking: { level: null, levels: ["low", "high"] } }),
       settingsFrame(4, { models: [] }),
       { kind: "settings", reported: false, seq: 5, v: 1 },
+      settingsFrame(6, { settable: true }),
     ];
     let state = EMPTY_CONVERSATION;
     for (const frame of allowed) {
@@ -1328,6 +1358,28 @@ describe("what the header shows of the session's settings", () => {
     });
     expect(currentModel(state)).toBe("anthropic/old-model");
   });
+
+  const LEVELS = { level: "auto", levels: ["auto", "low", "high"] };
+  for (const [what, fields, modelPicker, thinkingPicker] of [
+    ["with a choice of both", {}, true, true],
+    ["with one model, the current one", { models: ["anthropic/model-a"] }, false, true],
+    ["with one model, not the current one", { models: ["openai/model-c"] }, true, true],
+    ["with no list of models", { models: [] }, false, true],
+    ["with one thinking level", { thinking: { ...LEVELS, levels: ["auto"] } }, true, false],
+    ["with no thinking level to set", { thinking: null }, true, false],
+  ] as const) {
+    test(`settings that Dispatch changes itself, ${what}, need no built-in and give no notice`, () => {
+      const settings = settingsFrame(2, { settable: true, ...fields });
+      const state = applyFrames(EMPTY_CONVERSATION, [settings, commandsFrame(3, [])]);
+      expect(sessionSettingsView(state, true, 1)).toEqual({
+        modelPicker,
+        notice: undefined,
+        reported: true,
+        settings,
+        thinkingPicker,
+      });
+    });
+  }
 });
 
 describe("a part of a type the view does not know", () => {

@@ -274,16 +274,7 @@ func (s *Session) Cancel(ctx context.Context) error {
 
 // SetOption sets one of the session's configuration options, such as its model.
 func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
-	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
-		return s.c.csc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
-			ValueId: &acp.SetSessionConfigOptionValueId{
-				SessionId: s.id,
-				ConfigId:  id,
-				Value:     acp.SessionConfigValueId(value),
-			},
-		})
-	})
-	return err
+	return s.c.SetOption(ctx, string(s.id), id, value)
 }
 
 // reopenError names what a failed session/resume, session/load or session/close means, where the

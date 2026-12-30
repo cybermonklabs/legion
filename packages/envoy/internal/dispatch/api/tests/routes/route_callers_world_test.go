@@ -302,6 +302,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	agentStream.SetAnswer(apitest.InterruptTestSession, nil)
 	statements := &apitest.StatementCounter{}
 	signIn := &callerIdentity{
 		cookie: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},

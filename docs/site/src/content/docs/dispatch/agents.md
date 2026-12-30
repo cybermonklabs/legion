@@ -591,6 +591,33 @@ If a different row holds focus, it keeps focus.
 A session whose plugin does not stream its conversation shows none of it here.
 The live view says so, and still shows your messages and their replies.
 
+### An agent that Legion runs over ACP
+
+Legion can run Claude Code, Codex and Oh My Pi over the Agent Client Protocol (ACP).
+The live view of such an agent reads the conversation from Legion's launcher, not from a plugin, and looks like every other one.
+It differs in these points:
+
+- **Who wrote.**
+  A message that you did not write names its writer: a person, another agent with a link to its session, or Legion.
+  If Legion does not know the writer, the name is **Unknown writer**.
+
+- **Stop.**
+  Each person who can send the agent a message can stop its turn, also a turn that another person's message started.
+  The agent's log names the person who stopped it.
+
+- **A message that the agent has not read.**
+  Its row says "The agent reads this at its next turn.", or that a stop came first and the message goes in again with the next turn.
+  If the agent refused the message, the row says "Not sent." with the reason.
+  There is nothing to send again.
+
+- **Model and thinking level.**
+  Choosing one changes the agent's setting directly and puts no message into the conversation.
+  If the agent refuses the change, the line under the message box gives its reason.
+
+- **After a restart of the program.**
+  The page starts again with the conversation that the program loaded.
+  To-do list, subagents and context use start empty.
+
 ### A Claude Code session in the live view
 
 A Claude Code session on Claude Code 2.1.310 or newer streams its conversation here, like any

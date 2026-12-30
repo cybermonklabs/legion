@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -123,6 +124,8 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	// AgentRelay dials an agent of the launcher; nil dials none.
+	AgentRelay acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -272,6 +275,10 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		directory = envoy.New(envoyURL, options...)
 	}
+	agents := core.AgentsDeps(input.AgentsDepsInput)
+	if directory != nil && input.AgentRelay != nil {
+		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory), agents.AgentStream, cmp.Or(input.Clock, clock.Real()))
+	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
 		return core.Deps{}, err
@@ -312,7 +319,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		ArchitectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		DeliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),
 		IdentityDeps:             identityPart,
-		AgentsDeps:               core.AgentsDeps(input.AgentsDepsInput),
+		AgentsDeps:               agents,
 		PostsDeps:                core.PostsDeps(input.PostsDepsInput),
 		DeploysDeps:              core.DeploysDeps(input.DeploysDepsInput),
 		Files:                    input.Files,
@@ -431,6 +438,9 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		RunChangePlanner: func(ctx context.Context) {
+			s.Detached.Go(func() { s.RunChangePlanner(ctx) })
+		},
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
@@ -512,6 +522,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
+	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
+	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()

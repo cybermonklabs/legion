@@ -111,6 +111,19 @@ test("a switch is pending until the session's reply, which it then quotes as a p
   expect(hook.result.current.pending).toBe(false);
 });
 
+test("a change of an agent over ACP whose answer Dispatch lost points at the header alone", async () => {
+  const hook = renderSwitch();
+  await act(async () => {
+    await hook.result.current.run({ ...HIGH, settable: true }, async () => null);
+  });
+  expect(hook.result.current.status).toEqual(
+    words(
+      "Dispatch lost the answer to the change. The header shows the model and thinking level the session last reported."
+    )
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
 test("a thinking level switch says which level it asked for", async () => {
   const hook = renderSwitch();
   await pick(hook, HIGH, switchMessage("s1", "/effort high"));

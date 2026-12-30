@@ -650,18 +650,16 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		present := body
-		present.State = "accepted"
 		accepter := apiform.SetBy("")
 		if attemptIsFor(attempt.SessionID, actor.ID) {
 			accepter = apiform.SetBy(apiform.IdentityOf(actor))
 		}
-		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
+		if apiform.ChangesNothing(body, body, accepter, apiform.IdentityOf(actor)) {
 			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, acceptReceipt{saved: body.State == "saved", token: body.FirstHandling})
 }
 
 func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -121,6 +123,9 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			}
 			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
 			agentStream = agentstream.NewNATS(streamConn)
+			state.agentRelay = func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+				return acprelay.Dial(ctx, streamConn, sessionID)
+			}
 		}
 	}
 

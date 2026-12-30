@@ -25,14 +25,31 @@ type Source interface {
 	Subscribe(sessionID string, deliver func(Frame)) (stop func(), err error)
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
-	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
+	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
+	// Set changes the model or the thinking level of the session, in the writer's name. A change that the
+	// session refuses answers a *Refused.
+	Set(ctx context.Context, sessionID, setting, value, writer string) error
 	Watch(sessionID string) error
 	Disconnected() <-chan struct{}
 }
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
 
-var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
+// ErrTooManyViews: Dispatch has as many live views open as it can, so nothing was sent to the session.
+var ErrTooManyViews = errors.New("agent stream: too many live views are open")
+
+var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
+
+// The settings that Source.Set changes.
+const (
+	Model    = "model"
+	Thinking = "thinking"
+)
+
+// Refused is a session's answer that it does not change a setting.
+type Refused struct{ Reason string }
+
+func (r *Refused) Error() string { return "the session refused the change: " + r.Reason }
 
 func ValidTurnID(turnID string) bool {
 	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
@@ -168,7 +185,7 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 }
 
-func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ string) (Frame, error) {
 	body, err := json.Marshal(struct {
 		Version int    `json:"v"`
 		Type    string `json:"type"`
@@ -186,6 +203,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 	}
 	return frame, nil
 }
+
+// Set answers ErrNoResponder: a session with a plugin takes such a change as a message.
+func (n *NATS) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	if err := send.Err(); err != nil {

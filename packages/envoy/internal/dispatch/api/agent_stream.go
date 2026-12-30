@@ -18,6 +18,8 @@ const (
 	agentStreamWatchInterval = 10 * time.Second
 	agentStreamBufferBytes   = 8 << 20
 	agentStreamRetry         = time.Second
+
+	tooManyViews = "too many live views are open in Dispatch, so nothing was sent. Try again when one is closed."
 )
 
 func agentStreamSessionID(raw string) (string, string) {
@@ -87,8 +89,9 @@ const (
 )
 
 type agentStreamReplay struct {
-	frame agentstream.Frame
-	state replayAnswer
+	frame   agentstream.Frame
+	state   replayAnswer
+	crowded bool
 }
 
 func (s *server) replayAgentStream(
@@ -100,6 +103,8 @@ func (s *server) replayAgentStream(
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		return agentStreamReplay{state: replayNoResponder}
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		return agentStreamReplay{state: replayNoResponder, crowded: true}
 	case err != nil:
 		return agentStreamReplay{state: replayUnanswered}
 	}
@@ -111,4 +116,11 @@ func responderEvent(responding bool) []byte {
 		return []byte(`{"v":1,"responding":true}`)
 	}
 	return []byte(`{"v":1,"responding":false}`)
+}
+
+func (r agentStreamReplay) responderEvent() []byte {
+	if r.crowded {
+		return []byte(`{"v":1,"responding":false,"reason":"too_many_views"}`)
+	}
+	return responderEvent(r.state != replayNoResponder)
 }

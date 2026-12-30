@@ -55,10 +55,18 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 	case r.Context().Err() != nil:
 		return
 	case errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		core.WriteError(w, r, apicode.StreamUnavailable, tooManyViews)
+		return
 	case err != nil:
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent conversation relay could not request history")
 		return
 	case agentstream.ValidHistoryPage(frame, sessionID):
+		waited := r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, nil))
+		if err := s.callerStillResolves(waited); err != nil {
+			s.WriteAuthenticationError(w, r, socketCheckRefusal(err))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(frame)

@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import type {
   AgentConversationRead,
   AgentInterruptResponse,
+  AgentStreamAuthor,
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamPart,
@@ -38,6 +39,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { AgentSettingResponse } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -116,6 +118,7 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  TOO_MANY_VIEWS_TEXT,
 } from "./AgentConversationPage";
 import { useAgentWorkspace } from "./agent-workspace";
 import { liveViewsOf } from "./live-views";
@@ -1558,6 +1561,7 @@ const CONNECTION_LABELS = [
   "Connecting to the session",
   "Live",
   "Not answering",
+  "Too many open views",
   "Not in the session list",
   "Reconnecting",
   "This session's conversation is unavailable",
@@ -4138,6 +4142,85 @@ const ARCHITECT = {
   origin: { session_title: "Architect" },
 } as const;
 
+test("each message names the writer that the stream names, and the viewer's own names nobody", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const written = (seq: number, text: string, author: AgentStreamAuthor) => {
+    const frame = userFrame(seq, at + seq, text);
+    return { ...frame, message: { ...frame.message, author } };
+  };
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      written(1, "Mine", { id: "Sami", kind: "user" }),
+      written(2, "Hers", { id: "ana", kind: "user" }),
+      written(3, "The agent's", { id: SESSION, kind: "session" }),
+      written(4, "The task", { id: "Legion", kind: "system" }),
+      written(5, "Somebody's", { id: "Unknown writer", kind: "system" }),
+    ],
+  });
+  await screen.findByText("Mine");
+  const rows = screen.getAllByTestId("agent-message-other");
+  await waitFor(() =>
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "anaHers",
+      "PlannerThe agent's",
+      "LegionThe task",
+      "Unknown writerSomebody's",
+    ])
+  );
+  expect(within(rows[1] as HTMLElement).getByRole("link")).toHaveAttribute(
+    "href",
+    expect.stringContaining(SESSION)
+  );
+  expect(screen.getByTestId("agent-message-user")).toHaveTextContent(/^Mine$/);
+});
+
+const WAITS = "The agent reads this at its next turn.";
+const GOES_AGAIN =
+  "A stop came before the agent read this. It goes in again with the agent's next turn.";
+const NO_PLAN_MODE = "Not sent. This agent has no plan mode.";
+
+const SEND_STATES = [
+  ["waiting", { name: "waiting" }, WAITS],
+  ["dropped by a stop", { name: "dropped" }, GOES_AGAIN],
+  ["refused", { name: "refused", reason: "This agent has no plan mode." }, NO_PLAN_MODE],
+] as const;
+
+test.each(SEND_STATES)(
+  "a message that is %s stands once with those words, stored or not, until a row says it went in",
+  async (_, state, words) => {
+    const at = Date.parse("2026-09-27T21:16:15Z");
+    const id = "unread-send";
+    const body = "Use the small model";
+    const sent = userFrame(1, at, body, id);
+    const unread = { ...sent, message: { ...sent.message, state: { at, ...state } } };
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [unread],
+    });
+    await screen.findByText(words);
+    expect(screen.getAllByText(body)).toHaveLength(1);
+
+    await view.storeThread([sendRead(id, body, at, ACCEPTED_FIELDS)]);
+    await waitFor(() => expect(drawnTurns()).toEqual([`dispatch:${id}`]));
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    expect(screen.getByText(words)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+
+    const later = userFrame(2, at + 9_000, body, id);
+    view.frame(later);
+    await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    expect(screen.getAllByText(body)).toHaveLength(1);
+    await view.storeThread([]);
+    await waitFor(() => expect(screen.getAllByText(body)).toHaveLength(1));
+    expect(screen.queryByText(words)).toBeNull();
+  }
+);
+
 const OTHER_AUTHORS = [
   ["another person's", { author: { id: "alice", kind: "user" } }, "alice", false],
   ["another session's", { author: ARCHITECT, issue_key: "CORE-1" }, "Architect · CORE-1", true],
@@ -6499,6 +6582,38 @@ test("a session not answering the live view keeps the empty transcript's explana
   expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
 });
 
+test("a view that waits because too many are open says so, and not that the session is silent", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: false,
+  });
+  await screen.findByTestId("agent-thread-empty");
+  const socket = sockets.latest();
+  const wait = () =>
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket, SESSION),
+        event: "responder",
+        data: { reason: "too_many_views", responding: false, v: 1 },
+      })
+    );
+  wait();
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(TOO_MANY_VIEWS_TEXT);
+  expect(connectionStatus()).toEqual(["Too many open views"]);
+
+  view.respond(true);
+  expect(screen.queryByText(TOO_MANY_VIEWS_TEXT)).not.toBeInTheDocument();
+  expect(connectionStatus()).toEqual(["Live"]);
+
+  await view.storeThread(conversation);
+  await within(await screen.findByTestId("agent-thread")).findByText("Where is the dashboard?");
+  wait();
+  expect(screen.getByTestId("agent-silence-line").textContent).toBe(TOO_MANY_VIEWS_TEXT);
+});
+
 test("a session not answering the live view shows Dispatch's messages under a line that says so", async () => {
   const view = renderLiveView({
     agentState: {},
@@ -6997,6 +7112,100 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
     )
   );
 });
+
+interface SettingChange {
+  readonly setting: string;
+  readonly value: string;
+}
+
+async function renderAnAgentOverAcp(
+  answer: (input: SettingChange) => Promise<AgentSettingResponse>
+) {
+  const messages = spyOnSwitchSends();
+  const changes = answerRoute<
+    (session: string, input: SettingChange) => Promise<AgentSettingResponse>
+  >("POST", "/api/v2/agents/*/settings").mockImplementation((_session, input) => answer(input));
+  spies.push(changes);
+  const view = await renderWithPickers([settingsFrame(1, { settable: true })]);
+  return { changes, messages, view };
+}
+
+test("a pick for an agent over ACP is a request to change the setting and never a message", async () => {
+  const user = userEvent.setup();
+  const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const asked: SettingChange[] = [];
+  const { changes, messages, view } = await renderAnAgentOverAcp(async ({ setting, value }) => {
+    asked.push({ setting, value });
+    await answers[asked.length - 1]?.promise;
+    return { outcome: "set", setting: setting as AgentSettingResponse["setting"], value };
+  });
+  expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
+
+  await user.selectOptions(picker("Model"), "custom/model@v2:high");
+  expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
+    "Switching model to custom/model@v2:high…"
+  );
+  expect(held(picker("Model"))).toBe(true);
+  expect(held(picker("Thinking level"))).toBe(true);
+  answers[0]?.resolve();
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
+  expect(held(picker("Model"))).toBe(false);
+  expect(picker("Model").value).toBe("anthropic/model-a");
+  view.frame(settingsFrame(3, { model: "custom/model@v2:high", settable: true }));
+  await waitFor(() => expect(picker("Model").value).toBe("custom/model@v2:high"));
+
+  await user.selectOptions(picker("Thinking level"), "high");
+  expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
+    "Switching thinking level to high…"
+  );
+  answers[1]?.resolve();
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
+  expect(changes.mock.calls.map(([session]) => session)).toEqual([SESSION, SESSION]);
+  expect(asked).toEqual([
+    { setting: "model", value: "custom/model@v2:high" },
+    { setting: "thinking", value: "high" },
+  ]);
+  expect(messages).not.toHaveBeenCalled();
+});
+
+test("an agent over ACP that refuses a change says why, and the header keeps its values", async () => {
+  const user = userEvent.setup();
+  await renderAnAgentOverAcp(async ({ value }) => ({
+    outcome: "refused",
+    reason: "No API key for openai/model-c",
+    setting: "model",
+    value,
+  }));
+  await user.selectOptions(picker("Model"), "openai/model-c");
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "The agent did not change it: No API key for openai/model-c"
+    )
+  );
+  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(held(picker("Model"))).toBe(false);
+});
+
+for (const [cause, words] of [
+  [
+    "timeout",
+    "The session did not answer the change. The header shows the model and thinking level it last reported.",
+  ],
+  ["no_responder", "The change reached no session. Nothing changed."],
+] as const) {
+  test(`a change that nobody answers (${cause}) says so and frees the pickers`, async () => {
+    const user = userEvent.setup();
+    const { changes } = await renderAnAgentOverAcp(async () => {
+      throw new ApiError(409, { cause, code: "AGENT_NO_ANSWER", error: "no answer" });
+    });
+    await user.selectOptions(picker("Thinking level"), "low");
+    expect((await screen.findByTestId("agent-send-error")).textContent).toBe(words);
+    expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
+    expect(held(picker("Thinking level"))).toBe(false);
+    expect(picker("Thinking level").value).toBe("auto");
+    expect(changes).toHaveBeenCalledTimes(1);
+  });
+}
 
 const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
   anew: "Picking a model or thinking level again sends a new switch.",

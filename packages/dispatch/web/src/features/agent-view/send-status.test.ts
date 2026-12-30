@@ -78,6 +78,7 @@ const watchedListed: SendStatusContext = {
   now: NOW,
   rowsSince: undefined,
   sessionId: SESSION,
+  state: undefined,
   storedById: new Map([
     [moved.id, moved],
     [ordinary.id, ordinary],
@@ -95,6 +96,15 @@ function line(
     ...context,
   });
 }
+
+test("the launcher's word for a message goes before what Dispatch concludes, but not before a withdrawal", () => {
+  const at = Date.parse(SENT);
+  const waiting = { state: { at, name: "waiting" } } as const;
+  const words = { sendStatus: "The agent reads this at its next turn." };
+  expect(line([], waiting)).toEqual(words);
+  expect(line([attempt(accepted)], { ...waiting, listed: false })).toEqual(words);
+  expect(line([attempt({ withdrawn_at: SENT })], waiting)).toEqual({});
+});
 
 const notSending = { watched: false } as const;
 const ended = { listed: false } as const;

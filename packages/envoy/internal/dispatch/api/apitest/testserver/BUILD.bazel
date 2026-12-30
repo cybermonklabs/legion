@@ -121,7 +121,9 @@ go_library(
         "going.go",
         "going_answer_tree.go",
         "going_approval_membership.go",
+        "going_change_planner.go",
         "going_command_apply_undo.go",
+        "going_plan_caller.go",
         "going_plan_store.go",
         "going_routes.go",
         "going_withdrawn.go",
@@ -406,7 +408,10 @@ go_library(
         "writing_rig.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver",
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/acpview/rights:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",

@@ -579,6 +579,18 @@ export function agentMessageRequest(
   };
 }
 
+export function agentSettingRequest(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/settings", "post">
+) {
+  return writeRequest(
+    "post",
+    "/api/v2/agents/{session_id}/settings",
+    { session_id: sessionID },
+    input
+  );
+}
+
 export function interruptRequest(
   sessionID: string,
   input: Body<"/api/v1/agents/{session_id}/interrupts", "post">
