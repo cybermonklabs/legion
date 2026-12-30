@@ -210,6 +210,11 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 			if _, err := tx.Exec(ctx, table.rewritten(), []string(nil)); err != nil {
 				t.Fatal(err)
 			}
+			if unproven := table.unproven(); unproven != "" {
+				if _, err := tx.Exec(ctx, table.rewritten()+" union "+unproven, []string(nil), []string{"wrenbinding"}, []string(nil)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := tx.Exec(ctx, "select count(*) from "+quoteIdent(table.name)+" t where "+table.public, []string(nil)); err != nil {
 				t.Fatal(err)
 			}
@@ -256,7 +261,7 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 	})
 	t.Run("unowned selection", func(t *testing.T) {
 		table := copyIDTable{name: "session_titles", columns: []copyRepoColumn{{name: "session_id", typ: "text"}}}
-		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}); err != nil {
+		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}, []string(nil)); err != nil {
 			t.Fatal(err)
 		}
 	})
