@@ -725,6 +725,14 @@ async function expectCopiedLink(page: Page, link: Locator, expected: string): Pr
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
 }
 
+// A comment's body draws all of its nodes again each time a read of its references lands, so a
+// link focused before then leaves the page and the focus falls to the page's body. The bare key
+// turns into a link with the last of those reads, the other issue's summary: three drawn
+// references mean the body is drawn for good.
+async function expectReferencesDrawn(body: Locator, reference: string): Promise<void> {
+  await expect(body.locator(`a[data-dispatch-ref="${reference}"]`)).toHaveCount(3);
+}
+
 // SLOW(>=2s): walk real reference links in the reading pane and open the drawer over a project.
 test("k-link-copy: y on a focused link copies its address in the Inbox's reading pane and in the drawer, before the Inbox's own y", async ({
   context,
@@ -772,6 +780,7 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   await page.goto(`/issues/${seed.hostKey}/conversation`);
   const turn = page.locator(`[data-turn="comment:${seed.commentId}"]`);
   const link = turn.getByRole("link", { exact: true, name: "a page elsewhere" });
+  await expectReferencesDrawn(turn, seed.reference);
   await link.focus();
   await expectCopiedLink(page, link, AWAY);
 
@@ -799,12 +808,12 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   await page.getByRole("button", { name: /Open review panel/ }).click();
   const sheet = page.getByTestId("margin-sheet");
   await expect(sheet).toHaveAttribute("data-expanded", "true");
-  const sheetLink = sheet
-    .locator(`[data-margin-item="${seed.commentId}"]`)
-    .getByRole("link", { exact: true, name: "a page elsewhere" });
+  const sheetItem = sheet.locator(`[data-margin-item="${seed.commentId}"]`);
+  const sheetLink = sheetItem.getByRole("link", { exact: true, name: "a page elsewhere" });
   // The sheet is a dialog that places its own focus on its first frame (`useDialog`), which can
   // come after a focus given at once; Tab reaches the link the way a reader does.
   await expect(sheetLink).toBeVisible();
+  await expectReferencesDrawn(sheetItem, seed.reference);
   await tabTo(page, sheetLink, "the external link in the margin's sheet", 64);
   await expectCopiedLink(page, sheetLink, AWAY);
 });
