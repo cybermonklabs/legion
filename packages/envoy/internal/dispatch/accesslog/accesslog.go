@@ -1374,7 +1374,7 @@ type RefusalHolder interface {
 	HoldRefusal(name string)
 }
 
-// ClientFollower is a writer that holds a request's answer back (api.keyedAnswer) and names the writer
+// ClientFollower is a writer that holds a request's answer back (core.KeyedAnswer) and names the writer
 // it stands in for. follows is false where the work behind it runs on past its client: a failure of
 // that work is then never the client's close.
 type ClientFollower interface {
