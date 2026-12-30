@@ -61,7 +61,7 @@ export function TreeBulletMenu({
     // biome-ignore lint/plugin/native-control: the bullet menu's own popup frame, which keeps the keys of a menu; the design popup takes no menu role
     <div
       aria-label={`${TREE_WORDS.menu.label}: ${head}`}
-      className={`${pageMenu} ${pagePaperBg} absolute z-30 mt-0 flex max-w-[20rem] flex-col border`}
+      className={`${pageMenu} ${pagePaperBg} absolute z-(--layer-popup) mt-0 flex max-w-[20rem] flex-col border`}
       data-tree-menu=""
       onKeyDown={(event) => {
         if (event.key === "Escape" || event.key === "Tab") {
