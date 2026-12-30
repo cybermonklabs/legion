@@ -488,12 +488,13 @@ func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issu
 	}
 	if issueSummariesNeedRoster(issues) {
 		if roster == nil {
-			current := s.RouteRosterOrUnknown(r.Context())
+			current := s.ShownRosterOrUnknown(r.Context())
 			roster = &current
 		}
-		now := s.Clock().Now()
-		for index := range issues {
-			roster.Judge(&issues[index], now)
+		at := func(index int) *displaymodel.IssueSummary { return &issues[index] }
+		if err := roster.Judge(r.Context(), s.Deps.Store.Pool, len(issues), at, s.Clock().Now()); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
 		}
 	}
 	return true
@@ -900,7 +901,11 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster := s.RouteRosterOrUnknown(r.Context())
+		roster, err := s.ShownRosterOrUnknown(r.Context()).Judging(r.Context(), s.Deps.Store.Pool, read.Claim)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		read.IssueRouteReach = roster.Reach(read.Route)
 		read.IssueClaimLiveness = roster.ClaimLiveness(read.Claim, time.Now())
 	}

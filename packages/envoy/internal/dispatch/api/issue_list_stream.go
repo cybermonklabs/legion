@@ -69,7 +69,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 	defer cancel()
 
 	if roster == nil {
-		current := s.RouteRosterOrUnknown(ctx)
+		current := s.ShownRosterOrUnknown(ctx)
 		roster = &current
 	}
 	stream := &issueStream{
@@ -160,15 +160,16 @@ func (stream *issueStream) next(ctx context.Context, read *store.ReadSnapshot) (
 	if err := sendIssueListRead(ctx, read, batch, last && !hides); err != nil {
 		return nil, false, err
 	}
+	at := func(index int) *displaymodel.IssueSummary { return &stream.issues[index] }
+	if err := stream.roster.Judge(ctx, read.Tx(), len(stream.issues), at, stream.now); err != nil {
+		return nil, false, err
+	}
 	if hides {
 		if err := stream.sight.hide(ctx, read, stream.issues, last); err != nil {
 			return nil, false, err
 		}
 	}
 	stream.read = to
-	for index := range stream.issues {
-		stream.roster.Judge(&stream.issues[index], stream.now)
-	}
 	return stream.issues, last, nil
 }
 

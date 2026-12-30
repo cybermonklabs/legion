@@ -512,7 +512,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
-			roster := s.RouteRosterOrUnknown(r.Context())
+			roster, err := s.ShownRosterOrUnknown(r.Context()).Judging(r.Context(), s.Deps.Store.Pool, parts.issue.Claim)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 			reach.IssueRouteReach = roster.Reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.ClaimLiveness(parts.issue.Claim, time.Now())
 		}

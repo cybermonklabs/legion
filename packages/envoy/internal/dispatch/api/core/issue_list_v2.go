@@ -1439,9 +1439,9 @@ func collectIssueRouteCandidatesV2(rows pgx.Rows, changedAfter bool) ([]v2IssueR
 
 func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (RouteRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.ReadRouteRoster(ctx)
+		return s.ReadShownRoster(ctx)
 	}
-	return s.RouteRosterOrUnknown(ctx), nil
+	return s.ShownRosterOrUnknown(ctx), nil
 }
 
 func ListingRosterJudges(roster RouteRoster, err error, routeStatus string) bool {
@@ -1465,22 +1465,24 @@ func (s *Server) AdmitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *RouteRoster) {
+func (s *Server) judgeIssueItemsV2(ctx context.Context, roster RouteRoster, items []issueListItemV2) error {
+	at := func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary }
+	return roster.Judge(ctx, s.Deps.Store.Pool, len(items), at, s.Clock().Now())
+}
+
+func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *RouteRoster) error {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
 		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
 	}) {
-		return
+		return nil
 	}
 	var roster RouteRoster
 	if known != nil {
 		roster = *known
 	} else {
-		roster = s.RouteRosterOrUnknown(ctx)
+		roster = s.ShownRosterOrUnknown(ctx)
 	}
-	now := s.Clock().Now()
-	for i := range items {
-		roster.Judge(&items[i].IssueSummary, now)
-	}
+	return s.judgeIssueItemsV2(ctx, roster, items)
 }
 
 type v2IssueListRead struct {
@@ -1671,9 +1673,9 @@ func (s *Server) readRouteStatusPage(
 		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
 		return nil, false
 	}
-	now := s.Clock().Now()
-	for i := range items {
-		roster.Judge(&items[i].IssueSummary, now)
+	if err := s.judgeIssueItemsV2(ctx, roster, items); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
 	}
 	return items, true
 }
@@ -1710,7 +1712,10 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(ctx, items, read.known)
+		if err := s.enrichIssueListV2(ctx, items, read.known); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.billingOwner && !read.steps, "")
 		return
 	}
@@ -1892,12 +1897,13 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if read.listed != nil {
-		now := s.Clock().Now()
-		for i := range items {
-			read.listed.Judge(&items[i].IssueSummary, now)
-		}
+		err = s.judgeIssueItemsV2(ctx, *read.listed, items)
 	} else {
-		s.enrichIssueListV2(ctx, items, nil)
+		err = s.enrichIssueListV2(ctx, items, nil)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page), read.billingOwner && !read.steps, "")
 }
@@ -2009,7 +2015,10 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(r.Context(), items, read.known)
+		if err := s.enrichIssueListV2(r.Context(), items, read.known); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
 		return
 	}
