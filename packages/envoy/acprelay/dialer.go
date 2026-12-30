@@ -65,18 +65,22 @@ func (d *Dialer) Dial(ctx context.Context, session string) (io.ReadWriteCloser, 
 	})
 }
 
-// Close ends every viewer.
+// Close ends every viewer. It returns when each connection is closed, and none waits for another.
 func (d *Dialer) Close() {
 	d.mu.Lock()
 	links := d.links
 	d.links, d.closed = nil, true
 	d.mu.Unlock()
+	var all sync.WaitGroup
 	for _, l := range links {
-		<-l.ready
-		if l.err == nil {
-			l.nc.Close()
-		}
+		all.Go(func() {
+			<-l.ready
+			if l.err == nil {
+				l.nc.Close()
+			}
+		})
 	}
+	all.Wait()
 }
 
 // take gives a viewer its place on a connection.

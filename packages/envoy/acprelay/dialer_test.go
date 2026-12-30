@@ -151,6 +151,49 @@ func TestADialerConnectsAgain(t *testing.T) {
 	require.Len(t, conns, 3)
 }
 
+func TestTheEndOfADialerDoesNotWaitForAConnectionThatComes(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	agents(t, url, 1)
+	may, asked := make(chan struct{}), make(chan struct{})
+	var opened atomic.Int32
+	d := &Dialer{Connect: func() (*nats.Conn, error) {
+		if opened.Add(1) == 1 {
+			close(asked)
+			<-may
+		}
+		return nats.Connect(url)
+	}}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	for range viewersEach {
+		go func() { _, _ = d.Dial(ctx, session+"-0") }()
+	}
+	<-asked
+	require.Eventually(t, func() bool { return d.of(0).viewers == viewersEach }, 10*time.Second, time.Millisecond)
+	viewer, err := d.Dial(t.Context(), session+"-0")
+	require.NoError(t, err)
+
+	closed := make(chan struct{})
+	go func() {
+		d.Close()
+		close(closed)
+	}()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(viewer)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Error("the viewer waits for the connection that comes")
+	}
+	close(may)
+	<-closed
+}
+
 // While one connection stalls, nats.go holds its lock. Each dial on it ends at its time and keeps its place,
 // and the next viewer gets another connection.
 func TestAConnectionThatStallsHoldsNoOtherViewer(t *testing.T) {
