@@ -394,6 +394,35 @@ def test_a_program_that_lists_a_directory_above_the_project(
     assert stage["files"] == [] and _stage._ABOVE not in stage["missed"]
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os; os.listdir('..')",
+        "import os; list(os.scandir('..'))",
+        "import glob; glob.glob('../*')",
+        "import os; next(os.walk('..'))",
+    ],
+    ids=["listdir", "scandir", "glob", "walk"],
+)
+def test_a_started_python_whose_own_code_lists_a_directory_above_the_project(
+    root: pathlib.Path, stages: Stages, code: str
+) -> None:
+    """A Python that the stage starts asks for that listing as deliberately as the stage's own
+    Python does, so the listing is compared, above the project too; a program that walks up and
+    lists each directory on its way (`ls ..`, as bun does) stays named, with its four names. What
+    such a Python lists as it starts (`site`, its imports) still adds nothing."""
+    nothing, started, walks_up = stages(
+        "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)",
+        f"import subprocess, sys; subprocess.run([sys.executable, '-c', {code!r}], check=True)",
+        "import subprocess; subprocess.run(['ls', '..'], check=True)",
+    )
+    assert started["dirs"] == [str(root.parent)]
+    assert started["files"] == [] and _stage._ABOVE not in started["missed"]
+    assert walks_up["dirs"] == []
+    assert _stage._ABOVE in walks_up["missed"]
+    assert (nothing["dirs"], nothing["files"], nothing["missed"]) == ([], [], [])
+
+
 def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:
     (one,) = stages(
         "import os; os.system('cat words.txt; echo new >> words.txt; echo x > made.txt; cat made.txt')"
@@ -459,21 +488,23 @@ def test_a_directory_where_a_program_puts_its_file_is_as_it_saw_it(
         assert one["missed"] + one["unheard"] == []
 
 
+@pytest.mark.parametrize("is_first", [False, True], ids=["after", "before"])
 @pytest.mark.parametrize("change", ["touch notes/other", "rm notes/one.txt"])
 def test_a_directory_that_somebody_else_changes_beside_a_program_is_not(
-    change: str, root: pathlib.Path, stages: Stages
+    change: str, is_first: bool, root: pathlib.Path, stages: Stages
 ) -> None:
+    """Nor where it was changed before the stage started its first program."""
     other = f"""
         import subprocess, sys
         line = "read go; {change}; echo done"
         pipe = subprocess.PIPE
         sys.other = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe)
         """
-    text = """
-        import subprocess, sys
-        subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)
-        assert sys.other.communicate(b"go\\n")[0] == b"done\\n"
-        """
+    lines = [
+        """subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)""",
+        r"""assert sys.other.communicate(b"go\n")[0] == b"done\n"; time.sleep(0.1)""",
+    ]
+    text = "\n".join(["import subprocess, sys, time", *(reversed(lines) if is_first else lines)])
     os.utime(root / "notes", (1, 1))
     (one,) = stages(text, before=other)
     assert one["dirs"] == one["wrote_in"] == ["notes"]
@@ -545,13 +576,23 @@ def test_a_forked_process_that_says_nothing_is_named(root: pathlib.Path, library
 def test_c_code_that_a_forked_process_loads_is_named(root: pathlib.Path, stages: Stages) -> None:
     """The process of the stage and its later stages do not have it."""
     made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
-    one, after = stages(FORKS.format(f"ctypes.CDLL({made!r}).look(b'words.txt')"), "1")
+    loads = f"ctypes.CDLL({made!r}).look(b'words.txt')"
+    one, after, both = stages(
+        FORKS.format(loads),
+        "1",
+        f"""
+    import ctypes
+    {loads}{FORKS.format(loads)}""",
+    )
     assert "words.txt" not in one["files"]
     assert one["unheard"] == [
         "C code that was loaded in a process that it forked can have read files, "
         "and nobody hears it: made"
     ]
     assert after["unheard"] == []
+    assert both["unheard"] == [
+        "C code that was loaded can have read files, and nobody hears it: made"
+    ]
 
 
 def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:

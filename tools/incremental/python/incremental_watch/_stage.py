@@ -804,7 +804,9 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
         seen.missed[_ABOVE] = None
         for name in _LOOKED_FOR:
             seen.read(os.path.join(path, name))
-    elif kind == "d":  # who changed its names is known only once all notes are heard
+    elif kind in ("d", "D"):  # who changed its names is known only once all notes are heard
+        # D: a started Python's own code listed it, which counts as the stage's own listing does,
+        # also above the project
         seen.lists.setdefault(path)
         seen.whole.add(path)
     elif kind == "m":
