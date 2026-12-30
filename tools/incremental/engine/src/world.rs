@@ -12,7 +12,7 @@ use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places, lexical};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, variables};
+use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, read_link, variables};
 use crate::stays::Stays;
 use crate::{Error, On, Result};
 use memchr::memmem;
@@ -254,6 +254,13 @@ pub struct Way {
     end: PathBuf,
 }
 
+impl Way {
+    /// Where the path ends, without a link and without `..`.
+    pub fn end(&self) -> &Path {
+        &self.end
+    }
+}
+
 /// The path of a question, or of an output, with all that says what is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct At {
@@ -323,6 +330,15 @@ impl<'w> Ways<'w> {
         // A right is one of the path itself, however much is written below it.
         let has_below = !matches!(question, Question::File(_) | Question::Link(_) | Question::May(..));
         Some(At { path, has_below, way })
+    }
+
+    /// How the directory with this path leads elsewhere, which is as [`Path::components`] gives it. An output in it that is
+    /// there by its name lies where this ends ([`Ways::of_output`]).
+    pub fn of_dir(&mut self, dir: &Path) -> Option<Rc<Way>> {
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths + 1, dirs));
+        self.left = LINKS;
+        self.dir(dir)
     }
 
     /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which
@@ -1167,9 +1183,9 @@ impl World {
             if !is_fresh {
                 return kept.clone();
             }
-            return fs::read_link(path).ok();
+            return read_link(path).ok();
         }
-        let found = fs::read_link(path).ok();
+        let found = read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.links.insert(bytes(path).to_vec(), found.clone());
             if let Some(by_path) = &mut looks.by_path {
@@ -1321,7 +1337,12 @@ impl World {
     /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
         let mut seen = self.seen.borrow_mut();
-        seen.files.extend(stamps.files);
+        // A store knows many files, and to put each into another map takes longer than to read them.
+        if seen.files.is_empty() {
+            seen.files = stamps.files;
+        } else {
+            seen.files.extend(stamps.files);
+        }
         if !stamps.whose.is_empty() {
             seen.whose = stamps.whose;
         }
@@ -1966,6 +1987,17 @@ impl World {
             _ => walk.see(Since::CannotTell),
         }
         walk.is
+    }
+
+    /// Whether what is at this very place is another one than at this moment, or something below it where `has_below` says so.
+    /// How a path leads there does not count.
+    pub(crate) fn is_new(&self, at: &Path, has_below: bool, moment: Moment) -> bool {
+        let mut walk = Walk { world: self, moment, is_known: false, links: LINKS, is: Since::Same, puts: false };
+        if has_below {
+            walk.all(at);
+            return walk.is == Since::Changed;
+        }
+        self.there(at, false).is_ok_and(|there| walk.changed(&there))
     }
 
     /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
@@ -2694,7 +2726,7 @@ fn link(path: &Path) -> io::Result<String> {
     if !there.is_symlink() {
         return Ok(kind(there).to_owned());
     }
-    Ok(link_content(fs::read_link(path)?.as_os_str().as_bytes()))
+    Ok(link_content(read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn kind(there: FileType) -> &'static str {
@@ -3157,6 +3189,24 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What an engine learns while it runs comes to what the store knew, and goes before it where both know a file.
+    #[test]
+    fn what_is_learned_is_beside_what_the_store_knew() {
+        let world = World::new("nowhere");
+        let stamp = Stamp::of(&fs::metadata("/").unwrap());
+        let files = |all: &[(&str, u8)]| {
+            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
+            all.iter().map(known).collect()
+        };
+        world.remember(Stamps { files: files(&[("old", 1), ("both", 1)]), whose: "mine".to_owned() });
+        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), whose: String::new() });
+        let seen = world.seen();
+        let mut all: Vec<(&Path, u8)> = seen.files.iter().map(|(path, known)| (path.as_path(), known.may)).collect();
+        all.sort_unstable();
+        assert_eq!(all, [("both", 2), ("new", 2), ("old", 1)].map(|(path, may)| (Path::new(path), may)));
+        assert_eq!(seen.whose, "mine");
     }
 
     /// To follow a path, it is looked at as itself, and where that finds no link the same look serves the answer about it. It

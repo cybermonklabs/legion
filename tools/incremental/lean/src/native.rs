@@ -10,8 +10,8 @@ mod cc;
 mod reads;
 
 use crate::digests::Digests;
-use crate::graph::{Graph, Node};
-use crate::project::{self, Header, Module, Project, sha256};
+use crate::graph::{Graph, Leads, Node, Start};
+use crate::project::{self, Module, Project, sha256};
 use crate::toolchain::{Stamp, stamp_of};
 use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::Below;
@@ -19,6 +19,7 @@ use incremental::world::{Object, content};
 use incremental::{Error, Result};
 use serde::Deserialize;
 use serde_json::json;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -139,11 +140,13 @@ struct View<'a> {
     libs: &'a [project::Lib],
     modules: &'a [Module],
     graph: &'a Graph,
+    /// What [`View::deps`] found of each that was asked. Most modules load the same few libraries.
+    known: RefCell<HashMap<Kind, std::result::Result<Vec<Kind>, String>>>,
 }
 
 impl<'a> View<'a> {
     fn of(project: &'a Project, graph: &'a Graph) -> Self {
-        Self { libs: &project.libs, modules: &project.modules, graph }
+        Self { libs: &project.libs, modules: &project.modules, graph, known: RefCell::default() }
     }
 
     fn lib(&self, node: usize) -> Option<usize> {
@@ -154,46 +157,54 @@ impl<'a> View<'a> {
         &self.libs[lib].native
     }
 
-    /// The imports of a module that are modules of the project, each once, in the order of its header (`Module.imports`).
+    /// The imports of a module that are modules of the project, in the order of its header (`Module.imports`), one for each
+    /// line.
+    fn lines(&self, node: usize) -> impl Iterator<Item = usize> {
+        let edges = self.graph.nodes[node].imports.iter().map(|edge| edge.node);
+        edges.filter(|other| self.graph.nodes[*other].module.is_some())
+    }
+
+    /// The same, each once.
     fn imports(&self, node: usize) -> Vec<usize> {
         let mut seen = HashSet::new();
-        let edges = self.graph.nodes[node].imports.iter().map(|edge| edge.node);
-        edges.filter(|other| self.graph.nodes[*other].module.is_some() && seen.insert(*other)).collect()
+        self.lines(node).filter(|other| seen.insert(*other)).collect()
     }
 
     /// The transitive imports of a module that are modules of the project, each where it is first reached
     /// (`importClosureStep`): each module after its own imports. With `only`, those for which it holds.
     fn closure(&self, node: usize, only: &dyn Fn(usize) -> bool) -> Vec<usize> {
-        fn go(view: &View, at: usize, seen: &mut HashSet<usize>, out: &mut Vec<usize>, only: &dyn Fn(usize) -> bool) {
-            for other in view.imports(at) {
-                if seen.insert(other) {
-                    go(view, other, seen, out, only);
-                    if only(other) {
-                        out.push(other);
-                    }
+        let mut out = Vec::new();
+        self.walk(node, &mut vec![false; self.graph.nodes.len()], &mut out, only);
+        out
+    }
+
+    /// The same for a module whose walk goes on after another one: what that one met (`seen`) does not come again.
+    fn walk(&self, node: usize, seen: &mut [bool], out: &mut Vec<usize>, only: &dyn Fn(usize) -> bool) {
+        for other in self.lines(node) {
+            if !std::mem::replace(&mut seen[other], true) {
+                self.walk(other, seen, out, only);
+                if only(other) {
+                    out.push(other);
                 }
             }
         }
-        let mut out = Vec::new();
-        go(self, node, &mut HashSet::new(), &mut out, only);
-        out
     }
 
     /// The modules of a library (`LeanLib.recCollectLocalModules`, `localModules`): from each root, its imports in the
     /// library, each after its own.
     fn modules_of(&self, lib: usize) -> std::result::Result<Vec<usize>, String> {
-        fn go(view: &View, lib: usize, at: usize, seen: &mut HashSet<usize>, out: &mut Vec<usize>) {
-            if !seen.insert(at) {
+        fn go(view: &View, lib: usize, at: usize, seen: &mut [bool], out: &mut Vec<usize>) {
+            if std::mem::replace(&mut seen[at], true) {
                 return;
             }
-            for other in view.imports(at) {
+            for other in view.lines(at) {
                 if view.lib(other) == Some(lib) {
                     go(view, lib, other, seen, out);
                 }
             }
             out.push(at);
         }
-        let (mut seen, mut out) = (HashSet::new(), Vec::new());
+        let (mut seen, mut out) = (vec![false; self.graph.nodes.len()], Vec::new());
         for root in &self.native(lib).roots {
             let node = self.graph.node(root).filter(|node| self.graph.nodes[*node].module.is_some());
             let node = node.ok_or_else(|| format!("the build does not have {root}, a module of the library"))?;
@@ -227,13 +238,23 @@ impl<'a> View<'a> {
     /// The libraries that a library loads with it (`Dynlib.deps`): for a module's, those of its own imports
     /// (`Module.recBuildDynlib`); for a library's, those of its modules' imports (`sharedLibDeps`).
     fn deps(&self, kind: Kind) -> std::result::Result<Vec<Kind>, String> {
+        if let Some(known) = self.known.borrow().get(&kind) {
+            return known.clone();
+        }
+        let deps = self.find_deps(kind);
+        self.known.borrow_mut().insert(kind, deps.clone());
+        deps
+    }
+
+    fn find_deps(&self, kind: Kind) -> std::result::Result<Vec<Kind>, String> {
         match kind {
             Kind::Module(node) => Ok(self.import_libs(self.lib(node), &self.imports(node), true, true)),
             Kind::Library(lib) => {
-                let mut seen: HashSet<usize> = HashSet::new();
-                let mut reached = Vec::new();
+                // All that a module imports is met with it. So what the walks before met is left out of the next one, and the
+                // rest comes in the order of its own walk.
+                let (mut seen, mut reached) = (vec![false; self.graph.nodes.len()], Vec::new());
                 for module in self.modules_of(lib)? {
-                    reached.extend(self.closure(module, &|_| true).into_iter().filter(|node| seen.insert(*node)));
+                    self.walk(module, &mut seen, &mut reached, &|_| true);
                 }
                 let name = |lib: usize| self.libs[lib].name.clone();
                 let mut libs: HashSet<String> = HashSet::from([name(lib)]);
@@ -313,15 +334,18 @@ impl<'a> View<'a> {
     /// The libraries for which `only` holds of all that each node imports, one for each name, in the order in which Lake first
     /// meets a module of each ([`View::closure`]).
     fn reached(&self, only: &dyn Fn(usize) -> bool) -> Vec<Vec<usize>> {
+        let first =
+            |lib: &project::Lib| self.libs.iter().position(|other| other.name == lib.name).expect("at least itself");
+        let first_of_its_name: Vec<usize> = self.libs.iter().map(first).collect();
+        // The node that met a library of this name last.
+        let mut met = vec![usize::MAX; self.libs.len()];
         let mut reached: Vec<Vec<usize>> = vec![Vec::new(); self.graph.nodes.len()];
         for node in self.graph.order.iter().copied().filter(|node| self.lib(*node).is_some()) {
             let mut libs: Vec<usize> = Vec::new();
-            for import in self.imports(node) {
-                for lib in reached[import].iter().copied().chain(self.lib(import).filter(|lib| only(*lib))) {
-                    if !libs.iter().any(|other| self.libs[*other].name == self.libs[lib].name) {
-                        libs.push(lib);
-                    }
-                }
+            for import in self.lines(node) {
+                let own = self.lib(import).filter(|lib| only(*lib));
+                let new = |lib: &usize| std::mem::replace(&mut met[first_of_its_name[*lib]], node) != node;
+                libs.extend(reached[import].iter().copied().chain(own).filter(new));
             }
             reached[node] = libs;
         }
@@ -478,65 +502,37 @@ pub fn steps(project: &Project, graph: &Graph) -> Result<Vec<Step>> {
 
 /// The modules that the build needs beside those that the targets reach: the roots of each library whose shared library
 /// it makes (`LeanLib.recBuildShared` builds all modules of the library). `found` has the header of each node that has one.
-pub(crate) fn more_targets(project: &Project, nodes: &[Node], found: &[Option<Header>]) -> Vec<usize> {
-    let modules: Vec<(usize, Vec<usize>)> = nodes
-        .iter()
-        .zip(found)
-        .filter_map(|(node, header)| {
-            let imports = header.as_ref()?.imports.iter().filter_map(|import| project.module(&import.module));
-            Some((node.module?, imports.collect()))
-        })
-        .collect();
-    let index: HashMap<usize, usize> = modules.iter().enumerate().map(|(at, (module, _))| (*module, at)).collect();
-    let lib = |module: usize| project.modules[module].lib;
-    // For each module, the libraries of its transitive imports: all of them, and those that precompile. It is found after
-    // those that the module imports. Where modules import each other that does not hold, and the graph ends with that.
-    let mut reached: Vec<Option<(HashSet<usize>, HashSet<usize>)>> = vec![None; modules.len()];
-    let mut is_met = vec![false; modules.len()];
-    for start in 0..modules.len() {
-        let mut way = vec![start];
-        while let Some(&at) = way.last() {
-            let imports = &modules[at].1;
-            if !std::mem::replace(&mut is_met[at], true) {
-                way.extend(imports.iter().filter_map(|import| index.get(import)).filter(|other| !is_met[**other]));
-                continue;
-            }
-            way.pop();
-            if reached[at].is_some() {
-                continue;
-            }
-            let (mut all, mut precompiled) = (HashSet::new(), HashSet::new());
-            for import in imports {
-                all.insert(lib(*import));
-                if project.libs[lib(*import)].native.should_precompile {
-                    precompiled.insert(lib(*import));
-                }
-                if let Some((more, native)) = index.get(import).and_then(|other| reached[*other].as_ref()) {
-                    all.extend(more);
-                    precompiled.extend(native);
-                }
-            }
-            reached[at] = Some((all, precompiled));
+///
+/// A module asks for the libraries of all that it imports, also through others: for those that precompile, and for each where
+/// its own library precompiles its imports or is made itself. To look at what each module names is enough. On the way to a
+/// module further below, the first library that is another one is asked for, and then asks for the next itself; and one that
+/// precompiles is asked for by the last module before it that is of another one.
+pub(crate) fn more_targets(project: &Project, nodes: &[Node], found: &[Option<Start>]) -> Vec<usize> {
+    let count = project.libs.len();
+    let (lib, native) = (|module: usize| project.modules[module].lib, |lib: usize| &project.libs[lib].native);
+    // Whether a module of the one library names one of the other.
+    let mut imports = vec![false; count * count];
+    for (node, start) in nodes.iter().zip(found) {
+        let (Some(module), Some(start)) = (node.module, start) else { continue };
+        for import in start.imports.iter().filter_map(Leads::of_project) {
+            imports[lib(module) * count + lib(import)] = true;
         }
     }
-    let mut shared: HashSet<usize> = HashSet::new();
+    let mut is_made = vec![false; count];
     loop {
-        let before = shared.len();
-        for ((module, _), reached) in modules.iter().zip(&reached) {
-            let own = lib(*module);
-            let (all, precompiled) = reached.as_ref().expect("each module was met");
-            let wanted =
-                if project.libs[own].native.precompile_imports || shared.contains(&own) { all } else { precompiled };
-            shared.extend(wanted.iter().filter(|other| **other != own));
+        let before = is_made.clone();
+        for own in 0..count {
+            for other in (0..count).filter(|other| *other != own && imports[own * count + other]) {
+                is_made[other] |= native(own).precompile_imports || is_made[own] || native(other).should_precompile;
+            }
         }
-        if shared.len() == before {
+        if is_made == before {
             break;
         }
     }
-    let mut more: Vec<usize> = shared
-        .into_iter()
-        .flat_map(|lib| project.libs[lib].native.roots.iter().filter_map(|root| project.module(root)))
-        .collect();
+    let made = (0..count).filter(|lib| is_made[*lib]);
+    let mut more: Vec<usize> =
+        made.flat_map(|lib| native(lib).roots.iter().filter_map(|root| project.module(root))).collect();
     more.sort_unstable();
     more
 }
@@ -607,10 +603,8 @@ fn tool_of(project: &Project, step: &Step) -> Result<(cc::Identity, Vec<String>)
     let (tool, link) = match step.made {
         Made::Object => (cc::compiler(tools, &compile_args(tools, lib), &project.sysroot, root), Vec::new()),
         Made::ModuleLib | Made::LibraryLib => {
-            let mut opts = vec!["-shared".to_owned()];
             let link = link_args(project, step)?;
-            opts.extend(link.iter().skip(step.inputs.len()).cloned());
-            (cc::linker(tools, &opts, &project.sysroot, root), link)
+            (cc::linker(tools, &link_opts(tools, lib), &project.sysroot, root), link)
         }
     };
     let tool = tool.map_err(|why| Error::new(format!("what the C compiler is can not be told: {why}")))?;
@@ -623,6 +617,38 @@ fn compile_args(tools: &Tools, lib: &Lib) -> Vec<String> {
     args.extend(tools.cc_flags.iter().chain(&lib.weak_leanc_args).chain(&lib.leanc_args).cloned());
     args.push("-DLEAN_EXPORTING".to_owned());
     args
+}
+
+/// The arguments of a library's link that the linker's identity holds: all of [`link_args`] but the inputs, after
+/// `-shared`.
+fn link_opts(tools: &Tools, lib: &Lib) -> Vec<String> {
+    let mut opts = vec!["-shared".to_owned()];
+    opts.extend(lib.link_args.iter().cloned());
+    opts.extend(["-L".to_owned(), tools.lean_lib_dir.display().to_string()]);
+    opts.extend(tools.link_flags.iter().cloned());
+    opts
+}
+
+/// Begins to find what the C compiler and the linker are as soon as lakeside has said what the tools are, beside the making
+/// of the graph and of the units: with the arguments of each library whose native code can be made ([`cc::begin`]). A step
+/// that asks later waits for that answer. Where no library makes native code, no module loads any, and nothing begins.
+pub fn begin_finding_tools(project: &Project) {
+    let Some(tools) = &project.native else { return };
+    let natives = || project.libs.iter().map(|lib| &lib.native);
+    if !natives().any(|native| native.should_precompile || native.precompile_imports) {
+        return;
+    }
+    let (mut compiles, mut links) = (Vec::new(), Vec::new());
+    for native in natives().filter(|native| native.unsupported.is_none()) {
+        let (args, opts) = (compile_args(tools, native), link_opts(tools, native));
+        if !compiles.contains(&args) {
+            compiles.push(args);
+        }
+        if !links.contains(&opts) {
+            links.push(opts);
+        }
+    }
+    cc::begin(tools, &compiles, &links, &project.sysroot, &project.root);
 }
 
 /// `text` with each path below `place` as a path from `name`. A path ends at the boundary of a name, so `<place>2/x`
@@ -1014,7 +1040,7 @@ mod tests {
             let module = |at| Module { lib: chance.below(5), dynlib: format!("M{at}"), ..Module::default() };
             let modules: Vec<Module> = (0..count).map(module).collect();
             let graph = Graph::of((0..count).map(|at| some_node(&mut chance, at)).collect());
-            let view = View { libs: &libs, modules: &modules, graph: &graph };
+            let view = View { libs: &libs, modules: &modules, graph: &graph, known: RefCell::default() };
             for (node, plan) in view.plans().into_iter().enumerate() {
                 let walked = view.plan(node);
                 several += usize::from(walked.as_ref().is_ok_and(|loads| loads.len() > 1));
@@ -1024,6 +1050,46 @@ mod tests {
             }
         }
         assert!(several > 1000 && own > 1000 && refused > 1000, "{several}, {own}, {refused}");
+    }
+
+    /// What a library loads with it is what the walk from each of its modules alone meets, each library where the first of these
+    /// meets it.
+    #[test]
+    fn what_a_library_loads_with_it_is_found_in_one_walk() {
+        let mut chance = Chance(1);
+        let mut several = 0;
+        for _ in 0..3000 {
+            let count = 2 + chance.below(12);
+            let mut libs: Vec<project::Lib> = (0..5).map(|at| some_lib(&mut chance, at)).collect();
+            let module = |at| Module { lib: chance.below(5), dynlib: format!("M{at}"), ..Module::default() };
+            let modules: Vec<Module> = (0..count).map(module).collect();
+            for (at, lib) in libs.iter_mut().enumerate() {
+                let own = (0..count).filter(|module| modules[*module].lib == at && chance.below(2) == 0);
+                lib.native.roots = own.map(|module| format!("M{module}")).collect();
+            }
+            let graph = Graph::of((0..count).map(|at| some_node(&mut chance, at)).collect());
+            let view = View { libs: &libs, modules: &modules, graph: &graph, known: RefCell::default() };
+            for lib in 0..libs.len() {
+                let mut names = vec![libs[lib].name.as_str()];
+                let mut alone = Vec::new();
+                for module in view.modules_of(lib).unwrap() {
+                    for other in view.closure(module, &|_| true) {
+                        let other = modules[graph.nodes[other].module.unwrap()].lib;
+                        if !names.contains(&libs[other].name.as_str()) {
+                            names.push(&libs[other].name);
+                            alone.push(Kind::Library(other));
+                        }
+                    }
+                }
+                several += usize::from(alone.len() > 1);
+                // The second time it is known.
+                assert_eq!(
+                    [view.deps(Kind::Library(lib)), view.deps(Kind::Library(lib))],
+                    [Ok(alone.clone()), Ok(alone)]
+                );
+            }
+        }
+        assert!(several > 1000, "{several}");
     }
 
     /// A path stands as one from the project only where the name ends there: `/w/a2` is not below `/w/a`.

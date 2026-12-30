@@ -501,20 +501,39 @@ impl Today {
         question: QuestionNo,
         is: impl Fn(QuestionNo) -> bool,
     ) -> bool {
-        let (mut next, mut seen) = (vec![question], Set::default());
+        if is(question) {
+            return true;
+        }
+        // Most questions rest on nothing, and then this makes neither a list nor a set.
+        let (mut next, mut seen) = (Vec::new(), Set::default());
+        self.add_what_it_rests_on(facts, asker, question, &mut next);
+        if !next.is_empty() {
+            seen.insert(question);
+        }
         while let Some(question) = next.pop() {
             if is(question) {
                 return true;
             }
             if seen.insert(question) {
-                let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
-                next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
-                let notes = self.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
-                next.extend(notes.map(|note| facts.notes.get(*note).question));
-                next.extend(self.unlayered(asker, question).flatten());
+                self.add_what_it_rests_on(facts, asker, question, &mut next);
             }
         }
         false
+    }
+
+    /// Adds the questions on which the answer to this one rests by itself.
+    fn add_what_it_rests_on(
+        &self,
+        facts: &crate::facts::Facts,
+        asker: Option<AskerNo>,
+        question: QuestionNo,
+        next: &mut Vec<QuestionNo>,
+    ) {
+        let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
+        next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
+        let notes = self.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
+        next.extend(notes.map(|note| facts.notes.get(*note).question));
+        next.extend(self.unlayered(asker, question).flatten());
     }
 
     /// The layers that have the answer to a question: the one for this asker, and the one for all.

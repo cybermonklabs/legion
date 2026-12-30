@@ -4,6 +4,7 @@
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, drive};
 use incremental::engine::{Engine, Ready};
+use incremental::memory;
 use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
@@ -96,6 +97,8 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
 /// The project as Lake loads it, and the modules that its targets need.
 fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<(Project, Graph)> {
     let project = Project::load(lakeside, root, cache)?;
+    // What the C compiler and the linker are is found beside the making of the graph and of the units.
+    leanplug::native::begin_finding_tools(&project);
     let graph = Graph::find(&project, cache)?;
     project.end_lakeside();
     profile::event_at("the project is loaded");
@@ -195,6 +198,7 @@ fn run(options: Options) -> Result<u8> {
 
 fn main() -> ExitCode {
     let began = Instant::now();
+    memory::in_large_pages();
     profile::begin();
     // Nobody else has a file open in this process.
     apart::set(Opens::Here);

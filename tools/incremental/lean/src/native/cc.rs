@@ -25,15 +25,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 
 type Res<T> = std::result::Result<T, String>;
+
+/// An answer, or that a thread finds it now.
+#[derive(Clone)]
+enum Slot {
+    Finding,
+    Found(Res<String>),
+}
 
 /// What was found of the tools, each thing once.
 #[derive(Default)]
 struct Found {
     /// By what was asked.
-    memo: Mutex<HashMap<String, Res<String>>>,
+    memo: Mutex<HashMap<String, Slot>>,
+    /// Tells those that wait for an answer that one was found.
+    ready: Condvar,
     /// The questions of other modules, each with how its answer is found.
     asked: Mutex<HashMap<String, Find>>,
     /// Whether the file at a real path is machine code, read once for each path ([`is_machine_code`]).
@@ -77,12 +86,34 @@ pub(super) fn looks() -> u64 {
     LOOKS.load(Relaxed)
 }
 
+/// The answer for `key`, found once: where another thread finds it now, this one waits for that answer.
 fn memo(key: String, find: impl FnOnce() -> Res<String>) -> Res<String> {
-    if let Some(known) = locked(&here().memo).get(&key) {
-        return known.clone();
+    let here = here();
+    let mut held = locked(&here.memo);
+    while let Some(slot) = held.get(&key) {
+        match slot {
+            Slot::Found(known) => return known.clone(),
+            Slot::Finding => held = here.ready.wait(held).unwrap_or_else(PoisonError::into_inner),
+        }
     }
+    held.insert(key.clone(), Slot::Finding);
+    drop(held);
+    /// Takes the mark away where the finding ends without an answer, so that nobody waits for it for ever.
+    struct Mark<'a>(&'a Found, Option<String>);
+    impl Drop for Mark<'_> {
+        fn drop(&mut self) {
+            if let Some(key) = self.1.take() {
+                locked(&self.0.memo).remove(&key);
+                self.0.ready.notify_all();
+            }
+        }
+    }
+    let mut mark = Mark(&here, Some(key));
     let found = find();
-    locked(&here().memo).entry(key).or_insert(found).clone()
+    let key = mark.1.take().expect("the key stays until the answer is there");
+    locked(&here.memo).insert(key, Slot::Found(found.clone()));
+    here.ready.notify_all();
+    found
 }
 
 /// The answer to a question of another module, by which this run goes.
@@ -97,6 +128,26 @@ fn asked(
     memo(key, || find(tools, sysroot))
 }
 
+/// Finds the answers to these questions for this run on threads of their own, one for each, beside what comes next. A
+/// module that asks one of them later waits for that answer. Nothing counts as asked until a module asks it: what
+/// [`is_another`] finds once more is what the modules asked.
+fn beside(questions: Vec<(String, Find)>, tools: &Tools, sysroot: &Path) {
+    beside_in(&NOW, questions, tools, sysroot);
+}
+
+/// [`beside`], where the threads keep what they find, and the stamps of what they read, in `found`.
+fn beside_in(found: &Arc<Found>, questions: Vec<(String, Find)>, tools: &Tools, sysroot: &Path) {
+    for (key, find) in questions {
+        let (found, tools, sysroot) = (found.clone(), tools.clone(), sysroot.to_path_buf());
+        let begun = std::thread::Builder::new().name("the C compiler".to_owned()).spawn(move || {
+            HERE.set(found);
+            let _ = memo(key, || find(&tools, &sysroot));
+        });
+        // Where no thread begins, the module that asks finds the answer itself, as it would without this.
+        drop(begun);
+    }
+}
+
 /// Whether the tools are others than this run goes by. All is found once more from nothing. No list of what was looked at
 /// serves for that: a C compiler does not say what it looked for and did not find, and that can have come.
 pub(super) fn is_another(tools: &Tools, sysroot: &Path) -> bool {
@@ -104,7 +155,10 @@ pub(super) fn is_another(tools: &Tools, sysroot: &Path) -> bool {
     HERE.set(Arc::default());
     let asked = locked(&NOW.asked).clone();
     asked.into_iter().any(|(key, find)| {
-        let was = locked(&NOW.memo).get(&key).cloned();
+        let was = match locked(&NOW.memo).get(&key) {
+            Some(Slot::Found(was)) => Some(was.clone()),
+            Some(Slot::Finding) | None => None,
+        };
         was != Some(memo(key, || find(tools, sysroot)))
     })
 }
@@ -197,7 +251,10 @@ static BYTES: LazyLock<Digests> = LazyLock::new(Digests::default);
 fn file_hash(file: &Path) -> Res<String> {
     let file = real(file);
     memo(format!("file {}", file.display()), || {
-        BYTES.of(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))
+        let digest = BYTES.of(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()));
+        #[cfg(test)]
+        tests::after_read(&file);
+        digest
     })
 }
 
@@ -279,13 +336,44 @@ fn tree_hash(dir: &Path) -> Res<String> {
         walk(&dir, &mut files)?;
         files.sort();
         let mut text = String::new();
-        for file in files {
-            let rel = file.strip_prefix(&dir).unwrap_or(&file).display().to_string();
-            let hash = file_hash(&file).unwrap_or_else(|_| "unreadable".to_owned());
+        for (file, hash) in files.iter().zip(hashes(&files)) {
+            let rel = file.strip_prefix(&dir).unwrap_or(file).display().to_string();
+            let hash = hash.unwrap_or_else(|_| "unreadable".to_owned());
             text.push_str(&format!("{rel}\t{hash}\n"));
         }
         Ok(hex(&Sha256::digest(text.as_bytes())))
     })
+}
+
+/// How many threads read files for [`hashes`], this one among them.
+const READERS: usize = 8;
+
+/// [`file_hash`] of each file, in their order. [`READERS`] threads read them, and each keeps what it finds where this one
+/// does.
+fn hashes(files: &[PathBuf]) -> Vec<Res<String>> {
+    let (here, next) = (here(), std::sync::atomic::AtomicUsize::new(0));
+    let read = || {
+        HERE.set(here.clone());
+        let mut got = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Relaxed);
+            let Some(file) = files.get(at) else { return got };
+            got.push((at, file_hash(file)));
+        }
+    };
+    let mut all: Vec<Option<Res<String>>> = vec![None; files.len()];
+    std::thread::scope(|scope| {
+        let others = (1..READERS.min(files.len())).map(|_| std::thread::Builder::new().spawn_scoped(scope, read));
+        // A thread that does not begin leaves its part to the others, and this one reads too.
+        let others: Vec<_> = others.flatten().collect();
+        let mine = read();
+        let theirs =
+            others.into_iter().flat_map(|other| other.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        for (at, hash) in mine.into_iter().chain(theirs) {
+            all[at] = Some(hash);
+        }
+    });
+    all.into_iter().map(|hash| hash.expect("each file was read")).collect()
 }
 
 /// Whether `path` is `root` or below it, both with their links resolved where they exist (`isUnder`).
@@ -713,9 +801,15 @@ fn driver_file(tools: &Tools) -> Res<PathBuf> {
 /// The identity of the C compiler for a compile of C with `args`, all but its input and output files
 /// (`computeCompilerHash` and `computeMacrosHash`).
 pub(super) fn compiler(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Path) -> Res<Identity> {
+    let (key, find) = compiler_question(args, cwd);
+    Ok(Identity::of(&asked(key, tools, sysroot, move |tools, sysroot| find(tools, sysroot))?))
+}
+
+/// The question of [`compiler`], and how its answer is found.
+fn compiler_question(args: &[String], cwd: &Path) -> (String, Find) {
     let key = format!("compiler {}\n{}", cwd.display(), args.join("\n"));
     let (args, cwd) = (args.to_vec(), cwd.to_path_buf());
-    let found = asked(key, tools, sysroot, move |tools, sysroot| {
+    let find = move |tools: &Tools, sysroot: &Path| -> Res<String> {
         let (args, cwd) = (&args[..], &*cwd);
         let mut text = driver_hash(tools, cwd)?;
         let mut found = vec![driver_file(tools)?];
@@ -728,16 +822,22 @@ pub(super) fn compiler(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Pat
         text.push_str(&format!("\nheaders\n{}", search_dirs_hash(tools, args, sysroot, cwd)?));
         text.push_str(&format!("\nmacros\n{}", macros(tools, args, cwd)?));
         Ok(Identity { hash: hex(&Sha256::digest(text.as_bytes())), tools: found }.text())
-    })?;
-    Ok(Identity::of(&found))
+    };
+    (key, Arc::new(find))
 }
 
 /// The identity of what the driver runs to link with `opts`, all of the link's arguments but its inputs and output
 /// (`computeLinkerHash`).
 pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path) -> Res<Identity> {
+    let (key, find) = linker_question(opts, cwd);
+    Ok(Identity::of(&asked(key, tools, sysroot, move |tools, sysroot| find(tools, sysroot))?))
+}
+
+/// The question of [`linker`], and how its answer is found.
+fn linker_question(opts: &[String], cwd: &Path) -> (String, Find) {
     let key = format!("linker {}\n{}", cwd.display(), opts.join("\n"));
     let (opts, cwd) = (opts.to_vec(), cwd.to_path_buf());
-    let found = asked(key, tools, sysroot, move |tools, sysroot| {
+    let find = move |tools: &Tools, sysroot: &Path| -> Res<String> {
         let (opts, cwd) = (&opts[..], &*cwd);
         let input = probe_dir()?.join("input.o");
         if !input.exists() {
@@ -760,8 +860,15 @@ pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path)
             }
         }
         Ok(Identity { hash: hex(&Sha256::digest(text.as_bytes())), tools: found }.text())
-    })?;
-    Ok(Identity::of(&found))
+    };
+    (key, Arc::new(find))
+}
+
+/// Begins to find what the C compiler is for compiles with each of `compiles`, and what the linker is for links with each
+/// of `links`, each on a thread of its own, beside what comes next ([`compiler`], [`linker`]).
+pub(super) fn begin(tools: &Tools, compiles: &[Vec<String>], links: &[Vec<String>], sysroot: &Path, cwd: &Path) {
+    let compiles = compiles.iter().map(|args| compiler_question(args, cwd));
+    beside(compiles.chain(links.iter().map(|opts| linker_question(opts, cwd))).collect(), tools, sysroot);
 }
 
 /// Whether the file starts as machine code does: ELF, Mach-O (of one architecture or of several) or PE
@@ -809,9 +916,27 @@ pub(super) fn script(found: &[PathBuf], tools: &Tools, sysroot: &Path) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{Tools, replaced, script};
+    use super::{Find, Found, HERE, Res, Tools, beside_in, driver_file, locked, memo, program_hash, replaced, script};
+    use crate::toolchain::stamp_of;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// What a test does once, right after the bytes of this file were read for their digest ([`after_read`]).
+    type AfterRead = (PathBuf, Box<dyn FnOnce() + Send>);
+    static AFTER_READ: Mutex<Option<AfterRead>> = Mutex::new(None);
+
+    /// Does what a test asked for right after the bytes of this file were read, on the thread that read them.
+    pub(super) fn after_read(file: &Path) {
+        let mut held = locked(&AFTER_READ);
+        if held.as_ref().is_some_and(|(of, _)| of == file) {
+            let (_, then) = held.take().expect("it is there");
+            drop(held);
+            then();
+        }
+    }
 
     /// A directory of this test's own, with the files it names.
     fn dir(name: &str) -> PathBuf {
@@ -821,20 +946,154 @@ mod tests {
         dir
     }
 
-    /// A tool that a script takes the place of while the build runs is one that [`replaced`] names, so the engine keeps
-    /// no record of a step that ended after it, and the next run reads the file anew. That is what lets the answer be
-    /// held for the run.
-    #[test]
-    fn a_tool_that_a_script_takes_the_place_of_is_named() {
-        let dir = dir("replaced");
-        let tools = Tools {
+    fn tools() -> Tools {
+        Tools {
             cc: "cc".to_owned(),
             cc_flags: Vec::new(),
             link_flags: Vec::new(),
             include_dir: PathBuf::new(),
             lean_lib_dir: PathBuf::new(),
             env: Vec::new(),
-        };
+        }
+    }
+
+    /// Waits until a thread beside has begun to find the answer to `key` in `found`.
+    fn begun(found: &Found, key: &str) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !locked(&found.memo).contains_key(key) {
+            assert!(std::time::Instant::now() < until, "the thread beside finds nothing where the run keeps it");
+            std::thread::yield_now();
+        }
+    }
+
+    /// A program that is exchanged right after a thread beside read its bytes is one whose stamp from before that read is
+    /// kept where the thread keeps what it finds, as the run keeps it. So [`replaced`] names it, and the engine keeps no
+    /// record of a step that ran another program than its identity says.
+    #[test]
+    fn a_program_exchanged_while_a_thread_beside_reads_it_is_named() {
+        let dir = dir("beside");
+        let (program, other) = (dir.join("tool"), dir.join("other"));
+        fs::write(&program, b"\x7fELF one").unwrap();
+        fs::write(&other, b"\x7fELF two").unwrap();
+        let program = program.canonicalize().unwrap();
+        let exchanged = program.clone();
+        *locked(&AFTER_READ) = Some((program.clone(), Box::new(move || fs::rename(&other, &exchanged).unwrap())));
+        // What this test alone goes by, as the run goes by its own.
+        let found = Arc::new(Found::default());
+        let of = program.clone();
+        let find: Find = Arc::new(move |tools: &Tools, _: &Path| program_hash(tools, &of));
+        beside_in(&found, vec![("the program".to_owned(), find)], &tools(), &dir);
+        begun(&found, "the program");
+        // A module that asks waits for the answer of the thread, and does not find it itself.
+        HERE.set(found.clone());
+        let answer = memo("the program".to_owned(), || Err("the module found it itself".to_owned()));
+        HERE.set(Arc::default());
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(locked(&AFTER_READ).is_none(), "nobody read the program");
+        let then = locked(&found.stamps).iter().find(|(file, _)| *file == program).map(|(_, then)| *then);
+        assert!(then.is_some(), "the thread beside kept no stamp of the program where the run keeps them");
+        assert_ne!(then.flatten(), stamp_of(&program), "the stamp was taken after the bytes were read");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Where a thread beside can not tell what the C compiler is, a module that asks gets the words that it would have
+    /// found itself.
+    #[test]
+    fn a_module_gets_the_words_of_a_thread_beside_that_failed() {
+        let tools = Tools { cc: "a-driver-that-is-nowhere".to_owned(), ..tools() };
+        let fails: Find = Arc::new(|tools: &Tools, _: &Path| driver_file(tools).map(|file| file.display().to_string()));
+        let found = Arc::new(Found::default());
+        beside_in(&found, vec![("fails".to_owned(), fails.clone())], &tools, Path::new("/"));
+        begun(&found, "fails");
+        HERE.set(found.clone());
+        let words = memo("fails".to_owned(), || Err("the module found it itself".to_owned()));
+        HERE.set(Arc::default());
+        assert!(words.is_err(), "{words:?}");
+        assert_eq!(words, fails(&tools, Path::new("/")));
+    }
+
+    /// How many threads ask one key at once in the tests of [`memo`].
+    const ASKERS: usize = 8;
+
+    /// Has [`ASKERS`] threads ask one key of `found` at once, and gives what each got, or the words of its panic. `find`
+    /// gets the count of the threads that asked so far. A thread that has no answer after 20 s fails the test.
+    fn ask_together(
+        found: &Arc<Found>,
+        find: impl Fn(&AtomicUsize) -> Res<String> + Send + Sync + 'static,
+    ) -> Vec<Result<Res<String>, String>> {
+        let (asked, find) = (Arc::new(AtomicUsize::new(0)), Arc::new(find));
+        let (to, from) = std::sync::mpsc::channel();
+        for _ in 0..ASKERS {
+            let (found, asked, find, to) = (found.clone(), asked.clone(), find.clone(), to.clone());
+            std::thread::spawn(move || {
+                HERE.set(found);
+                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    asked.fetch_add(1, SeqCst);
+                    memo("the key".to_owned(), || find(&asked))
+                }));
+                let said = |panic: Box<dyn std::any::Any + Send>| {
+                    panic.downcast_ref::<&str>().map_or_else(|| "a panic".to_owned(), |words| (*words).to_owned())
+                };
+                let _ = to.send(got.map_err(said));
+            });
+        }
+        let got = (0..ASKERS).map(|_| from.recv_timeout(Duration::from_secs(20)));
+        got.map(|got| got.expect("a thread that asked has no answer after 20 s")).collect()
+    }
+
+    /// Waits until all [`ASKERS`] threads have asked, and a while longer, so that those that wait for this finding do so.
+    fn all_asked(asked: &AtomicUsize) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while asked.load(SeqCst) < ASKERS {
+            assert!(Instant::now() < until, "not all threads asked");
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// Threads that ask one key while its answer is being found wait for that finding, and all get its words: the answer
+    /// is found once.
+    #[test]
+    fn threads_that_ask_one_key_at_once_get_one_finding() {
+        let found = Arc::new(Found::default());
+        let finds = Arc::new(AtomicUsize::new(0));
+        let counted = finds.clone();
+        let got = ask_together(&found, move |asked| {
+            let at = counted.fetch_add(1, SeqCst) + 1;
+            all_asked(asked);
+            Err(format!("the words of finding {at}"))
+        });
+        assert_eq!(finds.load(SeqCst), 1, "the answer was found more than once: {got:?}");
+        assert!(got.iter().all(|got| *got == Ok(Err("the words of finding 1".to_owned()))), "{got:?}");
+    }
+
+    /// Where the thread that finds an answer panics while others wait for it, nobody waits for ever: the next one finds
+    /// it anew, and the others get that answer.
+    #[test]
+    fn a_finding_that_panics_leaves_nobody_waiting() {
+        let found = Arc::new(Found::default());
+        let finds = Arc::new(AtomicUsize::new(0));
+        let counted = finds.clone();
+        let got = ask_together(&found, move |asked| {
+            if counted.fetch_add(1, SeqCst) == 0 {
+                all_asked(asked);
+                panic!("the first finding fails");
+            }
+            Ok("the second finding".to_owned())
+        });
+        assert_eq!(finds.load(SeqCst), 2, "{got:?}");
+        assert_eq!(got.iter().filter(|got| **got == Err("the first finding fails".to_owned())).count(), 1, "{got:?}");
+        let second = Ok(Ok("the second finding".to_owned()));
+        assert_eq!(got.iter().filter(|got| **got == second).count(), ASKERS - 1, "{got:?}");
+    }
+
+    /// A tool that a script takes the place of while the build runs is one that [`replaced`] names, so the engine keeps
+    /// no record of a step that ended after it, and the next run reads the file anew. That is what lets the answer be
+    /// held for the run.
+    #[test]
+    fn a_tool_that_a_script_takes_the_place_of_is_named() {
+        let dir = dir("replaced");
+        let tools = tools();
         let tool = dir.join("cc");
         fs::write(&tool, b"\x7fELFand more").unwrap();
         assert_eq!(

@@ -29,6 +29,7 @@ const PARTS: [&str; 6] = [".olean", ".olean.server", ".olean.private", ".ir", ".
 pub(crate) type Stamp = [i64; 7];
 
 /// The files of a toolchain with the stamps that they had when the run began.
+#[derive(Default)]
 pub struct Files {
     root: PathBuf,
     of: Vec<(PathBuf, Stamp)>,
