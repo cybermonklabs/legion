@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -137,7 +137,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 		apitest.InboxRoute:  {"", "assignee=me", "project=RINB", "project=RDOC"}, apitest.V1CommentRoute: {""}, apitest.V2CommentRoute: {"", "include=blocks"},
 	}
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		declared[route.Method+" "+route.Pattern] = true
 	}
 	seen := map[string]bool{}

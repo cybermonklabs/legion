@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -23,8 +24,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Parallel()
 
 	t.Run("composed-table", func(t *testing.T) {
-		routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
-		for _, fault := range api.ValidateCLIMetadataForTest(routes) {
+		for _, fault := range api.ValidateCLIMetadataForTest(apptest.Table(true)) {
 			t.Error(fault)
 		}
 	})
