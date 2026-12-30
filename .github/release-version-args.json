@@ -212,6 +212,7 @@
       "packages/envoy/internal/fold/",
       "packages/envoy/internal/googleidentity/",
       "packages/envoy/internal/id/",
+      "packages/envoy/internal/logging/",
       "packages/envoy/internal/metrics/",
       "packages/envoy/internal/nettimeout/",
       "packages/envoy/internal/oauthrefusal/",
