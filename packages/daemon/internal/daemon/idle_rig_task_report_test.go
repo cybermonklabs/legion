@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -8,7 +9,34 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+// renewTask has Dispatch give the issue's role task a new attempt with the text, as the move test's giveTaskWork
+// does, and announce the change on the issue's history, so the daemon reads the workflow and delivers the new
+// attempt's launch. It answers the new attempt.
+func (r *idleWakeRig) renewTask(t *testing.T, issue idleRigIssue, text string) string {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	attempt := r.tasks.renew(ctx, st, issue.key, issue.role, text)
+	r.board.mu.Lock()
+	held := r.board.issues[issue.key]
+	held.listedSeq = r.board.lastSeq(issue.key) + 1
+	r.board.issues[issue.key] = held
+	seq := held.listedSeq
+	r.board.mu.Unlock()
+	r.publishDispatch("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, map[string]any{
+		"issue_key": issue.key, "artifact_id": nil, "project": r.cfg.Project, "seq": seq, "type": report.TaskChangedEvent,
+		"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
+		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": report.TaskChanged{Task: string(issue.role)},
+	})
+	return attempt
+}
 
 // receiptOf is the report Dispatch accepted for the attempt, which its workflow shows on that attempt. w.mu is held.
 func (w *idleRigTaskWork) receiptOf(issue, attempt string) *report.Receipt {

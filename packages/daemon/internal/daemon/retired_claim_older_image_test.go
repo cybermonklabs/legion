@@ -1,7 +1,7 @@
 package daemon
 
 import (
-	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -38,17 +39,15 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && rig.tookItsDelivery()(registered) &&
 			registered.PluginContract == api.DaemonAPIVersion()
 	})
-	rig.reportTask(t, issue)
 
 	older := api.DaemonAPIVersion() - 1
 	if !rig.kube.madeByAnOlderDaemon(issue.pod, moveOlderImage) || !rig.kube.recordMakerContract(issue.pod, older) {
 		t.Fatalf("the API holds no Sandbox %s with a pod to make an older release's", issue.pod)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{ImageContract: older})
-	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
-		api.DeliverRequest{Task: "Carry on with the plan."}, true); status != http.StatusOK {
-		t.Fatalf("the operator's deliver to %s answered %d %s, want 200", token, status, body)
-	}
+	// Under native custody the claim's work is its task: Dispatch gives the task a new attempt, the daemon delivers
+	// its launch to the process on the older image, and the turns that never start retire the process.
+	renewed := rig.renewTask(t, issue, "Implement "+issue.key+" once more, on the plan as it stands.")
 
 	var relaunched idleRigRegistration
 	idleRigEventually(t, "a process of "+string(token)+" after generation "+strconv.FormatUint(registered.Generation, 10)+" to register", func() bool {
@@ -70,6 +69,12 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	if relaunched.Contract != api.DaemonAPIVersion() {
 		t.Fatalf("the relaunched process (generation %d) registered on contract %d, want this daemon's %d: its agent command %q loads the older image's pi-legion, which declares %d",
 			relaunched.Generation, relaunched.Contract, api.DaemonAPIVersion(), relaunched.Agent, older)
+	}
+	if launches := rig.tasks.launchesOf(issue.key, renewed); !slices.ContainsFunc(launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number == relaunched.Generation && launch.Session != ""
+	}) {
+		t.Fatalf("the renewed attempt %s of %s holds the launches %+v, want launch %d bound to the relaunched process's session: the work that came back is not the task's",
+			renewed, issue.key, launches, relaunched.Generation)
 	}
 	agent := relaunched.Agent
 	if len(agent) < 3 || agent[0] != "/bin/sh" || agent[1] != "-c" {
