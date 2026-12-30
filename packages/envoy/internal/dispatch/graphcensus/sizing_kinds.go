@@ -154,11 +154,15 @@ func storeKinds() []StoreKind {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "events.published_destinations of the comment events written in the window, each a session's or a role's" +
 			" topic as the outbox reads one: a delivered_to for each destination the bus reached",
-		count: `(select count(*) from events e cross join lateral unnest(e.published_destinations) reached (topic)
+		count: `(select count(*) from events e cross join lateral (
+			select distinct coalesce('` + graphstore.KindSession + `/' || ` + subjectnames.AgentSessionSQL("reached.topic") + `,
+			                         '` + graphstore.KindRole + `/' || ` + subjectnames.RoleClaimSQL("reached.topic") + `)
+			from unnest(e.published_destinations) reached (topic)
+			where ` + reachesANode("reached.topic") + `
+			) destinations
 			where e.type like 'comment.%' and e.created_at > ` + sizingWindow + `
 			  and jsonb_typeof(e.payload->'id') = 'string' and e.payload->>'id' <> ''
-			  and octet_length(e.payload->>'id') <= ` + addressBound + `
-			  and ` + reachesANode("reached.topic") + `)`,
+			  and octet_length(e.payload->>'id') <= ` + addressBound + `)`,
 	}, {
 		Name: "fallback_delivery", MovedBy: movedHere, Tuples: 1,
 		Driver: "comment_fallback_copies.settled_at of the copies an older build's outbox published in the window, each to a session's" +

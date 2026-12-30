@@ -30,7 +30,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	secondsFrames := takenForwards(t, harness, second)
 	keepAsTheOutbox(t, harness.client, role, item)
 	stored := waitForKeptRoleMessage(t, harness.client, role, item.EventID)
-	if stored.Topic != contracts.RoleTopicPrefix+role {
+	if stored.Topic != contracts.RoleSubject(contracts.NoProject, role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", stored.Topic)
 	}
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -241,7 +242,7 @@ func withTextLeftOut(t *testing.T, frame string) string {
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
-	privLane := contracts.RoleTopicPrefix + framePrivRole
+	privLane := subjectnames.RoleTopic(framePrivRole)
 	target := "session:" + frameSession
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": target}
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}

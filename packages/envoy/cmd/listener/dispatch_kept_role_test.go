@@ -140,7 +140,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	item := dispatchKeptCopiesOf(t, 1).Copies[0]
 	keepAsTheOutbox(t, harness.client, role, item)
 	kept := waitForKeptRoleMessage(t, harness.client, role, item.EventID)
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != contracts.RoleSubject(contracts.NoProject, role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -169,7 +169,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		role   = "kept-for-the-mentioned-session"
 		holder = "ses_mentioned_by_the_held_comment"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.NoProject, role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, mentionKey := kept.Copies[0], kept.Keys["mention"]

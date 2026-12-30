@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -286,7 +287,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 
 	rig.awaitPublished(t, "the event of an unheld role", event)
 	kept := rig.keptCopyNamed(t, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role || kept.DedupeKey != fmt.Sprintf("dispatch-%d", event.ID) {
+	if kept.Topic != subjectnamestest.RoleTopic(role) || kept.DedupeKey != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the kept copy is topic %q dedupe key %q, want the role topic Dispatch published it on under its own key", kept.Topic, kept.DedupeKey)
 	}
 	rig.requireOneKept(t, role)
@@ -361,7 +362,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		holder = "ses_mentioned_by_the_held_comment"
 		issue  = "T-1"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := subjectnamestest.RoleTopic(role)
 	route := "role:" + role
 	seedIssue(t, rig.database, issue, &route)
 	event, mentionKeys := failedRoleComment(t, rig.database, rig.broker, issue, role, failedMention{"session:" + holder, holder})
@@ -395,7 +396,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 
 	rig.awaitPublished(t, "the comment of an unheld role", event)
 	kept := rig.keptCopyNamed(t, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != subjectnamestest.RoleTopic(role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 	if stored, err := rig.client.NextStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(second), 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
