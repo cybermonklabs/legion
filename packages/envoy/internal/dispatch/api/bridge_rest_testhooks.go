@@ -221,8 +221,6 @@ const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
 var ReceiptErrorForTest = receiptError
 
-var RouteFromPolicyForTest = routeFromPolicy
-
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
 func RouteLayerWrapForTest(v *routeLayer) func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc {

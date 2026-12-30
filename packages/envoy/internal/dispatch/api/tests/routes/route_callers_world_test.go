@@ -224,6 +224,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
 	drive.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Register:                 registerGitHubRoutes,
 		Store:                    raw,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -309,6 +310,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		header: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal},
 	}
 	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Register:                 registerGitHubRoutes,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -383,7 +385,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(w.served)), deps)
+		served := registerGitHubRoutes(mux, (*api.ServerLifetimeForTest(w.served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps

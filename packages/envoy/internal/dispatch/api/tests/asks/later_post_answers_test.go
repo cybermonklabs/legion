@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -31,6 +32,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	shares, charged := apitest.NewObservedShares(metrics.New(), nil)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Tracer: multitracer.New(statements, apitest.DatabaseTimeFloor{}), Shares: shares, Logger: logger,
+		Register: apptest.RegisterModules,
 	})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "The issue of a comment", nil)
 	apitest.LaterBuildComments(t, rig.Database)

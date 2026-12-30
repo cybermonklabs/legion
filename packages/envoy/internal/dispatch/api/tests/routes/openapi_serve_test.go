@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, app.RenderOpenAPI, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	if declaration, present := document["x-dispatch-invocations"]; present {
@@ -35,8 +36,8 @@ func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	t.Parallel()
 	static := map[core.ApiVersionForTest][]byte{
-		core.ApiV1ForTest: testserver.RenderOpenAPI(t, core.ApiV1ForTest),
-		core.ApiV2ForTest: testserver.RenderOpenAPI(t, core.ApiV2ForTest),
+		core.ApiV1ForTest: testserver.RenderOpenAPI(t, app.RenderOpenAPI, core.ApiV1ForTest),
+		core.ApiV2ForTest: testserver.RenderOpenAPI(t, app.RenderOpenAPI, core.ApiV2ForTest),
 	}
 	encodings := []string{"", "gzip"}
 	var answers [2][2]*httptest.ResponseRecorder

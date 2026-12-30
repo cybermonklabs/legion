@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -58,7 +59,7 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, document := testserver.ReadOpenAPITreeOf(t, version)
+		tree, document := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		references := map[string]bool{}
 		apitest.WalkOpenAPI(tree, "", func(_ string, node map[string]any) {
 			if reference, isString := node["$ref"].(string); isString {
@@ -88,7 +89,7 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 
 func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, core.ApiV2ForTest)
 	root := tree.(map[string]any)
 	for name, fields := range map[string][]string{
 		"SessionMoveConsumeInput": {"sandbox_uid", "session_id", "person"},
@@ -132,7 +133,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	for _, version := range testserver.OpenAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			raw := testserver.RenderOpenAPI(t, version)
+			raw := testserver.RenderOpenAPI(t, app.RenderOpenAPI, version)
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 			if err != nil {
 				t.Fatal(err)
@@ -146,7 +147,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 			}
 			contract := &testserver.TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}
 			checked := 0
-			for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
+			for _, route := range composedTable(true) {
 				if route.Version != version {
 					continue
 				}
@@ -183,7 +184,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	unknown, plain := routing.SchemaPrefix+"QueryKeyUnknownBody", routing.SchemaPrefix+"ErrorBody"
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
 		checked := 0
 		for _, pattern := range slices.Sorted(maps.Keys(paths)) {
@@ -225,7 +226,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		read := 0
 		var misplaced []string
 		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
@@ -277,7 +278,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, app.RenderOpenAPI, version)
 		read := 0
 		var repeated []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -624,7 +625,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	t.Parallel()
 	for _, version := range testserver.OpenAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			raw := testserver.RenderOpenAPI(t, version)
+			raw := testserver.RenderOpenAPI(t, app.RenderOpenAPI, version)
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 			if err != nil {
 				t.Fatal(err)
@@ -813,13 +814,13 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 
 func TestSignedRetroRatingOpenAPI(t *testing.T) {
 	t.Parallel()
-	_, legacy := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
+	_, legacy := testserver.ReadOpenAPI(t, app.RenderOpenAPI, core.ApiV1ForTest)
 	for _, name := range []string{"Submission", "Receipt"} {
 		if _, exists := legacy.Components.Schemas[name]; exists {
 			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
 		}
 	}
-	_, signed := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, signed := testserver.ReadOpenAPI(t, app.RenderOpenAPI, core.ApiV2ForTest)
 	for _, name := range []string{"Submission", "Receipt"} {
 		var schema struct {
 			Properties map[string]struct {

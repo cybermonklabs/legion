@@ -66,7 +66,7 @@ import (
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func RunTests(m *testing.M) int {
+func RunTests(m *testing.M, hooked, deployed []core.ApiRouteForTest) int {
 	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -85,12 +85,12 @@ func RunTests(m *testing.M) int {
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
-	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
+	if undeclared := undeclaredContentWrites(hooked); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
 		code = max(code, 1)
 	}
-	census := takeContentWriteCensus()
+	census := takeContentWriteCensus(hooked)
 	switch {
 	case census.Requested == 0:
 		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
@@ -109,7 +109,7 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
 			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
 	}
-	unreached, undeclared, reached := unreachedUndeclaredWrites()
+	unreached, undeclared, reached := unreachedUndeclaredWrites(deployed)
 	if undeclared == 0 {
 		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
 	} else {
@@ -137,6 +137,8 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 	input.Docs = documents
 	return input
 }
+
+type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
 type TestServerOptions struct {
 	TestHooks              bool
@@ -181,6 +183,9 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	// Register is nil for a server of package api's table alone. This package imports no module list,
+	// so a test of a module's routes gives the mount of its own composition.
+	Register RegisterServer
 	apitest.IssuesTestOptions
 	deploysTestOptions
 	apitest.DocumentsTestOptions
@@ -383,7 +388,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.Hub
 	}
-	served := api.RegisterForTest(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	register := options.Register
+	if register == nil {
+		register = api.RegisterForTest
+	}
+	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
