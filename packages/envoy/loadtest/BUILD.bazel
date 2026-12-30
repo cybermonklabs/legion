@@ -58,6 +58,7 @@ _DURABLE_PROBE_CASES = [
 ]
 
 _FAILOVER_CASES = [
+    "TestADatabaseThatRefusesPastItsRecoveryFailsAgain",
     "TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad",
     "TestAGateChangeThatNoWriteExplainsIsCounted",
     "TestALaterFailureCountsTheOldServersAnswers",
@@ -66,6 +67,7 @@ _FAILOVER_CASES = [
     "TestAScheduledFailoverNamesItsMinutesFactorAndRates",
     "TestAScheduledFailoverRunThatIsStoppedSaysSo",
     "TestAScheduledLoadIsReadByWhatItsMinutesOffered",
+    "TestAServerThatReturnsAfterTheTailIsHeldToTheLimit",
     "TestAWriteNearTheFailoverIsJudgedByWhatOutlivedTheOldServer",
     "TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson",
     "TestEachWriteTheMixCanSendHasAFailoverRule",

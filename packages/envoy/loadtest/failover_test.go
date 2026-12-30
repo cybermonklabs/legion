@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -511,13 +512,75 @@ func TestAScheduledFailoverIsJudgedByTheWritesItsMinutesOffered(t *testing.T) {
 	}
 }
 
+func TestADatabaseThatRefusesPastItsRecoveryFailsAgain(t *testing.T) {
+	t.Parallel()
+	const direct, proxied = "the database at its own address", "the database through the Auth Proxy"
+	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
+	for name, c := range map[string]struct {
+		path            string
+		refused, waited float64
+		verdict         string
+	}{
+		"65 s after the failover's end, in the wait":               {direct, 85, 100, failoverNotJudged},
+		"65 s after the failover's end, in the wait, by the proxy": {proxied, 85, 100, failoverNotJudged},
+		"59 s after the failover's end, in the wait":               {direct, 79, 100, failoverPassed},
+		"55 s after the failover's end, after the wait":            {direct, 75, 70, failoverNotJudged},
+	} {
+		server := &webWatch{webServer: webServer{name: "web-0"}}
+		server.reads.answers, server.writes.answers = well, well
+		probes := &failoverProbes{direct: watchOf(20, 19), proxied: watchOf(20, 19), servers: []*webWatch{server}}
+		map[string]*databaseWatch{direct: probes.direct, proxied: probes.proxied}[c.path].add(*failoverSecond(c.refused), *failoverSecond(c.refused + 0.1),
+			databaseServer{Started: *failoverSecond(-600)}, databaseServer{}, errors.New("connection refused"))
+		r := recordOf(failoverTimes{}, 20, well)
+		r.Load.Window = windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)}
+		scheduleFailover(t, r, "", hourOffering(nil)...)
+		r.Times = probes.read(failoverTimes{Started: failoverTestStart, OperationRead: failoverSecond(100), Operation: operationAt(20)})
+		r.Later = probes.databaseFailures(*failoverSecond(c.waited), time.Time{})
+		r.judge()
+		if named := strings.Contains(strings.Join(r.Unjudged, "\n"), c.path); r.Verdict != c.verdict || named != (c.verdict == failoverNotJudged) {
+			t.Errorf("a refusal %s: %s (failed: %v, not judged: %v), want %s, and %s named only where it is not judged", name, r.Verdict, r.Failures, r.Unjudged, c.verdict, c.path)
+		}
+	}
+}
+
+func TestAServerThatReturnsAfterTheTailIsHeldToTheLimit(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		back         float64
+		verdict, why string
+	}{
+		"within the limit": {40, failoverPassed, ""},
+		"past the limit":   {100, failoverFailed, "07:01:40.5"},
+		"never":            {200, failoverFailed, "acknowledged no write"},
+	} {
+		r := recordOf(failoverTimes{OperationRead: failoverSecond(30), Operation: operationAt(20)}, 20, probesOf(probeSpan{-2, 2, true}, probeSpan{2, c.back, false}))
+		r.Load.Window = windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)}
+		scheduleFailover(t, r, "", hourOffering(nil)...)
+		server := &webWatch{webServer: webServer{name: "web-0"}}
+		server.reads.answers = probesOf(probeSpan{c.back, 200, true})
+		server.writes.answers = server.reads.answers
+		(&failoverProbes{servers: []*webWatch{server}}).findReturns(r.Times.Servers)
+		r.judge()
+		if said := strings.Join(r.Failures, "\n"); r.Verdict != c.verdict || !strings.Contains(said, c.why) {
+			t.Errorf("a server that only the probes after the tail see back, %s: %s (failed: %v, not judged: %v), want %s for %q", name, r.Verdict, r.Failures, r.Unjudged, c.verdict, c.why)
+		}
+	}
+}
+
 func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testing.T) {
 	t.Parallel()
 	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
 	gone := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 200, false})
 	const route = "GET /api/v1/search"
+	const claim = "POST /api/v1/issues/{key}/claim"
+	oftenSent := hourOffering(nil)
+	for i := range oftenSent {
+		oftenSent[i].Offered, oftenSent[i].Sent = 45_587, 45_587
+	}
+	oftenSent[12].Offered, oftenSent[12].Sent = 45_613, 45_593
 	for name, c := range map[string]struct {
 		server  []failoverProbe
+		minutes []mixScheduleMinute
 		sent    map[int]int64
 		route   mixEntryRecord
 		verdict string
@@ -528,18 +591,27 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 		"less than that before the failover":  {server: well, sent: map[int]int64{12: 2279}, verdict: failoverNotJudged, why: []string{"minute 12", "2279", "2400"}},
 		"less than that after the tail":       {server: well, sent: map[int]int64{33: 1200}, verdict: failoverNotJudged, why: []string{"minute 33", "1200", "2400"}},
 		"less than that from the failover to the tail's end": {server: well, sent: map[int]int64{30: 100, 31: 0, 32: 1200}, verdict: failoverPassed,
-			report: []string{"30: 100 of 2400", "31: 0 of 2400", "32: 1200 of 2400"}},
-		"a route short of more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 100, Sent: 44, Unmeasured: true},
-			verdict: failoverNotJudged, why: []string{route, "44", "100"}},
-		"a route short of no more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 100, Sent: 45, Unmeasured: true},
-			verdict: failoverPassed, report: []string{"`" + route + "`: 45 of 100, not judged"}},
+			report: []string{"1300 of 7200", "30: 100 of 2400", "31: 0 of 2400", "32: 1200 of 2400"}},
+		"a route short of more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 1000, Sent: 899, Unmeasured: true},
+			verdict: failoverNotJudged, why: []string{route, "899", "1000"}},
+		"a route short of no more than the failover's minutes left unsent": {server: well, sent: map[int]int64{30: 2350}, route: mixEntryRecord{Offered: 1000, Sent: 900, Unmeasured: true},
+			verdict: failoverPassed, report: []string{"`" + route + "`: 900 of 1000, not judged"}},
+		"a route of under 1,000 requests that sent none": {server: well, route: mixEntryRecord{Offered: 999, Unmeasured: true},
+			verdict: failoverPassed, report: []string{"`" + route + "`: 0 of 999, not judged"}},
+		"a rare route out of targets in a load of 2,735,226 requests sent": {server: well, minutes: oftenSent, route: mixEntryRecord{Name: claim, Offered: 84, Sent: 73, Unmeasured: true},
+			verdict: failoverPassed, report: []string{"`" + claim + "`: 73 of 84, not judged"}},
+		"that load, and a server that stays away": {server: gone, minutes: oftenSent, route: mixEntryRecord{Name: claim, Offered: 84, Sent: 73, Unmeasured: true},
+			verdict: failoverFailed, why: []string{"web server web-0"}},
 		"less than that, and a server that stays away": {server: gone, sent: map[int]int64{12: 1200}, verdict: failoverFailed, why: []string{"web server web-0", "minute 12"}},
 	} {
-		minutes := hourOffering(nil)
+		minutes := c.minutes
+		if minutes == nil {
+			minutes = hourOffering(nil)
+		}
 		for i, sent := range c.sent {
 			minutes[i].Sent = sent
 		}
-		c.route.Name, c.route.PerSecond = route, 30
+		c.route.Name, c.route.PerSecond = cmp.Or(c.route.Name, route), 30
 		text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "warmup": warmupRecord{End: time.Date(2026, 12, 29, 6, 29, 50, 0, time.UTC)},
 			"window": windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)},
 			"mix":    map[string]any{"entries": []mixEntryRecord{c.route, {Kind: kindWrite, PerSecond: 10}}, "schedule": mixScheduleRecord{Minutes: minutes}}})
