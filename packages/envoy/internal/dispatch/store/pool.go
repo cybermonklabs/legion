@@ -854,7 +854,7 @@ const LeasePoolSize = 49
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
 // what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
-// intakes - the delivery intakes and the Legion state intake - and the keyword fill take and renew
+// intakes - the delivery intake and the Legion state intake - and the keyword fill take and renew
 // their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
 // connection, and the keyword fill writes its batches here beside its hold.
 //

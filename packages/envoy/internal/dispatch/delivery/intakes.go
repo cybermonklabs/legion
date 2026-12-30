@@ -98,7 +98,7 @@ func (deps IntakeDeps) missing(github bool) []string {
 
 // ErrIntakeDependencyMissing is StartIntakes' refusal of an IntakeDeps without a field the intakes it
 // would start need: the compiler holds a caller to no field of a struct.
-var ErrIntakeDependencyMissing = errors.New("a dependency the delivery intakes need is missing")
+var ErrIntakeDependencyMissing = errors.New("a dependency the delivery intake needs is missing")
 
 func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption) (stop func(), err error) {
 	return startIntakes(ctx, tunedBy(options), deps)
