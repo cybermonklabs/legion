@@ -136,7 +136,7 @@ func runRosterSessions(args []string) error {
 }
 
 func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer) error {
-	fs := newCommandFlagSet("roster-sessions", "-pg-file <file> -mix <file> -copy <file> [-mix-hour <hour>] -session-multiple <s> -registered-session-multiple <g> -out <file>",
+	fs := newCommandFlagSet("roster-sessions", "-pg-file <file> -mix <file> -copy <file> [-mix-hour <hour>] -session-multiple <s> [-registered-session-multiple <g>] [-schedule <file>] -out <file>",
 		"Writes one shared population for run -roster-sessions and roster-front -sessions.\n"+
 			"Registers the copied-item authors with the most planned writes first. The added sessions are distinct event actors,\n"+
 			"most recent first, excluding registered ids. Only a seed can fill a shortfall with generated ids.\n"+
@@ -147,6 +147,7 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 	hour := fs.String("mix-hour", mixHourPeak, "the replay's -mix-hour")
 	sessions := fs.Float64("session-multiple", 1, "the replay's -session-multiple")
 	registered := fs.Float64("registered-session-multiple", 0, "the replay's -registered-session-multiple; 0 registers all, so no session is added")
+	schedulePath := fs.String("schedule", "", "the replay's -schedule, which a load by agents that a schedule shapes requires")
 	out := fs.String("out", "", "the file to write (required)")
 	changes := &mixChangeFlags{}
 	fs.Var(changes, "mix-change", "the replay's change of the saved mix, repeatable")
@@ -171,7 +172,16 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 	if err != nil {
 		return err
 	}
-	s, err := planMixSetup(mixReplayOptions{sessions: *sessions, registered: *registered, hour: *hour, rate: 1, rngSeed: 1, changes: []string(*changes)}, doc, mixSHA, copyRecord, copySHA, dryMixPools(4096))
+	o := mixReplayOptions{sessions: *sessions, registered: *registered, hour: *hour, rate: 1, rngSeed: 1, changes: []string(*changes)}
+	if doc.Agents != nil {
+		o.rate = doc.Agents.Multiple
+	}
+	if *schedulePath != "" {
+		if o.schedule, err = readMixSchedule(*schedulePath); err != nil {
+			return err
+		}
+	}
+	s, err := planMixSetup(o, doc, mixSHA, copyRecord, copySHA, dryMixPools(4096))
 	if err != nil {
 		return err
 	}

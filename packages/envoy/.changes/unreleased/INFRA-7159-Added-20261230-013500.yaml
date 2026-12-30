@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Set the load test's rates by agents: loadgen mix-agents makes the replay's mix from a week's file,
+  its peak hour and that day's capture, with agents' requests at the target over the connected agents,
+  browsers' at ten times and a named client's once. The replay, its plan and the webhook sender take
+  that mix at its own multiple, hour and schedule alone, and the replay records the mean open sockets.
+  loadgen mix-fetch reads one hour whole by client (-whole-hour), records each route's database time,
+  and marks a capture incomplete when its lines are far from the request counter, whose selector it
+  now requires. Every reader of production's request lines takes them as JSON and as text.
+  replay-plan and summary.json name no tenfold rate multiple any more.
+  Where the log is read whole, a route's rate comes from the larger of the counter and the log's
+  lines, and the mix names each route that takes the log's number. It also names the share of 5xx
+  answers of the two search routes, and the requests that the replay leaves out on purpose.
+  loadgen run, replay-plan and webhooks take -share, which sends a part of each planned rate.
+time: 2026-12-30T01:35:00Z
+custom:
+  Issue: INFRA-7159

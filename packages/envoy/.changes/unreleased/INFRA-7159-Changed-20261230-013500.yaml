@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Judge a load-test run by the plan in its own mix file: `loadgen judge -floors tenfold -mix FILE`
+  holds each route's sent requests to its planned count, each socket route to its open sockets, and
+  the run to the file's multiple and peak hour. These lines replace the two fixed request rates.
+  Give each route that a mix change adds to or moves to its own latency and error lines.
+  Report the processor time, the rate and the p95 of each kind of search statement.
+  A run at a share of the load (-share) passes no load, and one whose webhooks and requests were
+  sent at different shares fails. The answers 503 RUM_DISABLED to POST /api/v2/rum/forward are
+  counted apart and fail no line.
+time: 2026-12-30T01:35:00Z
+custom:
+  Issue: INFRA-7159

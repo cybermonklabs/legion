@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where a step that the load test's `cluster.sh` runs in a pod ends without an exit status, the
+  output now also gives what its start said, the files that it left, its process id and the free
+  space of its disk. The step's input is now opened before its file is deleted: until now, a step
+  that started late could lose its input and never run.
+time: 2026-12-30T09:35:00Z
+custom:
+  Issue: INFRA-7159

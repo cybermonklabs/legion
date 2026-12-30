@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The load test replays a mix of a day the copy does not hold whole. When the mix's day ends after
+  the copy's recovery point, the replay takes its upload sizes, its share of forced creates and its
+  deploys' weights from the last full UTC day before that point, moved by the copy's time shift, and
+  the copy's census takes its write targets from the same day on a copy of production. copy.json's
+  write_targets keeps the window asked for beside the one used; summary.json and REPORT.md name the
+  day of the upload sizes and the reason. A copy with no upload of that day is refused by its name.
+  loadgen replay-plan lists under made_up, and on one line of stderr, each value it makes up that
+  the run reads from the copy.
+time: 2026-12-30T01:31:47Z
+custom:
+  Issue: INFRA-7159

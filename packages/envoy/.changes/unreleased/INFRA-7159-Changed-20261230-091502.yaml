@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The load test's replay writes what a day of production writes: comments, uploads, issue changes,
+  conversions and answers take their kinds, shares and texts from the scrubbed copy, and the run's
+  record names each kind that it could not send.
+time: 2026-12-30T09:15:02Z
+custom:
+  Issue: INFRA-7159

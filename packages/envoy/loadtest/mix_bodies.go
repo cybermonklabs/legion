@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"mime/multipart"
+	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +53,10 @@ func answerSize(e *mixEntry, r *rand.Rand) int {
 	return int(min(max(n, 64), mixBodyMax))
 }
 
+func (s *mixSetup) specText(r *rand.Rand, marker string) string {
+	return s.text(r, marker, min(max(sizeFrom(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64()), 64), mixBodyMax))
+}
+
 func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
 	targets := s.createTargets[mixBodyTargets[e.Method+" "+e.Route]]
 	var total int64
@@ -74,7 +81,7 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, 
 	if specs := s.pools.specs; len(specs) > 0 {
 		spec = specs[(s.pools.specNext.Add(1)-1)%uint64(len(specs))]
 	} else {
-		spec = s.text(r, in.marker, min(max(sizeFrom(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64()), 64), mixBodyMax))
+		spec = s.specText(r, in.marker)
 	}
 	body := map[string]any{"project": project, "title": s.text(r, in.marker, 40), "spec": spec}
 	if r.Float64() < s.pools.forcedCreates {
@@ -97,26 +104,10 @@ func loadMixForcedCreates(ctx context.Context, conn *pgx.Conn, p *mixPools, s *m
 }
 
 func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	source, replica := s.sourceIssue(in.issue)
-	day, own, held := s.pools.content.comments.draw(r, source)
-	if !held {
-		return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
+	if body := in.weighed(r); body != nil {
+		return body, ""
 	}
-	if replica < len(day.replicas) && day.replicas[replica] != "" {
-		day.body = day.replicas[replica]
-	}
-	text, mentions := day.nameSessions(in.sessions, r.IntN(max(1, len(in.sessions))))
-	body := map[string]any{"body": in.marker + "\n\n" + text}
-	if len(mentions) > 0 {
-		body["mentions"] = mentions
-		if day.delivery != "" {
-			body["delivery"] = day.delivery
-		}
-	}
-	if own && day.replyTo != "" {
-		body["reply_to"] = copyReplicaID(day.replyTo, replica)
-	}
-	return mixActor(body, in.session), ""
+	return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
 func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -145,64 +136,50 @@ func genIssueMessage(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any,
 }
 
 func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	body := map[string]any{"title": s.text(r, in.marker, 40)}
-	source, _ := s.sourceIssue(in.issue)
-	if change, _, held := s.pools.content.changes.draw(r, source); held {
-		s.changeIssue(body, change, in.issue)
+	if body := in.weighed(r); body != nil {
+		return body, ""
 	}
-	return mixActor(body, in.session), ""
+	return mixActor(map[string]any{"title": s.text(r, in.marker, 40)}, in.session), ""
 }
 
 func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	up := mixUpload{Name: in.marker + ".bin"}
-	if in.session != "" {
-		up.Actor = sessionActor(in.session)
+	if body := in.weighed(r); body != nil {
+		return body, ""
 	}
-	if e.Method+" "+e.Route == mixUploadRoute {
-		source, replica := s.sourceIssue(in.issue)
-		if day, own, held := s.pools.content.uploads.draw(r, source); held {
-			return s.uploadAsTheDay(up, day, day.again && own, replica, in.marker), ""
-		}
-	}
-	if sizes := s.pools.uploadSizes; len(sizes) > 0 {
-		up.Size = sizes[r.IntN(len(sizes))]
-	}
-	return up, ""
-}
-
-func (s *mixSetup) uploadAsTheDay(up mixUpload, day mixRecordedUpload, again bool, replica int, marker string) any {
-	if day.document {
-		doc := &mixDocumentUpload{walks: s.edits, id: copyReplicaID(day.artifact, replica), name: marker + ".md", marker: marker, actor: up.Actor, again: again}
-		if again {
-			doc.name = day.name
-		}
-		return doc
-	}
-	up.Size = day.size
-	if again {
-		up.Name, up.Summary = day.name, marker
-	}
-	return up
+	return s.fileUpload(r, in), ""
 }
 
 type mixUpload struct {
 	Name    string
-	Summary string
 	Actor   map[string]any
 	Size    int
+	Type    string
+	Words   bool
+	Text    string
+	Summary string
+	Deletes int64
+}
+
+func (up mixUpload) content() []byte {
+	switch {
+	case up.Text != "":
+		return []byte(up.Text)
+	case up.Words:
+		return fileStoreWords(up.Size)
+	}
+	return fileStoreStream(up.Size)
 }
 
 func requestPayload(body any) (string, []byte, error) {
 	switch body := body.(type) {
 	case nil:
 		return "", nil, nil
+	case mixRawBody:
+		return body.contentType, body.payload, nil
 	case mixUpload:
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
 		_ = mw.WriteField("name", body.Name)
-		if body.Summary != "" {
-			_ = mw.WriteField("summary", body.Summary)
-		}
 		if body.Actor != nil {
 			actor, err := json.Marshal(body.Actor)
 			if err != nil {
@@ -210,11 +187,18 @@ func requestPayload(body any) (string, []byte, error) {
 			}
 			_ = mw.WriteField("actor", string(actor))
 		}
-		part, err := mw.CreateFormFile("file", body.Name)
+		if body.Summary != "" {
+			_ = mw.WriteField("summary", body.Summary)
+		}
+		if body.Deletes > 0 {
+			_ = mw.WriteField("delete_count", strconv.FormatInt(body.Deletes, 10))
+		}
+		part, err := mw.CreatePart(textproto.MIMEHeader{"Content-Disposition": {multipart.FileContentDisposition("file", body.Name)},
+			"Content-Type": {cmp.Or(body.Type, mixBytesType)}})
 		if err != nil {
 			return "", nil, err
 		}
-		if _, err := part.Write(fileStoreStream(body.Size)); err != nil {
+		if _, err := part.Write(body.content()); err != nil {
 			return "", nil, err
 		}
 		if err := mw.Close(); err != nil {
@@ -300,10 +284,16 @@ func genRetract(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, stri
 }
 
 func genEditComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if body := in.weighed(r); body != nil {
+		return body, ""
+	}
 	return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
 func genAnswerAsk(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if body := in.weighed(r); body != nil {
+		return body, ""
+	}
 	return mixActor(map[string]any{"expected_edited_at": nil, "text": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
 }
 
@@ -342,10 +332,16 @@ func genDeploy(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, strin
 }
 
 func genMarkdownRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if body := in.weighed(r); body != nil {
+		return body, ""
+	}
 	return map[string]any{"markdown": s.text(r, in.marker, answerSize(e, r))}, ""
 }
 
 func genFileRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
+	if body := in.weighed(r); body != nil {
+		return body, ""
+	}
 	return map[string]any{"file": []byte(s.text(r, in.marker, answerSize(e, r)))}, ""
 }
 

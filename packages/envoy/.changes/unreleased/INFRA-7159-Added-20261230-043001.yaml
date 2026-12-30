@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `cluster.sh`'s `--mix-change` takes `one-project`: issue creates or board moves in one project, at
+  `per-hour=<n>` or `share=<f>`. A run with such a line passes no load at ten times.
+time: 2026-12-30T04:30:01Z
+custom:
+  Issue: INFRA-7159

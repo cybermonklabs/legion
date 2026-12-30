@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `loadgen mix-fetch` takes a day on which Dispatch was deployed in a sampled minute. A server that
+  stops logs the end of its open sockets after its last scrape, so that minute has more lines than the
+  request counter has requests. Such a surplus passes only in a minute in which a server started or stopped.
+time: 2026-12-30T07:15:00Z
+custom:
+  Issue: INFRA-7159

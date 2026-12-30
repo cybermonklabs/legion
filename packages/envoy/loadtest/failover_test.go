@@ -82,10 +82,10 @@ func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
 		path string
 		body any
 	}{
-		"a further version of a document whose text holds another marker": {uploads, mixDocumentUploadRequest{Name: "notes.md", Content: "Look for " + copied + ".", Summary: tag}},
-		"a further version of a document whose name holds another marker": {uploads, mixDocumentUploadRequest{Name: copied + ".md", Content: "A text.", Summary: tag}},
+		"a further version of a document whose text holds another marker": {uploads, mixUpload{Name: "notes.md", Type: mixMarkdownType, Text: "Look for " + copied + ".", Summary: tag}},
+		"a further version of a document whose name holds another marker": {uploads, mixUpload{Name: copied + ".md", Type: mixMarkdownType, Text: "A text.", Summary: tag}},
 		"a further version of a file whose name holds another marker":     {uploads, mixUpload{Name: copied + ".bin", Summary: tag, Actor: sessionActor("ses-1"), Size: 64}},
-		"a new document whose text holds another marker":                  {uploads, mixDocumentUploadRequest{Name: tag + ".md", Content: "Look for " + copied + "."}},
+		"a new document whose text holds another marker":                  {uploads, mixUpload{Name: tag + ".md", Type: mixMarkdownType, Text: "Look for " + copied + "."}},
 		"a new file": {uploads, mixUpload{Name: tag + ".bin", Actor: sessionActor("ses-1"), Size: 64}},
 		"an issue whose spec holds another marker":  {creates, map[string]any{"project": "LGA", "title": tag + " a title", "spec": "Look for " + copied + "."}},
 		"a comment whose words hold another marker": {route, map[string]any{"body": tag + "\n\nLook for " + copied + "."}},

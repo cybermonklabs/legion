@@ -445,7 +445,7 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			return backgroundFile{}, err
 		}
 	}
-	if file.SearchUpkeep, err = countSearchUpkeep(ctx, conn); err != nil {
+	if file.SearchUpkeep, err = readSearchUpkeep(ctx, conn); err != nil {
 		return backgroundFile{}, err
 	}
 	for i, def := range backgroundLoops {

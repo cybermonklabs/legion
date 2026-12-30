@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `loadgen mix-week` reads a week's `mix-fetch` captures, Dispatch's request counter, the connected
+  agents and the downtime, and decides which days and hours count. It names the peak hour, the
+  counted hour whose agents' requests have the most estimated database time for each connected
+  agent, and writes `mix-week-<first day>-<last day>.json` and a table of every hour. A week that
+  gives no peak hour gets the table alone, with the reasons. In the mean day, a route that a day's
+  capture reads whole has the larger of the counter's increase and its log lines.
+time: 2026-12-30T01:25:00Z
+custom:
+  Issue: INFRA-7159

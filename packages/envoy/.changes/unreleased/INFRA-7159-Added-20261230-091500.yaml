@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The load test's replay closes issues as requests of their own. `loadgen mix-agents` takes the share
+  of the issue changes that close an issue from `-closes FILE`, a count of a statement that its help
+  prints, or from `-close-share S`, and needs one of the two. Before the window the run chooses open
+  issues with the nearest number of documents and asks Dispatch in a dry run whether each would
+  close; no other write takes them. `loadgen judge` holds the closes to their count, their 95th and
+  99th percentile, their 5xx answers and their events, and lists each slow one.
+time: 2026-12-30T09:15:00Z
+custom:
+  Issue: INFRA-7159

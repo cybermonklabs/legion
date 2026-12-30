@@ -41,7 +41,8 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	fs := newCommandFlagSet("judge", "", "")
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
-	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds snapshot-to-build and ready-to-run to 24 hours each, the peak's offered rate, the sent share, the day's rate and the live sessions to the root's ten-times load (default: reported and not gated)")
+	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds snapshot-to-build and ready-to-run to 24 hours each, the run's multiples and each route's sent count to the plan of the -mix file, and the sent share and the live sessions to the ten-times load (default: reported and not gated)")
+	mix := fs.String("mix", "", "the mix file the run drove, whose planned rate each route's sent count is judged by; its SHA-256 must be the one the run recorded (default the step's mix-<day>.json; -floors "+floorsTenfold+" fails without one)")
 	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
 	project := fs.String("project", "", "the Google project of the Job's log and the Cloud SQL instance's CPU (with -job)")
@@ -67,12 +68,15 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	fs.Float64Var(&limits.WriteIOPS, "write-limit-iops", 0, "the regional write IOPS limit of the shape's disk type and vCPUs, from Cloud SQL's storage page: a minute above it, or above -write-limit-mibps, fails "+measureVoidDiskWriteLimit+" and voids the run (with -write-limit-mibps; default: none, "+measureVoidDiskWriteLimit+" unmeasured)")
 	fs.Float64Var(&limits.WriteMiBps, "write-limit-mibps", 0, "the regional write throughput limit of the shape's disk type and vCPUs, in MiB/s, for example 600 for PD-SSD at 32 to 63 vCPU (with -write-limit-iops)")
 	projection := fs.Int64("projection-bytes", 0, "the projection of the database's size at ten times, in bytes, where it exists: "+measureDiskTenfoldGiB+" is the disk that holds the larger of it and the copy's size with 30% free (default: none, the copy's size alone)")
+	explained := explainedRoutes{}
+	fs.Var(explained, "explained", "a `'<METHOD> <route>=<reason>'`: why the run's requests of a route of the report's table are lighter than production's in db_calls or answer bytes, or have none beside production's median, repeatable; "+
+		"the reason stands beside the route and its pass counts (default: such a pass reads \""+string(measureLighter)+"\" and does not count)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-named-changes <file> [-repo <dir>]] [the disk's limits and -projection-bytes as above]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
-		_, _ = fmt.Fprintln(fs.Output(), "unmeasured, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
+		_, _ = fmt.Fprintln(fs.Output(), "unmeasured or not yet explained, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
 		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU into "+cloudsqlCPUFileName+", and its disk reads and writes, sent bytes, memory's components")
 		_, _ = fmt.Fprintln(fs.Output(), "and data cache into "+cloudsqlIOFileName+" (Cloud Monitoring); the report gives these and pg_stat_io's reads ungated,")
@@ -126,6 +130,8 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		_, _ = fmt.Fprintln(fs.Output(), "in their place, ungated ("+baseBuildNote+"), and holds its degraded answers to the same rule as any run's.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
 		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
+		_, _ = fmt.Fprintln(fs.Output(), "The report puts the run's db_calls and answer bytes of each route beside production's, from the -mix file, and names each")
+		_, _ = fmt.Fprintf(fs.Output(), "route whose run is under %g of production's or has none beside production's median: its pass counts once -explained gives the reason.\n", lighterUnder)
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -192,9 +198,15 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if err != nil {
 		return err
 	}
-	in.Floors, in.DiskLimits, in.ProjectionBytes = *floors, limits, *projection
+	in.Floors, in.DiskLimits, in.ProjectionBytes, in.Explained = *floors, limits, *projection, explained
 	if in.Void != nil {
 		in.Void.MarksProven = *marksProven
+	}
+	if in.Plan, err = readMixPlan(*step, *mix); err != nil {
+		return err
+	}
+	if err := in.comparedRoutes().checkExplained(explained); err != nil {
+		return usage(err)
 	}
 	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes); err != nil {
 		return err
@@ -252,6 +264,10 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 	code, named := reportExit(measures)
 	logger := newLogger("judge")
+	for _, verdict := range run2.loadVerdicts() {
+		logger.Printf("the run sent %s", verdict)
+	}
+	logLighterRoutes(logger, rep.RouteCalls)
 	switch code {
 	case exitAllPass:
 		logger.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
@@ -263,9 +279,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return exitStatusError{status: code, err: fmt.Errorf("%d gated measures failed: %s", len(named), strings.Join(named, ", "))}
 	default:
 		for _, id := range named {
-			logger.Printf("UNMEASURED %s", id)
+			logger.Printf("%s %s", notPassedWord(measures, id), id)
 		}
-		return exitStatusError{status: code, err: fmt.Errorf("%d gated measures are unmeasured: %s", len(named), strings.Join(named, ", "))}
+		return exitStatusError{status: code, err: fmt.Errorf("%d gated measures are unmeasured or not yet explained: %s", len(named), strings.Join(named, ", "))}
 	}
 }
 
@@ -274,7 +290,7 @@ func reportOf(in judgeInput, run reportRun, measures []measure) report {
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
 		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation, Readings: reportReadingsOf(in),
-		SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks)}
+		SearchSlots: in.SearchSlots.withRelatedChecks(in.RelatedChecks), LoadPlan: in.loadPlan(), Closes: in.closesReport(), RouteCalls: in.comparedRoutes()}
 }
 
 const (

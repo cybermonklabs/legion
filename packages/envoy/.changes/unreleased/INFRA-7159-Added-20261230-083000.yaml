@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The load test can send two steps after the judged hour, on the same copy: the hour in which the
+  agents write most and the one in which they search most. `loadgen mix-week` names both hours and
+  puts each judged route beside its own busiest hour, `mix-fetch -whole-hour` and `mix-agents` take
+  either hour, and the report says that the step comes after the judged hour and which measures are
+  not part of it. `cluster.sh replay-mix`, `tenfold` and a held `next -- window` take `--warmup D`
+  (default 30s, at most 30m), and such a window needs no `--schedule`.
+  Run `loadgen mix-week` again for a week file that lacks the two hours.
+time: 2026-12-30T08:30:00Z
+custom:
+  Issue: INFRA-7159
