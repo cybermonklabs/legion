@@ -1,0 +1,3 @@
+v1 v2 BROWSER_SIGN_IN_REQUIRED 403, v1 BROWSER_SIGN_IN_REQUIRED 403	403	application/json	{}	{"code":"BROWSER_SIGN_IN_REQUIRED","error":"m"}
+v2 problem v2 BROWSER_SIGN_IN_REQUIRED 403, v1 BROWSER_SIGN_IN_REQUIRED 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#browser_sign_in_required","title":"Forbidden","status":403,"detail":"m","code":"BROWSER_SIGN_IN_REQUIRED","error":"m"}
+v2 v2 BROWSER_SIGN_IN_REQUIRED 403, v1 BROWSER_SIGN_IN_REQUIRED 403	403	application/json	{}	{"code":"BROWSER_SIGN_IN_REQUIRED","error":"m"}

@@ -3811,6 +3811,49 @@ describe("a body an event carried only in part", () => {
     );
   });
 
+  test.each([
+    {
+      name: "a comment",
+      frame: targetedCommentFrame({
+        ...targetedComment,
+        body: "",
+        body_truncated: true,
+        payload_omitted: true,
+        mentions: [],
+      }),
+      id: targetedCommentDeliveryID,
+      read: `GET /api/v1/comments/${targetedCommentID}`,
+    },
+    {
+      name: "a message",
+      frame: (() => {
+        const frame = JSON.parse(targetedDispatchPayload) as {
+          event: { payload: Record<string, unknown> };
+        };
+        Object.assign(frame.event.payload, {
+          body: "",
+          body_truncated: true,
+          payload_omitted: true,
+        });
+        return JSON.stringify(frame);
+      })(),
+      id: targetedMessageID,
+      read: `GET /api/v1/messages/${targetedMessageID}`,
+    },
+  ])(
+    "a delivery of $name whose payload was left out names the read of its body",
+    ({ frame, id, read }) => {
+      const rendered = renderInbound(
+        JSON.stringify(envelope({ source: "dispatch", payload: frame })),
+        reader
+      );
+
+      expect(rendered.delivery).toMatchObject({ id, body: "", bodyTruncated: true });
+      const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
+      expect(decoded.envoy.body_note).toContain(read);
+    }
+  );
+
   test("a delivery whose body rode whole carries neither", () => {
     const rendered = renderInbound(
       JSON.stringify(envelope({ source: "dispatch", payload: targetedCommentFrame() })),

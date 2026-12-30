@@ -655,11 +655,11 @@ export async function runDispatchCli(
         nats: false,
         session: session.sessionId,
       });
-      if (!envoy.enabled) return null;
+      if (!envoy.enabled || envoy.credential === undefined) return null;
       const listener = createEnvoyClient({
         baseUrl: envoy.url,
         fetch: io.fetchImpl ?? fetch,
-        credential: envoy.credential,
+        credential: { ...envoy.credential, allowAnonymousFallback: false },
         timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
         retry: false,
       });

@@ -102,6 +102,18 @@ When a write gives recovery advice, run the read-back before making another writ
 in at the secrets broker (`dispatch-commands/login.ts`; its help is
 `src/dispatch-login-command.ts`'s).
 
+### Close an issue
+
+Run `dispatch issue-update --issue EXAMPLE-123 --status done --reason "Work completed."` with a credential authorized to close the issue.
+Add `--include-children` to close its open descendants when the credential can close those issues too.
+The command sends your session actor with the status write and with the cascade preview.
+
+If a direct `POST /api/v1/issues/{key}/status-change` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
+Dispatch records that session as unproved and takes its owner from the token.
+If your credential proves a session, omit `actor` or name the session from `GET /api/v1/whoami`.
+For a status move that requires a person's authority, use a signed-in browser or an authorized personal credential.
+A person's pod token uses the session's authority.
+
 ### `dispatch proxy`
 
 `dispatch proxy --socket <path> [--dry-run] -- <command> [<argument>...]` runs `<command>` with a
