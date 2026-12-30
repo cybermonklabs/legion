@@ -66,7 +66,7 @@ capture's own):
                                 (`body` and `suggestion` present, `deleted_at` null); the feed's
                                 answer was read after the delete, and Dispatch masks it there: no
                                 `body` and no `suggestion` key, `deleted_at` and `deleted_by` set
-                                (packages/envoy/internal/dispatch/api/events.go, listIssueEvents).
+                                (packages/envoy/internal/dispatch/api/issues/events.go, listIssueEvents).
                                 Both decode to the same ask reply.
   ask-opened-restored           ACME-12, event 50, ask.opened with `restored` true: an open
                                 decision block deleted, retracted by settlement, inserted back

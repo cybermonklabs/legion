@@ -45,7 +45,7 @@ const (
 	v1CompareScaleEnv       = "ISSUE_LIST_V1_SCALE"
 )
 
-const v1CompareStreamSource = "../../internal/dispatch/api/issue_list_stream.go"
+const v1CompareStreamSource = "../../internal/dispatch/api/issues/issue_list_stream.go"
 
 const (
 	v1EmptyPriority      = "compare-empty"
