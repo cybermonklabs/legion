@@ -1100,7 +1100,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 		inputs := &rankOrderInputs{}
 		if joined != nil {
-			inputs = &joined.RankInputs
+			inputs = &rankOrderInputs{}
 		}
 		inputs.add(before.Project, issues, slices.Concat(before.BlockedBy, targets.targets))
 		if joined == nil {
