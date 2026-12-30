@@ -925,8 +925,9 @@ def _put_before_ends_of_imports() -> None:
 
     @functools.wraps(say)
     def _verbose_message(message: str, *args: Any, **named: Any) -> None:
-        told = listening()
-        if told is not None and args and message.startswith("import "):
+        # Most of what it has to say is something else, some thousand times in one large import
+        is_over = message.startswith("import ") and bool(args)
+        if is_over and (told := listening()) is not None:
             try:
                 told.imported(args[0])
             except Exception as error:

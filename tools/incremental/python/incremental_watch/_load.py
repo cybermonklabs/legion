@@ -51,6 +51,7 @@ class _Load:
         counts: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._counts = counts
+        self._looked_in: dict[str, bool] = {}  # by the directory: whether a module there can count
         self.under = os.path.join(root, "")
         self._real = os.path.join(os.path.realpath(root), "")
         self._places = places(root)
@@ -148,7 +149,11 @@ class _Load:
         self.note("link", path)
 
     def looks_in(self, folder: str) -> bool:
-        return self._counts is None or self._counts("link", f"{folder}/module")
+        if self._counts is None:
+            return True
+        if (can := self._looked_in.get(folder)) is None:
+            can = self._looked_in[folder] = self._counts("link", f"{folder}/module")
+        return can
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """A new file in the directory is another answer only where it is one of the module."""
