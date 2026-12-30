@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -535,16 +538,9 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 
 func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 	t.Parallel()
-	const sessionID, streamID = "ses_expiry_no_room", "0123456789abcdef0123456789abcdef"
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	reader := testnats.Connect(t, rig.url)
-	frames, err := reader.SubscribeSync(bus.DeliverSubject(sessionID))
-	if err != nil {
-		t.Fatalf("subscribe to the session's frames: %v", err)
-	}
-	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription: %v", err)
-	}
+	rig := newExpiryRig(t)
+	sessionID, streamID := rig.sessionID, rig.streamID(t)
+	frames := rig.sentFrames(t)
 	for i, row := range []struct {
 		name   string
 		reason bus.RelayGapReason
@@ -567,8 +563,10 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
-			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, streamID, "", true, row.reason, row.owed, notice); err != nil {
-				t.Fatalf("publish the frame: %v", err)
+			rig.recordReport(t, notice.key)
+			gap := frameGap{set: true, reason: row.reason, owed: row.owed, notice: notice}
+			if verdict, err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, &gap); err != nil || verdict.action != framePass || gap.notice != notice {
+				t.Fatalf("publish the frame: action %d, %v, notice kept %t", verdict.action, err, gap.notice == notice)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
 			if err != nil {
@@ -581,6 +579,144 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 				t.Errorf("the frame carries the gap and the reason %q, want %q", mark, row.want)
 			}
 		})
+	}
+}
+
+func (r *expiryRig) sentFrames(t *testing.T) *natsgo.Subscription {
+	t.Helper()
+	reader := testnats.Connect(t, r.url)
+	frames, err := reader.SubscribeSync(bus.DeliverSubject(r.sessionID))
+	if err != nil {
+		t.Fatalf("subscribe to the session's frames: %v", err)
+	}
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	return frames
+}
+
+func (r *expiryRig) recordReport(t *testing.T, key session.ExpiryKey, lost ...session.ExpiryCandidate) {
+	t.Helper()
+	report := session.ExpiryReport{Key: key}
+	for _, loss := range lost {
+		report.Losses = append(report.Losses, loss.Key())
+	}
+	if err := r.deps.known.UpdateExpiry(testwait.Context(t), r.sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry = &session.KnownExpiry{StreamID: key.StreamID, Reports: []session.ExpiryReport{report}, Lost: lost}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the notice: %v", err)
+	}
+}
+
+func (r *expiryRig) sendEvent(t *testing.T, run *relayRun, streamID, eventID string, gap *frameGap) frameVerdict {
+	t.Helper()
+	data := alteredEvent(t, routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "words")), infraEvent, ""), func(item *contracts.Envelope) {
+		item.EventID = eventID
+	})
+	msg := bus.SessionMessage{Subject: infraEvent, Data: data, StreamSeq: 1, Delivered: 1, StoredAt: time.Now(), SessionAcker: &tokenRowAcker{}}
+	verdict, err := r.relays.publishFrame(testwait.Context(t), run, msg, frameSource{streamID: streamID}, gap)
+	if err != nil {
+		t.Fatalf("send event %s: %v", eventID, err)
+	}
+	return verdict
+}
+
+func requireSentFrame(t *testing.T, frames *natsgo.Subscription, eventID string, gap ...string) {
+	t.Helper()
+	frame, err := frames.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the frame of event %s: %v", eventID, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame.Data, &item); err != nil || item.EventID != eventID {
+		t.Fatalf("the session is sent event %q (%v), want %s", item.EventID, err, eventID)
+	}
+	carried := []string{frame.Header.Get(bus.RelayHeaderGap), frame.Header.Get(bus.RelayHeaderGapStreamID), frame.Header.Get(bus.RelayHeaderGapStreamSeq)}
+	if !slices.Equal(carried, gap) {
+		t.Errorf("the frame of event %s carries the gap and the key %q, want %q", eventID, carried, gap)
+	}
+}
+
+func TestAFrameWithheldAtTheSendLeavesItsGapAndNoticeToTheNextOne(t *testing.T) {
+	t.Parallel()
+	const withheld, shown = "dispatch-41", "dispatch-42"
+	rig := recipientExpiryRigAsking(t, newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()}),
+		func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+			return bus.DispatchSessionAccessAnswer{Allowed: request.Item == nil || request.Item.EventID != withheld, Settled: true}, nil
+		})
+	frames, streamID := rig.sentFrames(t), rig.streamID(t)
+	notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true}
+	rig.recordReport(t, notice.key)
+	gap := frameGap{set: true, reason: bus.RelayGapRetention, notice: notice}
+	owed, run := gap, &relayRun{sessionID: rig.sessionID}
+	if verdict := rig.sendEvent(t, run, streamID, withheld, &gap); verdict.action != frameDrop || gap != owed {
+		t.Fatalf("the refused frame gets the action %d and leaves the gap %+v, want it withheld and %+v", verdict.action, gap, owed)
+	}
+	rig.relays.framesMu.Lock()
+	recorded := []int{len(rig.relays.frames), len(run.outstanding), len(run.unanswered)}
+	rig.relays.framesMu.Unlock()
+	if !slices.Equal(recorded, []int{0, 0, 0}) {
+		t.Errorf("the refused frame leaves %v frames that wait for the session's answer, want none", recorded)
+	}
+	if verdict := rig.sendEvent(t, run, streamID, shown, &gap); verdict.action != framePass {
+		t.Fatalf("the allowed frame gets the action %d, want it sent", verdict.action)
+	}
+	requireSentFrame(t, frames, shown, "true", streamID, "7")
+}
+
+func TestAFrameTellsNothingOfALossThatDispatchRefusesAtTheSend(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		allowed bool
+	}{
+		{"refused", false},
+		{"allowed (control)", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := recipientExpiryRigAsking(t, newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()}),
+				func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+					return bus.DispatchSessionAccessAnswer{Allowed: request.Named == nil || row.allowed, Settled: true}, nil
+				})
+			frames, streamID := rig.sentFrames(t), rig.streamID(t)
+			data := routed(t, issueEvent("INFRA", "plan.recorded", map[string]string{"issue": "INFRA-1"}), infraEvent, "")
+			lost := session.ExpiryCandidate{StreamID: streamID, Sequence: 3, AccessFacts: rig.relays.expiryAccessFacts(rig.sessionID, bus.StoredMessage{Subject: infraEvent, Data: data})}
+			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true}
+			rig.recordReport(t, notice.key, lost)
+			gap, want := frameGap{set: true, reason: bus.RelayGapRetention, notice: notice}, []string{"", "", ""}
+			if row.allowed {
+				want = []string{"true", streamID, "7"}
+			}
+			if verdict := rig.sendEvent(t, &relayRun{sessionID: rig.sessionID}, streamID, "dispatch-42", &gap); verdict.action != framePass || (gap.notice != nil) != row.allowed {
+				t.Fatalf("the frame gets the action %d and keeps its notice: %t, want it sent and %t", verdict.action, gap.notice != nil, row.allowed)
+			}
+			requireSentFrame(t, frames, "dispatch-42", want...)
+		})
+	}
+}
+
+// A notice of mail that expired unread writes one gap line, of the session it is told to, and none
+// when a later registration repeats it.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestANoticeOfExpiredMailWritesOneGapLineOfItsSession(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "expiry-notice", time.Hour)
+	rig := newExpiryRig(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	rig.requireLoss(t, "at the first registration after the loss", expiryReturn{}, lost)
+	rig.requireLoss(t, "at a registration that repeats the notice", expiryReturn{}, lost)
+	var told []any
+	for _, line := range lines.Entries(t) {
+		if line["event"] == "envoy.delivery" && line["outcome"] == "gap" {
+			told = append(told, line["recipient"], line["messages"])
+		}
+	}
+	if want := []any{expirySession, float64(1)}; !slices.Equal(told, want) {
+		t.Fatalf("the notice's gap lines name the sessions and messages %v, want %v", told, want)
 	}
 }
 

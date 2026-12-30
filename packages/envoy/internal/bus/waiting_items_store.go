@@ -51,7 +51,7 @@ func NewWaitingItems(client *Client) *WaitingItems { return &WaitingItems{client
 // the item or that a read finds this item under key. A write whose answer was lost, and one that another listener made
 // first, end in that read. It compares the text and the item's own headers: the server's belong to one store of the item,
 // and KeptUnconfirmedHeader to one try, since a try that stored the item and could not move its lane's cursor leaves a claim
-// that the next try reads as a forward.
+// that the next try reads as a forward. Another item under key is an error, and stays as it is.
 func (s *WaitingItems) Hold(ctx context.Context, key string, header nats.Header, data []byte) error {
 	put := &nats.Msg{Subject: waitingItemsSubjects + key, Header: maps.Clone(header), Data: data}
 	if put.Header == nil {
@@ -66,8 +66,11 @@ func (s *WaitingItems) Hold(ctx context.Context, key string, header nats.Header,
 		return nil
 	}
 	held, readErr := s.read(ctx, map[string]any{"last_by_subj": put.Subject})
-	if readErr != nil || !bytes.Equal(held.Data, data) || !maps.EqualFunc(itemHeader(held.Header), itemHeader(put.Header), slices.Equal[[]string]) {
+	if readErr != nil {
 		return fmt.Errorf("store a waiting item: %w", err)
+	}
+	if !bytes.Equal(held.Data, data) || !maps.EqualFunc(itemHeader(held.Header), itemHeader(put.Header), slices.Equal[[]string]) {
+		return fmt.Errorf("store a waiting item: the bucket holds another item under its key: %w", err)
 	}
 	return nil
 }
@@ -204,7 +207,7 @@ func (s *WaitingItems) HandOut(ctx context.Context, item WaitingItem, subject st
 }
 
 func (s *WaitingItems) remove(ctx context.Context, revision uint64) error {
-	request, err := json.Marshal(map[string]any{"seq": revision, "no_erase": true})
+	request, err := json.Marshal(map[string]uint64{"seq": revision})
 	if err != nil {
 		return err
 	}

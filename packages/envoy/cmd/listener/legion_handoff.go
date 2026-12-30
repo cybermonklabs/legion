@@ -132,6 +132,9 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		}
 		return nil, nil
 	}
+	if verdict.tooLarge != nil {
+		return nil, &handoffFailed{session: agent.SessionID, err: fmt.Errorf("ask Dispatch about a legion hand-off: %w", verdict.tooLarge)}
+	}
 	handoff := legionHandedOff{LegionHandoff: listenerwire.LegionHandoff{
 		OriginalTopic: target.envelope.Topic,
 		TargetSession: agent.SessionID,
@@ -166,32 +169,13 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 }
 
 func (h *legionHandoff) judgeAgent(ctx context.Context, agent legionagents.Entry, item contracts.Envelope) (recipientVerdict, error) {
-	if h.sessionAccess == nil || item.Source != "dispatch" {
-		return recipientVerdict{outcome: recipientAllowed}, nil
-	}
-	switch h.privacy.current() {
-	case bus.PrivacyAnswerOpen:
-		return recipientVerdict{outcome: recipientAllowed}, nil
-	case bus.PrivacyAnswerRestricted:
-	default:
-		return recipientVerdict{}, errPrivacyAnswerUnknown
-	}
-	credential := bus.SessionCredential{Broker: true}
-	if project := agentProject(agent); project != "" {
+	credential := listenerwire.SessionCredential{Broker: true}
+	if project := contracts.RoleProject(agent.RoleToken); project != contracts.NoProject {
 		credential.Projects, credential.HeldTo = []string{project}, project
 	}
-	answer, err := h.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{Session: agent.SessionID, Credential: &credential, Item: &item})
-	if err != nil {
-		return recipientVerdict{}, err
-	}
-	switch current := h.privacy.current(); {
-	case answer.Allowed && current != "":
-		return recipientVerdict{outcome: recipientAllowed, judged: true, payload: answer.Payload, payloadSummary: answer.PayloadSummary,
-			omitInReplyTo: answer.OmitInReplyTo, seesAll: answer.SeesAll}, nil
-	case !answer.Allowed && current == bus.PrivacyAnswerRestricted:
-		return recipientVerdict{outcome: recipientRefused}, nil
-	}
-	return recipientVerdict{}, errPrivacyAnswerUnknown
+	return recipientAccess{access: h.sessionAccess, privacy: h.privacy}.judge(ctx, item.Source, func(context.Context) (bus.DispatchSessionAccessRequest, bool, error) {
+		return bus.DispatchSessionAccessRequest{Session: agent.SessionID, Credential: &credential, Item: &item}, true, nil
+	}, func(context.Context) (bool, error) { return true, nil })
 }
 
 type handoffFailed struct {

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // DispatchSessionAccessSubject is where a listener in the cluster asks Dispatch about a session's credential.
@@ -66,41 +66,24 @@ var ErrItemUndecided = fmt.Errorf("%w: Dispatch cannot judge it yet", ErrAuthori
 
 const dispatchSessionAccessConcurrent = 16
 
-// SessionCredential is the credential facts a session receives under.
-type SessionCredential struct {
-	Person   string   `json:"person"`
-	Projects []string `json:"projects"`
-	Broker   bool     `json:"broker"`
-	HeldTo   string   `json:"held_to,omitempty"`
-}
-
-// Equal reports whether both name the same credential facts.
-func (c SessionCredential) Equal(other SessionCredential) bool {
-	return c.Person == other.Person && c.Broker == other.Broker && c.HeldTo == other.HeldTo && slices.Equal(c.Projects, other.Projects)
-}
-
-// Clone answers a copy that shares no slice with c.
-func (c SessionCredential) Clone() SessionCredential {
-	c.Projects = slices.Clone(c.Projects)
-	return c
-}
-
-// SessionAccessRegistration is a session's receiving registration, which listenerwire.SessionAccessView
-// answers. A null credential is unknown.
-type SessionAccessRegistration struct {
-	SessionID    string             `json:"session_id"`
-	Credential   *SessionCredential `json:"credential"`
-	Registration string             `json:"registration"`
-}
-
-// DispatchSessionAccessRequest reports a credential use when Item is nil, and otherwise
-// authorizes an item without recording a use. ServeDispatchSessionAccess sets AtEdge from the
-// subject that the request came on: no request can say it of itself.
+// DispatchSessionAccessRequest reports a credential use when it holds no item, and otherwise asks without recording a use
+// whether the session may receive one: the Item that it holds, or the Named one, which is lost or too large to ask with.
+// An answer about a Named item covers no word of it. ServeDispatchSessionAccess sets AtEdge from the subject that the
+// request came on: no request can say it of itself.
 type DispatchSessionAccessRequest struct {
-	Session    string              `json:"session"`
-	Credential *SessionCredential  `json:"credential"`
-	Item       *contracts.Envelope `json:"item,omitempty"`
-	AtEdge     bool                `json:"-"`
+	Session    string                          `json:"session"`
+	Credential *listenerwire.SessionCredential `json:"credential"`
+	Item       *contracts.Envelope             `json:"item,omitempty"`
+	Named      *listenerwire.SessionAccessItem `json:"named,omitempty"`
+	AtEdge     bool                            `json:"-"`
+}
+
+func (request DispatchSessionAccessRequest) asks() bool {
+	return request.Item != nil || request.Named != nil
+}
+
+func (request DispatchSessionAccessRequest) valid() bool {
+	return request.Session != "" && (request.Item == nil || request.Named == nil)
 }
 
 // DispatchSessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use
@@ -138,6 +121,7 @@ func (answer DispatchSessionAccessAnswer) verdict() DispatchSessionAccessAnswer 
 type DispatchSessionAccess struct {
 	client           *Client
 	subject, replies string
+	missing          *metrics.Counter
 }
 
 // NewDispatchSessionAccess asks over client as a listener in the cluster.
@@ -150,21 +134,54 @@ func NewEdgeDispatchSessionAccess(client *Client, machineID string) *DispatchSes
 	return &DispatchSessionAccess{client: client, subject: EdgeSessionAccessSubject(machineID), replies: EdgeSessionAccessReplyPrefix(machineID)}
 }
 
-// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing. It is
-// ErrAuthorizationAnswerMissing where Dispatch did not answer, but not where ctx ended first, which says nothing of
-// Dispatch, and ErrItemUndecided where Dispatch answered that it cannot judge the item yet.
+const (
+	sessionAccessNoAnswer  = "no_answer"
+	sessionAccessUndecided = "undecided"
+)
+
+// CountMissingAnswers counts on registry each question about an item that ends in ErrAuthorizationAnswerMissing. A caller
+// calls it before the first Request.
+func (s *DispatchSessionAccess) CountMissingAnswers(registry *metrics.Registry) {
+	s.missing = registry.NewCounter("envoy_session_access_answers_missing_total",
+		"Questions to Dispatch whether a session may have an item that ended without a decision, by reason: no_answer, Dispatch did not answer in time or could not be asked; undecided, Dispatch answered that it cannot judge the item yet. The item waits, and the question is asked again")
+	for _, reason := range []string{sessionAccessNoAnswer, sessionAccessUndecided} {
+		s.missing.Declare([2]string{"reason", reason})
+	}
+}
+
+// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing. It is a
+// MessageTooLargeError where the request does not fit the server's max payload. It is ErrAuthorizationAnswerMissing where
+// Dispatch did not answer, but not where ctx ended first, which says nothing of Dispatch, and ErrItemUndecided where
+// Dispatch answered that it cannot judge the item yet.
 func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
+	answer, err := s.request(ctx, request)
+	if request.asks() && errors.Is(err, ErrAuthorizationAnswerMissing) {
+		reason := sessionAccessNoAnswer
+		if errors.Is(err, ErrItemUndecided) {
+			reason = sessionAccessUndecided
+		}
+		s.missing.Inc([2]string{"reason", reason})
+	}
+	return answer, err
+}
+
+func (s *DispatchSessionAccess) request(ctx context.Context, request DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
 	data, err := json.Marshal(request)
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
+	question := &nats.Msg{Subject: s.subject, Data: data}
+	if err := s.client.checkSend(question); err != nil {
+		return DispatchSessionAccessAnswer{}, err
+	}
 	asking, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, dispatchSessionAccessTimeout)
 	defer cancel()
-	message, err := askOnOwnReply(asking, s.client, repliesUnder(s.replies), &nats.Msg{Subject: s.subject, Data: data})
-	switch {
-	case err != nil && ctx.Err() != nil:
-		return DispatchSessionAccessAnswer{}, err
-	case err != nil:
+	message, err := askOnOwnReply(asking, s.client, repliesUnder(s.replies), question)
+	if err != nil {
+		err = s.client.refused(err, question)
+		if ctx.Err() != nil || errors.Is(err, ErrTooLarge) {
+			return DispatchSessionAccessAnswer{}, err
+		}
 		return DispatchSessionAccessAnswer{}, fmt.Errorf("%w: %w", ErrAuthorizationAnswerMissing, err)
 	}
 	var answer DispatchSessionAccessAnswer
@@ -181,17 +198,11 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 }
 
 func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
-	replies := DispatchSessionAccessReplyPrefix
-	if msg.Subject != DispatchSessionAccessSubject {
-		machine, edge := strings.CutPrefix(msg.Subject, edgeSessionAccessPrefix)
-		machine, whole := strings.CutSuffix(machine, edgeSessionAccessSuffix)
-		if !edge || !whole || machine == "" || strings.Contains(machine, ".") {
-			return false, false
-		}
-		atEdge, replies = true, DispatchSessionAccessEdgeReplyPrefix+machine+"."
+	if msg.Subject == DispatchSessionAccessSubject {
+		return false, asksUnder(msg, DispatchSessionAccessReplyPrefix)
 	}
-	token, own := strings.CutPrefix(msg.Reply, replies)
-	return atEdge, own && token != "" && !strings.Contains(token, ".")
+	machine, own := edgeAsker(msg, edgeSessionAccessPrefix, edgeSessionAccessSuffix, DispatchSessionAccessEdgeReplyPrefix)
+	return machine != "", own
 }
 
 type sessionAccessPool struct{ atEdge, item bool }
@@ -201,10 +212,11 @@ type sessionAccessPool struct{ atEdge, item bool }
 // reply address is not that asker's own, is neither judged nor answered. Both are read from the
 // message: a push consumer has the server deliver a stored message on any subject, under its stream
 // subject and with an acknowledgement for a reply. The edges have slots of their own, so a
-// broken-in one keeps no listener of the cluster from an answer. The asker learns an ErrItemUndecided
-// of handle, and of any other error only that there was one. The context of handle ends before the
-// asker's own wait does, so an item that Dispatch cannot judge in time gets Dispatch's error, and its
-// listener does not take it for one that nobody answered.
+// broken-in one keeps no listener of the cluster from an answer. A question about an item that finds
+// no free slot is answered as undecided, since that says nothing of the item. The asker learns an
+// ErrItemUndecided of handle, and of any other error only that there was one. The context of handle
+// ends before the asker's own wait does, so an item that Dispatch cannot judge in time gets
+// Dispatch's error, and its listener does not take it for one that nobody answered.
 func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error)) (func(), error) {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	slots := map[sessionAccessPool]chan struct{}{}
@@ -241,7 +253,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		if stopped {
 			return false
 		}
-		pool := slots[sessionAccessPool{atEdge: request.AtEdge, item: request.Item != nil}]
+		pool := slots[sessionAccessPool{atEdge: request.AtEdge, item: request.asks()}]
 		select {
 		case pool <- struct{}{}:
 			running.Go(func() {
@@ -259,13 +271,13 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			return
 		}
 		var request DispatchSessionAccessRequest
-		if err := json.Unmarshal(msg.Data, &request); err != nil || request.Session == "" {
+		if err := json.Unmarshal(msg.Data, &request); err != nil || !request.valid() {
 			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "invalid session access request"})
 			return
 		}
 		request.AtEdge = atEdge
 		if busy := begin(msg, request); busy {
-			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "session access busy"})
+			respond(msg, atEdge, DispatchSessionAccessAnswer{Undecided: request.asks(), Error: "session access busy"})
 		}
 	}, DispatchSessionAccessQueue)
 	end := sync.OnceFunc(func() {

@@ -111,12 +111,14 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 		}
 		basis = relayed.data(basis)
 	}
+	unasked := false
 	if socket.sockets.recipient != nil {
 		message := bus.SessionMessage{
 			Subject: original.Subject, Header: nats.Header{native.HeaderOriginSubject: {original.Keep.Origin}},
 			Data: basis, StreamSeq: original.Sequence, StoredAt: original.Time,
 		}
 		recipient := socket.sockets.recipient(ctx, socket.session, message)
+		unasked = recipient.tooLarge != nil
 		if recipient.action != framePass {
 			return noticeHold(withheldNoticeRecipient), nil
 		}
@@ -144,6 +146,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
+	notice.unasked = unasked
 	epochless, err := notice.canonical(basis)
 	if err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
@@ -217,6 +220,7 @@ type claimedNotice struct {
 	event                                      bus.SessionMessage
 	streamID                                   string
 	limit, eventHeader, noticeHeader, issuedAt int64
+	unasked                                    bool
 }
 
 func (socket *relaySocket) readNotice(msg *nats.Msg, subject, streamID string, seq uint64) (claimedNotice, error) {
@@ -244,6 +248,9 @@ func (n claimedNotice) fitting(data []byte, header int64, epochless bool) ([]byt
 	event := n.event
 	event.Data = data
 	message := newTooLargeMessage(event, n.streamID, int64(len(data))+header, n.limit, n.issuedAt)
+	if n.unasked {
+		message = message.byIDsAlone()
+	}
 	if epochless {
 		message = message.beforeHolderEpoch()
 	}
@@ -252,7 +259,7 @@ func (n claimedNotice) fitting(data []byte, header int64, epochless bool) ([]byt
 }
 
 func (n claimedNotice) canonical(data []byte) (epochless bool, err error) {
-	if frameSize := int64(len(data)) + n.eventHeader; frameSize <= n.limit {
+	if frameSize := int64(len(data)) + n.eventHeader; frameSize <= n.limit && !n.unasked {
 		return false, fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", n.event.StreamSeq, frameSize, n.limit)
 	}
 	var unbuilt error
@@ -270,7 +277,7 @@ func (n claimedNotice) canonical(data []byte) (epochless bool, err error) {
 }
 
 func (n claimedNotice) replacement(data []byte, epochless bool) (*json.RawMessage, error) {
-	if int64(len(data))+n.eventHeader > n.limit {
+	if n.unasked || int64(len(data))+n.eventHeader > n.limit {
 		notice, err := n.fitting(data, n.eventHeader, epochless)
 		if err != nil {
 			return nil, err

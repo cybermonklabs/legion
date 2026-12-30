@@ -83,6 +83,7 @@ type relaySockets struct {
 	repositories              *edgeRepositories
 	recipient                 func(context.Context, string, bus.SessionMessage) frameVerdict
 	dispatchJudges            func() bool
+	records                   *censusRecords
 	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration
@@ -177,17 +178,20 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, refusal)
 		return
 	}
+	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
 	defer s.release(socket)
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, nil)
 	if err != nil {
 		return
 	}
+	socket.pairing = s.records.socketOpened(session)
+	s.records.testHooks().socketBeforeAttach()
 	if !s.attach(socket, conn) {
+		s.records.socketClosed(socket.pairing, session, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, relaySocketReasonStopping), time.Now().Add(relaySocketWriteWait))
 		_ = conn.Close()
 		return
 	}
-	s.logger.Info("listener: relay socket opened", slog.String("session_id", session))
 	socket.read()
 }
 
@@ -228,6 +232,7 @@ type relaySocket struct {
 	sockets      *relaySockets
 	conn         *websocket.Conn
 	session      string
+	pairing      uint64
 	admitted     ciphertoken.Caller
 	caller       *relayCaller
 	expires      time.Time
@@ -305,7 +310,11 @@ func (socket *relaySocket) read() {
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
-			socket.end(0, "")
+			recorded := 0
+			if errors.Is(err, websocket.ErrReadLimit) {
+				recorded = websocket.CloseMessageTooBig
+			}
+			socket.endRecorded(0, "", recorded)
 			_ = conn.Close()
 			<-socket.pumped
 			return
@@ -612,7 +621,7 @@ func (socket *relaySocket) write(frame any) error {
 		return err
 	}
 	if err := writeFragments(socket.conn, frame); err != nil {
-		if socket.ended.Load() {
+		if socket.ended.Load() || errors.Is(err, websocket.ErrCloseSent) {
 			return errRelaySocketEnded
 		}
 		return err
@@ -658,8 +667,11 @@ func (socket *relaySocket) endNATS(step string, err error) {
 	socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 }
 
-func (socket *relaySocket) end(code int, reason string) {
+func (socket *relaySocket) end(code int, reason string) { socket.endRecorded(code, reason, code) }
+
+func (socket *relaySocket) endRecorded(code int, reason string, recorded int) {
 	socket.endOnce.Do(func() {
+		socket.sockets.records.socketClosed(socket.pairing, socket.session, recorded, reason)
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs
@@ -720,7 +732,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !errors.Is(err, websocket.ErrCloseSent) && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()

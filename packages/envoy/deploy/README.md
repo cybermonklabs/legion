@@ -468,7 +468,7 @@ While no answer was ever stored, or it is `open`, a listener delivers Dispatch's
 A missing bucket counts as no stored answer, except with `ENVOY_STREAMS_OPERATOR_MADE=1`: there the listener cannot tell the answer until the topology Job has made the bucket.
 While it is `restricted`, Dispatch authorizes each item, and an item waits while no Dispatch answers.
 Such an item does not run out where a listener can move it into the [waiting-items store](#waiting-items-store).
-Elsewhere it ends at its limit: the notification stream's 72 hours for a session, and one hour by default for a comment or message that is kept for a role.
+Elsewhere it stays where it is and ends at the notification stream's age of 72 hours, also where it is kept for a role.
 A listener holds Dispatch's items and answers `503` to a request that needs the answer while the hub refuses the read, while the stored value is no valid answer, once an answer it has read is gone, and once its last read is 30 seconds old.
 The `503`'s code is `private_projects_unknown` where it is not known what the request may do, and `authorization_answer_missing` where it is not known who may receive the request's message.
 `envoy_privacy_answer_unknown` then reads 1, and the log line `listener holds no privacy answer it may act on` gives the reason, with the name of a bucket that is missing and the step that makes it.
@@ -504,7 +504,7 @@ No codec, reader, writer or recovery of the floor runs yet.
 `envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing.
 A cluster listener with a NATS user of its own moves such an item there before the item's limit, and also stores it for an edge listener that asks.
 The one that holds its machine id's delivery lease gives the item back within about 30 seconds of the answer's return.
-Where the bucket or a listener's grant is missing, such an item ends at its limit: 72 hours for a session, and one hour by default for a comment or message that is kept for a role.
+Where the bucket or a listener's grant is missing, such an item stays where it is and ends at the notification stream's age of 72 hours, also where it is kept for a role.
 A listener that runs as its host's NATS user (`ENVOY_LISTENER_ROLE=host`) stores none, and logs one ERROR once the stored privacy answer is `restricted`.
 It has three file-backed replicas and no expiry, and at its limit of 4 GiB it refuses new items and drops none.
 At 16,823 bytes a second, the rate measured on the notification stream, 4 GiB is about three days of that stream's whole traffic.
@@ -515,6 +515,7 @@ A full store is a delivery incident, since a listener cannot acknowledge the sou
 Restore the session-access answers and let the listener drain the store.
 Never purge or delete the store to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
 Alert also when a listener's `envoy_waiting_items_unreachable` stays at 1: it then could not read every item of the store, so an item can wait on after its answer returned.
+Alert too when `envoy_session_access_answers_missing_total` keeps rising with the reason `no_answer`: Dispatch then does not answer the listener's questions, and the items wait.
 The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) does not use the store, since Dispatch's user has no grant on it, and its gauge stays at 0.
 
 Before you deploy a listener of this release:
@@ -853,7 +854,7 @@ This table lists what this Compose deployment requires or sets.
 | `DISPATCH_PORT` | Compose defaults to `8766` and uses the set port for the health check. |
 | `DISPATCH_IDENTITY` | Compose defaults to `cookie`. |
 | `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change `ENVOY_LISTENER_PORT`. |
-| `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`. |
+| `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`; left unset or empty, Compose passes an empty value that the container's entrypoint unsets before Dispatch starts, since Dispatch refuses to start on a file setting set to nothing but whitespace (`ENVOY_ACCOUNT_TOKEN_FILE is set but empty`). |
 | `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, set this instead of `ENVOY_ACCOUNT_TOKEN_FILE` because the container refuses to start if both are empty. |
 | `DISPATCH_NATS_TOKEN_DIR` | If you set this, Compose binds that host directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`; unset or empty, Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential ([Dispatch's NATS credential](#dispatchs-nats-credential)). |
 | `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell, but leave it unset to use the App key in `app.json` on the named data volume. |

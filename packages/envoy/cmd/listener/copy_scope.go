@@ -48,7 +48,7 @@ func (m *sessionRelays) scopeOf(reader string, msg bus.SessionMessage) copyScope
 }
 
 func (m *sessionRelays) dispatchJudges() bool {
-	return m.cfg.sessionAccess != nil && m.cfg.privacy.current() == bus.PrivacyAnswerRestricted
+	return m.cfg.recipientAccess().stands() && m.cfg.privacy.current() == bus.PrivacyAnswerRestricted
 }
 
 func (socket *relaySocket) scopeOf(subject, origin string, data []byte) copyScope {

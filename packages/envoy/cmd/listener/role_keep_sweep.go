@@ -329,8 +329,8 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	if head.cursorSeq != 0 && walked[0].Sequence <= head.cursor.Kept {
 		hold.finished(bus.KeptPosition{Sequence: head.cursorSeq, Stored: head.written})
 	}
-	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.Sequence > head.cursor.Kept }); first >= 0 {
-		hold.at(lane.role, keptSweepHoldLeft, walked[first:])
+	if left := slices.DeleteFunc(slices.Clone(walked), func(c walkedKeptCopy) bool { return head.cursor.Settled(c.Sequence) }); len(left) != 0 {
+		hold.at(lane.role, keptSweepHoldLeft, left)
 	}
 	if !head.left {
 		return false
@@ -422,8 +422,9 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 }
 
 type keptLaneWait struct {
-	lane keptLane
-	from uint64
+	lane   keptLane
+	from   uint64
+	passed []uint64
 }
 
 func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane, release func()) []keptLaneWait {
@@ -468,8 +469,8 @@ func sweptRoleHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	outcomes, err := handOverKeptLanes(ctx, cfg, lanes, cfg.now, guard)
 	for _, outcome := range outcomes {
 		handover := outcome.handover
-		if handover.waiting != 0 && roleKeepable(roles.Resolution{State: handover.resolved}) {
-			waiting = append(waiting, keptLaneWait{lane: outcome.lane, from: handover.waiting})
+		if (handover.waiting != 0 || len(handover.passed) != 0) && roleKeepable(roles.Resolution{State: handover.resolved}) {
+			waiting = append(waiting, keptLaneWait{lane: outcome.lane, from: handover.waiting, passed: handover.passed})
 		}
 	}
 	return waiting, err
@@ -501,7 +502,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			return
 		}
 		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
-		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg, wait.lane, wait.from, now, cfg.keptScanBound())
+		laneWakes, err := wait.wakes(readCtx, cfg, now)
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
@@ -518,6 +519,37 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 }
 
+func (w keptLaneWait) wakes(ctx context.Context, cfg listenerDeliveryHandlerConfig, now time.Time) (bool, error) {
+	for _, seq := range w.passed {
+		stored, err := readPassedKeptCopy(ctx, cfg, w.lane, seq)
+		if errors.Is(err, errKeptCopyLeftStream) || errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if keptCopyWakesItsRole(w.lane, stored, now) {
+			return true, nil
+		}
+	}
+	if w.from == 0 {
+		return false, nil
+	}
+	return keptLaneWakesItsRole(ctx, cfg, w.lane, w.from, now, cfg.keptScanBound())
+}
+
+func keptCopyWakesItsRole(lane keptLane, stored bus.StoredMessage, now time.Time) bool {
+	if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+		return false
+	}
+	frame, err := roleframe.Read(stored.Data)
+	if err != nil {
+		return false
+	}
+	item := frame.Envelope()
+	return bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role)
+}
+
 func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, from uint64, now time.Time, scanMax int) (bool, error) {
 	after, searched := from-1, bus.KeptSearch{}
 	for range scanMax {
@@ -531,14 +563,7 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, after+1, err)
 		}
 		after = stored.Sequence
-		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
-			continue
-		}
-		frame, err := roleframe.Read(stored.Data)
-		if err != nil {
-			continue
-		}
-		if item := frame.Envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
+		if keptCopyWakesItsRole(lane, stored, now) {
 			return true, nil
 		}
 	}

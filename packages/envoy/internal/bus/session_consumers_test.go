@@ -168,8 +168,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 		return &nats.Msg{Subject: DeliverSubject("ses_abc"), Reply: "_INBOX.relay.token", Header: header, Data: make([]byte, data)}
 	}
 
-	ctx := testwait.Context(t)
-	err := consumers.Publish(ctx, frame(limit-headerBytes+1))
+	err := consumers.PublishNow(frame(limit - headerBytes + 1))
 	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("publish of a frame one byte past the max payload = %v, want ErrTooLarge, an ErrRefused", err)
 	}
@@ -179,7 +178,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	if !consumers.client.Connection().IsConnected() {
 		t.Fatalf("the refusal left the connection %v, want it connected", consumers.client.Connection().Status())
 	}
-	if err := consumers.Publish(ctx, frame(limit-headerBytes)); err != nil {
+	if err := consumers.PublishNow(frame(limit - headerBytes)); err != nil {
 		t.Fatalf("publish of a frame at the max payload: %v", err)
 	}
 }

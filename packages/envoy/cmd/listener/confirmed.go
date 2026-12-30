@@ -530,6 +530,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 }
 
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string) {
+	record.writeRoleSend()
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
@@ -586,12 +587,15 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					return
 				}
 			}
-			allowed, authErr := d.delivery.recipientAllows(ctx, send.holder, send.item)
+			recipient, authErr := d.delivery.judgeRecipient(ctx, send.holder, send.item)
+			if authErr == nil && send.connectedOnly && recipient.outcome == recipientUndecided {
+				authErr = errRecipientUndecided
+			}
 			if authErr != nil {
 				send.refused(authErr)
 				return
 			}
-			if !allowed {
+			if recipient.outcome != recipientAllowed {
 				send.noHolder(roles.Resolution{State: roles.Unclaimed})
 				return
 			}

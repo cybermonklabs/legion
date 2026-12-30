@@ -231,17 +231,11 @@ func (cfg listenerDeliveryHandlerConfig) copyUnanswered(ctx context.Context, rol
 	return errors.Is(err, bus.ErrAuthorizationAnswerMissing)
 }
 
-func (cfg listenerDeliveryHandlerConfig) keptCopyWaits(ctx context.Context, role, holder string, stored bus.StoredMessage, claim keptCopyClaim, judged keptCopyVerdict, now time.Time) bool {
+func (cfg listenerDeliveryHandlerConfig) keptCopyEndsSoon(stored bus.StoredMessage, claim keptCopyClaim, judged keptCopyVerdict, now time.Time) bool {
 	if cfg.waiting == nil || now.Add(waitingRoleMargin).Before(keptCopyDeadline(stored)) {
 		return false
 	}
-	switch {
-	case judged.step == keptCopyForward, judged.step == keptCopyWait:
-	case judged.drop.Reason == rolenotice.Expired && claim.kind != keptCopyExpiryClaimed:
-	default:
-		return false
-	}
-	return cfg.copyUnanswered(ctx, role, holder, judged.item, stored.Keep.Origin)
+	return judged.step == keptCopyForward || judged.step == keptCopyWait || judged.drop.Reason == rolenotice.Expired && claim.kind != keptCopyExpiryClaimed
 }
 
 func (cfg listenerDeliveryHandlerConfig) keepForEdge(ctx context.Context, machine string, request bus.EdgeWaitingRequest) error {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -44,8 +47,8 @@ func TestAWaitingItemIsStoredOnceAndLeavesOnlyOnceTheStreamHoldsIt(t *testing.T)
 	header := nats.Header{"Envoy-Waits-For": {"session:one"}}
 	require.NoError(t, items.Hold(ctx, "key-one", header, []byte("the item")))
 	require.NoError(t, items.Hold(ctx, "key-one", header, []byte("the item")), "a second listener that stores the same item")
-	require.Error(t, items.Hold(ctx, "key-one", header, []byte("another item")), "another text under the item's key")
-	require.Error(t, items.Hold(ctx, "key-one", nats.Header{"Envoy-Waits-For": {"session:two"}}, []byte("the item")), "another receiver under the item's key")
+	require.ErrorContains(t, items.Hold(ctx, "key-one", header, []byte("another item")), "holds another item under its key", "another text under the item's key")
+	require.ErrorContains(t, items.Hold(ctx, "key-one", nats.Header{"Envoy-Waits-For": {"session:two"}}, []byte("the item")), "holds another item under its key", "another receiver under the item's key")
 	require.NoError(t, items.Hold(ctx, "key-two", header, []byte("the next item")))
 
 	first, err := items.Next(ctx, 0)
@@ -72,6 +75,29 @@ func TestAWaitingItemIsStoredOnceAndLeavesOnlyOnceTheStreamHoldsIt(t *testing.T)
 	require.NoError(t, items.HandOut(ctx, second, subject, nil, "id-two"))
 	_, err = items.Next(ctx, 0)
 	require.ErrorIs(t, err, nats.ErrMsgNotFound)
+}
+
+func TestAWaitingItemThatLeavesIsErased(t *testing.T) {
+	t.Parallel()
+	client, ctx := keptClient(t), testnats.Context(t)
+	createWaitingItems(t, client, 1<<20)
+	items := bus.NewWaitingItems(client)
+	require.NoError(t, items.Hold(ctx, "key-one", nil, []byte("the text of a private project")))
+	item, err := items.Next(ctx, 0)
+	require.NoError(t, err)
+	deletes, err := client.Connection().SubscribeSync("$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items")
+	require.NoError(t, err)
+
+	require.NoError(t, items.HandOut(ctx, item, "notifications.agent.one", nil, "id-one"))
+	request, err := deletes.NextMsgWithContext(ctx)
+	require.NoError(t, err)
+	var asked struct {
+		Sequence uint64 `json:"seq"`
+		NoErase  bool   `json:"no_erase"`
+	}
+	require.NoError(t, json.Unmarshal(request.Data, &asked))
+	require.Equal(t, item.Revision, asked.Sequence)
+	require.False(t, asked.NoErase, "the server may leave the item's text on its disk")
 }
 
 func TestAStoreThatIsAbsentOrFullTakesNoWaitingItem(t *testing.T) {
@@ -136,6 +162,61 @@ func TestSessionAccessTellsAMissingAnswerFromAnError(t *testing.T) {
 	}
 }
 
+func TestEachQuestionThatEndsWithoutADecisionIsCounted(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	const series = "envoy_session_access_answers_missing_total"
+	credential := &listenerwire.SessionCredential{Person: "alice@example.com"}
+	item, named := &contracts.Envelope{EventID: "event"}, &listenerwire.SessionAccessItem{EventID: "event", SourceEventID: "source"}
+	type asker struct {
+		name     string
+		access   *bus.DispatchSessionAccess
+		registry *metrics.Registry
+	}
+	askers := []asker{
+		{"a cluster listener", bus.NewDispatchSessionAccess(client), metrics.New()},
+		{"an edge listener", bus.NewEdgeDispatchSessionAccess(client, "edge-a"), metrics.New()},
+	}
+	requireCounted := func(by asker, when string, noAnswer, undecided int) {
+		t.Helper()
+		lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(string(by.registry.Text(series))), "\n"), func(line string) bool { return strings.HasPrefix(line, "#") })
+		require.ElementsMatch(t, []string{fmt.Sprintf(`%s{reason="no_answer"} %d`, series, noAnswer), fmt.Sprintf(`%s{reason="undecided"} %d`, series, undecided)}, lines, "%s %s", by.name, when)
+	}
+	for _, by := range askers {
+		by.access.CountMissingAnswers(by.registry)
+		requireCounted(by, "before its first question", 0, 0)
+		for _, request := range []bus.DispatchSessionAccessRequest{
+			{Session: "one", Credential: credential, Item: item},
+			{Session: "one", Credential: credential, Named: named},
+			{Session: "one", Credential: credential},
+		} {
+			_, err := by.access.Request(testwait.Context(t), request)
+			require.ErrorIs(t, err, bus.ErrAuthorizationAnswerMissing, by.name)
+		}
+		requireCounted(by, "after two questions and a use report that no Dispatch answers", 2, 0)
+	}
+
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		switch request.Session {
+		case "undecided":
+			return bus.DispatchSessionAccessAnswer{}, bus.ErrItemUndecided
+		case "failing":
+			return bus.DispatchSessionAccessAnswer{}, errors.New("the item cannot be read")
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: request.Session == "allowed"}, nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	require.NoError(t, client.Connection().Flush())
+	for _, by := range askers {
+		for _, session := range []string{"undecided", "failing", "allowed", "refused"} {
+			_, err := by.access.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: session, Credential: credential, Item: item})
+			require.Equal(t, session == "undecided" || session == "failing", err != nil, "%s asks for the session %s: %v", by.name, session, err)
+		}
+		requireCounted(by, "after one undecided answer among others", 2, 1)
+	}
+}
+
 func TestAnEdgesWaitingRequestIsServedOnItsOwnMachinesSubjectsAlone(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
@@ -143,7 +224,7 @@ func TestAnEdgesWaitingRequestIsServedOnItsOwnMachinesSubjectsAlone(t *testing.T
 		machine string
 		request bus.EdgeWaitingRequest
 	}
-	served := make(chan asked, 8)
+	served := make(chan asked, 16)
 	stop, err := bus.ServeEdgeWaiting(t.Context(), client, func(_ context.Context, machine string, request bus.EdgeWaitingRequest) error {
 		served <- asked{machine, request}
 		if request.Session == "refused" {
@@ -167,18 +248,26 @@ func TestAnEdgesWaitingRequestIsServedOnItsOwnMachinesSubjectsAlone(t *testing.T
 	conn := client.Connection()
 	data, err := json.Marshal(request)
 	require.NoError(t, err)
-	for _, forged := range []*nats.Msg{
-		{Subject: bus.EdgeWaitingSubject("edge-a"), Reply: bus.EdgeWaitingMachineReplyPrefix("edge-b") + "token", Data: data},
-		{Subject: bus.EdgeWaitingSubject("edge-a"), Reply: "_INBOX.any.token", Data: data},
-	} {
-		answers, err := conn.SubscribeSync(forged.Reply)
-		require.NoError(t, err)
-		require.NoError(t, conn.PublishMsg(forged))
-		require.NoError(t, bus.AskEdgeWaiting(testwait.Context(t), client, "edge-c", request), "a later request, which shows that the forged one was read")
-		require.Equal(t, bus.ListenerSpelling("edge-c"), testwait.Receive(t, "the later request", served).machine, "the forged request to %s was served", forged.Reply)
-		if _, err := answers.NextMsg(10 * time.Millisecond); !errors.Is(err, nats.ErrTimeout) {
-			t.Fatalf("the forged request to %s was answered: %v", forged.Reply, err)
+	watched, err := conn.SubscribeSync(">")
+	require.NoError(t, err)
+	forged := []string{
+		"", "_INBOX.any.answer", "$JS.ACK.ENVOY_NOTIFICATIONS.consumer.1.1.1.1.0", "notifications.agent.ses_other", "_INBOX_envoy._waiting_items.answer",
+		"_INBOX_envoy._waiting_edge.answer", "_INBOX_envoy._waiting_edge.edge-a", "_INBOX_envoy._waiting_edge.edge-a.answer.more", "_INBOX_envoy._waiting_edge.edge-b.answer",
+	}
+	for _, reply := range forged {
+		require.NoError(t, conn.PublishMsg(&nats.Msg{Subject: "envoy.waiting.edge.edge-a.v1", Reply: reply, Data: data}))
+	}
+	require.NoError(t, bus.AskEdgeWaiting(testwait.Context(t), client, "edge-c", request), "a later request, which shows that the forged ones were read")
+	require.Equal(t, asked{"edge-c", request}, testwait.Receive(t, "the later request", served))
+	stop()
+	require.NoError(t, conn.Flush())
+	require.Empty(t, served, "a forged request was served")
+	for {
+		message, err := watched.NextMsg(time.Millisecond)
+		if err != nil {
+			break
 		}
+		require.NotContains(t, forged, message.Subject, "a forged request was answered")
 	}
 }
 

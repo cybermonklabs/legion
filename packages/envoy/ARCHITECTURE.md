@@ -82,6 +82,16 @@ The three share one module, which pins their dependency versions, and one image;
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
   A field that several modules read stays in the shared struct.
 
+- `internal/dispatch/api/core` holds the server state, shared request handling and both route registries.
+  The GitHub HTTP handlers and their route declarations live in `internal/dispatch/api/github`.
+  `api/allroutes` imports each package that registers routes.
+  The `api` and `app` packages import it before they mount routes or render the route index and OpenAPI documents.
+
+- API tests compile in subject packages under `internal/dispatch/api/tests`.
+  Editing a subject's tests rebuilds only that subject's test program.
+  Only test targets can link the shared helpers in `api/apitest` and `api/apitest/testserver`.
+  Tests reach private API operations through subject bridge files compiled only with `testhooks`, the tag the module's Bazel test transition already supplies.
+
 - An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
@@ -186,18 +196,19 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
-- A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
-  The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.
+- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
+  The gates before the handler and the kept answer of an `Idempotency-Key` read that declaration.
+  A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
   The handler asks for itself whether its caller reads the row (`requireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
 - Remove a route in the release after its last caller stops using it.
   Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 
-- Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
+- Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
 
-- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
+- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
@@ -213,6 +224,8 @@ The three share one module, which pins their dependency versions, and one image;
   A plan edit that changes the wait graph acquires the existing dependency lock before reading the plans or taking the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
+  The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
@@ -388,6 +401,26 @@ The three share one module, which pins their dependency versions, and one image;
   A try stopped there follows the unsent-delivery cleanup; a request already started keeps its answer window, since ending it early would leave delivery uncertain.
   Calls that carry no send limit keep the client's ordinary request window.
 
+- Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
+  A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
+  The layers a request meets and the judges the route runs for them come from one ordered table, so the route decides a step's rules in the order its write meets them.
+  `judgeCallerRule` judges the caller rule of a step's route, for the kinds of rule that the judged routes declare; a check of a route with any other kind fails until that function judges the kind.
+  The route judges in one read-only transaction and writes nothing.
+  When a route leaves a missing target to its handler, the check stops target-row reads but still reads session ownership on the same transaction for an actor rule that the handler asks first.
+  One function, `commandCallOf`, turns a tool's arguments into what the dispatch command sends for them, and no judge knows the forms an argument takes.
+  It reads nothing, because it runs before any rule: a target named by anything but its id is looked up in the layer that resolves id prefixes, after the limited-token refusals and only on an owner that the caller reads.
+  A value that only the command finds stays a stand-in id, which no answer shows; the rules that do not read it are judged, and the rest is at-call `INPUT_NOT_RESOLVED`.
+  That function is a copy, written by hand, of what the commands of `packages/envoy-client` send, and so are the requests that `TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt` compares it with.
+  No test fails when a command changes what it sends for an argument: the author of that change changes the function and the requests too, or the route's verdicts are wrong.
+  Tests hold the rules by real calls: the capability matrices ask about a call and then make it, for each class of credential, and `TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets` takes its routes from the judges' own registry.
+  A rule that a write gains with no judge that calls it, and no paired call that meets it, fails no test: the advice then says `allowed`, and the write refuses.
+  A refusal that rests on a body member a command can leave out names that member (`inputErrorf`), so the route answers at-call there.
+  No tool checks this, so the author adds the member to the drives of `TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut`.
+
+- A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
+  Capability advice keeps each planned write's limited-token refusal before target resolution, so a denied limited credential learns no hidden target.
+  Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -409,7 +442,7 @@ The three share one module, which pins their dependency versions, and one image;
   It leaves the record alone where the request is reported by then, since the program can have followed the topic again.
   A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
   A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
-  The events are the only record of a request: no table, setting or sweep holds a second copy, and `unsubscribeRequests` (`internal/dispatch/api/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
+  The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
@@ -512,6 +545,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a listener acknowledges an item's source only after the store has confirmed the item: acknowledged first, an item that the store then refuses is lost.
   The stream answers no direct get and refuses purges and rollups.
   A listener reads an item from the stream's leader, lists every page of the stream's subjects, and takes an item out by deleting its one message by sequence, never with the key-value `Delete` or `Purge`.
+  The delete overwrites the item's text, since an item can hold the text of a private project.
   Only dedicated cluster listener users can store, read, list and physically delete items, with replies under `_INBOX_envoy._waiting_items.` (`bus.WaitingItemsReplyPrefix`), since host and Dispatch users see every reply under `_INBOX.`.
   No host, session, edge or Dispatch user reads an item or sees a reply that carries one, and neither does a listener that connects as its host's or Dispatch's user.
   An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
@@ -666,12 +700,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.
   Where Dispatch's projection would still change that event the verdict is no, and the edge listener ends the event, counts it as `recipient_part_hidden` and logs its id and type.
   The reference to an earlier message is the one exception: the verdict says that it has to go, and the edge listener takes it out with the words that it quotes (`contracts.WithoutReplyParent`), so that a person's reply arrives.
-  A role's kept copy stays private until a current eligible holder can take it.
+  The verdict at the send is the last word on a frame: a refusal there sends nothing, and the gap that the frame would have reported goes with the session's next one.
   A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
   Such an agent holds no registration, so the listener asks with the one project of its registry entry, and an entry that places no project allows nothing private.
   A hand-over whose publish failed can be stored all the same, so no wake follows it, since the message would be answered twice.
   One that was not judged published nothing: the durable's holder asks again every 30 s, and the message ends with a wake at the server's last delivery, or at once where 128 messages already wait.
   Such a question ends with the receive term, and these waits are not among the 20 tries that a message gets.
+
+- A role's kept copy stays private until a current eligible holder can take it.
+  A walk of a role's kept lane goes on past a copy that its holder cannot be given, so one hidden message does not hold back the messages behind it.
+  The lane's cursor lists each copy that was passed over (`bus.KeptRoleCursor.Passed`), in the one record that already says how far the lane is, so that no second record can disagree with it.
+  Each walk looks at the listed copies first, oldest first, and a copy leaves the list when it is delivered, when it ends or when the stream no longer holds it.
+  The list holds 100 copies: with a full list the walk stops at the next copy that it would have to pass, and the lane waits there until a listed copy leaves.
+  One question that gets no answer ends the questions of that walk, and it passes every further copy that needs one, since a Dispatch that is away would take the walk's whole time.
 
 - Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
@@ -680,6 +721,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
   A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
   Use reports and item checks retain separate bounded service capacity.
+  An edge relay has 16 messages of a session in flight at most, and an item that waits for a verdict keeps its place: with 16 of them waiting, the session gets nothing more until one is decided or reaches its age.
 
 - The relay of a listener that is not an edge judges a frame in two stages, each by one source.
   The first goes by the list of private projects alone (`privateFrameVerdict`): a list that can be read and is empty passes the frame whole, whatever the stored answer is.
@@ -711,7 +753,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
-  Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`eventAnswerPayload`, `internal/dispatch/api/events.go`), and the stored event keeps it for the reads that decide who may see the event.
+  Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame gives the receiving session its own id and no other session's.
   A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
   `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
@@ -834,7 +876,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
   No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
 
-- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` and `eventline` do.
+  Every Go client of the listener's `/v1` API uses `listenerwire`, and the listener, Dispatch, the webhook intake receiver and the daemon write their lines through `eventline` (`docs/architecture.md`, "Event lines").
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
   Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
@@ -1111,6 +1154,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+
+- Dispatch's server has two builds.
+  The production build passes no Go tag and refuses each setting of the end-to-end tests by name.
+  `dispatchd-test`, the same command built with `-tags testhooks`, takes them; the tests, the browser suite and the acceptance image (`dispatchd-test` stage of `docker/Dockerfile`) start it.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

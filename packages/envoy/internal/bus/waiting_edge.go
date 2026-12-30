@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -55,16 +54,6 @@ func AskEdgeWaiting(ctx context.Context, client *Client, machineID string, reque
 	return nil
 }
 
-func edgeWaitingAsker(msg *nats.Msg) (machine string, own bool) {
-	rest, edge := strings.CutPrefix(msg.Subject, edgeWaitingPrefix)
-	machine, whole := strings.CutSuffix(rest, edgeWaitingSuffix)
-	if !edge || !whole || machine == "" || strings.Contains(machine, ".") {
-		return "", false
-	}
-	token, own := strings.CutPrefix(msg.Reply, EdgeWaitingReplyPrefix+machine+".")
-	return machine, own && token != "" && !strings.Contains(token, ".")
-}
-
 // ServeEdgeWaiting answers the edge listeners until ctx ends or the returned stop is called, and takes client's one core
 // subscription. keep gets the asking machine's token (ListenerSpelling) and answers nil once the item is stored. The edge
 // learns that keep failed, and not why. A request whose subject is no machine's, or whose reply address is not that
@@ -109,7 +98,7 @@ func ServeEdgeWaiting(ctx context.Context, client *Client, keep func(ctx context
 		}
 	}
 	sub, err := client.SubscribeCore(EdgeWaitingSubjects, func(msg *nats.Msg) {
-		machine, own := edgeWaitingAsker(msg)
+		machine, own := edgeAsker(msg, edgeWaitingPrefix, edgeWaitingSuffix, EdgeWaitingReplyPrefix)
 		if !own {
 			return
 		}

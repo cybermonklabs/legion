@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestSessionAccessWaitsForTheServiceAndPropagatesItsFailure(t *testing.T) {
@@ -40,7 +41,7 @@ func TestSessionAccessWaitsForTheServiceAndPropagatesItsFailure(t *testing.T) {
 	}
 	answered := make(chan error, 1)
 	go func() {
-		_, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &bus.SessionCredential{Person: "alice@example.com"}})
+		_, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &listenerwire.SessionCredential{Person: "alice@example.com"}})
 		answered <- err
 	}()
 	testwait.Receive(t, "the session access request", arrived)
@@ -60,7 +61,7 @@ func TestAnAbsentSessionAccessServiceNeverAuthorizes(t *testing.T) {
 	client := keptClient(t)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
 	defer cancel()
-	answer, err := bus.NewDispatchSessionAccess(client).Request(ctx, bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &bus.SessionCredential{}})
+	answer, err := bus.NewDispatchSessionAccess(client).Request(ctx, bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &listenerwire.SessionCredential{}})
 	if err == nil || answer.Allowed {
 		t.Fatalf("absent service answered %+v, %v; want no authorization", answer, err)
 	}
@@ -78,7 +79,8 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()
 			stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-				if (pool{request.AtEdge, request.Item != nil}) == held {
+				asks := request.Item != nil || request.Named != nil
+				if (pool{request.AtEdge, asks}) == held {
 					arrived <- struct{}{}
 					select {
 					case <-release:
@@ -86,7 +88,7 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 						return bus.DispatchSessionAccessAnswer{}, ctx.Err()
 					}
 				}
-				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: request.Item == nil}, nil
+				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: !asks}, nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -96,9 +98,12 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 				t.Fatal(err)
 			}
 			cluster, edge := bus.NewDispatchSessionAccess(client), bus.NewEdgeDispatchSessionAccess(client, "edge-a")
-			ask := func(ctx context.Context, from pool, id string) (bus.DispatchSessionAccessAnswer, error) {
-				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &bus.SessionCredential{Person: "alice"}}
-				if from.item {
+			ask := func(ctx context.Context, from pool, named bool, id string) (bus.DispatchSessionAccessAnswer, error) {
+				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &listenerwire.SessionCredential{Person: "alice"}}
+				switch {
+				case from.item && named:
+					request.Named = &listenerwire.SessionAccessItem{IssueKey: "INFRA-1"}
+				case from.item:
 					request.Item = &contracts.Envelope{Source: "dispatch"}
 				}
 				if from.atEdge {
@@ -113,7 +118,7 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 			completed := make(chan result, 16)
 			for index := range 16 {
 				go func() {
-					answer, err := ask(t.Context(), held, fmt.Sprintf("held-%d", index))
+					answer, err := ask(t.Context(), held, index%2 == 1, fmt.Sprintf("held-%d", index))
 					completed <- result{answer, err}
 				}()
 			}
@@ -121,14 +126,23 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 				testwait.Receive(t, "an occupied request slot", arrived)
 			}
 			for _, other := range pools {
-				answer, err := ask(testwait.Context(t), other, "one more")
-				switch {
-				case other == held:
-					if err == nil || err.Error() != "session access busy" || answer.Allowed {
-						t.Errorf("the seventeenth request of the held pool = %+v, %v; want it refused as busy", answer, err)
+				for _, named := range []bool{false, true} {
+					if named && !other.item {
+						continue
 					}
-				case err != nil || !answer.Allowed || answer.Settled == other.item:
-					t.Errorf("a request of pool %+v = %+v, %v; want it answered", other, answer, err)
+					answer, err := ask(testwait.Context(t), other, named, "one more")
+					switch {
+					case other == held && held.item:
+						if !errors.Is(err, bus.ErrItemUndecided) || answer.Allowed {
+							t.Errorf("the seventeenth question of the held pool, named=%t, = %+v, %v; want it undecided", named, answer, err)
+						}
+					case other == held:
+						if err == nil || errors.Is(err, bus.ErrAuthorizationAnswerMissing) || err.Error() != "session access busy" || answer.Allowed {
+							t.Errorf("the seventeenth use report of the held pool = %+v, %v; want it refused as busy", answer, err)
+						}
+					case err != nil || !answer.Allowed || answer.Settled == other.item:
+						t.Errorf("a request of pool %+v, named=%t, = %+v, %v; want it answered", other, named, answer, err)
+					}
 				}
 			}
 			unblock()
@@ -140,6 +154,38 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAQuestionAboutAnItemAndANamedOneTogetherIsRefused(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	handled := make(chan string, 4)
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		handled <- request.Session
+		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+	})
+	require.NoError(t, err)
+	defer stop()
+	require.NoError(t, client.Connection().Flush())
+	access := bus.NewDispatchSessionAccess(client)
+	item, named := &contracts.Envelope{Source: "dispatch"}, &listenerwire.SessionAccessItem{IssueKey: "INFRA-1"}
+
+	answer, err := access.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "both", Item: item, Named: named})
+	require.EqualError(t, err, "invalid session access request")
+	require.False(t, answer.Allowed)
+
+	for _, control := range []bus.DispatchSessionAccessRequest{{Session: "item alone", Item: item}, {Session: "named alone", Named: named}} {
+		answer, err := access.Request(testwait.Context(t), control)
+		require.NoError(t, err, control.Session)
+		require.True(t, answer.Allowed, control.Session)
+	}
+	stop()
+	close(handled)
+	var sessions []string
+	for session := range handled {
+		sessions = append(sessions, session)
+	}
+	require.Equal(t, []string{"item alone", "named alone"}, sessions, "the questions that Dispatch judged")
 }
 
 func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {

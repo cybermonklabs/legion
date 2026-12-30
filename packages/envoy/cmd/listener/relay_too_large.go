@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,16 +45,25 @@ type relayTooLargePayload struct {
 	Cut            []string `json:"cut,omitempty"`
 }
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
-	frameSize := refusal.Size
-	if judgedBy != "" {
-		unnamed := bus.MessageBytes(frame)
-		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
-		frameSize += int64(bus.MessageBytes(frame) - unnamed)
+type tooLargeFrame struct {
+	msg                bus.SessionMessage
+	streamID, judgedBy string
+	refusal            *bus.MessageTooLargeError
+	unasked            bool
+}
+
+func (m *sessionRelays) publishTooLargeNotice(sessionID string, frame *nats.Msg, held tooLargeFrame) error {
+	msg, refusal := held.msg, held.refusal
+	if held.judgedBy != "" {
+		frame.Header.Set(bus.RelayHeaderProjects, held.judgedBy)
 	}
+	frameSize := int64(bus.MessageBytes(frame))
 	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))
-	message := newTooLargeMessage(msg, streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())
-	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
+	message := newTooLargeMessage(msg, held.streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())
+	if held.unasked {
+		message = message.byIDsAlone()
+	}
+	if m.edgeRefusedNotice(sessionID, held.streamID, msg.StreamSeq) {
 		message = message.beforeHolderEpoch()
 	}
 	notice, payload, err := message.fitting(room)
@@ -120,6 +128,11 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 
 func (m tooLargeMessage) beforeHolderEpoch() tooLargeMessage {
 	m.held.holderEpoch = nil
+	return m
+}
+
+func (m tooLargeMessage) byIDsAlone() tooLargeMessage {
+	m.held.sourceSession, m.held.payloadSummary = "", ""
 	return m
 }
 

@@ -171,8 +171,8 @@ func TestARoleMessageWithheldFromItsHolderIsKeptUnderItsCause(t *testing.T) {
 					t.Fatalf("the stream holds %d forwards to %s, want none", got, holder)
 				}
 				cursor, err := harness.client.ReadKeptRoleCursor(testwait.Context(t), check.role)
-				if err != nil || cursor.Cursor != (bus.KeptRoleCursor{}) {
-					t.Fatalf("role %s's cursor is %+v, %v; want its kept copy neither claimed nor passed", check.role, cursor.Cursor, err)
+				if err != nil || cursor.Cursor.Claiming != 0 || len(cursor.Cursor.Passed) != 1 || cursor.Cursor.Passed[0] != (bus.PassedKeptCopy{Sequence: cursor.Cursor.Kept}) {
+					t.Fatalf("role %s's cursor is %+v, %v; want its kept copy passed over and not claimed", check.role, cursor.Cursor, err)
 				}
 			})
 		}
@@ -205,13 +205,13 @@ func TestAKeptCopyWithheldAfterItsForwardStaysKept(t *testing.T) {
 				t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 			}
 
-			if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); (err != nil) != (verdict.unread != nil) {
-				t.Fatalf("the drain reported %v, want an error only for a check that did not answer", err)
+			if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+				t.Fatalf("the drain reported %v, want the lane walked past the copy", err)
 			}
 
 			requireRecipientUnreadWarnings(t, harness.logs.String(), role, holder, item, verdict.warnings)
 			cursor, err := harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
-			if want := (bus.KeptRoleCursor{ForwardUnconfirmed: kept.sequence}); err != nil || cursor.Cursor != want {
+			if want := (bus.KeptRoleCursor{Kept: kept.sequence, Passed: []bus.PassedKeptCopy{{Sequence: kept.sequence, ForwardUnconfirmed: true}}}); err != nil || !cursor.Cursor.Equal(want) {
 				t.Fatalf("role %s's cursor is %+v, %v; want %+v:\n%s", role, cursor.Cursor, err, want, harness.logs.String())
 			}
 		})

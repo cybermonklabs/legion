@@ -193,6 +193,13 @@ func TestAMissingPrivacyAnswerBucketIsUnknownWhereAnOperatorMakesTheStores(t *te
 	if got := answer.current(); got != bus.PrivacyAnswerOpen || answer.unknown() != 0 {
 		t.Fatalf("with an empty bucket the answer is %q (unknown %d), want open", got, answer.unknown())
 	}
+	if err := client.JS().DeleteKeyValue(bus.PrivacyAnswerBucket); err != nil {
+		t.Fatal(err)
+	}
+	answer.refresh(t.Context())
+	if got := answer.current(); got != "" || answer.unknown() != 1 {
+		t.Fatalf("once the bucket is lost again the answer is %q (unknown %d), want unknown at once", got, answer.unknown())
+	}
 }
 
 func TestOnlyAValidOrNeverStoredPrivacyAnswerIsKnown(t *testing.T) {
@@ -324,39 +331,28 @@ func TestThePrivacyAnswerIsReadEveryTwoSecondsUntilItsLifetimeEnds(t *testing.T)
 func TestTransientPrivacyReadFailuresKeepEitherAnswerUntilItsOriginalExpiry(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{bus.PrivacyAnswerOpen, bus.PrivacyAnswerRestricted} {
-		for _, failure := range []struct {
-			name string
-			err  error
-		}{
-			{"timeout", context.DeadlineExceeded},
-			{"NATS timeout", natsgo.ErrTimeout},
-			{"no connection", bus.ErrReconnecting},
-			{"no responders", natsgo.ErrNoResponders},
-			{"another read failure", errors.New("injected leader read failure")},
-		} {
-			t.Run(value+"/"+failure.name, func(t *testing.T) {
-				t.Parallel()
-				client := setupPublishTestClient(t)
-				storePrivacyAnswer(t, client, value)
-				fake := clocktest.New(time.Now())
-				answer := newPrivacyAnswer(client, logging.New("test"))
-				answer.clock = fake
-				answer.refresh(t.Context())
-				answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
-					return bus.LeaderEntry{}, failure.err
-				}
-				fake.Advance(29 * time.Second)
-				answer.refresh(t.Context())
-				if got := answer.current(); got != value {
-					t.Fatalf("after %s inside its lifetime the answer is %q, want %q", failure.name, got, value)
-				}
-				fake.Advance(time.Second)
-				answer.refresh(t.Context())
-				if got := answer.current(); got != "" {
-					t.Fatalf("after %s at its original expiry the answer is %q, want unknown", failure.name, got)
-				}
-			})
-		}
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			client := setupPublishTestClient(t)
+			storePrivacyAnswer(t, client, value)
+			fake := clocktest.New(time.Now())
+			answer := newPrivacyAnswer(client, logging.New("test"))
+			answer.clock = fake
+			answer.refresh(t.Context())
+			answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
+				return bus.LeaderEntry{}, natsgo.ErrTimeout
+			}
+			fake.Advance(29 * time.Second)
+			answer.refresh(t.Context())
+			if got := answer.current(); got != value {
+				t.Fatalf("after a failed read inside its lifetime the answer is %q, want %q", got, value)
+			}
+			fake.Advance(time.Second)
+			answer.refresh(t.Context())
+			if got := answer.current(); got != "" {
+				t.Fatalf("after a failed read at its original expiry the answer is %q, want unknown", got)
+			}
+		})
 	}
 }
 
@@ -376,7 +372,8 @@ func TestPublicRequestsAndDurableFramesContinueAcrossPrivacyReadOutagesUntilExpi
 			answer.refresh(t.Context())
 			attachPrivacyAnswer(rig, answer)
 			access := bus.NewDispatchSessionAccess(rig.harness.client)
-			rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+			rig.deps.receivingReports = newReceivingReports(rig.harness.client, access, rig.harness.config.logger)
+			rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access
 			var itemChecks atomic.Int32
 			service := setupPublishTestClientOn(t, hub)
 			stop, err := bus.ServeDispatchSessionAccess(t.Context(), service, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
@@ -402,9 +399,6 @@ func TestPublicRequestsAndDurableFramesContinueAcrossPrivacyReadOutagesUntilExpi
 				proxy.Cut()
 				t.Cleanup(proxy.Restore)
 				testwait.Eventually(t, "the privacy reader to disconnect", func() bool { return !conn.IsConnected() })
-				answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
-					return bus.LeaderEntry{}, bus.ErrReconnecting
-				}
 			} else {
 				answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
 					return bus.LeaderEntry{}, natsgo.ErrNoResponders

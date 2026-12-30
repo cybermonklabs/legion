@@ -132,10 +132,15 @@ func (p *privacyAnswer) refresh(ctx context.Context) {
 	}
 	if err != nil {
 		reason := "read_failure"
-		if errors.Is(err, bus.ErrPublishDenied) {
+		switch {
+		case errors.Is(err, bus.ErrPublishDenied):
+			reason = "refused_read"
+		case bus.BucketMissing(err):
+			reason = "missing_bucket"
+		}
+		if reason != "read_failure" {
 			p.view.Store(nil)
 			p.held = false
-			reason = "refused_read"
 		}
 		p.failed(reason, err)
 		return

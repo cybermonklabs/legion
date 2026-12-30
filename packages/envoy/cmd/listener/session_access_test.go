@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/session"
@@ -32,7 +34,7 @@ func listenerAccessService(t *testing.T, rig *privateRig, handle func(context.Co
 	}
 	t.Cleanup(stop)
 	access := bus.NewDispatchSessionAccess(rig.harness.client)
-	rig.deps.sessionAccess = access
+	rig.deps.receivingReports = newReceivingReports(rig.harness.client, access, rig.harness.config.logger)
 	rig.deps.delivery.sessionAccess = access
 	rig.relays.cfg.sessionAccess = access
 	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
@@ -126,7 +128,7 @@ func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 			}
 			entry, state := rig.deps.sessions.Lookup(privIntruder)
 			credential, known := entry.ReceivingCredential()
-			if state != session.Live || !known || !credential.Equal(bus.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
+			if state != session.Live || !known || !credential.Equal(listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
 				t.Fatalf("the report outcome lost the live receiving credential: %+v state=%s", entry, state)
 			}
 			if entry.Receiving.Settled != (outcome == "settled") {
@@ -159,8 +161,7 @@ func TestAnUnsettledReportLeavesTheNextListenerToReportTheCredential(t *testing.
 				awaitReceivingReports(t, rig)
 			}
 			rig.deps.receivingReports.stop()
-			rig.deps.receivingReports = nil
-			rig.deps.initReceivingReports(rig.harness.config.logger)
+			rig.deps.receivingReports = newReceivingReports(rig.harness.client, rig.deps.receivingReports.access, rig.harness.config.logger)
 			reports.Store(0)
 			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the registration at a listener that shares only the stores")
 			awaitReceivingReports(t, rig)
@@ -181,7 +182,7 @@ func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	if state != session.Live || !known {
 		t.Fatalf("the registration supplied no receiving credential: %+v state=%s", entry, state)
 	}
-	arrived := make(chan bus.SessionCredential, 2)
+	arrived := make(chan listenerwire.SessionCredential, 2)
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		arrived <- request.Credential.Clone()
 		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
@@ -220,6 +221,67 @@ func awaitReceivingReports(t *testing.T, rig *privateRig) {
 	})
 }
 
+func TestASessionWhoseReportGetsNoAnswerDropsNoOtherSessionsReport(t *testing.T) {
+	t.Parallel()
+	type report struct {
+		session  string
+		question *natsgo.Msg
+	}
+	rig := newPrivateRig(t)
+	reported := make(chan report, 4*receivingReportWorkers)
+	service := setupPublishTestClientOn(t, rig.url).Connection()
+	if _, err := service.Subscribe(bus.DispatchSessionAccessSubject, func(question *natsgo.Msg) {
+		var request bus.DispatchSessionAccessRequest
+		if err := json.Unmarshal(question.Data, &request); err != nil {
+			t.Errorf("read a report of use: %v", err)
+		}
+		reported <- report{request.Session, question}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rig.deps.receivingReports = newReceivingReports(rig.harness.client, bus.NewDispatchSessionAccess(rig.harness.client), rig.harness.config.logger)
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
+	use := func(sessionID string) {
+		rig.deps.reportReceiving(t.Context(), sessionID, listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"INFRA"}, Broker: true})
+	}
+	answer := func(held report) {
+		t.Helper()
+		if err := held.question.Respond([]byte(`{"allowed":true,"settled":true}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	use("slow")
+	slow := testwait.Receive(t, "the report that gets no answer", reported)
+	var sent []report
+	for i := range receivingReportWorkers - 1 {
+		use(fmt.Sprintf("sent-%02d", i))
+		sent = append(sent, testwait.Receive(t, "a report beside the one without an answer", reported))
+	}
+	var waiting []string
+	for i := range receivingReportWorkers {
+		waiting = append(waiting, fmt.Sprintf("waiting-%02d", i))
+		use(waiting[i])
+	}
+	for _, held := range sent {
+		answer(held)
+	}
+	var arrived []string
+	for range waiting {
+		next := testwait.Receive(t, "the report of a session that had to wait for another's", reported)
+		arrived = append(arrived, next.session)
+		answer(next)
+	}
+	slices.Sort(arrived)
+	if !slices.Equal(arrived, waiting) {
+		t.Errorf("Dispatch got the reports of %q, want one of each of %q", arrived, waiting)
+	}
+	answer(slow)
+	awaitReceivingReports(t, rig)
+}
+
 func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -239,7 +301,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 			rig.handler = apiAuth(listenerAPIAuth{
 				brokers: rig.brokers, edgeProjects: []string{"INFRA", "PRIV"}, logger: rig.harness.config.logger,
 			}, rig.mux)
-			arrived := make(chan bus.SessionCredential, 1)
+			arrived := make(chan listenerwire.SessionCredential, 1)
 			release := make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()
@@ -357,7 +419,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 			}()
 			if row.status != http.StatusForbidden {
 				reported := testwait.Receive(t, "the replacement credential's delayed use report", arrived)
-				want := bus.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
+				want := listenerwire.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
 				if !reported.Equal(want) {
 					t.Fatalf("the replacement use report = %+v, want %+v", reported, want)
 				}
@@ -391,7 +453,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 			}
 			current, found, err := rig.deps.sessions.StoredByWriter(ctx, privIntruder)
 			credential, knownCredential := current.ReceivingCredential()
-			want := bus.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
+			want := listenerwire.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
 			if err != nil || !found || !knownCredential || !credential.Equal(want) || current.AdmissionToken == beforeEntry.AdmissionToken {
 				t.Errorf("the committed registration did not install its receiving credential: %+v, found=%t err=%v", current, found, err)
 			}
@@ -415,7 +477,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	arrived := make(chan bus.SessionCredential, 8)
+	arrived := make(chan listenerwire.SessionCredential, 8)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -434,14 +496,14 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	first := bus.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
-	second := bus.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
-	third := bus.SessionCredential{Person: "third@example.com", Projects: []string{"NEXT"}}
+	first := listenerwire.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
+	second := listenerwire.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
+	third := listenerwire.SessionCredential{Person: "third@example.com", Projects: []string{"NEXT"}}
 	reported := rig.deps.reportReceiving(ctx, privIntruder, first)
 	if got := testwait.Receive(t, "the first report despite the canceled operation", arrived); !got.Equal(first) {
 		t.Fatalf("first report = %+v, want %+v", got, first)
 	}
-	for _, credential := range []bus.SessionCredential{first, second, second, first, third} {
+	for _, credential := range []listenerwire.SessionCredential{first, second, second, first, third} {
 		rig.deps.reportReceiving(ctx, privIntruder, credential)
 	}
 	select {
@@ -450,7 +512,7 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 	default:
 	}
 	unblock()
-	for _, want := range []bus.SessionCredential{second, first, third} {
+	for _, want := range []listenerwire.SessionCredential{second, first, third} {
 		if got := testwait.Receive(t, "the next ordered report", arrived); !got.Equal(want) {
 			t.Errorf("report = %+v, want %+v", got, want)
 		}
@@ -473,9 +535,9 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 func TestAStaleReportSuccessDoesNotSettleALaterFailedCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	first := bus.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
-	second := bus.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
-	arrived, release := make(chan bus.SessionCredential, 4), make(chan struct{})
+	first := listenerwire.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
+	second := listenerwire.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
+	arrived, release := make(chan listenerwire.SessionCredential, 4), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
@@ -525,18 +587,18 @@ func TestReceivingReportsBoundPendingWorkAndStopWithTheListener(t *testing.T) {
 		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 	})
 	for index := range receivingReportWorkers {
-		rig.deps.reportReceiving(t.Context(), fmt.Sprintf("bounded-%d", index), bus.SessionCredential{Person: "alice"})
+		rig.deps.reportReceiving(t.Context(), fmt.Sprintf("bounded-%d", index), listenerwire.SessionCredential{Person: "alice"})
 	}
 	for range receivingReportWorkers {
 		testwait.Receive(t, "an occupied listener report worker", arrived)
 	}
 	for index := range receivingReportLimit + 1 {
-		ctx := rig.deps.reportReceiving(t.Context(), "bounded-0", bus.SessionCredential{Person: fmt.Sprintf("queued-%d", index)})
+		ctx := rig.deps.reportReceiving(t.Context(), "bounded-0", listenerwire.SessionCredential{Person: fmt.Sprintf("queued-%d", index)})
 		if receivingFromContext(ctx).Settled {
 			t.Fatal("queued work was marked settled")
 		}
 	}
-	overflow := rig.deps.reportReceiving(t.Context(), "overflow", bus.SessionCredential{Person: "overflow"})
+	overflow := rig.deps.reportReceiving(t.Context(), "overflow", listenerwire.SessionCredential{Person: "overflow"})
 	if receivingFromContext(overflow).Settled {
 		t.Fatal("work refused by the listener bound was marked settled")
 	}
@@ -550,7 +612,7 @@ func TestReceivingReportsBoundPendingWorkAndStopWithTheListener(t *testing.T) {
 	reports.stop()
 	awaitReceivingReports(t, rig)
 	unblock()
-	rig.deps.reportReceiving(t.Context(), "after-stop", bus.SessionCredential{Person: "after-stop"})
+	rig.deps.reportReceiving(t.Context(), "after-stop", listenerwire.SessionCredential{Person: "after-stop"})
 	reports.mu.Lock()
 	defer reports.mu.Unlock()
 	if len(reports.pending) != 0 || reports.queued != 0 {
@@ -564,7 +626,7 @@ func TestReceivingRegistrationKeepsCredentialWithoutDispatch(t *testing.T) {
 		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
 			rig := newPrivateRig(t)
 			if configured {
-				rig.deps.sessionAccess = bus.NewDispatchSessionAccess(rig.harness.client)
+				rig.deps.receivingReports = newReceivingReports(rig.harness.client, bus.NewDispatchSessionAccess(rig.harness.client), rig.harness.config.logger)
 			}
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the standalone registration")
@@ -624,7 +686,7 @@ func TestAServiceClaimOnATokensRegistrationNeedsNoReceivingStorage(t *testing.T)
 			}
 			entry, _ := rig.deps.sessions.Lookup(privIntruder)
 			credential, known := entry.ReceivingCredential()
-			if !known || !credential.Equal(bus.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
+			if !known || !credential.Equal(listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
 				t.Errorf("the claim left the registration %+v, want the credential its token registered with", entry)
 			}
 		})
@@ -636,14 +698,14 @@ func TestAServiceClaimKeepsTheScopeAndCredentialOfATokensRegistration(t *testing
 	const missing, role = "ses_no_such_session", "lead-reviewer"
 	rig := newPrivateRig(t)
 	ctx := testwait.Context(t)
-	registered := bus.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
-	uses, judged := make(chan bus.SessionCredential, 8), make(chan bus.SessionCredential, 1)
+	registered := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
+	uses, judged := make(chan listenerwire.SessionCredential, 8), make(chan listenerwire.SessionCredential, 1)
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		if request.Item == nil {
 			uses <- request.Credential.Clone()
 			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 		}
-		var credential bus.SessionCredential
+		var credential listenerwire.SessionCredential
 		if request.Credential != nil {
 			credential = request.Credential.Clone()
 		}
@@ -766,11 +828,11 @@ func TestAKnownSessionRecordDoesNotAuthorizeACurrentReceivingCredential(t *testi
 		rig.mux.ServeHTTP(response, request)
 		return response
 	}
-	read := func() bus.SessionAccessRegistration {
+	read := func() listenerwire.SessionAccessRegistration {
 		t.Helper()
 		response := view(privIntruder)
 		requireStatus(t, response, http.StatusOK, "Dispatch's authenticated receiving-credential read")
-		var registration bus.SessionAccessRegistration
+		var registration listenerwire.SessionAccessRegistration
 		if err := json.Unmarshal(response.Body.Bytes(), &registration); err != nil {
 			t.Fatal(err)
 		}

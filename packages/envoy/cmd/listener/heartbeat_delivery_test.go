@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMessagesReachASessionAcrossUnchangedHeartbeats(t *testing.T) {
@@ -77,9 +76,8 @@ func deliveryRowPaused(t *testing.T) {
 
 	gone.close()
 	returned := startSessionStandIn(t, c.url, s.id, answerDone)
-	ctx := testwait.Context(t)
 	unlocked.set(func(string) {
-		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}); err != nil {
+		if err := c.a.deps.consumers.consumers.PublishNow(&natsgo.Msg{Subject: unlockMark}); err != nil {
 			t.Errorf("publish the mark of the heartbeat's lock release: %v", err)
 		}
 	})

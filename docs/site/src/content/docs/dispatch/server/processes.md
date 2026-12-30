@@ -198,7 +198,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Items that wait for a missing answer.**
   Apply the bucket `envoy_waiting_items` and its grants before a listener of this build starts ([Waiting-items store](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#waiting-items-store)).
   A listener moves an item whose answer is missing into that bucket before the item's limit, and gives it back once it can be judged.
-  Without the bucket such an item ends at its limit, 72 hours for an item to a session and one hour by default for a comment or message kept for a role, and is undelivered.
+  Without the bucket such an item stays where it is, ends at the notification stream's age of 72 hours, and is undelivered.
   A build N that holds the outbox counts a wait for a missing answer toward an intent's 24 or 72 hours, since it reads none of the columns that leave it out.
   It also takes the listener's 503 coded `authorization_answer_missing` for an outage and tries the post again, with the later ones to that addressee behind it.
 
@@ -206,6 +206,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
+  A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.

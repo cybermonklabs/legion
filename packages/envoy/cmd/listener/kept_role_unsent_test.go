@@ -132,7 +132,7 @@ func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	if forwarded := rig.forwardsMade(); forwarded != 2 {
 		t.Fatalf("the walks made %d forwards, want the lost one and the one after the pause", forwarded)
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !cursor.Equal(bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 }
@@ -149,7 +149,7 @@ func TestAConfirmTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	rig.hold.Restore()
 
 	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !cursor.Equal(bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor once the connection was back is %+v, want it kept at the copy at %d with nothing claimed: the confirm the bus refused unsent was not sent again",
 			rig.role, cursor, rig.kept.sequence)
 	}
@@ -197,7 +197,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		defer other()
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's handover to end, the role's guard held by another caller", ended)
-		if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+		if cursor := rig.cursor(t); !cursor.Equal(bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 			t.Fatalf("role %s's cursor once the sweep's handover ended is %+v, want it kept at the copy at %d with nothing claimed: the confirm the bus refused unsent was not sent before the handover lost the guard",
 				rig.role, cursor, rig.kept.sequence)
 		}
@@ -218,7 +218,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		want := bus.KeptRoleCursor{Kept: rig.kept.sequence}
 		testwait.Until(t, "the confirm the bus refused unsent to land while another caller holds the role's guard (the last read is the cursor)", func() (bus.KeptRoleCursor, bool) {
 			cursor := rig.cursor(t)
-			return cursor, cursor == want
+			return cursor, cursor.Equal(want)
 		})
 		other()
 		awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
@@ -263,7 +263,7 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	if err := testwait.Receive(t, "the handover to end once it sent the dead letter again", ended); err != nil {
 		t.Fatalf("the handover that sent the dead letter again reported %v, want nothing:\n%s", err, rig.harness.logs.String())
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !cursor.Equal(bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 	if stored := linesIn(rig.harness.logs.String(), roleDeadLetterStoredLine, map[string]any{"role": rig.role}); len(stored) != 1 {
@@ -302,7 +302,7 @@ func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	if forwarded := rig.forwardsMade(); forwarded != 2 {
 		t.Fatalf("the walks made %d forwards, want the one made while the connection was down and the one after the pause", forwarded)
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !cursor.Equal(bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 }
@@ -344,7 +344,7 @@ func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T
 	if !errors.Is(got.err, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(walkFailure(got.err)) || !errors.As(got.err, &unsent) {
 		t.Fatalf("the walk ended with %v, want the forward's loss, unsent, and its release refused unsent", got.err)
 	}
-	if unsent.cursor != (bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
+	if !unsent.cursor.Equal(bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
 		t.Fatalf("the walk ended as %+v with its release writing %+v; want a failed walk whose release gives the claim up at %d naming no forward unconfirmed",
 			got.result, unsent.cursor, head.cursor.Kept)
 	}

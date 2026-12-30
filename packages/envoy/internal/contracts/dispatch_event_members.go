@@ -3,10 +3,12 @@ package contracts
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 // WithoutReplyParent returns the payload of a Dispatch envelope without the earlier message that its event answers: with
-// a null in_reply_to and without the text that it quotes from there. A payload that names none comes back as it is.
+// a null in_reply_to, without the text that it quotes from there, and with a null reply_block where that is a block of a
+// message. A payload that names none comes back as it is.
 func WithoutReplyParent(payload string) (string, error) {
 	if payload == "" {
 		return payload, nil
@@ -32,6 +34,9 @@ func WithoutReplyParent(payload string) (string, error) {
 	}
 	members["in_reply_to"] = json.RawMessage("null")
 	delete(members, "reply_body")
+	if answersMessageBlock(members["reply_block"]) {
+		members["reply_block"] = json.RawMessage("null")
+	}
 	encoded, err := EncodeInStoredOrder(event["payload"], members)
 	if err != nil {
 		return "", err
@@ -42,4 +47,11 @@ func WithoutReplyParent(payload string) (string, error) {
 		encoded, err = EncodeInStoredOrder([]byte(payload), frame)
 	}
 	return string(encoded), err
+}
+
+func answersMessageBlock(raw json.RawMessage) bool {
+	var block struct {
+		Node string `json:"node"`
+	}
+	return len(raw) != 0 && (json.Unmarshal(raw, &block) != nil || strings.HasPrefix(block.Node, "message/"))
 }

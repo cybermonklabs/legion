@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"crypto/rand"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -14,6 +15,20 @@ type replyPrefix func(conn *nats.Conn) string
 func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { return prefix } }
 
 func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
+
+func asksUnder(msg *nats.Msg, prefix string) bool {
+	token, own := strings.CutPrefix(msg.Reply, prefix)
+	return own && token != "" && !strings.Contains(token, ".")
+}
+
+func edgeAsker(msg *nats.Msg, prefix, suffix, replies string) (machine string, own bool) {
+	rest, edge := strings.CutPrefix(msg.Subject, prefix)
+	machine, whole := strings.CutSuffix(rest, suffix)
+	if !edge || !whole || machine == "" || strings.Contains(machine, ".") {
+		return "", false
+	}
+	return machine, asksUnder(msg, replies+machine+".")
+}
 
 func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
 	if client == nil {

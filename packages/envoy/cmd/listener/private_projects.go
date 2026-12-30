@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -408,6 +409,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		p.kv, p.kvConn, p.haveListed = kv, conn, false
 	}
 	state, err := p.kv.ReadStreamState(ctx)
+	eventline.APIError("privateProjects.read", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
@@ -497,19 +499,14 @@ func (h *privateHold) unnamed() ([]string, error) {
 
 var errHidden = errors.New("the session or Legion agent belongs to a private project the access token does not name")
 
-func agentProject(agent legionagents.Entry) string {
-	if project, ok := contracts.IssueProject(agent.Issue); ok {
-		return project
-	}
-	if claim, _ := contracts.RoleClaimOf(agent.RoleToken); claim.Project != contracts.NoProject {
-		return claim.Project
-	}
-	return ""
-}
-
 func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
+	project, ok := contracts.IssueProject(agent.Issue)
+	if !ok {
+		claim, _ := contracts.RoleClaimOf(agent.RoleToken)
+		project = claim.Project
+	}
 	var scope sessionScope
-	if project := agentProject(agent); project != "" {
+	if project != "" && project != contracts.NoProject {
 		scope = sessionScope{projects: []string{project}, known: true}
 	}
 	return h.unseen(scope)

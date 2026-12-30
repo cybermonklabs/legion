@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,7 +75,8 @@ func newWaitingRig(t *testing.T, stored bool) *waitingRig {
 	rig.answer.refresh(t.Context())
 	attachPrivacyAnswer(rig.privateRig, rig.answer)
 	access := bus.NewDispatchSessionAccess(client)
-	rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+	rig.deps.receivingReports = newReceivingReports(client, access, rig.harness.config.logger)
+	rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access
 	waiting := newWaitingItems(rig.met, rig.harness.config.logger)
 	waiting.keepIn(bus.NewWaitingItems(client))
 	rig.deps.delivery.waiting, rig.relays.cfg.waiting = waiting, waiting
@@ -193,7 +195,6 @@ func (rig *waitingRig) hold(t *testing.T, key string) contracts.Envelope {
 type waitingCause struct {
 	name       string
 	begin, end func(t *testing.T, rig *waitingRig)
-	ofOneItem  bool
 }
 
 func unreadAnswer() waitingCause {
@@ -223,8 +224,7 @@ func stoppedDispatch() waitingCause {
 
 func undecidedItem() waitingCause {
 	return waitingCause{
-		name:      "Dispatch cannot judge the item yet",
-		ofOneItem: true,
+		name: "Dispatch cannot judge the item yet",
 		begin: func(t *testing.T, rig *waitingRig) {
 			rig.judge(func(contracts.Envelope) (bus.DispatchSessionAccessAnswer, error) {
 				return bus.DispatchSessionAccessAnswer{}, bus.ErrItemUndecided
@@ -298,19 +298,15 @@ func TestWhatRanOutWhileTheAnswerWasUnknownArrives(t *testing.T) {
 				if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
 					t.Fatal(err)
 				}
-				moved := 0
-				if cause.ofOneItem {
-					moved = 1
-				}
-				rig.requireHeld(t, moved, "at the start of the window")
+				rig.requireHeld(t, 0, "at the start of the window")
 				rig.ahead.Store(int64(roleKeepWindow - waitingRoleMargin + time.Minute))
 				if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
 					t.Fatal(err)
 				}
 				rig.requireHeld(t, 1, "at the end of the window")
 				cursor, err := rig.harness.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
-				if err != nil || cursor.Cursor.Kept != ack.Sequence || cursor.Cursor.Claiming != 0 {
-					t.Fatalf("the lane's cursor is %+v (%v) after its one copy moved, want it past %d with no claim", cursor.Cursor, err, ack.Sequence)
+				if err != nil || cursor.Cursor.Kept != ack.Sequence || cursor.Cursor.Claiming != 0 || len(cursor.Cursor.Passed) != 0 {
+					t.Fatalf("the lane's cursor is %+v (%v) after its one copy moved, want it past %d with no claim and no passed copy", cursor.Cursor, err, ack.Sequence)
 				}
 				rig.runOut(t, ack.Sequence)
 				rig.ahead.Store(int64(pastTwiceTheAge))
@@ -355,22 +351,76 @@ func TestAnUndecidedCopyHoldsBackNoOtherOfItsRole(t *testing.T) {
 	rig.serveDispatch(t)
 	cfg, ctx := *rig.deps.delivery, testwait.Context(t)
 	first, next := judgedItem(contracts.RoleTopicPrefix+role, undecided), judgedItem(contracts.RoleTopicPrefix+role, "undecided-next")
-	for _, item := range []contracts.Envelope{first, next} {
-		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+	kept, err := keepRoleMessage(cfg, role, first, bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keepRoleMessage(cfg, role, next, bus.Keep{}); err != nil {
+		t.Fatal(err)
+	}
+	walk := func() bus.KeptRoleCursor {
+		t.Helper()
+		if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
 			t.Fatal(err)
 		}
+		stored, err := rig.harness.client.ReadKeptRoleCursor(ctx, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored.Cursor
 	}
-	if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
-		t.Fatal(err)
+	if passed := walk().Passed; !slices.Equal(passed, passedCopies(kept)) {
+		t.Fatalf("the lane lists %+v as passed, want the undecided copy at %d alone", passed, kept.sequence)
 	}
 	if frame := receiveFrames(t, receiver, 1)[0]; frame.item.EventID != next.EventID {
 		t.Fatalf("the holder received %s, want the copy behind the undecided one, %s", frame.item.EventID, next.EventID)
 	}
-	rig.requireHeld(t, 1, "after the walk")
+	rig.requireHeld(t, 0, "long before the undecided copy's limit")
+
+	rig.ahead.Store(int64(roleKeepWindow - waitingRoleMargin + time.Minute))
+	if cursor := walk(); len(cursor.Passed) != 0 || !cursor.Settled(kept.sequence) {
+		t.Fatalf("the lane's cursor is %+v near the undecided copy's limit, want the copy at %d off its list", cursor, kept.sequence)
+	}
+	rig.requireHeld(t, 1, "near the undecided copy's limit")
 	decided.Store(true)
 	rig.handOut(t)
 	if frame := receiveFrames(t, receiver, 1)[0]; frame.item.EventID != first.EventID {
 		t.Fatalf("the holder received %s, want the copy that waited, %s", frame.item.EventID, first.EventID)
+	}
+}
+
+func TestAnUnreadPrivateListLeavesTheNextCopyToDispatch(t *testing.T) {
+	t.Parallel()
+	const role, refused = "waiting-unlisted", "unlisted-refused"
+	rig := newWaitingRig(t, true)
+	token, _ := rig.register(t, privIntruder)
+	requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the claim of the role")
+	awaitKeptHandoversIdle(t, rig.deps.delivery, role)
+	rig.judge(func(item contracts.Envelope) (bus.DispatchSessionAccessAnswer, error) {
+		if item.DedupeKey == refused {
+			return refusesItem(item)
+		}
+		return allowsItem(item)
+	})
+	rig.serveDispatch(t)
+	rig.private.view.Store(nil)
+	cfg, ctx := *rig.deps.delivery, testwait.Context(t)
+	allowed := judgedItem(contracts.RoleTopicPrefix+role, "unlisted-allowed")
+	if _, err := keepRoleMessage(cfg, role, allowed, bus.Keep{Origin: "notifications.dispatch.issue.PRIV.PRIV-1.comment"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keepRoleMessage(cfg, role, judgedItem(contracts.RoleTopicPrefix+role, refused), bus.Keep{}); err != nil {
+		t.Fatal(err)
+	}
+	rig.ahead.Store(int64(roleKeepWindow + time.Minute))
+	if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
+		t.Fatal(err)
+	}
+	if held := rig.held(t); len(held) != 1 || !strings.Contains(string(held[0].Data), allowed.EventID) {
+		t.Fatalf("the store holds %d items, want the copy that only the unread list holds back, %s", len(held), allowed.EventID)
+	}
+	if notices := storedForwards(t, rig.harness.client, bus.KeptExpiredSubject(role)); notices != 1 {
+		t.Fatalf("Dispatch was told %d times that a copy ended, want once, for the copy that it refused", notices)
 	}
 }
 
@@ -585,8 +635,8 @@ func TestAListenerThatCannotStoreWhatWaitsEndsNoneOfIt(t *testing.T) {
 			}
 			sweep(cfg)
 			cursor, err := rig.harness.client.ReadKeptRoleCursor(ctx, role)
-			if err != nil || cursor.Cursor.Kept >= kept.sequence || cursor.Cursor.Claiming != 0 {
-				t.Fatalf("the lane's cursor is %+v (%v), want the copy left on it with no claim", cursor.Cursor, err)
+			if err != nil || cursor.Cursor.Settled(kept.sequence) || cursor.Cursor.Claiming != 0 {
+				t.Fatalf("the lane's cursor is %+v (%v), want the copy at %d not settled and no claim", cursor.Cursor, err, kept.sequence)
 			}
 			if notices := storedForwards(t, rig.harness.client, bus.KeptExpiredSubject(role)); notices != 0 {
 				t.Fatalf("Dispatch was told %d times that the copy ended, want never", notices)
@@ -627,6 +677,54 @@ func TestAFrameStaysWithItsConsumerUntilItIsStored(t *testing.T) {
 	rig.handOut(t)
 	if frame := receiveFrames(t, receiver, 1)[0]; frame.item.EventID != item.EventID {
 		t.Fatalf("the session received %s, want %s", frame.item.EventID, item.EventID)
+	}
+}
+
+func TestAFrameLeavesItsConsumerOnlyWhereItsOwnItemIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newWaitingRig(t, true)
+	ctx, items := testwait.Context(t), bus.NewWaitingItems(rig.harness.client)
+	streamID, err := rig.harness.client.StreamID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := contracts.LegacyAgentSubject(privIntruder)
+	for i, row := range []struct {
+		name   string
+		change func(header natsgo.Header, data []byte) []byte
+		acks   int32
+	}{
+		{"the same item", func(_ natsgo.Header, data []byte) []byte { return data }, 1},
+		{"another text", func(_ natsgo.Header, data []byte) []byte { return append(data, ' ') }, 0},
+		{"another header", func(header natsgo.Header, data []byte) []byte {
+			header.Set("Envoy-Test", "another")
+			return data
+		}, 0},
+	} {
+		acker := &countingAcker{}
+		frame := bus.SessionMessage{SessionAcker: acker, Subject: own, Data: marshalListenerEnvelope(t, judgedItem(own, "stored-before")),
+			StreamSeq: uint64(i + 1), StoredAt: rig.now().Add(-waitingSessionAge)}
+		stored := sessionWaitingItem(privIntruder, streamID, frame)
+		header := stored.heldHeader()
+		if err := items.Hold(ctx, stored.key(), header, row.change(header, slices.Clone(frame.Data))); err != nil {
+			t.Fatalf("%s: put the item into the store: %v", row.name, err)
+		}
+		logs := &cmdtest.LockedBuffer{}
+		rig.relays.cfg.waiting = newWaitingItems(metrics.New(), logging.NewWithWriter("test", logs))
+		rig.relays.cfg.waiting.keepIn(items)
+		if kept := rig.relays.keepFrame(ctx, privIntruder, streamID, frame); kept != (row.acks == 1) || acker.acks.Load() != row.acks {
+			t.Errorf("%s under the frame's key: the frame left %v with %d acknowledgements, want %d", row.name, kept, acker.acks.Load(), row.acks)
+		}
+		failed := linesIn(logs.String(), "listener could not keep an item that waits for a missing answer; the item stays where it is and is tried again",
+			map[string]any{"stream_seq": float64(frame.StreamSeq)})
+		if len(failed) != int(1-row.acks) {
+			t.Errorf("%s under the frame's key: the listener logged %d failures, want %d:\n%s", row.name, len(failed), 1-row.acks, logs)
+		}
+		for _, line := range failed {
+			if reason, _ := line["error"].(string); !strings.Contains(reason, "holds another item under its key") {
+				t.Errorf("%s under the frame's key: the listener logged the reason %q, want that the store holds another item", row.name, reason)
+			}
+		}
 	}
 }
 

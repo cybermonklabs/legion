@@ -21,13 +21,15 @@ type SessionAccess struct {
 	client *bus.Client
 }
 
-// SessionAccessRequest reports a credential use when Item is nil, and otherwise authorizes an item
-// without recording a use. AtEdge is true where an edge listener asks: the subject of its request
-// says so, and its body cannot.
+// SessionAccessRequest reports a credential use when it holds no item, and otherwise asks without recording a use
+// whether the session may receive one: the Item that it holds, or the Named one, which is lost or too large to ask with.
+// An answer about a Named item covers no word of it. AtEdge is true where an edge listener asks: the subject of its
+// request says so, and its body cannot.
 type SessionAccessRequest struct {
 	Session    string
-	Credential *bus.SessionCredential
+	Credential *listenerwire.SessionCredential
 	Item       *listenerwire.Envelope
+	Named      *listenerwire.SessionAccessItem
 	AtEdge     bool
 }
 

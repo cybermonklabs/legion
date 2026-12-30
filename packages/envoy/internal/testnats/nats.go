@@ -808,13 +808,27 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 	}
 }
 
+// AwaitServed waits until the server has carried out every JetStream API request that it has taken.
+// Several workers carry the requests out, and one about a consumer's state after the others, so an
+// answer to a later request does not show that an earlier one was carried out.
+func (s *Server) AwaitServed(t testing.TB) {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatal("the NATS server is stopped")
+	}
+	if err := awaitServed(t, srv, boundOf(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
 	t.Helper()
 	if _, err := srv.Connz(&natsserver.ConnzOptions{}); err != nil {
 		return fmt.Errorf("read the server's clients, which takes each one's lock: %w", err)
 	}
 	var failed error
-	until(t, end, "the JetStream API to serve every request it was sent before the relay's PING", func() (string, bool) {
+	until(t, end, "the JetStream API to serve every request that it was sent", func() (string, bool) {
 		info, err := srv.Jsz(nil)
 		if err != nil {
 			failed = err

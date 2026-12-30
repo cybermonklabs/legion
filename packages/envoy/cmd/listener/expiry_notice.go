@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -51,14 +52,18 @@ func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point sess
 
 func (m *sessionRelays) expiryFrameCarries(ctx context.Context, sessionID string, key session.ExpiryKey) bool {
 	record, held := m.cfg.known.Get(sessionID)
-	return held && record.Expiry.Carries(key, m.permitsExpiry(ctx, sessionID))
-}
-
-func (m *sessionRelays) permitsExpiry(ctx context.Context, sessionID string) func(session.ExpiryAccessFacts) bool {
-	return func(facts session.ExpiryAccessFacts) bool {
-		return m.expiryVerdict(sessionID, facts).action == framePass &&
-			m.expiryRecipientVerdict(ctx, sessionID, facts).action == framePass
+	if !held || record.Expiry == nil {
+		return false
 	}
+	at := slices.IndexFunc(record.Expiry.Reports, func(report session.ExpiryReport) bool { return report.Key == key })
+	if at < 0 {
+		return false
+	}
+	losses := record.Expiry.Reports[at].Losses
+	verdicts := m.expiryVerdicts(ctx, sessionID, slices.DeleteFunc(slices.Clone(record.Expiry.Lost), func(lost session.ExpiryCandidate) bool {
+		return !slices.Contains(losses, lost.Key())
+	}))
+	return record.Expiry.Carries(key, func(facts session.ExpiryAccessFacts) bool { return verdicts(facts).action == framePass })
 }
 
 // expiryNotice is what a session is told: under key, where its host confirms. The front gap of a relay's start is told
@@ -200,7 +205,7 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, sessionID string, 
 
 func (m *sessionRelays) noteExpiryTold(sessionID, streamID string, report session.ExpiryReport, front bool) {
 	if !front {
-		m.gaps.count()
+		m.gaps.count(sessionID)
 	}
 	knownBy := "front"
 	if report.NamesMessage() {

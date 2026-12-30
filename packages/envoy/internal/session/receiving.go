@@ -1,19 +1,20 @@
 package session
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/sjawhar/envoy/listenerwire"
 
-// ReceivingCredential is the credential a registration receives under. RecordedAt is the
-// registration time of the write that recorded it: a listener that does not know the field keeps
-// it while moving the registration time, which leaves it unrecorded.
+// ReceivingCredential is the credential a registration receives under. RecordedAt and Registration are the registration
+// time and the admission token of the write that recorded it: a listener that does not know the field keeps it while
+// writing its own two, which leaves it unrecorded.
 type ReceivingCredential struct {
-	Credential bus.SessionCredential `json:"credential"`
-	RecordedAt int64                 `json:"recorded_at"`
-	Settled    bool                  `json:"settled"`
+	Credential   listenerwire.SessionCredential `json:"credential"`
+	RecordedAt   int64                          `json:"recorded_at"`
+	Registration string                         `json:"registration,omitempty"`
+	Settled      bool                           `json:"settled"`
 }
 
 // ReceivingCredential answers the registration's receiving credential, false where none is recorded.
-func (e SessionEntry) ReceivingCredential() (*bus.SessionCredential, bool) {
-	if e.Receiving == nil || e.Receiving.RecordedAt == 0 || e.Receiving.RecordedAt != e.UpdatedAt {
+func (e SessionEntry) ReceivingCredential() (*listenerwire.SessionCredential, bool) {
+	if e.Receiving == nil || e.Receiving.RecordedAt == 0 || e.Receiving.RecordedAt != e.UpdatedAt || e.Receiving.Registration != e.AdmissionToken {
 		return nil, false
 	}
 	return &e.Receiving.Credential, true
@@ -24,7 +25,7 @@ func (e *SessionEntry) stampReceiving() {
 		return
 	}
 	receiving := *e.Receiving
-	receiving.RecordedAt = e.UpdatedAt
+	receiving.RecordedAt, receiving.Registration = e.UpdatedAt, e.AdmissionToken
 	e.Receiving = &receiving
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -421,40 +422,47 @@ func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 	}
 }
 
+func (r *handoffRig) askDispatch(t *testing.T, answer func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error)) {
+	t.Helper()
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), r.client, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	if err := r.client.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	r.handoff.sessionAccess = bus.NewDispatchSessionAccess(r.client)
+	r.handoff.privacy = listenerPrivacyAnswer(t, r.client, bus.PrivacyAnswerRestricted)
+	pollPrivacyAnswer(t, r.handoff.privacy)
+}
+
 func TestAHandOffHoldsWhatDispatchAnswersForItsAgent(t *testing.T) {
 	t.Parallel()
 	const another = "ses-another"
-	const stored = `{"type":"comment.created","payload":{"body":"as it is stored"}}`
-	const projected = `{"type":"comment.created","payload":{"body":"as the agent may read it"}}`
+	const stored = `{"type":"message.created","payload":{"in_reply_to":"the-parent","reply_body":"what the parent says","body":"as it is stored"}}`
+	const parentless = `{"type":"message.created","payload":{"in_reply_to":null,"body":"as it is stored"}}`
+	const projected = `{"type":"message.created","payload":{"body":"as the agent may read it"}}`
 	rig := newHandoffRig(t, 0)
 	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 	rig.beat(t, true, time.Now())
 	answers := map[string]bus.DispatchSessionAccessAnswer{
-		"sees-all":  {Allowed: true, SeesAll: true},
-		"unchanged": {Allowed: true},
-		"projected": {Allowed: true, Payload: projected},
-		"refused":   {},
+		"sees-all":      {Allowed: true, SeesAll: true},
+		"unchanged":     {Allowed: true},
+		"projected":     {Allowed: true, Payload: projected},
+		"hidden-parent": {Allowed: true, OmitInReplyTo: true},
+		"refused":       {},
 	}
-	credential := bus.SessionCredential{Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), rig.client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+	credential := listenerwire.SessionCredential{Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
+	rig.askDispatch(t, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		if request.Session != handoffAgent || request.Credential == nil || !request.Credential.Equal(credential) {
 			t.Errorf("the listener asks for %s with %+v, want %s with %+v", request.Session, request.Credential, handoffAgent, credential)
 		}
 		return answers[request.Item.EventID], nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	if err := rig.client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
-	rig.handoff.sessionAccess = bus.NewDispatchSessionAccess(rig.client)
-	rig.handoff.privacy = listenerPrivacyAnswer(t, rig.client, bus.PrivacyAnswerRestricted)
-	pollPrivacyAnswer(t, rig.handoff.privacy)
 	for key, answer := range answers {
 		item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), key, "dispatch")
-		item.Payload, item.DedupeKey = stored, contracts.AgentSendDedupeKey(another, key)
+		item.Payload, item.InReplyTo, item.DedupeKey = stored, "the-parent", contracts.AgentSendDedupeKey(another, key)
 		item.MentionDedupeKeys = map[string]string{another: "the-key-of-a-mention"}
 		refused := false
 		handed, err := rig.handoff.handOffToLegion(testwait.Context(t), legionHandoffTarget{envelope: item, session: handoffAgent, refused: &refused})
@@ -469,11 +477,79 @@ func TestAHandOffHoldsWhatDispatchAnswersForItsAgent(t *testing.T) {
 		if answer.Payload != "" {
 			want.Payload = answer.Payload
 		}
+		if answer.OmitInReplyTo {
+			want.Payload, want.InReplyTo = parentless, ""
+		}
 		if !answer.SeesAll {
 			want.DedupeKey, want.MentionDedupeKeys = contracts.ReceiverDedupeKey(item.DedupeKey, handoffAgent), nil
 		}
 		if got, want := payloadJSON(t, handed.Envelope), payloadJSON(t, want); got != want {
 			t.Errorf("%s: the daemon gets %s, want %s", key, got, want)
+		}
+	}
+}
+
+func TestAHandOffTooLargeToAskAboutFailsBeforeItIsPublished(t *testing.T) {
+	t.Parallel()
+	const limit = 64 << 10
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", limit), []string{"-js"}, true)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	if err != nil {
+		t.Fatalf("connect the bus: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newHandoffRigWithClient(t, 0, client)
+	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+	rig.beat(t, true, time.Now())
+	asked := make(chan bus.DispatchSessionAccessRequest, 1)
+	rig.askDispatch(t, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		asked <- request
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true, SeesAll: true}, nil
+	})
+	retained := 0
+	rig.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+		retained++
+		return bus.StoredAck{Sequence: 1}, nil
+	}
+	for _, row := range []struct {
+		name     string
+		question int
+		tooLarge bool
+	}{
+		{"a question one byte past the server's limit", limit + 1, true},
+		{"a smaller one (control)", limit - 1024, false},
+	} {
+		item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "dispatch-42", "dispatch")
+		item.SourceEventID, item.Role = "42", "a-role"
+		withBody := func(body string) contracts.Envelope {
+			sized := item
+			sized.Payload = payloadJSON(t, map[string]any{"type": "message.created", "payload": map[string]string{"body": body}})
+			return sized
+		}
+		item = withBody(bandText(t, func(body string) int {
+			sized := withBody(body)
+			return len(payloadJSON(t, bus.DispatchSessionAccessRequest{
+				Session: handoffAgent, Credential: &listenerwire.SessionCredential{Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}, Item: &sized,
+			}))
+		}, row.question))
+		retained = 0
+		handed, err := rig.handoff.handOffToLegion(testwait.Context(t), legionHandoffTarget{envelope: item, session: handoffAgent})
+		if len(asked) != 1 {
+			t.Fatalf("%s: the listener asked Dispatch nothing about the item: %v", row.name, err)
+		}
+		request := <-asked
+		if !row.tooLarge {
+			if err != nil || handed == nil || retained != 1 || payloadJSON(t, handed.Envelope) != payloadJSON(t, item) {
+				t.Errorf("%s: handed over %t after %d publishes, %v; want the whole item published once", row.name, handed != nil, retained, err)
+			}
+			continue
+		}
+		want := listenerwire.SessionAccessItem{EventID: "dispatch-42", SourceEventID: "42", Topic: item.Topic, Role: "a-role"}
+		if request.Item != nil || request.Named == nil || *request.Named != want {
+			t.Errorf("%s: the listener names %+v and sends the item: %t, want %+v alone", row.name, request.Named, request.Item != nil, want)
+		}
+		if !errors.Is(err, bus.ErrTooLarge) || handed != nil || retained != 0 {
+			t.Errorf("%s: handed over %t after %d publishes, %v; want bus.ErrTooLarge and no publish", row.name, handed != nil, retained, err)
 		}
 	}
 }
