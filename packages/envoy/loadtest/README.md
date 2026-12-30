@@ -46,7 +46,7 @@ same step before and after its change, and compares the two rows.
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
-| `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
+| `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource, and with `-query-delays` each query call answered after a time drawn from production's query embedding times (The embedding gate and the stub embedder, below) |
 | `run.go` | One step: its phases (the dashboard probe, the window, the dashboard streams, the event and request generators on one open-loop schedule, the probes) and `summary.json` |
 | `schedule.go` | The `-schedule` parser and the rate plan that the open-loop schedule follows |
 | `recovery.go` | The recovery after the schedule's last drop, in 10 s windows |
@@ -1804,7 +1804,8 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] \
+  [-query-delays <file> [-query-delay-draw each-call]]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
@@ -1823,6 +1824,68 @@ production deployment — and background work gets two thirds of it. The stub an
 can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
 server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
 queue's throttle path without a real quota.
+
+**A query call waits as long as production's do, given `-query-delays`.**
+A query call (`input_type` `query`) is the one a reader waits for: a search, or a related-item
+check, embeds its own text and waits for the vector up to its bound (`internal/dispatch/api`,
+`embedQuery`). Answered as fast as a hash, that wait costs a run nothing, which production never
+sees. `-query-delays <file>` names production's query embedding times, one a line in whole
+microseconds: the `embed_us` of each record of `GET /api/v2/search-records` in the window read,
+leaving out the records whose `embed_us` is null, which hold no time; the route answers at most
+500 records a page, so a whole window is every page of it (`jq -r '.items[].embed_us // empty'`
+over each page's body). The stub answers each query call that it would answer with vectors after
+a time drawn from those times, or until its caller gives up, and the call's log line ends
+`, query delay <n>us` with the time drawn, so a run's count and percentiles of what its embedder
+drew come from the stub's log. A batch (`input_type` `document`) is the embedding
+queue's, which the pace above bounds, and a refusal is what Azure answers before any model runs:
+both are answered at once, and their lines name no delay. Without `-query-delays` every call is
+answered at once. A line that is not a whole number of microseconds, 0 or more, and a file with no
+time in it are refused naming the file and the line, before the port is taken. Each request whose
+body the stub read names its model (deployment) on its line, as `model "<name>"`, so a run whose
+Dispatch sends two deployments, as a hedged embedding call does, can tell their calls apart.
+
+**`-query-delay-draw` selects how that time is drawn.**
+Dispatch sends two calls for each query embedding at once and takes the first answer
+(`embed.FirstOf`), so a run that compares two builds may need one search to meet the same times in
+both. The flag needs `-query-delays`, and an unknown value is refused:
+
+- `each-call`, the default: each call draws uniformly at random, apart from every other call.
+- `by-text`: the call's text alone fixes its time, so equal texts take equal times in every process
+  and every run with the same file.
+- `by-text-second-apart`: as `by-text`, but the second call of a search takes a time of its own,
+  which the text fixes too.
+- `by-search`: both calls of one search take one time, drawn at random for each search, so a text
+  searched often does not take the same time each time.
+
+Another program computes the pick of the two text modes so: with `n` times in the file (blank lines
+do not count) and `D` the SHA-256 of the text's UTF-8 bytes as the call carries it, the first call
+takes time number `uint64(D[0:8]) mod n` and the second, in `by-text-second-apart`, time number
+`uint64(D[8:16]) mod n`, each word read big-endian and the times counted from 0. For the text `abc`
+and a file of 7 times those are times 2 and 0. A call of several texts, which Dispatch never sends
+as a query, counts as their join with a newline.
+
+The stub tells a second call from a first by what still waits, in every mode. A query call is the
+second when a first call of the same text still waits for its time and has had no second yet;
+otherwise it is a first. The deployment does not decide it, because both calls name one deployment
+when `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT` is unset, and then nothing on the wire tells them
+apart. Each query call's line names the role before the delay, as `, query role first` or
+`, query role second`, so the first calls less the second calls are the calls that found no partner.
+A later search of the text starts a new pair, whose first call takes the first draw again in the two
+text modes and a new one in the others.
+
+Four limits follow, and a comparison has to allow for them:
+
+- **Overlapping searches of one text.** When a second search of a text sends its calls while a call
+  of the first search has no partner yet, the stub can pair calls of different searches. A Dispatch
+  that sends one call for each search has no second calls, so there a search that overlaps another of
+  its text is taken for that search's second call, and a third one starts a new pair.
+- **A late second call.** A second call that arrives after its first was answered takes the first's
+  draw in the two text modes, a new random one in the others, and is logged as a first. Dispatch has its answer by then.
+- **A refused call.** With `-throttle-every`, a call answered 429 takes no role, so its partner
+  counts as a call that found none.
+- **Which call is first.** The first call is the one that arrives first, not the primary
+  deployment's, so with two deployments a text's two times can change places between runs. The
+  shorter of the two, which the search waits for, stays the same.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another
@@ -5177,7 +5240,7 @@ cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLi
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
 `advances=none` and two ids, which `TestTheRequestLineNamesTheAdvancesFormAndNoID`
-(`internal/dispatch/api`) writes where `ISSUE_LIST_CAPTURE_DIR` names that directory.
+(`internal/dispatch/api/tests/issues`) writes where `ISSUE_LIST_CAPTURE_DIR` names that directory.
 
 ## The lists run in a Job
 
@@ -5557,7 +5620,7 @@ mode, which the script's header describes in full:
   A part that fails does not keep the later ones from running, and the last line names each that failed.
   `ISSUE_LIST_PROFILE=tenth`, given to `render`, seeds part 1 at a tenth of production's size, to try the harness: the `check:` rows of the values `Tenfold` holds are then not judged.
   The rule of the load fails at that size: the mix sends each list as often as its full size asks, and the judge wants a list of up to 5,000 issues every 10 s.
-- `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
+- `check-stream`, c-stream: the `internal/dispatch/api/tests/issues` test binary built at `ISSUE_LIST_COMMIT`,
   run against the Job's own PostgreSQL 18
   (an `initdb` of its own, with pgvector,
   collating under `en_US.UTF-8` with the libc provider as CI's Postgres does,
@@ -5632,9 +5695,9 @@ mode, which the script's header describes in full:
   head, each count by linter, and each head finding that the base has fewer of; with
   `ISSUE_LIST_QUALITY_REPORT=1`, `tools/quality`'s report of the two commits too.
 - `scale-tests`, the issue list's scale tests: the test binaries of
-  `internal/dispatch/api`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
+  `internal/dispatch/api/tests/issues`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
   `ISSUE_LIST_COMMIT`, each run once against the Job's own PostgreSQL 18, as `check-stream`'s, with
-  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the api package's tests under
+  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the tests that `internal/dispatch/api/tests/issues` names under its
   `test_membership/issue_list_scale/`, which read Production's corpus, and the seed's and the load client's tests of
   Production's and `Scale(7558)`'s corpora. Each has a smaller sibling, on AccessTree's corpus
   or, for the load client's, on Tenth's, Production's shape at a tenth of its size.
@@ -6083,9 +6146,16 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
   can name, so every answer is a refusal and nothing is written. A listener that reads role marks
   (from #4387 on) answers 400 naming the role only after it takes the mark from Dispatch's verified
   principal. A build from before role marks answers 400 naming the missing target: it admitted the
-  token, and the replay's role-routed sends reach their targets unmarked. A 503 is a listener still
-  starting (its readiness passes on `/healthz`'s `starting`, before `/v1` serves) or one that cannot
-  read its issuer, so `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.
+  token, and the replay's role-routed sends reach their targets unmarked. The send goes through the
+  listener's Service, which sends nothing to a pod whose readiness fails, and a listener with the
+  delivery lease fails it while it starts: its `/healthz` answers `503 starting` until NATS is
+  connected, its webhook and `/v1` routes are open, its receive loop has started, its interest and
+  session copies have each read their bucket, which may come after `/v1` opens, and it has held the
+  lease once or seen another holder's record advance. With fresh consumer names it also waits for an
+  admitted selection. So a 503 is a listener that cannot
+  read its issuer, or a listener build without the delivery lease still starting: its `/healthz`
+  answers 200 `starting` before its `/v1` opens, so it is Ready while `/v1` answers `503 service
+  starting`. `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.
   A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28) is made
   again the same way. Any other answer stops `up` and names it: 401 is a token the listener did not
   verify, 403 is another principal. A listener whose Deployment names no
