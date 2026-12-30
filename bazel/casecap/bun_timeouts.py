@@ -896,7 +896,8 @@ def action_callback_proofs(graph, receipt, preloads, anchors):
             and (site[0] in preloads if row["preload"] else site[0] == row["entry"])}
 
 
-def runtime_findings(receipts, commands, before_sources, after_sources, scanned, *, graphs=(None, None)):
+def runtime_findings(receipts, commands, before_sources, after_sources, scanned, *,
+                     graphs=(None, None), same_tree=False):
     base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
@@ -923,11 +924,13 @@ def runtime_findings(receipts, commands, before_sources, after_sources, scanned,
             before, after = commands.get(target, ((previous or current)[0], current[0]))
             callback_proofs = {}, {}
             source_proofs = {}, {}
+            same_inputs = False
             if previous is not None:
                 old_command, old_preloads = old_launches[target]
                 before_launch = launch_proof(base_graph, target, old_command, old_preloads)
                 after_launch = launch_proof(head_graph, target, command, preloads)
                 if before_launch is not None and before_launch == after_launch:
+                    same_inputs = same_tree
                     callback_proofs = (
                         action_callback_proofs(base_graph, base[target], old_preloads, before_phase_anchors),
                         action_callback_proofs(head_graph, receipt, preloads, head_phase_anchors),
@@ -942,7 +945,7 @@ def runtime_findings(receipts, commands, before_sources, after_sources, scanned,
                 before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
                 fallback_limits=limits,
                 phase_anchors=callback_proofs,
-                source_proofs=source_proofs,
+                source_proofs=source_proofs, same_inputs=same_inputs,
                 before_evidence=before_evidence, head_evidence=phase_evidence(receipt, current[3], head_hooks),
             )
         except ValueError as error:
@@ -1332,9 +1335,10 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             bundle = Path(receipt_root)
             workflow_file = bundle / "workflow.json"
             identity = workflow_identity() if workflow_file.exists() or workflow_file.is_symlink() else None
+            base_tree, head_tree = receipt_tree(base), receipt_tree("HEAD")
             receipts = read_bundle(
-                bundle, os.environ.get("LEGION_BUN_RECEIPT_SIDE"), receipt_tree(base),
-                receipt_tree("HEAD"), recorded_before, recorded_head,
+                bundle, os.environ.get("LEGION_BUN_RECEIPT_SIDE"), base_tree,
+                head_tree, recorded_before, recorded_head,
                 recorder_digest=recorder_digest(base if _RECEIPT_DRIVER in old_files else "HEAD"),
                 allow_empty=packages is not None, workflow=identity,
             )
@@ -1402,7 +1406,8 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         if receipts is not None:
             command_limits = {target: (before, after) for target, _, _, _, _, before, after, *_ in file_commands}
             problems.extend(runtime_findings(receipts, command_limits, (before_ids, old_launches),
-                                             (after_ids, new_launches), scanned, graphs=(previous_graph, graph)))
+                                             (after_ids, new_launches), scanned, graphs=(previous_graph, graph),
+                                             same_tree=base_tree == head_tree))
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_targets)
         by_file = defaultdict(list)
         if introduced:

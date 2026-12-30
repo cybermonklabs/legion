@@ -430,6 +430,26 @@ class RegistrationComparisonTest(TestCase):
         anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "shared row site"}
         self.assertEqual(self.compare(before, after, before_anchors=anchors, head_anchors=anchors), [])
 
+    def test_same_source_occurrences_cannot_exchange_different_budgets(self):
+        old = receipt([row(5000, name="same title"), row(20000, name="same title")])
+        current = receipt([row(5000, name="same title"), row(20000, name="same title")])
+        sites = {tuple(location(30)): "same registration in a loop"}
+        expected = [
+            f"UNKNOWN: head {TARGET}: {ENTRY}:30:1: cannot prove prior budget for Bun case "
+            f"'same title' in {ENTRY} (suite (), occurrence 2)",
+        ]
+        for proof in ("source", "callback"):
+            with self.subTest(proof=proof):
+                evidence = {
+                    "phase_anchors": (sites, sites) if proof == "callback" else ({}, {}),
+                    "source_proofs": (sites, sites) if proof == "source" else None,
+                }
+                self.assertEqual(compare_target(old, current, 5000, 5000, {}, {}, **evidence), expected)
+                self.assertEqual(compare_target(old, current, 5000, 5000, {}, {},
+                                                same_inputs=True, **evidence), [])
+                lowered = receipt([row(5000, name="same title"), row(5000, name="same title")])
+                self.assertEqual(compare_target(old, lowered, 5000, 5000, {}, {}, **evidence), [])
+
     def test_ordinary_hooks_keep_their_own_declaration_budgets(self):
         before = receipt([
             {**row(20000, line=30, name="beforeAll"), "kind": "hook"},

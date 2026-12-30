@@ -506,7 +506,13 @@ def prior_budget_unknown(row, target):
             f"{row['name']!r} in {row['entry']} (suite {scope_path(row)}, occurrence {row['occurrence']})")
 
 
-def proved_budget_pairs(old, current):
+def common_budget(donors):
+    limits = set(map(ceiling, donors))
+    return min(limits), len(limits) > 1
+
+
+
+def proved_budget_pairs(old, current, same_inputs):
     """Reserve each proved registration no more than once."""
     old_by_callback, new_by_callback = defaultdict(list), defaultdict(list)
     for rows, by_callback in ((old, old_by_callback), (current, new_by_callback)):
@@ -514,31 +520,35 @@ def proved_budget_pairs(old, current):
             if proof is not None:
                 by_callback[proof].append((key, row))
     for proof in old_by_callback.keys() & new_by_callback.keys():
-        old_phases = defaultdict(deque)
+        old_phases, old_sites = defaultdict(deque), defaultdict(list)
         for key, row in old_by_callback[proof]:
             old_phases[key[-1][0]].append(row)
+            old_sites[source_site(row)].append(row)
+        site_budgets = {site: common_budget(rows) for site, rows in old_sites.items()}
         unmatched = []
         for key, row in new_by_callback[proof]:
             phase = key[-1][0]
             if old_phases[phase]:
                 donor = old_phases[phase].popleft()
-                yield donor, row, ceiling(donor), False
+                limit, ambiguous = site_budgets[source_site(donor)]
+                yield donor, row, ceiling(donor) if same_inputs else limit, ambiguous and not same_inputs
             else:
                 unmatched.append(row)
         donors = [row for phase in old_phases.values() for row in phase]
         if unmatched and len(unmatched) == len(donors):
-            floor = min(map(ceiling, donors))
+            floor = min(site_budgets[source_site(row)][0] for row in donors)
             ambiguous = any(ceiling(row) != floor for row in donors)
             for donor, row in zip(donors, unmatched, strict=True):
                 yield donor, row, floor, ambiguous
 
 
-def allowlisted_findings(previous, groups, proofs, fallback_limits, target):
+def allowlisted_findings(previous, groups, proofs, fallback_limits, target, same_inputs):
     before, head = proofs
     for old_keys, new_keys in registration_families(previous, groups):
         old = [(key, row, before.get(source_site(row))) for key in old_keys for row in previous[key]]
         current = [(key, row, head.get(source_site(row))) for key in new_keys for row in groups[key]]
-        pairs = {id(row): (donor, limit, ambiguous) for donor, row, limit, ambiguous in proved_budget_pairs(old, current)}
+        pairs = {id(row): (donor, limit, ambiguous) for donor, row, limit, ambiguous in
+                 proved_budget_pairs(old, current, same_inputs)}
         used = {id(donor) for donor, _, _ in pairs.values()}
         unmatched = [(key, row, proof) for key, row, proof in old if id(row) not in used]
         old_counts = Counter(key[-1][0] for key, _, _ in unmatched)
@@ -581,7 +591,7 @@ def source_budget_key(row, sites):
     ), tuple(frames)
 
 
-def source_budget_pairs(old_rows, new_rows, source_proofs, grants):
+def source_budget_pairs(old_rows, new_rows, source_proofs, grants, same_inputs):
     """Reserve exact source occurrences before considering callback carryover."""
     old, new = defaultdict(list), defaultdict(list)
     for rows, sites, allowance, groups in zip(
@@ -591,14 +601,20 @@ def source_budget_pairs(old_rows, new_rows, source_proofs, grants):
                 groups[key].append(row)
     for key, current in new.items():
         prior = old.get(key, ())
-        if len(prior) == len(current):
-            yield from zip(prior, current, strict=True)
+        if len(prior) != len(current):
+            continue
+        limit, mixed = common_budget(prior)
+        ambiguous = mixed and not same_inputs and any(
+            len({source_site(row) for row in rows}) < len(rows) for rows in (prior, current)
+        )
+        for donor, row in zip(prior, current, strict=True):
+            yield donor, row, limit if ambiguous else ceiling(donor), ambiguous
 
 
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
                    before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None,
                    fallback_limits=None, before_evidence=None, head_evidence=None, phase_anchors=None,
-                   source_proofs=None):
+                   source_proofs=None, same_inputs=False):
     """Compare one public Bazel action, applying each prior registration at most once."""
     before_grants, head_grants = before_grants or {}, head_grants or {}
     before_hooks, head_hooks = before_hooks or {}, head_hooks or {}
@@ -619,13 +635,16 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         missing = (set(prior["entries"]) & set(head["entries"])) - base_populated
         if missing:
             return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
+    same_inputs = same_inputs and old_rows == new_rows
     if source_proofs is not None and all(source_proofs):
         consumed, matched = set(), set()
-        for earlier, current in source_budget_pairs(old_rows, new_rows, source_proofs, (before_grants, head_grants)):
+        grants = before_grants, head_grants
+        for earlier, current, limit, ambiguous in source_budget_pairs(
+                old_rows, new_rows, source_proofs, grants, same_inputs):
             consumed.add(id(earlier))
             matched.add(id(current))
-            if ceiling(current) > ceiling(earlier):
-                problems.append(finding(current, target, ceiling(earlier)))
+            if ceiling(current) > limit:
+                problems.append(prior_budget_unknown(current, target) if ambiguous else finding(current, target, limit))
         old_rows = [row for row in old_rows if id(row) not in consumed]
         new_rows = [row for row in new_rows if id(row) not in matched]
     before, after = Scopes(prior, before_anchors), Scopes(head, head_anchors)
@@ -691,7 +710,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks, head_evidence)
         groups[key].append(row)
     if phase_anchors is not None:
-        problems.extend(allowlisted_findings(previous, groups, phase_anchors, fallback_limits, target))
+        problems.extend(allowlisted_findings(previous, groups, phase_anchors, fallback_limits, target, same_inputs))
         return sorted(set(problems))
     consumed = set()
     # Reserve the least sufficient declaration budget for each move before matching root rows.
