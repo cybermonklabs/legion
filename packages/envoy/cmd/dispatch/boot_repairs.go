@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -22,12 +23,13 @@ const bootRepairRetryMaxMultiplier = 64
 const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
-	api.Deps
+	core.Deps
 	documents            *docs.Service
 	people               *peoplestore.PgPeopleStore
 	canRevoke            bool
 	issueLeases          duty.Leases
 	retry                time.Duration
+	leaseInterval        time.Duration
 	repairParentStatuses bool
 }
 
@@ -63,19 +65,32 @@ var bootRepairJobs = [...]bootRepairJob{
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry)
+		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true
 	}},
 }
 
-func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.Leases, deps *bootRepairDeps) {
+func oneShotBootRepairLeases() []string {
+	var leases []string
+	for _, job := range bootRepairJobs {
+		if !job.periodic {
+			leases = append(leases, job.name)
+		}
+	}
+	return leases
+}
+
+func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobRunner, leases duty.Leases, deps *bootRepairDeps) {
 	if deps.retry == 0 {
 		deps.retry = bootRepairRetry
 	}
 	for _, job := range bootRepairJobs[:] {
-		if job.periodic {
+		if job.periodic && runner.recordJob(jobIssueAskRepair) {
 			workers.Go(func() { job.run(ctx, deps) })
 		}
+	}
+	if !runner.recordJob(jobBootRepairs) {
+		return
 	}
 	workers.Go(func() {
 		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {

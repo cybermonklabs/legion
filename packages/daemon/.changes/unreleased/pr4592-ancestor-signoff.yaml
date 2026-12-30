@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  An issue's `sign_off` and `close_root` wait for its open Dispatch children. After
-  `SIGNOFF_CHILD_IN_WORKFLOW`, the daemon refuses with `SIGNOFF_CHILD_OPEN` while a Dispatch child
-  is open, a child that runs as a tree of its own included.
-custom:
-    Issue: pr4592

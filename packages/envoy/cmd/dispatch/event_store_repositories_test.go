@@ -10,10 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -111,19 +110,12 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
 	ctx := t.Context()
 	admin := eventStore.Client(telemetrytest.Admin)
-	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("open Dispatch's database: %v", err)
-	}
-	storetest.WithTestDeadline(t, database)
-	t.Cleanup(database.Pool.Close)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply Dispatch's migrations: %v", err)
-	}
+	database := openEventStorePostgres(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values ('olga@example.com', 'full');
 		insert into projects (key, name, default_assignee, owner, visibility) values
@@ -197,17 +189,52 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 			t.Fatalf("store a later boot's snapshot: %v", err)
 		}
 	}
-	storeLater(withoutRepositories)
-	for _, lane := range repositoryLanes {
-		got := repositoriesSeen(t, eventStore, telemetrytest.Reader, lane.view)
-		if !strings.Contains(got, "'acme/priv-default'") || !strings.Contains(got, "'acme/priv-issue'") {
-			t.Errorf("control: after a snapshot that reads no repository, legion_reader reads rows of %s in events.%s, not PRIV's, so the check cannot fail", got, lane.view)
-		} else {
-			t.Logf("control: after a snapshot that reads no repository, legion_reader reads rows of %s in events.%s", got, lane.view)
+	withPrivatePublic := slices.Clone(snapshot)
+	for index := range withPrivatePublic {
+		withPrivatePublic[index].Visibility = model.ProjectPublic
+	}
+	worker := func() *telemetry.Snapshot {
+		t.Helper()
+		stored := telemetry.Run(ctx, telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked, projectVisibilities(database.Pool), clock.Real(), time.Hour)
+		if stored == nil {
+			t.Fatal("a worker's boot stored no snapshot")
+		}
+		return stored
+	}
+	pass := func(of string, stored *telemetry.Snapshot, want int) {
+		t.Helper()
+		eventStore.AwaitLaterVisibilityWrite(t)
+		if changed, err := stored.Update(ctx, currentProjectVisibilities(database.Pool)); err != nil || changed != want {
+			t.Errorf("%s stored %d projects, %v; want %d", of, changed, err, want)
 		}
 	}
-	storeLater(snapshot)
-	seen("after the next boot's snapshot reads the repositories again", public)
+	running, another := worker(), worker()
+	for _, late := range []struct {
+		read      string
+		snapshot  []telemetry.Visibility
+		corrected int
+	}{
+		{"no repository", withoutRepositories, 2},
+		{"PRIV public", withPrivatePublic, 1},
+	} {
+		storeLater(late.snapshot)
+		for _, lane := range repositoryLanes {
+			got := repositoriesSeen(t, eventStore, telemetrytest.Reader, lane.view)
+			if !strings.Contains(got, "'acme/priv-default'") || !strings.Contains(got, "'acme/priv-issue'") {
+				t.Errorf("control: after a late snapshot that read %s, legion_reader reads rows of %s in events.%s, not PRIV's, so the check cannot fail", late.read, got, lane.view)
+			}
+		}
+		pass("a running worker's pass after a stopped worker's late snapshot that read "+late.read, running, late.corrected)
+		seen("after a running worker corrects a late snapshot that read "+late.read, public)
+		for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+			if err := admin.Exec(ctx, "OPTIMIZE TABLE events."+table+" FINAL"); err != nil {
+				t.Fatalf("merge the rows of events.%s: %v", table, err)
+			}
+		}
+		seen("once ClickHouse merged the corrected rows", public)
+		pass("another worker's pass after the correction", another, 0)
+		pass("the first worker's next pass", running, 0)
+	}
 
 	for _, project := range []string{"PRIV", "PUB"} {
 		data, err := json.Marshal(model.Event{ID: 2, Project: project, Type: "project.access_changed",
@@ -242,16 +269,8 @@ const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	databaseURL := telemetrytest.DispatchDatabaseURL(t)
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open Dispatch's database: %v", err)
-	}
-	storetest.WithTestDeadline(t, database)
-	t.Cleanup(database.Pool.Close)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply Dispatch's migrations: %v", err)
-	}
+	database := openEventStorePostgres(t)
+	databaseURL := database.Pool.Config().ConnString()
 	booted := uniqueProjectKey(t, "PB")
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`); err != nil {
 		t.Fatalf("seed a person before Dispatch boots: %v", err)

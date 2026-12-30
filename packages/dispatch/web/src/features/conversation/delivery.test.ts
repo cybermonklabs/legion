@@ -12,6 +12,7 @@ import {
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
+  failureGuidance,
   isSafeRetry,
   keptForRole,
   keptForRoleParts,
@@ -21,6 +22,7 @@ import {
   resendable,
   rowAnsweredWithError,
   safeRetryGuidance,
+  takenLater,
   withGuidance,
 } from "./delivery";
 
@@ -100,6 +102,24 @@ test("an attempt the session answered with an error is not offered a same-mode r
   expect(isSafeRetry(attempt({ answeredWithError: false }), now)).toBe(true);
 });
 
+test("an attempt whose later attempt was taken offers no retry and promises nothing of one", () => {
+  const row = (number: number, state: string, target = "session:s1") => ({
+    attempt: number,
+    state,
+    target,
+  });
+  const first = row(1, "failed");
+  expect(takenLater(first, [first, row(2, "sent")])).toBe(true);
+  expect(takenLater(first, [first, row(2, "queued")])).toBe(true);
+  expect(takenLater(first, [first, row(2, "pending"), row(3, "failed")])).toBe(false);
+  expect(takenLater(first, [first, row(2, "sent", "session:s2")])).toBe(false);
+  expect(takenLater(row(3, "failed"), [row(2, "sent")])).toBe(false);
+  expect(isSafeRetry(attempt({ takenLater: true }), now)).toBe(false);
+  expect(
+    failureGuidance(attempt({ takenLater: true, answeredWithError: true }), "mention", now)
+  ).toBe(undefined);
+});
+
 test("a deleted post is sent again in no mode, and a standing one still may be", () => {
   expect(resendable({ at: "2026-09-25T11:59:00Z", by: { id: "alice", kind: "user" } })).toBe(false);
   expect(resendable({ at: "2026-09-25T11:59:00Z", by: null })).toBe(false);
@@ -133,16 +153,28 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
   );
 });
 
-test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
+test("the mode-change clause is offered only for a send that may have landed", () => {
   const modeChange = "sending in a different mode delivers it again";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+});
+
+test("a mention's Retry promises no single delivery, and warns of a second where one may have landed", () => {
+  const second = "the session can get it twice";
+  for (const cause of [
+    RECEIPT_TIMEOUT_CAUSE,
+    STORE_UNCONFIRMED_CAUSE,
+    KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ]) {
+    expect(safeRetryGuidance("mention", cause)).toContain(second);
+  }
+  for (const cause of [`${NO_LIVE_SESSION} s1`, null, RECEIPT_TIMEOUT_CAUSE]) {
+    expect(safeRetryGuidance("mention", cause)).not.toContain("won't deliver it twice");
+  }
+  expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {

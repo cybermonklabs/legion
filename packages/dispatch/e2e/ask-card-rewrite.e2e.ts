@@ -715,7 +715,7 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   try {
     const page = await alice.newPage();
     let refused = 0;
-    await page.route(`**/api/v1/asks/*/rewrites/stream`, (route) => {
+    await page.route(/\/api\/v1\/asks\/[^/]+\/rewrites\/stream(?:\?|$)/u, (route) => {
       refused += 1;
       return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),

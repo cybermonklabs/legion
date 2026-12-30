@@ -26,6 +26,8 @@
     "GET /approve/{record}": [],
     "GET /healthz": [
       "503 DATABASE_UNAVAILABLE",
+      "503 LOGIN_LEVEL_PENDING",
+      "503 LOGIN_LEVEL_REFUSED",
       "503 NO_INTERMEDIATE",
       "503 POLICY_STALE",
       "503 SHUTTING_DOWN"
@@ -85,8 +87,10 @@
       "503 ISSUER_UNAVAILABLE"
     ],
     "GET /v1/nats-hold": [
+      "400 bad_request",
       "403 not_operator",
       "404 no_row",
+      "409 bad_signature",
       "409 below_floor",
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
@@ -105,6 +109,20 @@
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
+    ],
+    "GET /v1/nats/sessions": [
+      "400 invalid",
+      "403 not_operator",
+      "429 RATE_LIMITED",
+      "503 issuer_unavailable",
+      "503 try_again"
+    ],
+    "GET /v1/nats/sessions/{session}/path": [
+      "400 invalid",
+      "403 not_operator",
+      "429 RATE_LIMITED",
+      "503 issuer_unavailable",
+      "503 try_again"
     ],
     "GET /v1/operator/grants": [
       "401 LAUNCHER_INVALID",
@@ -799,6 +817,20 @@
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
+    "PUT /v1/nats/sessions/{session}/path": [
+      "400 invalid",
+      "403 not_operator",
+      "404 no_path",
+      "409 change_open",
+      "409 not_offered",
+      "409 other_path",
+      "409 program_too_old",
+      "409 transfer_used",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 issuer_unavailable",
+      "503 try_again"
+    ],
     "PUT /v1/operator/containers/{name}": [
       "400 CONTAINER_BODY",
       "400 CONTAINER_KIND_UNDECLARED",
@@ -872,6 +904,14 @@
       "message",
       "restore_gen"
     ],
+    "change_open": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
+    ],
     "clock_skew": [
       "current",
       "error",
@@ -893,6 +933,14 @@
       "message",
       "restore_gen"
     ],
+    "invalid": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
+    ],
     "issuer_unavailable": [
       "current",
       "error",
@@ -900,19 +948,57 @@
       "message",
       "restore_gen"
     ],
+    "no_path": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
+    ],
     "no_row": [
+      "answer_id",
       "current",
       "error",
       "hold_id",
+      "hold_read",
       "message",
       "restore_gen"
     ],
+    "not_offered": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
+    ],
     "not_operator": [
+      "change",
       "current",
       "error",
+      "from_path_ended",
+      "from_path_ends",
       "hold_id",
       "message",
+      "path",
       "restore_gen"
+    ],
+    "other_path": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
+    ],
+    "program_too_old": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
     ],
     "row_exists": [
       "current",
@@ -927,6 +1013,22 @@
       "hold_id",
       "message",
       "restore_gen"
+    ],
+    "transfer_used": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
+    ],
+    "try_again": [
+      "change",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "message",
+      "path"
     ]
   }
 }

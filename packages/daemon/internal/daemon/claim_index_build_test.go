@@ -36,13 +36,13 @@ const claimBuildOwn = 250_000
 
 var claimBuildMeasured sync.Mutex
 
-const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
+const claimBuildBaseStepAgents = `select token from claims where issue = $1 and not over
 	union
-	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
+	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and not over
 	order by token`
 
 const claimBuildInsert = `insert into claims (` + claimseed.ClaimColumns + `)
-	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0, '')`
+	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0)`
 
 type claimBuildRig struct {
 	t        *testing.T
@@ -88,14 +88,14 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 		t.Fatal(err)
 	}
 	if r.measured {
-		if _, err := st.Pool().Exec(r.ctx, claimseed.Retired(claimBuildBulk, claimBuildOwn, project)); err != nil {
-			t.Fatalf("seed %d retired claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
+		if _, err := st.Pool().Exec(r.ctx, claimseed.Over(claimBuildBulk, claimBuildOwn, project)); err != nil {
+			t.Fatalf("seed %d over claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
 		}
 		var bytes int64
 		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("the large seed adds %d retired claims, %d of them of the daemon's project %s, each on a done issue of project BULK; claims heap: %d bytes (%d pages)",
+		t.Logf("the large seed adds %d over claims, %d of them of the daemon's project %s, each on a done issue of project BULK; claims heap: %d bytes (%d pages)",
 			claimBuildBulk, claimBuildOwn, project, bytes, bytes/8192)
 	}
 	for i := 1; i <= 5; i++ {
@@ -108,7 +108,7 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 			Generation: 1, ServingGeneration: 1, TreeEpoch: 1, State: supervise.StateIdle,
 			Session: fmt.Sprintf("ses-build-%d", i), SessionFile: fmt.Sprintf("/sessions/build-%d.jsonl", i),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(token)}
-		if err := st.PutClaim(r.ctx, c); err != nil {
+		if _, err := st.PutClaim(r.ctx, c); err != nil {
 			t.Fatalf("seed the daemon's idle claim: %v", err)
 		}
 		r.idle = append(r.idle, c)
@@ -288,28 +288,35 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 		r.t.Fatalf("row %d: GET /readyz = %d %s, want 200", row, status, body)
 	}
 	c := r.idle[row-1]
-	if got := d.claim(c.Token).State; got != "idle" {
-		r.t.Fatalf("row %d: seeded claim %s is %s, want idle before its suspension", row, c.Token, got)
+	stored := func() supervise.ClaimState {
+		var state supervise.ClaimState
+		if err := r.observer.QueryRow(r.ctx, "select state from claims where token = $1", string(c.Token)).Scan(&state); err != nil {
+			r.t.Fatal(err)
+		}
+		return state
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/agents/suspend", api.ClaimRequest{
+	if got := d.claim(c.Token); !claimHeldIn(got, supervise.StateIdle, stored) {
+		r.t.Fatalf("row %d: seeded claim %s is served %s (inTurn %t), want idle before its stop", row, c.Token, got.State, got.InTurn)
+	}
+	status, body := d.request(http.MethodPost, "/legion/v1/agents/stop", api.ClaimRequest{
 		GrantID: grant, Issue: c.Issue, Role: string(c.Role),
 	}, false)
 	if status != http.StatusOK {
-		r.t.Fatalf("row %d: POST /legion/v1/agents/suspend = %d %s, want 200", row, status, body)
+		r.t.Fatalf("row %d: POST /legion/v1/agents/stop = %d %s, want 200", row, status, body)
 	}
-	var state, by string
-	if err := r.observer.QueryRow(r.ctx, "select state, suspended_by from claims where token = $1", string(c.Token)).Scan(&state, &by); err != nil {
+	var state, session string
+	if err := r.observer.QueryRow(r.ctx, "select state, session from claims where token = $1", string(c.Token)).Scan(&state, &session); err != nil {
 		r.t.Fatal(err)
 	}
-	if state != "suspended" || by != "controller" {
-		r.t.Fatalf("row %d: the daemon's committed suspension reads %s by %s", row, state, by)
+	if state != "queued" || session == "" {
+		r.t.Fatalf("row %d: the daemon's committed stop reads %s on session %q, want queued with its session kept", row, state, session)
 	}
 	if row != 1 && !r.writes(row, builder) {
 		r.t.FailNow()
 	}
 	r.agents(valid)
 	r.requireIndex(valid)
-	r.t.Logf("state-table row %d: /readyz 200; daemon suspension, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
+	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
 func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {

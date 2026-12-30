@@ -54,7 +54,6 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 		m.logf("launcher: refusing a workspace-work frame: %v", refused)
 		return
 	}
-	result.AllHeads = request.AllHeads && result.OK
 	if err := writer.WriteFrame(result); err != nil {
 		m.logf("launcher: answer the workspace read %s: %v", request.ID, err)
 	}
@@ -69,7 +68,7 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.workspaceReadLaunch, m.cfg.cover(), dir, request.Issue, budget, request.AllHeads,
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.workspaceReadLaunch, m.cfg.cover(), dir, request.Issue, budget,
 			request.MergedHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
@@ -77,12 +76,12 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 		return "", false, nil, fmt.Errorf("launcher: make the read's own home: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(home) }()
-	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.AllHeads, request.MergedHeads)
+	return readWith(ctx, m.guard.starter(), dir, request.Issue, home, budget, request.MergedHeads)
 }
 
-type workspaceReadLauncher func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error)
+type workspaceReadLauncher func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) (argv, env []string, err error)
 
-func workspaceReadLaunch(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (argv, env []string, err error) {
+var workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -90,9 +89,6 @@ func workspaceReadLaunch(cover RoleCover, microVM bool, dir, issue string, budge
 	argv = append([]string{self, "launcher", WorkspaceReadSubcommand}, cover.flags()...)
 	if microVM {
 		argv = append(argv, "--"+MicroVMFlag)
-	}
-	if allHeads {
-		argv = append(argv, "--all-heads")
 	}
 	for _, head := range mergedHeads {
 		argv = append(argv, "--"+MergedHeadFlag, head)
@@ -102,20 +98,19 @@ func workspaceReadLaunch(cover RoleCover, microVM bool, dir, issue string, budge
 
 const MergedHeadFlag = "merged-head"
 
-func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, error) {
-	argv, _, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+func WorkspaceReadArgv(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) ([]string, error) {
+	argv, _, err := workspaceReadLaunch(cover, microVM, dir, issue, budget, mergedHeads)
 	return argv, err
 }
 
 type workspaceReadAnswer struct {
-	Head     string   `json:"head"`
-	Changed  bool     `json:"changed"`
-	Work     []string `json:"work"`
-	AllHeads bool     `json:"allHeads,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Head    string   `json:"head"`
+	Changed bool     `json:"changed"`
+	Work    []string `json:"work"`
+	Error   string   `json:"error,omitempty"`
 }
 
-func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, launch workspaceReadLauncher, cover RoleCover, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool, launch workspaceReadLauncher, cover RoleCover, dir, issue string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own namespace: %w", err)
@@ -123,7 +118,7 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	if launch == nil {
 		launch = workspaceReadLaunch
 	}
-	argv, extra, err := launch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+	argv, extra, err := launch(cover, microVM, dir, issue, budget, mergedHeads)
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: the workspace read's own process: %w", err)
 	}
@@ -172,9 +167,6 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	if answer.Error != "" {
 		return "", false, nil, errors.New(answer.Error)
 	}
-	if answer.AllHeads != allHeads {
-		return "", false, nil, fmt.Errorf("launcher: the workspace read answered the read of scope allHeads=%t, not the allHeads=%t this read asked for", answer.AllHeads, allHeads)
-	}
 	return answer.Head, answer.Changed, answer.Work, nil
 }
 
@@ -196,7 +188,7 @@ func (b *answerBuffer) Write(p []byte) (int, error) {
 
 func (b *answerBuffer) over() bool { return b.written > b.limit }
 
-func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string, out io.Writer) error {
+func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string, out io.Writer) error {
 	if err := cover.validate("workspace-read"); err != nil {
 		return err
 	}
@@ -217,15 +209,15 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 		return fmt.Errorf("workspace-read: %w", err)
 	}
 	defer release()
-	answer := workspaceReadAnswer{AllHeads: allHeads}
-	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, allHeads, mergedHeads)
+	var answer workspaceReadAnswer
+	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, mergedHeads)
 	if err != nil {
 		answer = workspaceReadAnswer{Error: err.Error()}
 	}
 	return json.NewEncoder(out).Encode(answer)
 }
 
-func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
+func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, mergedHeads []string) (string, bool, []string, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
@@ -246,9 +238,6 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 		return "", false, nil, err
 	}
 	run := func(args ...string) (string, error) { return runIn(dir, args...) }
-	if allHeads {
-		return workspace.ReadAllWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
-	}
 	return workspace.ReadWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 }
 

@@ -1,3 +1,4 @@
+import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants";
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
@@ -12,6 +13,10 @@ const PROJECT_SLOT = "[A-Z][A-Z0-9]{1,15}";
 const SESSION_SLOT = "(?<session>[^'\\s]{1,128})";
 
 const EMAIL = "[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3}";
+/** One whole email address of the shape the broker's sentences name a person by: what a text this
+ *  package writes may name a signed-in person as. A sign-in record's `person` that is not one is
+ *  file content of unknown kind, which a text must not quote (`personNamed` in `signins.ts`). */
+export const PERSON_ADDRESS = new RegExp(`^${EMAIL}$`);
 const K8S_ACCOUNT = "system:serviceaccount:[a-z0-9][a-z0-9.-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}";
 const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";
@@ -19,8 +24,7 @@ const GIT_REF = "refs/[A-Za-z0-9_./-]{1,200}";
 const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-const CLAIM_FORM =
-  "(?:40 lowercase hex digits|40 lowercase hex characters, or 64 for a SHA-256 repository|a positive decimal number a signed 64-bit integer holds)";
+const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;

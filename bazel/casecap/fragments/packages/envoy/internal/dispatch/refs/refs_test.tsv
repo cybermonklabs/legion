@@ -205,7 +205,6 @@
 ["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900
 ["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900
 ["TestSharedRepositoryNameTable"]	900
-["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900
 ["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900
 ["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900
@@ -228,7 +227,6 @@
 ["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900
 ["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900
 ["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900
-["TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem"]	900
 ["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]	900
 ["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900
 ["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900

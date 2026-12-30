@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -364,20 +365,20 @@ func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.
 }
 
 type stoppingPublisher struct {
-	outboxNotices
+	notify.Roles
 	cancel context.CancelFunc
 }
 
-func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	holder, err := p.outboxNotices.Publish(ctx, topic, message, payload, key)
+func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
 	p.cancel()
-	return holder, err
+	return published, err
 }
 
-func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	kept, holder, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	published, err := p.Roles.PublishKept(ctx, topic, message, payload, key)
 	p.cancel()
-	return kept, holder, err
+	return published, err
 }
 
 func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
@@ -391,7 +392,7 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
-	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
+	rig.lane.notices = stoppingPublisher{Roles: rig.listener, cancel: stop}
 	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
 		err := rig.lane.execute(stopping, row)
 		if errors.Is(err, supervise.ErrMachineBusy) {

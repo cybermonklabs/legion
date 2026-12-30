@@ -701,9 +701,10 @@ func ParseTypeSource(source string) (secretType, storeSource string, minted bool
 	return secretType, storeSource, true, nil
 }
 
-// ErrUnknownSecret is a name no secret the policy serves carries: none exists under the namespace
-// prefix, or the one that does was refused.
-var ErrUnknownSecret = errors.New("no agent secret has this name")
+// ErrUnknownSecret is a name the policy serves no secret by: none exists under the namespace
+// prefix, or the one that does is deleted or was refused. Its text is the same for each, so the
+// refusal does not say which.
+var ErrUnknownSecret = errors.New("the broker does not serve a secret by this name to this session")
 
 // ErrPendingValue is a name whose secret exists and waits for its first value
 // (ReasonPendingValue): `agent-secrets secret create` made it and its owner has not yet stored the
@@ -871,6 +872,21 @@ func (secret Secret) Type() string {
 // currentPolicyAdmits and JudgePolicy).
 func (secret Secret) PersonApprovesEveryRelease() bool {
 	return secret.Admin || secret.Type() == TypeAnthropicFederation
+}
+
+// LegionSlackBotToken is the stored secret that holds the Legion Slack app's bot token, by the
+// name slack_post asks for (SLACK_BOT_TOKEN_SECRET in packages/envoy-client/src/slack-post.ts).
+// Legion posts only in Slack channels and never sends a person a direct message, so the
+// airlock's proxy holds every grant of it to that (requests.AirlockSecret.ChannelsOnly).
+const LegionSlackBotToken = "LEGION_SLACK_BOT_TOKEN"
+
+// ServesLegionSlackBotToken reports whether the secret serves LegionSlackBotToken's credential:
+// that stored secret by its own name, or a profile whose source it is, under any name.
+func (secret Secret) ServesLegionSlackBotToken() bool {
+	if secret.Profile != nil {
+		return secret.Profile.Source == LegionSlackBotToken
+	}
+	return secret.Name == LegionSlackBotToken
 }
 
 // GitHubOwnerLogins is GitHubOwners as a list of lowercase logins, nil when it is "".

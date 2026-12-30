@@ -295,6 +295,11 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 		seen[asked.Path] = true
 		paths = append(paths, asked.Path)
 	}
+	tokenFile := codexGatewayTokenFile(p.cfg)
+	if tokenFile != "" && !seen[tokenFile] {
+		seen[tokenFile] = true
+		paths = append(paths, tokenFile)
+	}
 	if len(paths) == 0 {
 		return nil
 	}
@@ -329,6 +334,10 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
 				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutText(answer.Why))
 		}
+	}
+	if answer, ok := answers[tokenFile]; ok && !answer.Readable {
+		return fmt.Errorf("%s names %s, which the pane user %s could not read (%s)",
+			codexGatewayTokenSetting, tokenFile, p.account.Name, paneuser.CutText(answer.Why))
 	}
 	if err != nil {
 		if len(answers) == len(paths) {

@@ -2,18 +2,42 @@ package main
 
 import (
 	"context"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	server := testServer(t)
+	server, password, given, err := pgdsn.WithoutPassword(testServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !given {
+		password = os.Getenv("PGPASSWORD")
+	}
+	encodedPassword := strings.ReplaceAll(url.QueryEscape(password), "+", "%20")
+	separator := "?"
+	if _, query, present := strings.Cut(server, "?"); present {
+		separator = "&"
+		if query == "" || strings.HasSuffix(query, "&") {
+			separator = ""
+		}
+	}
+	bareServer := server
+	server += separator + "password=" + encodedPassword
+	stripped, extracted, supplied, err := pgdsn.WithoutPassword(server)
+	if err != nil || !supplied || extracted != password ||
+		(stripped != bareServer && stripped+"?" != bareServer && stripped+"&" != bareServer) {
+		t.Fatal("the server query-password fixture does not preserve its password and connection")
+	}
 	const name = "0001_seed.up.sql"
 	original := "create table pinned_seed (id integer primary key);\n"
 	set := crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original}
@@ -37,16 +61,35 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 		if len(texts) != 1 || texts[1] != want[i] {
 			t.Fatalf("source %s reports %v; want only version 1's applied text %s", commit, texts, want[i])
 		}
-		database := testDatabase(t, server)
-		if err := runDriver(ctx, driver, database.url); err != nil {
-			t.Fatal(err)
-		}
-		rows, err := readVersionRows(ctx, database.url, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if applied, ok := rows.cell("1", "applied_checksum"); !ok || applied == nil || *applied != texts[1] {
-			t.Fatalf("the source runner's row differs from its metadata: %v", applied)
+		for _, key := range []string{"password", " pass%77ord "} {
+			database := testDatabase(t, server)
+			bare, _, _, err := pgdsn.WithoutPassword(database.URL())
+			if err != nil {
+				t.Fatal(err)
+			}
+			separator := "?"
+			if _, query, present := strings.Cut(bare, "?"); present {
+				separator = "&"
+				if query == "" || strings.HasSuffix(query, "&") {
+					separator = ""
+				}
+			}
+			queryURL := bare + separator + key + "=" + encodedPassword
+			stripped, extracted, supplied, err := pgdsn.WithoutPassword(queryURL)
+			if err != nil || !supplied || extracted != password ||
+				(stripped != bare && stripped+"?" != bare && stripped+"&" != bare) {
+				t.Fatal("the driver query-password fixture does not preserve its password and connection")
+			}
+			if err := runDriver(ctx, driver, queryURL); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := readVersionRows(ctx, database.URL(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied, ok := rows.cell("1", "applied_checksum"); !ok || applied == nil || *applied != texts[1] {
+				t.Fatalf("the source runner's row differs from its metadata: %v", applied)
+			}
 		}
 	}
 
@@ -185,5 +228,41 @@ func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(
 	}
 	if !hasFinding(findings, "coverage", "pins", "records") || !hasFinding(findings, "versions", "applied_checksum") {
 		t.Errorf("history control findings = %s; want both coverage and versions findings", findingsOf(findings))
+	}
+}
+
+func TestALaterCutKeepsAnOlderBaselinesRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	server := testServer(t)
+	const seed, olderVersion, laterCut = "0001_seed.up.sql", 20261201000000, 2
+	original := "create table pinned_seed (id integer primary key);\n"
+	recorded := pgmigrate.Checksum([]byte(original))
+	repo := newScratchRepo(t)
+	first := repo.commit(crafted{seed: original})
+	repo.setMain(first)
+	older, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: first, release: first, cut: 1, version: olderVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	set := crafted{
+		seed:                       "-- replaces: " + seed + " sha256:" + recorded + "\n" + original,
+		baselineName(olderVersion): older,
+		"0002_later.up.sql":        "create table later_tbl (id integer primary key);\n",
+	}
+	if err := writeFixtureModule(repo.dir, false); err != nil {
+		t.Fatal(err)
+	}
+	second := repo.commit(set)
+	repo.setMain(second)
+	newer, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: second, release: first, cut: laterCut, version: cutVersion})
+	if err != nil {
+		t.Fatalf("the cut over an older baseline one of whose files was edited: %v", err)
+	}
+	covers := migration(t, set.with(crafted{baselineName(cutVersion): newer}).load(t), baselineName(cutVersion)).Baseline.Covers
+	want := pgmigrate.Covered{Version: 1, Identity: pgmigrate.Identity{Name: seed, Checksum: recorded}, Applied: recorded}
+	if len(covers) != 2 || covers[0] != want || covers[1].Version != laterCut {
+		t.Errorf("the later baseline covers %v; want %s, as the older one pins it, and version %d", covers, want.Line(), laterCut)
 	}
 }

@@ -4,7 +4,7 @@
 
   a turn that ends in a provider error keeps its task, and the operator restarts the claims such turns leave (dispatch://INFRA-956 R2 and R3), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each carrying this checkout's two plugins and answered by a model stand-in of the driver's own:
   a 529 keeps the task on the claim and the daemon sends it to the same session again after 30 s, 60 s and 120 s;
-  the sixth such turn in a row tells the project's controller once and holds nothing (the daemon tells the issue's architect too, and this script reads the controller's copy alone);
+  the sixth such turn in a row tells the issue's architect once, tells the project's controller nothing and holds nothing;
   an OpenAI `finish_reason: content_filter` with no fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the issue for nobody;
   an HTTP 400 fails the tester's claim without holding the issue, and the architect is told when automatic restarts stop.
   The built `legion claims stop`, `legion claims retry --fresh-session` and `legion claims list` drive and read the planner's and tester's claims against the same daemon.
@@ -25,10 +25,10 @@ the proof launches real agents and guesses no build, and in a Legion worker pod 
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none, so CI's service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback address.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
-The broker is the run's own, as for [`conflict-no-takeover.sh`](./conflict-no-takeover.md#conflict-no-takeoversh).
+The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md).
 The first three ladder gaps use wall clock between the daemon's sends: 30 s, 60 s and 120 s.
 The daemon's `ladderClock` shortens only the fourth and fifth gaps, since waiting them out would add twelve minutes and measure the same doubling.
-The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `conflict-no-takeover.sh` and `child-adoption.sh` make too.
+The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `child-adoption.sh` makes too.
 
 | check | what it holds |
 | :--- | :--- |
@@ -38,8 +38,8 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `proof` | the five steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and broker, and seeds three independent root issues: one in planning, one in implementation and one in testing.
-Each of those workers is seeded mid-launch with the task its phase's start left pending on its claim, because admission starts the phase of a slotted worker that holds no task (`internal/admit/admit.go`'s `resumeSlottedWorkers`), which would otherwise hand the claim its phase's resume task before the driver gave it anything and have every deliver refused `a delivery is already pending`.
-The planner's is the task step 1 measures, and the ladder keeps it unconfirmed, which is what keeps the repair off that claim while step 5 leaves it stopped; the other two are warm-up tasks their stand-ins answer before the step that drives them arms them for refusals.
+Each of those workers is seeded mid-launch with the task its phase's start left pending on its claim, because a live agent's own ask for its task queues the start of the entry it stands behind (`internal/workflow/claim_task.go`'s `PhaseWorkerOwedEntry`), which would otherwise hand the claim its phase's resume task before the driver gave it anything and have every deliver refused `a delivery is already pending`.
+The planner's is the task step 1 measures, and the ladder keeps it unconfirmed, which is what keeps that ask from queuing anything on that claim while step 5 leaves it stopped; the other two are warm-up tasks their stand-ins answer before the step that drives them arms them for refusals.
 The testing task starts at step 3 with entry 1 recorded and given to the tester, so the workflow counts the tester's failure against that entry and can send its stored task again.
 The proof sets `launch_failure_limit` to `1` so one loss at that entry stops the automatic restart and leaves the claim failed for the operator.
 Each worker is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's own local runtime (`internal/daemon/localruntime_live_test.go`), which makes a pane a child process group rather than a tmux window, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
@@ -54,7 +54,7 @@ Each pane's Oh My Pi overlay sets `retry.enabled: false`, so the host walks no c
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder` | nothing: the task the planner's claim has held since the daemon booted, whose stand-in answers 529 | the daemon's own first send of it, read off the delivery's read mark, then its five re-sends of that same task to that same session, each at its own armed wait (30 s, 60 s and 120 s of wall clock, then the two driven ones), the claim neither failed nor empty-handed, the issue not held, and the stand-in asked once per send for a request carrying the task itself |
-| `step2-the-sixth-turn-in-a-row-tells-the-controller` | nothing: the sixth turn of that run | exactly one `provider-errors` notice on the project's controller's role topic (`notifications.role.legion-<project>-controller`), naming the run of six turns, with the issue still in its phase — the notice ends no run, and no attempt limit holds the issue |
+| `step2-the-sixth-turn-in-a-row-tells-the-architect-and-not-the-controller` | nothing: the sixth turn of that run | exactly one `provider-errors` notice on the role topic of the issue's architect, naming the run of six turns, and none on the project's controller's role topic (`notifications.role.legion-<project>-controller`), which the registered controller holds: a provider outage sends the controller no notice; the issue still in its phase — the notice ends no run, and no attempt limit holds the issue |
 | `step3-a-content-filter-carries-no-status-and-the-task-goes-again` | one task delivered to the implementer once it has answered the warm-up task its seed left pending, with its stand-in then armed to end every turn with a content filter | the turn reported with no HTTP status at all, the task sent again after 30 s, the claim still holding it, the issue still `implementing` and its architect told nothing |
 | `step4-a-400-fails-the-claim-without-holding-the-issue` | an operator delivery to the warmed-up tester, with its provider armed to return 400 | the daemon records a non-retryable HTTP 400 and a failed claim that kept the same delivery; the issue remains in testing and its task stays at step 3, entry 1, with no hold or new launch; its architect gets one `worker-died` with the provider failure and one `worker-restarts-stopped` naming the exact tester claim, step, entry and limit |
 | `step5-the-operator-stops-retries-and-reads-the-claims` | the built `legion claims stop` and `legion claims retry --fresh-session` on the planner, `legion claims list`, and the same fresh retry on the tester after its provider accepts requests again | the planner retires, then receives its kept ladder task in a new session; the failed tester starts a new session without resuming the old one and sends a model request with the stored testing task, with the issue still in testing on the same task and entry |

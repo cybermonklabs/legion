@@ -105,20 +105,14 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       path: testInfo.outputPath(`issue-tab-conversation-${testInfo.project.name}.png`),
     });
 
-    for (const [key, tab] of [
-      ["k", "Verification"],
-      ["p", "Plan"],
-      ["e", "Steps"],
-      ["h", "Children"],
-      ["a", "Artifacts"],
-      ["v", "Activity"],
-      ["o", "Collaborators"],
-      ["s", "Spec"],
-    ] as const) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
-      await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-    }
+    const tablist = page.getByRole("tablist", { name: "Issue detail" });
+    const labels = await tablist.getByRole("tab").allTextContents();
+    await page.keyboard.press("t");
+    await page.keyboard.press("e");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+    await expect(tablist.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+    await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
 
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -129,28 +123,36 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(
       issueSection.getByRole("listitem").filter({ hasText: "Set priority P0–P3" }).locator("kbd")
     ).toHaveText(["0", "3"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Conversation tab" }).locator("kbd")
-    ).toHaveText(["t", "c"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Verification tab" }).locator("kbd")
-    ).toHaveText(["t", "k"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Plan tab" }).locator("kbd")
-    ).toHaveText(["t", "p"]);
+    const advertised = new Map<string, string[]>();
+    for (const text of labels) {
+      const name = text.replace(/\s+\d+$/, "");
+      if (name === "Dashboard") continue;
+      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} tab` });
+      await expect(entry).toBeVisible();
+      advertised.set(name, await entry.locator("kbd").allTextContents());
+    }
     await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
       0
     );
-    await expect(issueSection).toContainText("Activity tab");
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Activity tab" }).locator("kbd")
-    ).toHaveText(["t", "v"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Collaborators tab" }).locator("kbd")
-    ).toHaveText(["t", "o"]);
     await page.screenshot({
       path: testInfo.outputPath(`issue-shortcut-help-${testInfo.project.name}.png`),
     });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await focusThePage(page);
+    for (const [name, keys] of advertised) {
+      const [prefix, key] = keys;
+      if (prefix !== "t" || !key) throw new Error(`Missing tab chord for ${name}`);
+      await page.keyboard.press(prefix);
+      await page.keyboard.press(key);
+      await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
+      await expect(page.getByRole("tabpanel", { name })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
+    }
+    await page.keyboard.press("t");
+    await page.keyboard.press("p");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
   } finally {
     await context.close();
   }
@@ -187,13 +189,13 @@ test("a priority the server refuses shows the header's own failure, whether the 
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
     const priority = listTrigger(header, `Priority of ${issue.key}`);
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
     await pickFromList(priority, "P3");
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} Priority`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
   } finally {
     await context.close();

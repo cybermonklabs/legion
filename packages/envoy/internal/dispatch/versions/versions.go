@@ -277,7 +277,7 @@ const writeCopiedVersionsPrefix = `
 		delete from pg_temp.artifact_versions_copied returning *
 	), written as (
 		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
-		select id, artifact_id, number, markdown, authors, named, created_at from copied
+		select id, artifact_id, number, markdown, authors, named, created_at from copied order by number desc
 		returning id
 	)`
 
@@ -316,7 +316,8 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 }
 
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id),
+	owed as (delete from public.artifact_version_pass_owed where artifact_id = $1)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 type Stored struct {
@@ -328,7 +329,7 @@ type Stored struct {
 }
 
 func (s Stored) Admit() error {
-	return pmdoc.AdmitDeclared(s.SchemaVersion)
+	return pmdoc.AdmitDeclared(s.SchemaVersion, s.Text)
 }
 
 func (s Stored) Tree() (*pmdoc.Node, error) {
@@ -338,13 +339,13 @@ func (s Stored) Tree() (*pmdoc.Node, error) {
 	return pmdoc.ParseRendering(s.Text)
 }
 
-var storedColumns = HeadForm.storedColumns()
+const storedFormRow = `from public.artifact_version_forms version_form where version_form.version_id = v.id`
 
-func (f Form) storedColumns() string {
-	return `v.number, ` + f.TextOf("v") + `, not ` + f.IsDocument("v") + `, coalesce(` + f.SchemaVersionOf("v") + `, 0), v.renderer_version`
-}
+const storedColumns = `v.number, case when v.markdown is not null then v.markdown else artifact_version_text(v.artifact_id, v.number) end, ` +
+	`not (v.markdown is not null or exists (select ` + storedFormRow + ` and version_form.text_form is not null)), ` +
+	`coalesce((select version_form.schema_version ` + storedFormRow + `), 0), v.renderer_version`
 
-var versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
+const versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
 
 type Metadata struct {
 	Number    int
@@ -420,18 +421,16 @@ func Version(ctx context.Context, q Querier, artifactID string, number int) (Met
 	return metadata, stored, nil
 }
 
-var (
-	headTextsQuery = HeadForm.textsQuery()
-	baseTextsQuery = BaseForm.textsQuery()
-)
-
-func (f Form) textsQuery() string {
-	return `
-		select ` + f.storedColumns() + `
+const textsQueryTail = `
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = any($2::int[])
 	`
-}
+
+const headTextsQuery = `
+		select ` + storedColumns + textsQueryTail
+
+const baseTextsQuery = `
+		select v.number, v.markdown, not (v.markdown is not null), coalesce(null::integer, 0), v.renderer_version` + textsQueryTail
 
 func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
 	return HeadForm.Texts(ctx, q, artifactID, numbers)
@@ -444,11 +443,13 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	if len(numbers) == 0 {
 		return map[int]Stored{}, nil
 	}
-	query := baseTextsQuery
+	var rows pgx.Rows
+	var err error
 	if f.head() {
-		query = headTextsQuery
+		rows, err = q.Query(ctx, headTextsQuery, artifactID, numbers)
+	} else {
+		rows, err = q.Query(ctx, baseTextsQuery, artifactID, numbers)
 	}
-	rows, err := q.Query(ctx, query, artifactID, numbers)
 	if err != nil {
 		return nil, wrapReadError(err)
 	}

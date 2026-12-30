@@ -4,6 +4,7 @@ import type { ApiError } from "../../api/client";
 import { causedByReader, focusLost, pressMadeIn, pressOfWrite } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { pressStillReaders } from "../writes/write-store";
+import { answerFormOf } from "./answer-form-element";
 import { useSendFormRef } from "./own-send-landing";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
@@ -21,7 +22,7 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
 
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost)) return;
+  if (lost === null || answerFormOf(lost) !== form) return;
   const own =
     byReader ||
     (handOffPlace(form) === null && causedByReader(lost) && pressStillReaders(pressOfWrite()));
@@ -84,7 +85,7 @@ export function useAnswerFormFocus({
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
     if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
-    if (pressed === null && formRef.current?.contains(document.activeElement) === true) return;
+    if (pressed === null && answerFormOf(document.activeElement) === formRef.current) return;
     const control =
       pressed?.isConnected === true
         ? pressed

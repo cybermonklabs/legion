@@ -436,8 +436,9 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 	c := &versionNewsClaimant{r: r, token: token, tree: member.tree, issue: member.key, role: role, session: session,
 		sh: dialShim(t, address, launch.BootToken), arrived: make(chan struct{}, 1)}
 	r.await("the shim of "+string(token)+" connected", versionNewsWait, func() (bool, string) {
-		state := r.d.claim(token).State
-		return state == string(supervise.StateShimConnected), "state " + state
+		served, stored := r.d.claim(token), storedClaimState(t, r.st.Pool(), token)
+		return claimHeldIn(served, supervise.StateShimConnected, func() supervise.ClaimState { return stored }),
+			fmt.Sprintf("served %s (inTurn %t), stored %s", served.State, served.InTurn, stored)
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: session, PluginContract: versionNewsPluginContract(),
@@ -638,8 +639,8 @@ func (c *versionNewsClaimant) startTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentStart{})
 	c.r.await(c.name()+" in a turn", versionNewsWait, func() (bool, string) {
-		state := c.r.d.claim(c.token).State
-		return state == string(supervise.StateWorking), "state " + state
+		served := c.r.d.claim(c.token)
+		return claimHeldIn(served, supervise.StateWorking, nil), fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
 	})
 }
 
@@ -656,8 +657,8 @@ func (c *versionNewsClaimant) endTurn() {
 	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
 	c.r.await(c.name()+" out of its turn", versionNewsWait, func() (bool, string) {
-		state := c.r.d.claim(c.token).State
-		return state != string(supervise.StateWorking), "state " + state
+		served := c.r.d.claim(c.token)
+		return !served.InTurn, fmt.Sprintf("served %s (inTurn %t)", served.State, served.InTurn)
 	})
 }
 

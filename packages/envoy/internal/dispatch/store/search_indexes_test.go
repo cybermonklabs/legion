@@ -62,6 +62,14 @@ func searchIndexNames() []string {
 	return names
 }
 
+func searchIndexBuildResults() []SearchIndexBuildResult {
+	results := make([]SearchIndexBuildResult, len(searchIndexes))
+	for i, index := range searchIndexes {
+		results[i] = SearchIndexBuildResult{Name: index.Name, Outcome: SearchIndexBuilt}
+	}
+	return results
+}
+
 func searchIndexesOnTable(t *testing.T, store *Store) map[string]uint32 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select c.relname, c.oid
@@ -93,8 +101,8 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first build: %v", err)
 	}
-	if want := searchIndexNames(); !slices.Equal(built, want) {
-		t.Fatalf("the first build built %q; want every search index, in order: %q", built, want)
+	if want := searchIndexBuildResults(); !slices.Equal(built, want) {
+		t.Fatalf("the first build returned %+v; want every search index built, in order: %+v", built, want)
 	}
 	requireSearchIndexesReady(t, store, true, "after the first build")
 	again, err := store.BuildSearchIndexes(ctx)
@@ -102,7 +110,7 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 		t.Fatalf("the second build: %v", err)
 	}
 	if len(again) != 0 {
-		t.Fatalf("the second build built %q; want none, since every search index is valid", again)
+		t.Fatalf("the second build returned %+v; want none, since every search index is valid", again)
 	}
 	requireSearchIndexesReady(t, store, true, "after the second build")
 }
@@ -164,7 +172,7 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	built, err := store.BuildSearchIndexes(ctx)
 	var timedOut *pgmigrate.LockTimeoutError
 	if !errors.As(err, &timedOut) || len(built) != 0 {
-		t.Fatalf("the build while a writer holds search_items answered %q, %v; want no index built and a lock timeout", built, err)
+		t.Fatalf("the build while a writer holds search_items returned %+v, %v; want no index built and a lock timeout", built, err)
 	}
 	leftover := searchIndexesOnTable(t, store)
 	first := searchIndexes[0].Name
@@ -186,13 +194,49 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	if err != nil {
 		t.Fatalf("the build once the writer is gone: %v", err)
 	}
-	if want := searchIndexNames(); !slices.Equal(built, want) {
-		t.Fatalf("the build once the writer is gone built %q; want every search index, the leftover among them: %q", built, want)
+	if want := searchIndexBuildResults(); !slices.Equal(built, want) {
+		t.Fatalf("the build once the writer is gone returned %+v; want every search index built, the leftover among them: %+v", built, want)
 	}
 	if rebuilt := searchIndexesOnTable(t, store)[first]; rebuilt == oid {
 		t.Fatalf("%s kept the leftover's oid %d; want it dropped and built again", first, oid)
 	}
 	requireSearchIndexesReady(t, store, true, "after the leftover was dropped and built again")
+}
+
+func loggedLines(records *logtest.Recorder, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
+func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
+	t.Helper()
+	matched := loggedLines(records, message)
+	if len(matched) != 1 {
+		t.Fatalf("the log holds %d lines reading %q, want exactly one", len(matched), message)
+	}
+	return matched[0]
+}
+
+func loggedAttr(t *testing.T, record slog.Record, key string) slog.Value {
+	t.Helper()
+	var found slog.Value
+	var ok bool
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key == key {
+			found, ok = attr.Value, true
+			return false
+		}
+		return true
+	})
+	if !ok {
+		t.Fatalf("the line %q carries no %s attribute", record.Message, key)
+	}
+	return found
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
@@ -201,8 +245,8 @@ func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	empty := withoutSearchIndexes(t)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	if built, err := empty.BuildSearchIndexes(ctx); err != nil || !slices.Equal(built, searchIndexNames()) {
-		t.Fatalf("the build over an empty search_items built %q, %v; want every search index", built, err)
+	if built, err := empty.BuildSearchIndexes(ctx); err != nil || !slices.Equal(built, searchIndexBuildResults()) {
+		t.Fatalf("the build over an empty search_items returned %+v, %v; want every search index built", built, err)
 	}
 	if lines := loggedLines(records, searchIndexBM25RepackLine); len(lines) != 0 {
 		t.Fatalf("the build over an empty search_items logged %d lines reading %q; want none", len(lines), searchIndexBM25RepackLine)
@@ -266,7 +310,7 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 	}
 	built, err := store.BuildSearchIndexes(ctx)
 	if !errors.Is(err, ErrSearchIndexBuildHeld) || len(built) != 0 {
-		t.Fatalf("the build while another session holds the key answered %q, %v; want nothing built and ErrSearchIndexBuildHeld", built, err)
+		t.Fatalf("the build while another session holds the key returned %+v, %v; want nothing built and ErrSearchIndexBuildHeld", built, err)
 	}
 	if on := searchIndexesOnTable(t, store); len(on) != 0 {
 		t.Fatalf("the build held off by the key left %v on search_items; want no search index", on)
@@ -278,7 +322,7 @@ func TestBuildSearchIndexesBuildsNothingWhileAnotherSessionHoldsItsKey(t *testin
 	}
 	built, err = store.BuildSearchIndexes(ctx)
 	if err != nil || len(built) != len(searchIndexes) {
-		t.Fatalf("the build once the key is free built %q, %v; want every search index", built, err)
+		t.Fatalf("the build once the key is free returned %+v, %v; want every search index built", built, err)
 	}
 	requireSearchIndexesReady(t, store, true, "after the build once the key was free")
 }
@@ -343,7 +387,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		}
 	})
 	type answer struct {
-		built []string
+		built []SearchIndexBuildResult
 		err   error
 	}
 	done := make(chan answer, 1)
@@ -355,7 +399,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	testwait.Until(t, "the first build's backend to wait for the writer", func() (string, bool) {
 		select {
 		case got := <-done:
-			t.Fatalf("the build answered %q, %v before it waited for the writer", got.built, got.err)
+			t.Fatalf("the build returned %+v, %v before it waited for the writer", got.built, got.err)
 		default:
 		}
 		pid := builds.pid.Load()
@@ -392,11 +436,155 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := testwait.Receive(t, "the build to answer once the writer has ended", done)
-	if want := searchIndexNames(); got.err != nil || !slices.Equal(got.built, want) {
-		t.Fatalf("the build answered %q, %v; want every search index built: %q", got.built, got.err, want)
+	if want := searchIndexBuildResults(); got.err != nil || !slices.Equal(got.built, want) {
+		t.Fatalf("the build returned %+v, %v; want every search index built: %+v", got.built, got.err, want)
 	}
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
+
+func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * pgmigrate.IndexBuildLockTimeout
+	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
+	ctx := testwait.Context(t)
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	connect := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect outside the saturated pool: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	reader, writer := connect(), connect()
+	holder, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
+		t.Fatalf("hold the build's writer: %v", err)
+	}
+	held := make([]*pgxpool.Conn, 2)
+	for i := range held {
+		held[i], err = database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("hold pool connection %d: %v", i+1, err)
+		}
+		t.Cleanup(held[i].Release)
+	}
+	type answer struct {
+		built []SearchIndexBuildResult
+		err   error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		built, err := database.BuildSearchIndexesOn(ctx, fake, bound, bound+time.Minute)
+		done <- answer{built, err}
+	}()
+	backend := testwait.Until(t, "the bounded build to queue behind its writer", func() (uint32, bool) {
+		select {
+		case got := <-done:
+			t.Fatalf("the bounded build answered %+v, %v before queuing", got.built, got.err)
+		default:
+		}
+		var pid uint32
+		err := reader.QueryRow(ctx, `select pid from pg_stat_activity
+			where datname = current_database() and query = $1 and $2 = any(pg_blocking_pids(pid))`,
+			searchIndexes[0].Statement, writer.PgConn().PID()).Scan(&pid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatalf("read the bounded build's backend: %v", err)
+		}
+		return pid, true
+	})
+	first := fake.AwaitArmed(t, "the bounded build's watch to arm its first reading", 1)[0]
+	fake.Set(first)
+	watchEnd := first.Add(bound)
+	fake.AwaitArmedAt(t, "the bounded copy's watch to wait for a pooled connection", watchEnd)
+	fake.Set(start.Add(pgmigrate.IndexBuildLockTimeout + time.Second))
+	fake.AwaitArmedAt(t, "the watch to remain waiting past production's five-minute bound on the Go clock", watchEnd)
+	var queued bool
+	if err := reader.QueryRow(ctx, "select $1 = any(pg_blocking_pids($2))", writer.PgConn().PID(), backend).Scan(&queued); err != nil || !queued {
+		t.Fatalf("the same build no longer waits behind its writer after moving the Go clock: queued=%t, %v", queued, err)
+	}
+	fake.Set(watchEnd)
+	held[0].Release()
+	next := watchEnd.Add(first.Sub(start))
+	fake.AwaitArmedAt(t, "the bounded watch to resume after its pool wait ends", next)
+	fake.Set(next)
+	fake.AwaitArmedAt(t, "the next watch reading to finish on the released pool connection", next.Add(first.Sub(start)))
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the build's writer: %v", err)
+	}
+	got := testwait.Receive(t, "the bounded build to finish after its writer ends", done)
+	if got.err != nil || !slices.Equal(got.built, searchIndexBuildResults()) {
+		t.Fatalf("the bounded build answered %+v, %v; want every search index built", got.built, got.err)
+	}
+	requireSearchIndexesReady(t, database, true, "after the bounded build")
+}
+
+func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
+	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+	})
+	defer close(gate.release)
+	fake := clocktest.New(time.Unix(0, 0))
+	type answer struct {
+		built []SearchIndexBuildResult
+		err   error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		built, err := traced.BuildSearchIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
+		done <- answer{built, err}
+	}()
+	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)
+	armed := fake.Armed()
+	if len(armed) != 1 {
+		t.Fatalf("the unlock has no single timeout on the build's clock: %v", armed)
+	}
+	cut := armed[0]
+	fake.Set(cut.Add(-time.Nanosecond))
+	if err := unlock.Err(); err != nil {
+		t.Fatalf("the unlock ended before its clock reached the cut: %v", err)
+	}
+	select {
+	case got := <-done:
+		t.Fatalf("the build returned before its unlock's cut: %+v, %v", got.built, got.err)
+	default:
+	}
+	fake.Set(cut)
+	got := testwait.Receive(t, "the build to return its timed-out unlock", done)
+	if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), "was not freed") {
+		t.Fatalf("the build answered %+v, %v; want the returned unlock deadline and the key not freed", got.built, got.err)
+	}
+}
+
+type holdSearchIndexUnlock struct {
+	started chan context.Context
+	release chan struct{}
+}
+
+func (g *holdSearchIndexUnlock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == keyUnlock {
+		g.started <- ctx
+		select {
+		case <-ctx.Done():
+		case <-g.release:
+		}
+	}
+	return ctx
+}
+
+func (*holdSearchIndexUnlock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type buildBackend struct{ pid atomic.Uint32 }
 
@@ -430,8 +618,7 @@ func slowSearchIndex(t *testing.T, store *Store, failing bool) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowSearchIndexName, fmt.Sprintf(`create index concurrently if not exists search_index_test_slow
-    on search_items ((search_index_test_slow(id, %t)));`, failing)}
+	return searchIndexOf(slowSearchIndexName, fmt.Sprintf(`USING btree (search_index_test_slow(id, %t))`, failing))
 }
 
 func indexBuilds(t *testing.T, store *Store, name string) map[int32]string {
@@ -483,12 +670,12 @@ func requireSearchIndexKeyFree(t *testing.T, store *Store, when string) {
 	}
 }
 
-func stopBuild(t *testing.T, store *Store, index SearchIndex, reached func() int32) (pid int32, built []string, err error) {
+func stopBuild(t *testing.T, store *Store, index SearchIndex, reached func() int32) (pid int32, built []SearchIndexBuildResult, err error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	type answer struct {
-		built []string
+		built []SearchIndexBuildResult
 		err   error
 	}
 	answered := make(chan answer, 1)
@@ -506,7 +693,7 @@ func endSlowBuildInMidway(t *testing.T, store *Store, index SearchIndex) (pid in
 	t.Helper()
 	pid, built, err := stopBuild(t, store, index, func() int32 { return awaitIndexBuildPhase(t, store, index.Name, "building index") })
 	if !errors.Is(err, context.Canceled) || len(built) != 0 {
-		t.Fatalf("the build whose context ended answered %q, %v; want nothing built and the context's end", built, err)
+		t.Fatalf("the build whose context ended returned %+v, %v; want nothing built and the context's end", built, err)
 	}
 	if state := backendState(t, store, pid); state != "active" {
 		t.Fatalf("once buildSearchIndexes answered, the build's backend %d is %q; want it active, building on", pid, state)
@@ -553,7 +740,7 @@ func TestASecondSearchIndexBuildFindsTheKeyHeldWhileAnEndedBuildRunsOn(t *testin
 	pid, oid := endSlowBuildInMidway(t, store, slow)
 	built, err := store.buildSearchIndexes(context.Background(), []SearchIndex{slow})
 	if !errors.Is(err, ErrSearchIndexBuildHeld) || len(built) != 0 {
-		t.Fatalf("the second build while the first build's backend runs on answered %q, %v; want nothing built and ErrSearchIndexBuildHeld", built, err)
+		t.Fatalf("the second build while the first build's backend runs on returned %+v, %v; want nothing built and ErrSearchIndexBuildHeld", built, err)
 	}
 	if builders := slices.Collect(maps.Keys(indexBuilds(t, store, slow.Name))); !slices.Equal(builders, []int32{pid}) {
 		t.Fatalf("after the second build, the backends building the slow index are %v; want the first build's alone, %d", builders, pid)
@@ -596,7 +783,7 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 		})
 	})
 	if !errors.Is(err, context.Canceled) || len(built) != 0 {
-		t.Fatalf("the build stopped in its leftover's drop answered %q, %v; want nothing built and the context's end", built, err)
+		t.Fatalf("the build stopped in its leftover's drop returned %+v, %v; want nothing built and the context's end", built, err)
 	}
 	if !strings.Contains(err.Error(), searchIndexKeyName) {
 		t.Fatalf("the build stopped in its leftover's drop answered %v; want freeKeyThenClose's word on %s, which a hijacked connection never gives", err, searchIndexKeyName)
@@ -650,9 +837,7 @@ func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
 		from generate_series(1, 150) i`); err != nil {
 		t.Fatalf("write the slow bm25 index's rows of search_items: %v", err)
 	}
-	return SearchIndex{slowBM25SearchIndexName, `create index concurrently if not exists search_index_test_slow_bm25
-    on search_items using bm25 ((search_index_test_slow_text(id)))
-    with (text_config = ` + searchBM25ConfigMarker + `);`}
+	return searchIndexOf(slowBM25SearchIndexName, `USING bm25 (search_index_test_slow_text(id)) `+searchBM25ConfigOption)
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
@@ -762,8 +947,8 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 		t.Fatalf("a new session's statement_timeout and transaction_timeout are %q and %q, %v; want the database's 1s, or the build cannot meet them", statement, transaction, err)
 	}
 	built, err := defaulted.buildSearchIndexes(ctx, []SearchIndex{slow})
-	if err != nil || !slices.Equal(built, []string{slow.Name}) {
-		t.Fatalf("the build under the database's 1 s timeouts answered %q, %v; want %s built", built, err, slow.Name)
+	if err != nil || !slices.Equal(built, []SearchIndexBuildResult{{Name: slow.Name, Outcome: SearchIndexBuilt}}) {
+		t.Fatalf("the build under the database's 1 s timeouts returned %+v, %v; want %s built", built, err, slow.Name)
 	}
 	if _, valid, found := indexValidity(t, store, slow.Name); !found || !valid {
 		t.Fatalf("after the build, %s is there: %t, valid: %t; want it valid", slow.Name, found, valid)
@@ -848,8 +1033,8 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 		t.Fatalf("the pool's record holds %q after the probe; want the probe's notice alone, or the record cannot see the build's", seen)
 	}
 	built, err := recording.buildSearchIndexes(ctx, []SearchIndex{index})
-	if err != nil || !slices.Equal(built, []string{index.Name}) {
-		t.Fatalf("the build answered %q, %v; want %s built", built, err, index.Name)
+	if err != nil || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
+		t.Fatalf("the build returned %+v, %v; want %s built", built, err, index.Name)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -921,5 +1106,5 @@ func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
 		t.Fatalf("open the database: %v", err)
 	}
 	built, err := store.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, os.Getenv(killedBuildIndexEnv))})
-	t.Fatalf("the build the parent kills answered %q, %v; want it killed while it waits", built, err)
+	t.Fatalf("the build the parent kills returned %+v, %v; want it killed while it waits", built, err)
 }

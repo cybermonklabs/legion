@@ -26,8 +26,6 @@ DEV_BROKER_BROKER_BIN names a broker binary to run in place of the one the stack
 how the negative control swaps the broker, and DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1, which
 that control sets too, is how it drops the namespaces list and github.demo.app for that broker:
 it has the stack write its profiles file without them, for a broker that reads no list.
-GITHUB_PROFILE_CHECK_GITHUB_IP is the loopback address whose port 443 the stand-in GitHub binds
-(127.0.0.9 unless set).
 
 It exits 0 only when every property passed, 1 when one did not, 2 on a usage error and 3 when
 the stack did not start (UNKNOWN).
@@ -50,12 +48,6 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-
-GITHUB_IP="${GITHUB_PROFILE_CHECK_GITHUB_IP:-127.0.0.9}"
-if ! [[ "$GITHUB_IP" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-	echo "github-profile-check: GITHUB_PROFILE_CHECK_GITHUB_IP must be a loopback address of 127.0.0.0/8, not $GITHUB_IP" >&2
-	exit 2
-fi
 
 INSTALLATION_PERMISSIONS="acme-org=actions:read,checks:read,contents:read,issues:write,metadata:read,pull_requests:read,statuses:write,administration:read,members:read ada=metadata:read Ada=metadata:read"
 APP_CUT='{"contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"write"}'
@@ -139,11 +131,11 @@ await_stack() {
 }
 
 
-echo "github-profile-check: starting the stack (dev-broker.sh, the proxied GitHub at $GITHUB_IP:443)..." >&2
+echo "github-profile-check: starting the stack (dev-broker.sh, the proxied GitHub on a free loopback address)..." >&2
 : >"$STACK_LOG"
-DEV_BROKER_PROXIED_GITHUB_IP="$GITHUB_IP" DEV_BROKER_GITHUB_PERMISSIONS="$INSTALLATION_PERMISSIONS" \
+DEV_BROKER_PROXIED_GITHUB_IP=loopback DEV_BROKER_GITHUB_PERMISSIONS="$INSTALLATION_PERMISSIONS" \
 	BROKER_GITHUB_APP_FIELD=off \
-	setsid bash "$SCRIPT_DIR/dev-broker.sh" >"$STACK_LOG" 2>&1 &
+	setsid bash "$SCRIPT_DIR/dev-broker.sh" >>"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 STACK_STARTED=$SECONDS
 await_stack "the stack's build" 1800 "$STACK_LOG" '^dev-broker: built ' "$STACK_PID"
@@ -245,7 +237,7 @@ tls_calls() {
 
 asked_permissions() {
 	records | jq -c --arg path "/app/installations/$1/access_tokens" --argjson at "$2" \
-		'[(. // [])[] | select(.path == $path)][$at:][] | (.body | fromjson? // {} | .permissions // {})' | jq -cS .
+		'[(. // [])[] | select(.path == $path)][$at:][] | (.body | (fromjson? | objects) // {} | .permissions // {})' | jq -cS .
 }
 asked_since() {
 	asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$1" | sort -u | tr '\n' ' ' | sed 's/ $//'

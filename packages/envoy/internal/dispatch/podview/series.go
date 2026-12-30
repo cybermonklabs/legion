@@ -1,16 +1,19 @@
 package podview
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -24,10 +27,34 @@ type podSeries struct {
 	killedForMemory, evicted bool
 	cpu, cpuLimit            *float64
 	memory, memoryLimit      *float64
-	disk, diskLimit          *float64
+	claims                   map[string]diskReading
+	oneClaim                 bool
+	uid                      string
+	uidSeen                  bool
+	guest                    map[string]diskReading
+}
+
+type diskReading struct {
+	used, total *float64
+}
+
+func setDisk(readings *map[string]diskReading, key string, total bool, value float64) {
+	if *readings == nil {
+		*readings = map[string]diskReading{}
+	}
+	reading := (*readings)[key]
+	switch {
+	case math.IsNaN(value) || math.IsInf(value, 0):
+	case total:
+		reading.total = &value
+	default:
+		reading.used = &value
+	}
+	(*readings)[key] = reading
 }
 
 func (p podSeries) reading(session Session, project string) Reading {
+	disk, diskLimit := p.disk()
 	reading := Reading{
 		SessionID: session.ID, Pod: session.Pod,
 		Project: project, Cluster: session.Cluster, Namespace: session.Namespace,
@@ -35,11 +62,61 @@ func (p podSeries) reading(session Session, project string) Reading {
 		Restarts: p.restarts,
 		CPUCores: p.cpu, CPULimitCores: p.cpuLimit,
 		MemoryBytes: p.memory, MemoryLimit: p.memoryLimit,
-		DiskBytes: p.disk, DiskLimit: p.diskLimit,
+		DiskBytes: disk, DiskLimit: diskLimit,
 		MeasuredAt: p.at,
 	}
 	reading.LogsURL = logsURL(project, session.Cluster, session.Namespace, session.Pod)
 	return reading
+}
+
+func (p podSeries) disk() (used, limit *float64) {
+	if len(p.claims) == 0 || p.oneClaim && len(p.claims) > 1 {
+		return nil, nil
+	}
+	var usedSum, limitSum float64
+	usedKnown, limitKnown, blind := true, true, false
+	for _, claim := range p.claims {
+		switch {
+		case claim.used == nil:
+			usedKnown = false
+		case *claim.used == 0:
+			blind = true
+		default:
+			usedSum += *claim.used
+		}
+		if claim.total == nil {
+			limitKnown = false
+		} else {
+			limitSum += *claim.total
+		}
+	}
+	if limitKnown {
+		limit = &limitSum
+	}
+	if blind {
+		if guest := p.guest[p.uid]; p.guestNeeded() && guest.used != nil {
+			return guest.used, cmp.Or(guest.total, limit)
+		}
+		return nil, limit
+	}
+	if usedKnown {
+		used = &usedSum
+	}
+	return used, limit
+}
+
+func (p podSeries) guestNeeded() bool {
+	for _, claim := range p.claims {
+		return p.oneClaim && len(p.claims) == 1 && p.uid != "" && claim.used != nil && *claim.used == 0
+	}
+	return false
+}
+
+func (p *podSeries) named(uid string) {
+	if p.uidSeen && p.uid != uid {
+		uid = ""
+	}
+	p.uid, p.uidSeen = uid, true
 }
 
 func (p podSeries) state() State {
@@ -71,6 +148,10 @@ type seriesRead struct {
 	query                   string
 	pod, cluster, namespace string
 	set                     func(*podSeries, promSample)
+	at                      time.Time
+	optional                bool
+	nonFinite               bool
+	guestUse                bool
 }
 
 type podAt struct {
@@ -78,7 +159,7 @@ type podAt struct {
 	location Location
 }
 
-func (r *Reader) readSeries(ctx context.Context, location Location, pods []string, now time.Time) (map[string]podSeries, error) {
+func (r *Reader) readSeries(ctx context.Context, location Location, pods []string, now, deadline time.Time) (map[string]podSeries, error) {
 	match := alternatives(pods)
 	project := `project_id=` + strconv.Quote(r.cfg.Project)
 	cluster, namespace := strconv.Quote(location.Cluster), strconv.Quote(location.Namespace)
@@ -104,16 +185,24 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 		volume = `,volume_name=` + strconv.Quote(r.cfg.DiskVolume)
 	}
 	claims := func(metric string) string {
-		return usage(`max by (` + systemBy + `, volume_name, persistentvolumeclaim_name) (` +
-			system(metric, `,persistentvolumeclaim_name!=""`+volume) + `)`)
+		return `max by (` + systemBy + `, persistentvolumeclaim_name) (` + system(metric, `,persistentvolumeclaim_name!=""`+volume) + `)`
+	}
+	guest := func(metric string) string {
+		minute := func(suffix string) string {
+			return `sum by (` + systemBy + `, uid) (sum_over_time(` + system(metric+suffix, "") + `[` + guestMinute + `]))`
+		}
+		return `last_over_time((` + minute("_sum") + ` / (` + minute("_count") + ` > 0))[` + guestWindow + `:1m])`
 	}
 	systemRead := func(query string, set func(*podSeries, promSample)) seriesRead {
 		return seriesRead{query: query, pod: "pod_name", cluster: "cluster_name", namespace: "namespace_name", set: set}
 	}
 	reads := []seriesRead{
-		{query: `max by (project_id, cluster, namespace, pod, phase) (` + state("kube_pod_status_phase") + ` == 1)`,
+		{query: `max by (project_id, cluster, namespace, pod, uid, phase) (` + state("kube_pod_status_phase") + ` == 1)`,
 			pod: "pod", cluster: "cluster", namespace: "namespace",
-			set: func(p *podSeries, sample promSample) { p.phase = sample.metric["phase"] }},
+			set: func(p *podSeries, sample promSample) {
+				p.phase = sample.metric["phase"]
+				p.named(sample.metric["uid"])
+			}},
 		{query: `count by (project_id, cluster, namespace, pod) (` + state("kube_pod_container_status_waiting_reason") + ` == 1)`,
 			pod: "pod", cluster: "cluster", namespace: "namespace",
 			set: func(p *podSeries, _ promSample) { p.waiting = true }},
@@ -131,8 +220,30 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 			number(func(p *podSeries) **float64 { return &p.memory })),
 		systemRead(usage(system("kubernetes_io:container_memory_limit_bytes", "")),
 			number(func(p *podSeries) **float64 { return &p.memoryLimit })),
-		systemRead(claims("kubernetes_io:pod_volume_used_bytes"), number(func(p *podSeries) **float64 { return &p.disk })),
-		systemRead(claims("kubernetes_io:pod_volume_total_bytes"), number(func(p *podSeries) **float64 { return &p.diskLimit })),
+	}
+	for _, total := range []bool{false, true} {
+		metric := "kubernetes_io:pod_volume_used_bytes"
+		if total {
+			metric = "kubernetes_io:pod_volume_total_bytes"
+		}
+		claimRead := systemRead(claims(metric), func(p *podSeries, sample promSample) {
+			setDisk(&p.claims, sample.metric["persistentvolumeclaim_name"], total, sample.value)
+		})
+		claimRead.nonFinite = true
+		reads = append(reads, claimRead)
+	}
+	for _, read := range [...]struct {
+		metric string
+		total  bool
+	}{{r.cfg.GuestDiskUsed, false}, {r.cfg.GuestDiskTotal, true}} {
+		if read.metric == "" {
+			continue
+		}
+		guestRead := systemRead(guest(read.metric), func(p *podSeries, sample promSample) {
+			setDisk(&p.guest, sample.metric["uid"], read.total, sample.value)
+		})
+		guestRead.at, guestRead.optional, guestRead.guestUse = now.Truncate(time.Minute), true, !read.total
+		reads = append(reads, guestRead)
 	}
 	if len(r.cfg.Evictions) > 0 {
 		counted := make([]string, 0, 2*len(r.cfg.Evictions))
@@ -159,11 +270,35 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 			set: func(p *podSeries, _ promSample) { p.killedForMemory = true }})
 	}
 
+	optionalCtx, cancelOptional := context.WithDeadline(ctx, deadline)
+	defer cancelOptional()
+	type optionalAnswer struct {
+		read    seriesRead
+		samples []promSample
+		err     error
+	}
+	optional := make(chan optionalAnswer, len(reads))
+	var publishing sync.Mutex
+	unanswered, usePending := 0, false
 	answers := make([][]promSample, len(reads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	for index, read := range reads {
+		at := cmp.Or(read.at, now)
+		if read.optional {
+			unanswered++
+			usePending = usePending || read.guestUse
+			go func() {
+				samples, err := r.instantSamples(optionalCtx, read.query, at, read.nonFinite)
+				publishing.Lock()
+				defer publishing.Unlock()
+				if time.Now().Before(deadline) {
+					optional <- optionalAnswer{read, samples, err}
+				}
+			}()
+			continue
+		}
 		group.Go(func() error {
-			samples, err := r.instantQuery(groupCtx, read.query, now)
+			samples, err := r.instantSamples(groupCtx, read.query, at, read.nonFinite)
 			answers[index] = samples
 			return err
 		})
@@ -173,10 +308,10 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 	}
 	series := make(map[string]podSeries, len(pods))
 	for _, pod := range pods {
-		series[pod] = podSeries{at: now}
+		series[pod] = podSeries{at: now, oneClaim: r.cfg.DiskVolume != ""}
 	}
-	for index, read := range reads {
-		for _, sample := range answers[index] {
+	apply := func(read seriesRead, samples []promSample) {
+		for _, sample := range samples {
 			labels := sample.metric
 			pod := labels[read.pod]
 			kept, asked := series[pod]
@@ -187,6 +322,54 @@ func (r *Reader) readSeries(ctx context.Context, location Location, pods []strin
 			read.set(&kept, sample)
 			series[pod] = kept
 		}
+	}
+	for index, read := range reads {
+		if !read.optional {
+			apply(read, answers[index])
+		}
+	}
+	needed := func() bool {
+		for _, p := range series {
+			if p.guestNeeded() && (usePending || p.guest[p.uid].used != nil) {
+				return true
+			}
+		}
+		return false
+	}
+	take := func(answer optionalAnswer) {
+		unanswered--
+		usePending = usePending && !answer.read.guestUse
+		if answer.err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "dispatch: an optional pod series read failed; what it reads shows as not measured",
+					"cluster", location.Cluster, "namespace", location.Namespace, "query", answer.read.query, "error", answer.err)
+			}
+			return
+		}
+		apply(answer.read, answer.samples)
+	}
+	for unanswered > 0 && needed() {
+		select {
+		case answer := <-optional:
+			take(answer)
+		case <-optionalCtx.Done():
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			publishing.Lock()
+			for len(optional) > 0 {
+				take(<-optional)
+			}
+			publishing.Unlock()
+			if unanswered > 0 && needed() {
+				slog.WarnContext(ctx, "dispatch: optional pod series reads did not answer in time; what they read shows as not measured",
+					"cluster", location.Cluster, "namespace", location.Namespace, "unanswered", unanswered, "after", optionalSeriesTimeout)
+			}
+			unanswered = 0
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return series, nil
 }
@@ -206,6 +389,10 @@ type promSample struct {
 }
 
 func (r *Reader) instantQuery(ctx context.Context, query string, at time.Time) ([]promSample, error) {
+	return r.instantSamples(ctx, query, at, false)
+}
+
+func (r *Reader) instantSamples(ctx context.Context, query string, at time.Time, nonFinite bool) ([]promSample, error) {
 	endpoint := r.cfg.MonitoringAPI + "/v1/projects/" + url.PathEscape(r.cfg.Project) +
 		"/location/global/prometheus/api/v1/query"
 	form := url.Values{"query": {query}, "time": {strconv.FormatFloat(float64(at.UnixMilli())/1000, 'f', 3, 64)}}
@@ -252,7 +439,7 @@ func (r *Reader) instantQuery(ctx context.Context, query string, at time.Time) (
 		if err != nil {
 			return nil, fmt.Errorf("decode the pods' series: %w", err)
 		}
-		if math.IsNaN(value) || math.IsInf(value, 0) {
+		if !nonFinite && (math.IsNaN(value) || math.IsInf(value, 0)) {
 			continue
 		}
 		samples = append(samples, promSample{metric: result.Metric, value: value})

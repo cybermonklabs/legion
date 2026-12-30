@@ -238,7 +238,7 @@ const ROWS: [string, Row][] = [
         const call = client.token(life.signal, READY);
         await until(() => waits.length === 5, "at its fifth wait");
         expect(trades()).toBe(5);
-        expect(waits).toEqual([2_000, 15_000, 30_000, 60_000, 120_000]);
+        expect(waits).toEqual([2_000, 15_000, 30_000, 60_000, 60_000]);
         expect(lines).toHaveLength(5);
         for (const line of lines.slice(1)) {
           expect(line).toContain(

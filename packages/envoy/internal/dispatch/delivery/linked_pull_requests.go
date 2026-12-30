@@ -2,10 +2,7 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,7 +12,7 @@ func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	` + linkedPullsTerm(storedIssueLinkURLs,
 		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
-		"not "+attributionHeld("link.repo"))
+		"not "+attributionNamed("link.repo"))
 }
 
 func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
@@ -78,30 +75,18 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
-var sharedPullRequestHeadRepoQuery = `
-	with attributed as (` + headsAttributedWriterRead + `)
-	select repo from attributed h
-	where (h.head_sha = $2 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $2
-	)) and (h.head_sha = $3 or exists (
-		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
-		  and f.number = h.number and f.head_sha = $3
-	))
-	order by repo, number
-	limit 1`
-
 // SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
-// that has held both commits as heads. An empty repository means no such pull request is stored.
-func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	var repo string
-	err := q.QueryRow(ctx, sharedPullRequestHeadRepoQuery, issue, from, to).Scan(&repo)
-	if errors.Is(err, pgx.ErrNoRows) {
+// that has held both commits as heads, the first by repository and number where several have.
+// An empty repository means no such pull request is stored.
+func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	if err != nil {
+		return "", err
+	}
+	if len(heads) == 0 {
 		return "", nil
 	}
-	return repo, err
+	return heads[0].Repo, nil
 }
 
 func headAttributedQuery() string {
@@ -132,11 +117,9 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 }
 
 var mergeInQuery = `
-	select ` + mergedColumns + ` from (
-		select distinct h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha,
-			h.merged_at, h.attribution_rule
-		from linked_pulls l
-		` + linkedHeadJoin + `
-		where lower(l.repo) = lower($2) and h.state = 'merged'
-	) merged
+	select distinct ` + mergedColumns + `
+	from linked_pulls l
+	` + linkedHeadJoin + `
+	` + store.PullRequestMergeTargetJoin + `
+	where lower(l.repo) = lower($2) and h.state = 'merged'
 	order by ` + NewestMergeFirst

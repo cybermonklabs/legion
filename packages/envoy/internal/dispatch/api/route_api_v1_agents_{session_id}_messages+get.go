@@ -3,18 +3,19 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/agents/{session_id}/messages",
-	Auth:        authAny,
-	Sight:       sightUntilPrivate,
+	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:       core.SightUntilPrivateForAPI,
 	Description: "A session's conversations, newest activity first. Issue messages are listed only when the caller may read the issue's project.",
-	Handler:     (*server).listAgentMessages,
-	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
-	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: []agentConversationRead{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listAgentMessages(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/messages"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: []agentConversationRead{}},
 })

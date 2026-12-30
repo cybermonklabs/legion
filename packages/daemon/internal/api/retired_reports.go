@@ -31,35 +31,17 @@ func provesTerminalClaim(c supervise.Claim, secret string) bool {
 		subtle.ConstantTimeCompare(c.TerminalCapabilityHash, capabilityHash(secret)) == 1
 }
 
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token, secret string) string {
-	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report", true)
-	if !read {
-		return "could not read the claim of the report"
-	}
-	if found && c.State == supervise.StateRetired && provesTerminalClaim(c, secret) {
-		s.refuseRetiredReport(w, r)
-		return retiredReportRefusal
-	}
-	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-	return claim.InvalidSecret.Message
-}
-
-const retiredReportRefusal = "the claim is retired; the report was not recorded"
-
-func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, retiredReportRefusal)
-}
-
 type bootOperation string
 
 const (
 	bootTurnOutcome          bootOperation = "turn outcome"
 	bootRepositoryVisibility bootOperation = "repository visibility"
+	bootTaskDelivery         bootOperation = "task delivery"
 )
 
-func (o bootOperation) retiredRefusal() string {
-	if o == bootRepositoryVisibility {
-		return "the claim is retired; the read was refused"
+func (o bootOperation) endedRefusal() string {
+	if o == bootRepositoryVisibility || o == bootTaskDelivery {
+		return "the claim's session has ended; the read was refused"
 	}
-	return retiredReportRefusal
+	return "the claim's session has ended; the report was not recorded"
 }

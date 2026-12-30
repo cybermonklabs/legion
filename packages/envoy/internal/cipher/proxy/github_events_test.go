@@ -75,7 +75,7 @@ func subscriptionID(t *testing.T, call proxyrulestest.GitHubCall) string {
 func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
+	rr := newRoutedRigWith(t, fake, Options{Grants: grants}, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	for i, row := range []struct {
 		resource, account, repository string
@@ -122,7 +122,7 @@ func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testi
 func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
+	rr := newRoutedRigWith(t, fake, Options{Grants: grants}, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held)
 	if answer.StatusCode != http.StatusCreated {
@@ -155,7 +155,7 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 func TestSubscriptionCreateRecordsResourceURLInsteadOfHint(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
+	rr := newRoutedRigWith(t, fake, Options{Grants: grants}, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held, "Cipher-Repository", "beta/other")
 	if answer.StatusCode != http.StatusCreated {
@@ -211,7 +211,7 @@ func TestRecordedSubscriptionHintComparisonUsesOnlyASCIIWithoutAllocations(t *te
 
 func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
 	fake := newFakeGrants()
-	rr := newRoutedRigOn(t, fake, newSubscriptionGrants(fake), routedStand(), appGrant(routedApp, "acme", "beta"))
+	rr := newRoutedRigWith(t, fake, Options{Grants: newSubscriptionGrants(fake)}, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
 	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held)
 	if answer.StatusCode != http.StatusCreated {
@@ -237,7 +237,7 @@ func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
 func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
 	fake := newFakeGrants()
 	grants := newSubscriptionGrants(fake)
-	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "beta"))
+	rr := newRoutedRigWith(t, fake, Options{Grants: grants}, routedStand(), appGrant(routedApp, "beta"))
 	held := rr.holder(routedApp, "beta")
 	answer, body := rr.call(http.MethodPost, "/event-subscriptions", subscribe("https://github.com/beta/b/pull/4"), held)
 	if answer.StatusCode != http.StatusCreated {
@@ -271,7 +271,7 @@ func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) {
 	fake := newFakeGrants()
-	rr := newRoutedRigOn(t, fake, newSubscriptionGrants(fake), routedStand(), appGrant(routedApp, "acme", "beta"))
+	rr := newRoutedRigWith(t, fake, Options{Grants: newSubscriptionGrants(fake)}, routedStand(), appGrant(routedApp, "acme", "beta"))
 	for _, path := range []string{"/event-subscriptions/es_404/events", "/event-subscriptions/es_404"} {
 		answer, body := rr.call(http.MethodGet, path, "", rr.holder(routedApp, "acme"))
 		checkRefused(t, rr.rig, path, answer, body, http.StatusBadRequest, refusedSubscriptionUnknown, "es_404", routedApp, "acme", "beta")

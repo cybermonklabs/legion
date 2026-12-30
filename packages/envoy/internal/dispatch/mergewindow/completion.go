@@ -51,6 +51,11 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
+func (w *window) unstable(i int) bool {
+	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
+		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
+}
+
 func (w *window) completionIndex() completionIndex {
 	x := completionIndex{
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
@@ -82,13 +87,9 @@ func (w *window) completionIndex() completionIndex {
 		}
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue) > w.s.QueueCap
-	unstable := func(i int) bool {
-		return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
-			w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
-	}
 	var mutable = make([]bool, len(w.prs))
 	for i := range w.prs {
-		mutable[i] = unstable(i) || slices.ContainsFunc(x.lenders[i], unstable)
+		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
 	}
 	for i := range w.prs {
 		if !w.subject(i) || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
@@ -553,7 +554,7 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 	return func(head string, members []int) (headJudgement, bool) {
 		j, ok := reuse[head]
 		if ok && slices.Equal(j.members, members) {
-			j.judged = slices.Clone(j.judged)
+			j.judged, j.shared = slices.Clone(j.judged), slices.Clone(j.shared)
 			return j, true
 		}
 		return headJudgement{}, false
@@ -684,7 +685,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	if w.s.QueueCap != 0 {
 		raw = make(map[string]headJudgement, len(judged))
 		for _, h := range judged {
-			h.judged = slices.Clone(h.judged)
+			h.judged, h.shared = slices.Clone(h.judged), slices.Clone(h.shared)
 			raw[h.head] = h
 		}
 	}
@@ -715,7 +716,10 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		if h.queued >= 0 || h.kept {
 			continue
 		}
-		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
+		trackQueueWait := false
+		for m := range h.members {
+			trackQueueWait = trackQueueWait || passIncomplete && h.at(m).kind == WaitsForCap
+		}
 		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait)
 		if len(inputs) == 0 {
 			continue
@@ -767,6 +771,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				h.judged[m] = judgement{kind: NotJudged, unread: unread,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
+				if len(worlds) == 0 && original.kind == Held && w.holdStands(i) {
+					h.judged[m].confirmed = original.holders
+				}
 				h.kept = false
 				if c, exists := byNumber[n]; exists && original.kind != NotJudged {
 					byNumber[n] = w.admission(i, h.head, NotJudged, c.Reason)
@@ -817,7 +824,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			combined = append(combined, c)
 		}
 	}
-	return w.renderPass(judged, combined)
+	return w.renderPass(judged, w.capHeld(judged, combined))
 }
 
 func sameCompletionWait(a, b judgement) bool {

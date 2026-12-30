@@ -1,7 +1,7 @@
 /** @stack real */
 
-import type { AskOption } from "../web/src/api/types";
-import { createIssue, getArtifactText } from "./api";
+import type { AskOption, AskRewriteAnswer } from "../web/src/api/types";
+import { createIssue, getArtifactText, resolveAsk } from "./api";
 import {
   askNow,
   asTester,
@@ -22,7 +22,7 @@ import {
   seedSurface,
 } from "./ask-card";
 import { indexedBlockAsk } from "./editor";
-import { setModelRules } from "./fake-model-helpers";
+import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -40,6 +40,7 @@ const REWRITTEN_PARAGRAPHS = [
 ] as const;
 
 const VIEWPORT = { height: 900, width: 1440 };
+const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
 const AFTER_END_MS = 5_000;
@@ -131,6 +132,7 @@ async function openPlace(page: Page, place: Place, seeded: Seeded): Promise<Open
   const frameSelector =
     place === "reading pane" ? `[data-testid="inbox-pane"] ${blockFrame}` : blockFrame;
   await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", seeded);
+  await page.setViewportSize(BLOCK_VIEWPORT);
   const frame = page.locator(frameSelector);
   await expect(frame, `the ${place} draws the decision block`).toHaveCount(1);
   return {
@@ -178,11 +180,13 @@ interface Sample {
   readonly content: number | null;
   readonly holder: number | null;
   readonly asked: string;
+  readonly visible: string;
   readonly original: boolean;
   readonly badge: string | null;
   readonly live: string | null;
   readonly busy: string | null;
   readonly focusKept: boolean;
+  readonly reduced: boolean;
   readonly margin: boolean;
   readonly wording: string | null;
 }
@@ -239,10 +243,12 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           options: topOf(options),
           original,
           pane: pane === null ? null : pane.scrollTop,
+          reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
           question: box === undefined ? null : tenths(box.top + scrolled),
           wording: slot?.getAttribute("data-ask-wording") ?? null,
           scrollY: window.scrollY,
           t,
+          visible: box && box.height > 0 ? (shown?.textContent?.trim() ?? "") : "",
         });
         requestAnimationFrame(sample);
       };
@@ -398,14 +404,19 @@ test("the ease check refuses a change whose steps grow", () => {
   expect(easesOut([7, 6, 4, 2, 1])).toBe(true);
 });
 
-async function pressRewrite(page: Page, askId: string): Promise<void> {
+async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
-  expect((await answered).status()).toBe(202);
+  const response = await answered;
+  expect(response.status()).toBe(202);
+  const answer = (await response.json()) as AskRewriteAnswer;
+  expect(answer).toMatchObject({ ask_id: askId, rewrite: { state: "rewriting" }, started: true });
+  expect(answer.rewrite.at).toBeTruthy();
+  return answer.rewrite.at;
 }
 
 const ALL: readonly Measure[] = [
@@ -434,7 +445,7 @@ function expectMeasured(samples: readonly Sample[], last: number): void {
     .slice(1, last + 1)
     .map((sample, index) => ({
       at: Math.round(sample.t - (samples[0]?.t ?? sample.t)),
-      ms: Math.round(sample.t - (samples[index]?.t ?? sample.t)),
+      ms: sample.t - (samples[index]?.t ?? sample.t),
     }))
     .filter((gap) => gap.ms > UNMEASURABLE_GAP_MS);
   test.info().annotations.push({
@@ -451,6 +462,14 @@ function expectMeasured(samples: readonly Sample[], last: number): void {
 
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
   expectMeasured(samples, last);
+  expect(
+    samples.slice(0, last + 1).every(
+      (sample) => sample.height !== null && sample.height > 0 &&
+        sample.question !== null && sample.holder !== null &&
+        sample.options !== null && sample.answer !== null
+    ),
+    "each frame measures the real question and both controls"
+  ).toBe(true);
   const firstWords = firstWordsAt(samples);
   const ended = samples.findIndex((sample) => sample.badge === expected.end);
   expect(ended, `a frame drew the ${expected.end} badge`).toBeGreaterThan(firstWords);
@@ -465,6 +484,8 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
   const replaced = expected.inBlock
     ? handBackAt(samples, firstWords)
     : savedWordingAt(samples, firstWords);
+  expect(replaced).toBeLessThan(last);
+  expect(samples[replaced]?.visible, "the saved question is drawn at hand-back").not.toBe("");
   const above: readonly Measure[] = ["question", "holder"];
   const top = noted(
     "largest move of the question's top and above",
@@ -582,8 +603,10 @@ function drawnSamples(move: number): Sample[] {
       original: false,
       pane: null,
       question: 200,
+      reduced: false,
       scrollY: 0,
       t: index * 16.7,
+      visible: after ? "the saved question" : "the rewritten question",
       wording: after ? "saved" : "shown",
     };
   });
@@ -611,13 +634,19 @@ test("a reading that missed frames is reported, not passed", () => {
   const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
   expect(() => expectNoJump(stalledSamples(0), 500, still)).toThrow(/measures nothing/);
   expect(() => expectNoJump(stalledSamples(33), 500, still)).toThrow(/measures nothing/);
+  const borderline = drawnSamples(0).map((sample, index) =>
+    index >= 200 ? { ...sample, t: sample.t + 33.5 } : sample
+  );
+  expect(() => expectNoJump(borderline, 500, still)).toThrow(/measures nothing/);
   expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
 });
+
+const PLAIN_BACKGROUND = `${PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}`;
 
 async function seedPlace(place: Place): Promise<Seeded> {
   if (place !== "ask in no document") return seedBlock();
   return seedSurface("reading pane", {
-    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`,
+    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PLAIN_BACKGROUND}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`,
   });
 }
 
@@ -638,10 +667,18 @@ for (const { place, reduced } of ROWS) {
     const seeded = await seedPlace(place);
     const question = await recordedBody(seeded.askId);
     expect(question.length, "the seeded question is long").toBeGreaterThan(inBlock ? 1_000 : 500);
-    expect(rewritten(question).length, "the rewrite is longer").toBeGreaterThan(question.length);
+    const plainRewrite = (body: string) => rewritten(body.replace(`${PLAIN_BACKGROUND}\n\n`, ""));
+    if (inBlock) {
+      expect(rewritten(question).length, "the decision rewrite is longer").toBeGreaterThan(
+        question.length
+      );
+    } else {
+      expect(plainRewrite(question).length, "the plain rewrite removes the tall background")
+        .toBeLessThan(question.length - 500);
+    }
     const reply = inBlock
       ? await longerDescription(seeded.askId)
-      : await keptRewrite(seeded.askId, rewritten);
+      : await keptRewrite(seeded.askId, plainRewrite);
     await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
     const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
     try {
@@ -746,6 +783,231 @@ test("a card with no Rewrite draws its question once and never moves", async ({ 
       `with no Rewrite, ${largest.measure} moves ${largest.px} px in one frame, ${largest.at} ms after the card was drawn`
     ).toBeLessThanOrEqual(STILL_PX);
   } finally {
+    await alice.close();
+  }
+});
+
+async function holdEditorMessages(page: Page, artifactId: string) {
+  let holding = false;
+  const messages: (() => void)[] = [];
+  await page.routeWebSocket((url) => url.pathname === `/ws/doc/${artifactId}`, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (holding) messages.push(() => socket.send(message));
+      else socket.send(message);
+    });
+  });
+  return {
+    hold: () => { holding = true; },
+    queued: () => messages.length,
+    release: () => {
+      holding = false;
+      for (const send of messages.splice(0)) send();
+    },
+  };
+}
+
+// SLOW(>=2s): a held editor update separates the completed badge, toggle and hand-back.
+test("the original toggle works before the editor receives the saved Rewrite", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  await setModelRules([rewriteRule(await longerDescription(seeded.askId), { chunkMs: 50 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const editor = await holdEditorMessages(page, seeded.artifactId);
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    editor.hold();
+    await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await expect.poll(editor.queued).toBeGreaterThan(0);
+    const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
+    await expect(slot).toContainText(MARKER);
+    await expect(opened.question).toContainText(PARAGRAPHS[0]);
+    await expect(opened.question).toBeHidden();
+    await page.keyboard.press("w");
+    await expect(badgeOf(opened.frame)).toHaveText("Original");
+    for (const text of PARAGRAPHS) await expect(slot).toContainText(text);
+    await expect.poll(() => slot.evaluate((box) => box.scrollHeight - box.clientHeight))
+      .toBeLessThanOrEqual(STILL_PX);
+    await page.keyboard.press("w");
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
+    await expect(opened.question).toBeHidden();
+    editor.release();
+    await expect(opened.question).toContainText(MARKER);
+    await expect(opened.question).toBeVisible();
+    await expect(slot).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two accepted model responses and a held editor hand-back from the first run.
+test("retry holds the grown question and the old stream cannot draw the new run", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  const taller = `\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
+  const firstReply = await keptRewrite(seeded.askId, (body) =>
+    rewritten(body).replace(REWRITTEN_PARAGRAPHS[1], REWRITTEN_PARAGRAPHS[1] + taller)
+  );
+  await setModelRules([rewriteRule(firstReply, { chunkMs: 50 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const editor = await holdEditorMessages(page, seeded.artifactId);
+    const opened = await openPlace(page, "document page", seeded);
+    const answerDraft = opened.card.locator("[data-ask-answer]");
+    await answerDraft.fill("Check the ledger export before deciding.");
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId);
+    editor.hold();
+    const first = await pressRewrite(page, seeded.askId);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await expect.poll(editor.queued).toBeGreaterThan(0);
+    const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
+    await expect(slot).toContainText(MARKER);
+    await expect(opened.question).toBeHidden();
+    await expect(opened.question).not.toContainText(MARKER);
+    await expect.poll(() => slot.evaluate((box) => box.scrollHeight - box.clientHeight))
+      .toBeLessThanOrEqual(STILL_PX);
+    const phrase = "The second audit now checks each row in the ledger.";
+    const secondReply = await keptRewrite(seeded.askId, (body) =>
+      body.replace(taller, "").replace(MARKER, phrase)
+    );
+    const pauseAfter = secondReply.indexOf(phrase) + phrase.length;
+    expect(pauseAfter).toBeGreaterThan(phrase.length);
+    const rule = rewriteRule(secondReply);
+    await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
+    const before = await samplesOf(page);
+    const tall = before.at(-1)?.height ?? 0;
+    expect(tall - (before[0]?.height ?? 0), "the first run grew the real question")
+      .toBeGreaterThan(STEP_PX);
+    const second = await pressRewrite(page, seeded.askId);
+    expect(second).not.toBe(first);
+    await expect(slot).toContainText(phrase);
+    const stale = await page.evaluate(async ({ askId, at }) => {
+      const response = await fetch(`/api/v1/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("the Rewrite stream has no body");
+      const decoder = new TextDecoder();
+      let frame = "";
+      try {
+        while (!frame.includes("\n\n")) {
+          const part = await reader.read();
+          if (part.done) break;
+          frame += decoder.decode(part.value, { stream: true });
+        }
+      } finally {
+        await reader.cancel();
+      }
+      return { frame, status: response.status };
+    }, { askId: seeded.askId, at: first });
+    expect(stale).toEqual({ status: 200, frame: "event: end\ndata: {}\n\n" });
+    editor.release();
+    await expect(slot).toContainText(phrase);
+    await expect(slot).not.toContainText(MARKER);
+    await expect(answerDraft).toHaveValue("Check the ledger export before deciding.");
+    const samples = await samplesOf(page);
+    expectMeasured(samples, samples.length - 1);
+    const duringRetry = samples.slice(before.length - 1);
+    expect(duringRetry.length).toBeGreaterThan(1);
+    for (const sample of duringRetry) expect(sample.height ?? 0).toBeGreaterThanOrEqual(tall - STILL_PX);
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(opened.question).toContainText(phrase);
+    await expect(opened.question).toBeVisible();
+    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(phrase);
+  } finally {
+    await resetFakeModel();
+    await alice.close();
+  }
+});
+
+for (const action of ["Answer", "Close"] as const) {
+  // SLOW(>=2s): the write interrupts a draft while the model is still running.
+  test(`${action} gives a running decision Rewrite back to the editor`, async ({ browser }) => {
+    await seedProject();
+    const seeded = await seedBlock();
+    const reply = await longerDescription(seeded.askId);
+    const pauseAfter = reply.indexOf(MARKER) + MARKER.length;
+    expect(pauseAfter).toBeGreaterThan(MARKER.length);
+    const rule = rewriteRule(reply);
+    await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
+    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+    try {
+      const page = await alice.newPage();
+      const opened = await openPlace(page, "document page", seeded);
+      await placeBeforePress(page, opened, "document page");
+      await pressRewrite(page, seeded.askId);
+      await expect(opened.frame.locator("[data-dispatch-ask-question]")).toContainText(MARKER);
+      await expect(opened.question).toBeHidden();
+      if (action === "Answer") {
+        await opened.card.locator("[data-ask-option]").first().check();
+        await opened.card.locator("[data-ask-action]").click();
+      } else {
+        await resolveAsk(seeded.askId, { kind: "resolved", reason: "Decided elsewhere." }, asTester);
+      }
+      await expect.poll(async () => (await askNow(seeded.askId)).state)
+        .toBe(action === "Answer" ? "answered" : "resolved");
+      const content = page.locator(`[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`);
+      await expect(content).toHaveCount(1);
+      await expect(content).toBeVisible();
+      expect(await releaseModelCalls()).toBe(1);
+      await expect.poll(async () => (await askNow(seeded.askId)).rewrite?.state).not.toBe("rewriting");
+      await expect(content).toBeVisible();
+      for (const text of PARAGRAPHS) await expect(content).toContainText(text);
+      expect((await getArtifactText(seeded.artifactId)).markdown).not.toContain(MARKER);
+    } finally {
+      await resetFakeModel();
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the model holds a tall draft while the browser changes its motion preference.
+test("changing the motion preference stops the decision question's active ease", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  const body = await keptRewrite(seeded.askId, (question) =>
+    rewritten(question).replace(REWRITTEN_PARAGRAPHS[1], `${REWRITTEN_PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}`)
+  );
+  const pauseAfter = body.lastIndexOf(PARAGRAPHS[1]) + PARAGRAPHS[1].length;
+  expect(pauseAfter).toBeGreaterThan(PARAGRAPHS[1].length);
+  const rule = rewriteRule(body);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId);
+    await pressRewrite(page, seeded.askId);
+    await page.waitForFunction(() => {
+      const samples = window.__placeSamples ?? [];
+      const before = samples.at(-2);
+      const current = samples.at(-1);
+      return before?.height != null && current?.height != null && current.content != null &&
+        current.original && current.badge === "Rewriting…" &&
+        current.height - before.height > 0.5 && current.content - current.height > 16;
+    });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.waitForFunction(() => {
+      const current = window.__placeSamples?.at(-1);
+      return current?.reduced && current.height !== null && current.content !== null &&
+        Math.abs(current.height - current.content) <= 1;
+    });
+    const samples = await samplesOf(page);
+    const changed = samples.findIndex((sample) => sample.reduced);
+    expect(changed).toBeGreaterThan(0);
+    expectMeasured(samples, samples.length - 1);
+    const movedAfter = heightChanges(samples.slice(changed - 1), samples.length - changed);
+    expect(movedAfter.flatMap(({ steps }) => steps).length).toBeLessThanOrEqual(1);
+    expect(Math.abs(largestMove(samples, changed, samples.length - 1, ["question", "holder"]).px))
+      .toBeLessThanOrEqual(STILL_PX);
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(opened.question).toBeVisible();
+  } finally {
+    await resetFakeModel();
     await alice.close();
   }
 });

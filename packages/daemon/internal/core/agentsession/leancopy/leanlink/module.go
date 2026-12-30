@@ -7,7 +7,7 @@
 //
 //	CGO_CFLAGS=-I<lean --print-prefix>/include
 //	CGO_LDFLAGS=<the module's archive> -L<prefix>/lib/lean -L<prefix>/lib -Wl,--start-group
-//	  -lInit -lleanrt -Wl,--end-group -l:libc++.a -l:libc++abi.a -l:libgmp.a -l:libuv.a
+//	  -lInit -lleanrt -Wl,--end-group -l:libc++.a -l:libc++abi.a -l:libunwind.a -l:libgmp.a -l:libuv.a
 //	  -lpthread -ldl -lm -lrt
 //
 // The static forms -l:libc++.a and the others matter: with -lc++ the linker takes the toolchain's

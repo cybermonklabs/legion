@@ -83,13 +83,20 @@ export class TokenFileClient {
       throw malformed();
     }
     if (data === null || typeof data !== "object") throw malformed();
-    const { access_token, token_type, expires_at, session } = data as Record<string, unknown>;
+    const { access_token, token_type, expires_at, session, ...rest } = data as Record<
+      string,
+      unknown
+    >;
+    const path = rest["envoy_path"] ?? "";
+    const pathProblem = rest["envoy_path_problem"] ?? "";
     if (
       typeof access_token !== "string" ||
       !ACCESS_TOKEN.test(access_token) ||
       token_type !== TOKEN_TYPE_DPOP ||
       typeof expires_at !== "string" ||
-      !RFC3339.test(expires_at)
+      !RFC3339.test(expires_at) ||
+      typeof path !== "string" ||
+      typeof pathProblem !== "string"
     )
       throw malformed();
     const expiry = Date.parse(expires_at);
@@ -106,6 +113,9 @@ export class TokenFileClient {
       credentialId: "",
       credentialExpiresAt: null,
       approveRequest: null,
+      path,
+      pathProblem,
+      authority: null,
     };
   }
 }

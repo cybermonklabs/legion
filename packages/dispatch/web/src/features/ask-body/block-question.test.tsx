@@ -93,3 +93,39 @@ test("a change of one short word is not drawn while the old word is still there"
     frame.remove();
   }
 });
+
+test("the editor's new content node must draw the saved question before hand-back", async () => {
+  const { frame, content } = blockFrame(ORIGINAL);
+  try {
+    const { result } = renderHook(() => useBlockDraws(frame, REWRITTEN, ORIGINAL));
+    expect(result.current).toBe(false);
+    await act(async () => {
+      const replacement = content.cloneNode(false) as HTMLElement;
+      replacement.textContent = REWRITTEN;
+      content.replaceWith(replacement);
+    });
+    expect(result.current).toBe(true);
+  } finally {
+    frame.remove();
+  }
+});
+
+test("shorter wording made of existing words waits for that exact order", async () => {
+  const prefix = "Finding from the tester. ";
+  const suffix = " Ref: dispatch://DEMO-1";
+  const before = "Audit the flip first, or move the ledger first and audit after?";
+  const after = "Audit first, or move first?";
+  const { frame, content } = blockFrame(`${prefix}${before} Ref: DEMO-1`);
+  try {
+    const { result } = renderHook(() =>
+      useBlockDraws(frame, prefix + after + suffix, prefix + before + suffix)
+    );
+    expect(result.current).toBe(false);
+    await act(async () => {
+      content.textContent = `${prefix}${after} Ref: DEMO-1`;
+    });
+    expect(result.current).toBe(true);
+  } finally {
+    frame.remove();
+  }
+});

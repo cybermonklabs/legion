@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -98,11 +97,12 @@ func signInOn(t *testing.T, process *dispatchProcess, login string) http.Header 
 }
 
 type revokeSocket struct {
-	opened time.Time
-	ended  chan struct{}
-	at     time.Time
-	err    error
-	frames int
+	opened  time.Time
+	ended   chan struct{}
+	at      time.Time
+	err     error
+	frames  int
+	dropped bool
 }
 
 func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *revokeSocket {
@@ -153,9 +153,10 @@ func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, h
 	socket := &revokeSocket{opened: time.Now(), ended: make(chan struct{})}
 	go func() {
 		defer close(socket.ended)
-		<-peer.Ended
-		socket.at = time.Now()
-		socket.err = fmt.Errorf("the document socket ended with close frame %d (0 for none)", peer.CloseFrame())
+		var readErr error
+		socket.dropped, readErr = peer.DroppedWithoutCloseFrame()
+		socket.at = peer.EndedAt()
+		socket.err = fmt.Errorf("close frame %d (0 for none) and read error %v", peer.CloseFrame(), readErr)
 	}()
 	return socket
 }
@@ -284,7 +285,11 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			if took := socket.at.Sub(row.revoked); took > row.bound {
 				t.Errorf("%s: the %s on B closed %s after the revocation, want within %s (%v)", row.name, what, took, row.bound, socket.err)
 			}
-			if what != "document socket" {
+			if what == "document socket" {
+				if !socket.dropped {
+					t.Errorf("%s: the document socket on B ended with %v, want no close frame and its connection dropped, as a revocation drops it", row.name, socket.err)
+				}
+			} else {
 				var closed *gws.CloseError
 				if !errors.As(socket.err, &closed) || closed.Code != gws.ClosePolicyViolation {
 					t.Errorf("%s: the %s on B ended with %v, want a close frame of 1008, after which no frame is delivered", row.name, what, socket.err)
@@ -327,13 +332,21 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row := &revokeRow{name: "a sign-in Membership ends", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, person)
 		people := peoplestore.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
-		if err := (identity.GroupRule{}).End(context.Background(), people, peoplestore.NewPgSessionStore(pair.database.Pool), login, "", "the row ends the sign-in"); !errors.Is(err, identity.ErrNoIdentity) {
-			t.Fatalf("end the sign-in as Membership does: %v, want the sign-in ended", err)
+		if err := people.SignIn(context.Background(), login, "refresh-token", ""); err != nil {
+			t.Fatalf("give the sign-in the refresh token Membership judges: %v", err)
+		}
+		judged, _, err := people.Membership(context.Background(), login)
+		if err != nil {
+			t.Fatalf("read the sign-in as Membership does: %v", err)
+		}
+		if ended, err := people.EndJudged(context.Background(), login, judged); err != nil || !ended {
+			t.Fatalf("end the sign-in as Membership does: ended %t, %v; want true", ended, err)
 		}
 		row.revoked = time.Now()
+		t.Logf("a sign-in Membership ends: EndJudged answered %s after the live socket opened", row.revoked.Sub(row.sockets["live socket"].opened))
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
 		await(t, row)
-		check(t, row, true)
+		check(t, row, false)
 	})
 	t.Run("a personal token's revoke through A", func(t *testing.T) {
 		t.Parallel()
@@ -435,5 +448,5 @@ func logRevokeTable(t *testing.T, rows []*revokeRow) {
 				socket.at.Sub(row.revoked).Round(time.Millisecond), row.refused.Sub(row.revoked).Round(time.Millisecond), row.bound, hold)
 		}
 	}
-	t.Logf("c-c-revoke, the time from each revocation's commit (a token's expiry, for its row) to its socket's close on B and to B's first refused request:\n%s", table.String())
+	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to the personal token's revoke, EndJudged's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
 }

@@ -33,7 +33,7 @@ async function startWithEarlyClear(broker?: SessionBroker) {
     releases,
   })
   releases.push(async () => held.resolve())
-  const mod = await startSessionMod(run, BEFORE)
+  const { mod } = await startSessionMod(run, BEFORE)
   releases.push(mod.stop)
   await settledNaming(
     "the server to take the mod's session-id event",
