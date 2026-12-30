@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 const (
@@ -186,6 +187,7 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	}
 	_, l.Streamed = fields["stream_fetches"]
 	_, l.FirstByte = fields["first_byte_ms"]
+	l.ToLastByte = l.routeKey() == "GET /api/v1/projects/{key}/artifacts"
 	_, holdStart := fields["stream_hold_start_ms"]
 	_, hold := fields["stream_hold_ms"]
 	l.Held = holdStart && hold
@@ -208,10 +210,60 @@ var accessLineNumbers = []struct {
 	{"first_byte_ms", func(l *accessLine) *int64 { return &l.FirstByteMs }},
 }
 
-func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
-	var lines []accessLine
+func logScanner(r io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	return scanner
+}
+
+func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
+	f, err := os.Open(logPath)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	var newest time.Time
+	scanner := logScanner(f)
+	for n := 1; scanner.Scan(); n++ {
+		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
+			continue
+		}
+		fields, err := lineFields(scanner.Text())
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: %w", logPath, n, err)
+		}
+		if fields["msg"] != accesslog.RolesMessage {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, fields["time"])
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
+		}
+		started, err := roles.Parse(fields["roles"])
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose roles do not read: %w", logPath, n, err)
+		}
+		if !started.Has(roles.API) || at.Before(newest) || (!to.IsZero() && at.After(to)) {
+			continue
+		}
+		newest = at
+		if connections, err = strconv.Atoi(fields["shared"]); err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose shared pool %q does not read", logPath, n, fields["shared"])
+		}
+	}
+	return connections, scanner.Err()
+}
+
+func sharedPoolText(connections int) string {
+	if connections == 0 {
+		return fmt.Sprintf("%d connections by default: the log names no size", dispatchSharedPool)
+	}
+	return fmt.Sprintf("%d connections", connections)
+}
+
+func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
+	var lines []accessLine
+	scanner := logScanner(r)
 	for n := 1; scanner.Scan(); n++ {
 		l, ok, err := parseAccessLine(scanner.Text())
 		if err != nil {
@@ -458,6 +510,9 @@ func runV1Forms(logPath string, mix *routeMix, summaryPath, countsPath, samplesP
 	if err != nil {
 		return err
 	}
+	if rep.sharedPool, err = sharedPoolOf(logPath, to); err != nil {
+		return err
+	}
 	rep.coresWhy = "no samples.json was given"
 	if samplesPath != "" {
 		samples, err := readSamples(samplesPath)
@@ -487,7 +542,7 @@ func runAccessLog(args []string) error {
 	visibilityPath := fs.String("visibility", "", "with -v2-forms, the readings of the all-visible share of issues right after the start state's updates (or where the base side skipped them: the reading \""+visibilitySkipped+"\"), at the window's start and at its end, one JSON line each (job/issue-list-run.sh's visibility/readings.jsonl: reading, at, relpages, relallvisible, autovacuum_count and tries, the tries its analyze of issues took), which the report gives with the autovacuum runs on issues from the first reading to the window's start and in the window, and under -judge the visibility recovery of issues as a verdict of its own: at least 50% of its heap pages not all-visible at the reading after the updates, at least one autovacuum of issues from that reading to the window's start, and at least 90% of its heap pages all-visible at the window's start, which a skipped start state is not judged on. Under -judge it refuses a reading at the window's start whose analyze took more than one try, since it waited for an autovacuum, or that gives no tries, and, under -expect-head, a skipped start state (default: none)")
 	v1Forms := fs.Bool("v1-forms", false, "give the report of a -mix whose every row names "+wholeWord+" (routes-INFRA-7548-v1-tenfold.txt, c-v1-tenfold): each form of GET /api/v1/issues over the reads that started in the window, each to its end, the route over the window and over its last 5 minutes, the readers of those 5 minutes apart, their waits for a connection, the streams' cost, and one verdict line for each rule, exiting 1 when one fails; it takes -from, -to, -mix, -summary, -samples and -counts, and reads no -judge")
 	countsPath := fs.String("counts", "", "with -v1-forms, each form's issues as SQL counts them for its filters, one line each: the form, a tab and the count")
-	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; served at least 95% of what was offered; and no 4xx but 499) and exit 1 when one fails, as a route with no completed request does. The report of every route then takes -summary only with -mix and a count for each line of the mix, does not judge the share served without -summary, and refuses a window with no request line, with no verdict. The issue list's report judges its routes, the list of one priority, the filters and the size classes so, except that a line of the list of one priority, alone or with open, is judged by elapsed_ms even when it streams; it fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
+	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms, with GET /api/v1/projects/{key}/artifacts always using elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; served at least 95% of what was offered; and no 4xx but 499) and exit 1 when one fails, as a route with no completed request does. The report of every route then takes -summary only with -mix and a count for each line of the mix, does not judge the share served without -summary, and refuses a window with no request line, with no verdict. The issue list's report judges its routes, the list of one priority, the filters and the size classes so, except that a line of the list of one priority, alone or with open, is judged by elapsed_ms even when it streams; it fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency; the /api/v2 forms' report judges too each form's pager (-summary) and the visibility recovery of issues (-visibility), each a verdict of its own")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -597,6 +652,9 @@ func runAccessLog(args []string) error {
 					}
 				}
 			}
+		}
+		if rep.SharedPool, err = sharedPoolOf(*logPath, to); err != nil {
+			return err
 		}
 		rep.coresFrom(samples, *samplesPath != "")
 		fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))

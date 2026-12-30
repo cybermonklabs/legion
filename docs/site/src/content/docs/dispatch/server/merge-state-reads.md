@@ -53,6 +53,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A new trigger starts these waits at 4 seconds again.
   There is no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
   Once the lease lapses, the retries stop.
+  Every 30 seconds (`mergestate.ScanInterval`) a scan renews the lease of each followed topic and of its records, and retires ended records only after its last renewal.
+  The scan, the refresh at the listener's start and a push to a base branch each write up to 64 records at once.
   Two `CONFLICTING` reads of one head and base at least a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A read that fails is tried again too, for as long as the lease runs:
