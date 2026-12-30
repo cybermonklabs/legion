@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -128,6 +129,7 @@ func (rows *edgeRows) CommandTag() pgconn.CommandTag                { return pgc
 func (rows *edgeRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
 func (rows *edgeRows) RawValues() [][]byte                          { return nil }
 func (rows *edgeRows) Conn() *pgx.Conn                              { return nil }
+func (rows *edgeRows) TypeMap() *pgtype.Map                         { return nil }
 
 func (rows *edgeRows) Values() ([]any, error) {
 	return nil, errors.New("the reference graph scans its edges")

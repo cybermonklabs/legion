@@ -126,7 +126,7 @@ func TestABlockAskRefusesPictures(t *testing.T) {
 		{"PATCH /api/v1/asks/{id}", http.MethodPatch, "/api/v1/asks/" + askID, map[string]any{"pictures": []picture{ridge}, "actor": actor}},
 		{"PATCH /api/v2/asks/{id}", http.MethodPatch, "/api/v2/asks/" + askID, map[string]any{"pictures": []picture{ridge}, "actor": actor}},
 		{"the edit preflight with pictures", http.MethodPost, "/api/v2/asks/" + askID + "/preflight", map[string]any{"pictures": []picture{ridge}, "actor": actor}},
-		{"the edit preflight with uploads alone", http.MethodPost, "/api/v2/asks/" + askID + "/preflight", map[string]any{"uploads": []any{planned("cliff.png")}, "actor": actor}},
+		{"the edit preflight with uploads alone", http.MethodPost, "/api/v2/asks/" + askID + "/preflight", map[string]any{"uploads": []any{plannedUpload("cliff.png")}, "actor": actor}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refused := apitest.SessionRequest(t, handler, row.method, row.path, row.body)
@@ -153,7 +153,7 @@ func TestAnEditPreflightPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	askID := rig.ask(t, "Which ridge?")
 
 	requireNoContent(t, "the edit preflight of an upload whose slug a retired document holds", rig.preflightEdit(t, askID, map[string]any{
-		"question": "Which ridge now?", "uploads": []any{planned("ridge.png")}, "actor": apitest.SessionActor(),
+		"question": "Which ridge now?", "uploads": []any{plannedUpload("ridge.png")}, "actor": apitest.SessionActor(),
 	}))
 	uploaded := apitest.UploadImage(t, rig.handler, rig.key, "ridge.png", "ridge.png")
 	if uploaded.Artifact.Slug != retired.Slug+"-2" || uploaded.Version.Number != 1 {
@@ -198,7 +198,7 @@ func TestAnEditPreflightRefusesAsThePatchDoes(t *testing.T) {
 			}
 			patched := apitest.SessionRequest(t, rig.handler, http.MethodPatch, "/api/v2/asks/"+row.askID, edit())
 			withUploads := edit()
-			withUploads["uploads"] = []any{planned("ridge.png")}
+			withUploads["uploads"] = []any{plannedUpload("ridge.png")}
 			for name, body := range map[string]map[string]any{"without uploads": edit(), "with uploads": withUploads} {
 				refusedAlike(t, "the edit preflight "+name, rig.preflightEdit(t, row.askID, body), patched)
 			}

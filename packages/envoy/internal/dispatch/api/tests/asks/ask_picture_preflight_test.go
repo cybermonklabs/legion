@@ -49,7 +49,7 @@ func (rig pictureRig) upload(t *testing.T, name string) picture {
 }
 
 // planned is the preflight's description of the upload that upload sends for name.
-func planned(name string) map[string]any {
+func plannedUpload(name string) map[string]any {
 	content := apitest.PngBytes(name)
 	return map[string]any{"name": name, "size": len(content), "mime": "image/png", "header": base64.StdEncoding.EncodeToString(content)}
 }
@@ -182,7 +182,7 @@ func TestACreatePreflightPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	const question = "Which ridge survey wins?"
 
 	requireNoContent(t, "the preflight of an upload whose slug a retired document holds",
-		rig.preflight(t, map[string]any{"question": question, "uploads": []any{planned("ridge.png")}}))
+		rig.preflight(t, map[string]any{"question": question, "uploads": []any{plannedUpload("ridge.png")}}))
 
 	uploaded := apitest.UploadImage(t, rig.handler, rig.key, "ridge.png", "ridge.png")
 	if uploaded.Artifact.Slug != retired.Slug+"-2" || uploaded.Version.Number != 1 {
@@ -209,7 +209,7 @@ func TestACreatePreflightRefusesAnUploadNameAsTheUploadRouteDoes(t *testing.T) {
 	}
 	before := countArtifacts()
 
-	checked := rig.preflight(t, map[string]any{"question": "Which notes count?", "uploads": []any{planned("notes.md")}})
+	checked := rig.preflight(t, map[string]any{"question": "Which notes count?", "uploads": []any{plannedUpload("notes.md")}})
 	uploaded := apitest.MultipartRequest(t, rig.handler, "/api/v2/issues/"+rig.key+"/artifacts",
 		map[string]string{"name": "notes.md"}, "notes.md", "image/png", apitest.PngBytes("notes.md"), "alice")
 	refusedAlike(t, "the preflight of an upload named as the retired notes.md", checked, uploaded)
@@ -238,7 +238,7 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 	description := strings.Repeat("d", padding)
 
 	atTheCap := wording(description)
-	atTheCap["uploads"] = []any{planned("ridge.png")}
+	atTheCap["uploads"] = []any{plannedUpload("ridge.png")}
 	checked := rig.preflight(t, atTheCap)
 
 	ridge := rig.upload(t, "ridge.png")
@@ -258,7 +258,7 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 
 	shorter := description[:len(description)-extra]
 	underTheCap := wording(shorter)
-	underTheCap["uploads"] = []any{planned("ridge.png")}
+	underTheCap["uploads"] = []any{plannedUpload("ridge.png")}
 	requireNoContent(t, "the preflight under the cap", rig.preflight(t, underTheCap))
 	taken := wording(shorter)
 	taken["pictures"] = []picture{ridge}
