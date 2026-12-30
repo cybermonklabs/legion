@@ -103,7 +103,7 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	if projection["text"] != "" {
 		t.Fatalf("the margin mark after the delete = %#v, want no text", projection)
 	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.deleted") {
+	if !strings.Contains(strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","), "comment.deleted") {
 		t.Fatalf("the event log is missing comment.deleted")
 	}
 	apitest.WindowOwedItems(t, database)

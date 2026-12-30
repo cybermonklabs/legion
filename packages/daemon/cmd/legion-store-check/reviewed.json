@@ -454,6 +454,30 @@
       "name": "selected_claim_states",
       "sha256": "91d5986fd2ef7bde50ebc89105bcfe573cb06bfc46b81c60b76428340999bf61",
       "effect": "adds"
+    },
+    {
+      "name": "kept_forgotten",
+      "sha256": "05e620fa30b6c908755b4cb0ae08edb69eec6ef494fc72c4af15b8041d75bd7c",
+      "effect": [
+        "processed_events.kept-forgotten-recorded"
+      ]
+    },
+    {
+      "name": "recover_quiet_tree_notices",
+      "sha256": "4b3c029fa3172c894ca31b300e87b8d219276932e5648ba0b2bc6325ebb774a0",
+      "effect": [
+        "issues.quiet-tree-told"
+      ]
+    },
+    {
+      "name": "dispatch_recovery_generations",
+      "sha256": "9fc0c66d28cdec6de25ae1aac558bc86706fc01c75cd2fbcfbd2af53bfb38dd8",
+      "effect": "adds"
+    },
+    {
+      "name": "taskway_runs_and_turn_ends",
+      "sha256": "b65dbf96e606672c48c16538ed826d1e526d9ae978fd3956f61ece29d124d3a6",
+      "effect": "adds"
     }
   ],
   "maps": {
@@ -2151,6 +2175,31 @@
       "reason": "After a boot of another release the daemon clears its copies of a document's digests. For each gate of a tree in the workflow it queues a read that fills them again from Dispatch, and nobody waits for a gate of another tree. The approved version stays.",
       "verdict": "kept elsewhere",
       "basis": "rows"
+    },
+    {
+      "id": "processed_events.kept-forgotten-recorded",
+      "table": "processed_events",
+      "difference": "deleted",
+      "match": {
+        "source": "kept-forgotten-recorded"
+      },
+      "migration": "kept_forgotten",
+      "reason": "It says that the daemon recorded each decision that it forgot after a message told it. Without it, all that the message told is owed again, so a decision can be told twice.",
+      "verdict": "hold",
+      "evidence": "that the store has no such row, since only a daemon that has this migration writes it, or the coordinator's decision."
+    },
+    {
+      "id": "issues.quiet-tree-told",
+      "table": "issues",
+      "difference": "changed",
+      "columns": [
+        "tree_stalled_told_at"
+      ],
+      "after": "new->>'tree_stalled_told_at' is null",
+      "migration": "recover_quiet_tree_notices",
+      "reason": "It says that the controller was told of a quiet tree. Without it, the daemon looks at the tree again and can tell the controller once more.",
+      "verdict": "hold",
+      "evidence": "the tree seen at work, or its controller told."
     }
   ],
   "unread": [

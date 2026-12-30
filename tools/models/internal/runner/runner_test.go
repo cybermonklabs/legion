@@ -526,6 +526,7 @@ func TestDeclaredGoTestBinaryRunsOnlyForTheTagsItWasBuiltWith(t *testing.T) {
 		{"the test's tags in another order", `,"tags":["testhooks","e2e"]`, []string{"e2e", "testhooks"}, true},
 		{"no tags for a tagged test", ``, []string{"testhooks"}, false},
 		{"fewer tags than the test's", `,"tags":["testhooks"]`, []string{"testhooks", "e2e"}, false},
+		{"more tags than the test's", `,"tags":["e2e","testhooks"]`, []string{"testhooks"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m, _ := fixture(t)
