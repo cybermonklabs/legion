@@ -1,0 +1,14 @@
+# service-end-late-request-not-read-again: a request that waited an interval or longer opens its call on the read that admitted it
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestThatWaitedReadsItsGrantAgainAsItsCallOpens/a_grant_that_ended_meanwhile_refuses_it
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -127,7 +127,7 @@
+ // leaves an open call (readCarried), and the watch reads the grant again as the call joins.
+ func (s *Server) renewed(ctx context.Context, admitted admission, placeholder string) (admission, int, error) {
+ 	now := s.clock.Now()
+-	if now.Sub(admitted.began) < s.watch {
++	if now.Sub(admitted.began) >= 0 {
+ 		return admitted, 0, nil
+ 	}
+ 	ctx, endRead := s.watchReads(ctx)

@@ -1,0 +1,14 @@
+# service-end-values-wait-without-a-bound: a watch read waits for another read of the grant's values for as long as that takes
+# package: ./internal/cipher/proxy/
+# must fail: TestAWatchReadThatWaitsForValuesEndsWhatItAlreadyKnows/a_grant_that_ends_while_another_request_reads_its_values
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -724,7 +724,7 @@
+ 
+ 	select {
+ 	case held.read <- struct{}{}:
+-	case <-ctx.Done():
++	case <-context.Background().Done():
+ 		return nil, fmt.Errorf("wait for another read of the grant's values: %w", ctx.Err())
+ 	}
+ 	defer func() { <-held.read }()
