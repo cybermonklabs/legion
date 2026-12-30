@@ -296,17 +296,30 @@ const STOPPED_AS_REPLY =
 
 test("a stopped reply carried into another composer goes on there under a new key", async () => {
   await onFakeClock(async () => {
-    const createComment = spyOn(api, "createComment").mockRejectedValue(
-      new ApiError(503, { code: "UNAVAILABLE", error: "down" })
-    );
-    const { held } = heldOf();
+    const tab = keptTab();
+    const { held, writes } = heldOf(tab);
     const sent = replySend("comment-1");
+    const path = "/api/v1/issues/CORE-1/comments";
+    const fetch = spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected fetch"))
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: "KEY_IN_FLIGHT", error: "still running" },
+          { headers: { "Idempotency-Key": sent.sendKey, "Retry-After": "60" }, status: 409 }
+        )
+      );
     try {
-      held.send(threadKey, sent);
-      for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
-        jest.advanceTimersByTime(500);
-        await settle();
-      }
+      expect(held.send(threadKey, sent)).toBe(true);
+      await settle();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [firstPath, first] = fetch.mock.calls[0] ?? [];
+      expect(firstPath).toBe(path);
+      expect(first?.method).toBe("POST");
+      expect(first?.body).toBe('{"body":"Held","reply_to":"comment-1"}');
+      expect(new Headers(first?.headers).get("Idempotency-Key")).toBe(sent.sendKey);
+
+      jest.advanceTimersByTime(SEND_DEADLINE_MS);
+      await settle();
       expect(held.stop(threadKey)).toBe(true);
       await settle();
       jest.advanceTimersByTime(60_000);
@@ -318,8 +331,29 @@ test("a stopped reply carried into another composer goes on there under a new ke
       expect(carried?.request.replyTo).toBeNull();
       expect(carried?.request.sendKey).not.toBe(sent.sendKey);
       expect(carried?.status === "refused" && carried.refusal.message).toBe(STOPPED_AS_REPLY);
+      const original = writes.rows()[0];
+      expect(original).toMatchObject({ key: sent.sendKey, sent: true });
+      expect(writes.requestOf(original?.id ?? 0)).toMatchObject({
+        body: { body: "Held", reply_to: "comment-1" },
+        method: "POST",
+        path,
+      });
+
+      fetch.mockResolvedValueOnce(Response.json({ id: "carried-comment" }, { status: 201 }));
+      held.retry(dockedKey);
+      await settle();
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      const [retryPath, retry] = fetch.mock.calls[1] ?? [];
+      expect(retryPath).toBe(path);
+      expect(retry?.method).toBe("POST");
+      expect(new Headers(retry?.headers).get("Idempotency-Key")).toBe(carried?.request.sendKey);
+      expect(retry?.body).toBe('{"body":"Held"}');
+      expect(held.get(dockedKey)).toBeUndefined();
     } finally {
-      createComment.mockRestore();
+      writes.clear();
+      tab.close();
+      fetch.mockRestore();
     }
   });
 });

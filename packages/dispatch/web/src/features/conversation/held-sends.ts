@@ -745,7 +745,7 @@ export class HeldSends {
         retry = prior.detail;
         if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
-          wire = this.#writes.requestOf(prior.id);
+          wire = this.#writes.requestUnderKey(prior.id, request.sendKey);
           this.#writes.supersede(prior.id);
         } else {
           request = requestFor(prior.detail.request, prior.refusal, request);
@@ -761,7 +761,7 @@ export class HeldSends {
         request.kind !== "ask" &&
         sendKind(request) === "comment"
       ) {
-        wire = this.#writes.requestOf(held.id);
+        wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
     }
     const method = sendMethod(request);
