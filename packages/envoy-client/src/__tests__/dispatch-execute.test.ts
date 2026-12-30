@@ -21282,6 +21282,19 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("reads recent events from a Dispatch log reference, each with the head of its text", async () => {
+    const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+    const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const changedNode = (act: string, kind: string, address: string) => ({
+      address,
+      kind,
+      text: "Writes keep their order.",
+      text_cut: false,
+      under: "dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+      state_before: "proposed",
+      state_after: act === "rejected" ? "gone" : "settled",
+      act,
+      author: { kind: "session", id: "s1" },
+    });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -21379,6 +21392,25 @@ describe("executeDispatchTool", () => {
             created_at: "2026-09-09T00:11:00Z",
             payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
           },
+          {
+            seq: 12,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:12:00Z",
+            payload: { nodes: [changedNode("accepted", "requirement", requirementNode)] },
+          },
+          {
+            seq: 13,
+            type: "node.changed",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:13:00Z",
+            payload: {
+              nodes: [
+                changedNode("rejected", "check", checkNode),
+                changedNode("edited", "requirement", requirementNode),
+              ],
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21409,6 +21441,8 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
+        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
+        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
