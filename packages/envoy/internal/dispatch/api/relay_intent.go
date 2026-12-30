@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -48,7 +49,7 @@ func (s *server) relayIntent(
 func (s *server) relayPendingIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, sendMade *bool,
 ) (model.IntentOutcome, error) {
-	earlier := deref(intent.LastError)
+	earlier := core.Deref(intent.LastError)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence, false, sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
@@ -258,7 +259,7 @@ func (s *server) relayFirstOfPair(
 	ctx context.Context, intent model.DeliveryIntent, firstID string, turn *model.SendTurn, fence model.Fence,
 	sendMade *bool,
 ) (model.IntentOutcome, error) {
-	first, waiting, err := loadPendingIntent(ctx, s.deps.Store.Pool, firstID)
+	first, waiting, err := loadPendingIntent(ctx, s.Deps.Store.Pool, firstID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.relayPendingIntent(ctx, intent, turn, fence, sendMade)
 	}
@@ -280,7 +281,7 @@ func (s *server) relayFirstOfPair(
 	return s.relayPendingIntent(ctx, intent, turn, fence, sendMade)
 }
 
-func loadPendingIntent(ctx context.Context, q queryer, id string) (model.DeliveryIntent, bool, error) {
+func loadPendingIntent(ctx context.Context, q core.Queryer, id string) (model.DeliveryIntent, bool, error) {
 	var intent model.DeliveryIntent
 	var waiting bool
 	err := q.QueryRow(ctx, `
@@ -410,7 +411,7 @@ type settledAttempt struct {
 func (s *server) settleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -420,7 +421,7 @@ func (s *server) settleRelayIntent(
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
-		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvents()...); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvents()...); err != nil {
 			return model.IntentOutcome{}, err
 		}
 		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
@@ -454,7 +455,7 @@ func (s *server) settleRelayIntent(
 	var event model.Event
 	if receipt != nil {
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
+			if err := s.Deps.Events.QueueAppend(b, receipt.receipt, func(written model.Event) { event = written }); err != nil {
 				return err
 			}
 			if wrote && receipt.reached {
@@ -483,7 +484,7 @@ func (s *server) settleRelayIntent(
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
-		s.publish(ctx, event)
+		s.Publish(ctx, event)
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
@@ -491,7 +492,7 @@ func (s *server) settleRelayIntent(
 func (s *server) endUnreadableIntent(
 	ctx context.Context, intent model.DeliveryIntent, failure string, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -612,7 +613,7 @@ func (s *server) intentShouldRetry(
 	}
 	nextDelay := retry.Delay(intent.AttemptCount + 1)
 	if !waitsForItsLimit(outcome) {
-		window := cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow)
+		window := cmp.Or(s.Deps.ListenerTakeoverWindow, listenerTakeoverWindow)
 		firstTried := now
 		if intent.FirstTriedAt != nil {
 			firstTried = *intent.FirstTriedAt
@@ -636,7 +637,7 @@ func intentMayRetry(outcome sendOutcome) bool {
 func (s *server) deferHeldIntent(
 	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -682,7 +683,7 @@ func (s *server) settlePastBoundIntent(
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool
-			if err := s.deps.Store.Pool.QueryRow(ctx, `
+			if err := s.Deps.Store.Pool.QueryRow(ctx, `
 				select exists (select 1 from events where id = $1 and published_at is null)
 			`, *intent.EventID).Scan(&unpublished); err != nil {
 				return model.IntentOutcome{}, err
@@ -707,7 +708,7 @@ func (s *server) recordIntentRetry(
 	ctx context.Context, intent model.DeliveryIntent, outcome sendOutcome, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	delay := retry.Delay(intent.AttemptCount + 1)
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -764,11 +765,11 @@ func intentClaimHeldHere(intentParam string) string {
 }
 
 func (s *server) relayNow(ctx context.Context) (time.Time, error) {
-	if s.deps.Clock != nil {
-		return s.deps.Clock.Now(), nil
+	if s.Deps.Clock != nil {
+		return s.Deps.Clock.Now(), nil
 	}
 	var now time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		return time.Time{}, err
 	}
 	return now, nil

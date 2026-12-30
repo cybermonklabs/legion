@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -118,7 +119,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		if err != nil {
 			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}
-		env.ParentStatusDeps = api.Deps{
+		env.ParentStatusDeps = core.Deps{
 			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
 			Origins: origins, SpecForm: form, TestHooksEnabled: boot.TestHooksEnabled,
 		}

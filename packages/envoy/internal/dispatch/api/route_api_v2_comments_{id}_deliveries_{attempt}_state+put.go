@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Caller: callerRule{Kind: callerBearer, Refusal: apicode.AcceptForbidden},
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.AcceptForbidden},
+		Sight: core.SightPathForAPI,
 		Description: "The attempt's session records that it took a direct post as its user's own turn, under a bearer " +
 			"credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and " +
 			"plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the " +
@@ -32,18 +33,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"ACCEPT_ALREADY_ACCEPTED too, but for one that repeats the first at /api/v2 under its Idempotency-Key, which " +
 			"gets the first answer. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
 			"DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
-		Handler:     s.takeCommentDelivery,
-		GoingExempt: goingWriteNoToolYet,
-		Resource:    "state", Kind: kindState,
-		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
+		Handler:     (&server{Server: s}).takeCommentDelivery,
+		GoingExempt: core.GoingWriteNoToolYet,
+		Resource:    "state", Kind: core.KindStateForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
 			"accepted": commentTakeInput{},
 		}},
-		Shape:          routeShape{Status: http.StatusOK, Response: acceptedCommentDelivery{}},
-		Scope:          scopeSession,
+		Shape:          core.RouteShape{Status: http.StatusOK, Response: core.AcceptedCommentDelivery{}},
+		Scope:          core.ScopeSessionForAPI,
 		IDs:            v2CommentIDs(),
 		SessionOwnsKey: true,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentMissingRefusal, deliveryMissingRefusal, envoyUnreachableRefusal,
+			core.UndeclaredKeyRefusal, commentMissingRefusal, deliveryMissingRefusal, core.EnvoyUnreachableRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

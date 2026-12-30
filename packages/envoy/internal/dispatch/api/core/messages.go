@@ -1,0 +1,145 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type CreateMessageInput struct {
+	Body           string       `json:"body" required:"true"`
+	InReplyTo      *string      `json:"in_reply_to"`
+	InReplyToBlock *string      `json:"in_reply_to_block"`
+	Quote          *string      `json:"quote"`
+	Occurrence     *int         `json:"occurrence"`
+	Target         *string      `json:"target"`
+	Delivery       *string      `json:"delivery"`
+	Urgency        *string      `json:"urgency"`
+	Actor          *model.Actor `json:"actor"`
+}
+
+func MessageReplyInputRefusal(inReplyTo, block, quote *string, occurrence *int) error {
+	if block != nil && inReplyTo == nil {
+		return Errorf(apicode.InvalidMessage, "in_reply_to_block requires in_reply_to, the message whose block it names")
+	}
+	return ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", block, quote, occurrence)
+}
+
+func (s *Server) MessageReplyParentRefusal(ctx context.Context, inReplyTo *string, key, session string) error {
+	if inReplyTo == nil {
+		return nil
+	}
+	refusal := Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
+	if key == "" {
+		refusal = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+	}
+	if _, err := uuid.Parse(*inReplyTo); err != nil {
+		return refusal
+	}
+	var found bool
+	var err error
+	if key == "" {
+		err = s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and direct_session_id = $2)`,
+			*inReplyTo, session).Scan(&found)
+	} else {
+		err = s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and issue_key = $2)`,
+			*inReplyTo, key).Scan(&found)
+	}
+	if err != nil {
+		return fmt.Errorf("read the post in_reply_to names: %w", err)
+	}
+	if !found {
+		return refusal
+	}
+	return nil
+}
+
+func (s *Server) ThreadDelivery(ctx context.Context, key, id string, recipientSQL func(post string) string) (*string, string, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, "", nil
+	}
+	var target, delivery *string
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
+		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
+		thread as (
+			select head.id,
+			       `+recipientSQL("head.id")+` as target
+			from head)
+		select thread.target,
+		       (select d.delivery from comment_deliveries d join comments t on t.id = d.comment_id
+		        where (t.id = thread.id or t.reply_to = thread.id)
+		          and (d.target = thread.target or 'session:' || d.session_id = thread.target)
+		        order by d.created_at desc, t.created_at desc, t.id desc, d.target desc, d.attempt desc limit 1)
+		from thread`, id, key).Scan(&target, &delivery)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && target == nil {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if delivery == nil {
+		return target, "steer", nil
+	}
+	return target, *delivery, nil
+}
+
+func HasLiveViewMessageSource(r *http.Request) bool {
+	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
+}
+
+type MessageRecovery struct {
+	CommentID string `json:"comment_id,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
+	Delivery  string `json:"delivery"`
+	LiveView  bool   `json:"live_view,omitempty"`
+}
+
+func (point MessageRecovery) Post() string {
+	if point.CommentID != "" {
+		return point.CommentID
+	}
+	return point.MessageID
+}
+
+func ValidMessageUrgency(value string) bool {
+	return value == "low" || value == "med" || value == "high" || value == "blocking"
+}
+
+func ValidDelivery(value string) bool {
+	return value == "btw" || value == "aside" || value == "steer"
+}
+
+func ValidateMessageDelivery(target *string, delivery *string) (*string, string, error) {
+	if target == nil && delivery == nil {
+		return nil, "", nil
+	}
+	if target == nil || strings.TrimSpace(*target) == "" {
+		return nil, "", errors.New("delivery requires target")
+	}
+	if delivery == nil || !ValidDelivery(*delivery) {
+		return nil, "", errors.New("delivery must be one of btw, aside, steer")
+	}
+	parsed, err := model.ParseRoute(*target)
+	if err != nil || (parsed.Kind != "role" && parsed.Kind != "session") {
+		return nil, "", errors.New("target must be role:<name> or session:<id>")
+	}
+	canonical := parsed.Kind + ":" + parsed.ID
+	return &canonical, *delivery, nil
+}
+
+func MessageListedSQL(row string) string {
+	return `(` + row + `.moved or exists (
+		    select 1 from comment_deliveries sent where sent.comment_id = ` + row + `.id and sent.queues_unknown_session))`
+}

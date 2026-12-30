@@ -4,46 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
-	candidates := ambiguous.Candidates
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
-		for index := range candidates {
-			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				reader.firstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
-			}
-		}
-	})
-	code, status := refusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, ambiguousIDError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      ambiguous.Error(),
-	})
-}
-
-func (route apiRoute) answersAmbiguousID() bool {
-	if route.IDs != nil && resolves(*route.IDs) {
-		return true
-	}
-	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
-		return refusal.Code == apicode.IDAmbiguous
-	})
-}
 
 func canonicalizeUUIDPath(r *http.Request, name string) {
 	value := r.PathValue(name)
@@ -56,7 +28,7 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 	}
 }
 
-func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil {
 		return handler
 	}
@@ -78,13 +50,13 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		actor, _, ok := s.admittedCaller(w, r)
+		actor, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
-		r, seen, resolved, err := s.requestViewerOf(r)
+		r, seen, resolved, err := s.RequestViewerOf(r)
 		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+			s.WriteAuthenticationError(w, r, err)
 			return
 		}
 		session, ok := s.directReader(w, r, actor)
@@ -92,7 +64,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		person, _ := refs.DirectPostReader(actor)
-		viewer := refs.Viewer{Human: person, Session: session, Origins: s.deps.Origins, Projects: seen, Documents: true}
+		viewer := refs.Viewer{Human: person, Session: session, Origins: s.Deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
@@ -108,7 +80,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		if blockID != "" {
 			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Projects)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, err)
 				return
 			}
 			if document != "" {
@@ -138,16 +110,16 @@ func (s *server) resolvePathValue(
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.wholeID(r, kind, scope, prefix, caller.Recorded(), viewer)
+	whole, err := s.WholeID(r, kind, scope, prefix, caller.Recorded(), viewer)
 	var ambiguous *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguous) && !viewer.Human && viewer.Session != "" {
 		if err := s.refuseAmbiguousDirectPosts(r.Context(), caller, viewer.Session, ambiguous.Candidates); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return false
 		}
 	}
 	if err != nil {
-		s.writeIDPrefixError(w, r, err)
+		s.WriteIDPrefixError(w, r, err)
 		return false
 	}
 	if whole == "" {
@@ -158,7 +130,7 @@ func (s *server) resolvePathValue(
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		writeError(w, r, notFound.code, message)
+		core.WriteError(w, r, notFound.code, message)
 		return false
 	}
 	r.SetPathValue(name, whole)
@@ -170,7 +142,7 @@ func (s *server) refuseAmbiguousDirectPosts(ctx context.Context, caller model.Ac
 		if candidate.Kind != "comment" || candidate.IssueKey != "" {
 			continue
 		}
-		direct, _, _, _, err := s.directPostOwner(ctx, candidate.ID)
+		direct, _, _, _, err := s.DirectPostOwner(ctx, candidate.ID)
 		if err != nil {
 			return err
 		}
@@ -181,77 +153,7 @@ func (s *server) refuseAmbiguousDirectPosts(ctx context.Context, caller model.Ac
 	return nil
 }
 
-func (s *server) wholeID(
-	r *http.Request,
-	kind string,
-	scope refs.Scope,
-	prefix string,
-	who model.Actor,
-	viewer refs.Viewer,
-) (string, error) {
-	candidate, err := refs.ResolvePrefix(r.Context(), s.deps.Store.Pool, who, kind, scope, prefix, viewer)
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		ctx, confirmed, confirmErr := s.withConfirmedSuccessors(r, viewer, ambiguous.Candidates)
-		if confirmErr != nil {
-			return "", confirmErr
-		}
-		if confirmed {
-			candidate, err = refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
-		}
-	}
-	switch {
-	case err == nil:
-		return candidate.ID, nil
-	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
-	}
-	return "", err
-}
-
-func (s *server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, candidates []refs.Candidate) (context.Context, bool, error) {
-	ctx := r.Context()
-	if viewer.Human || viewer.Session == "" {
-		return ctx, false, nil
-	}
-	asked := map[string]bool{}
-	confirmed := false
-	for _, candidate := range candidates {
-		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
-			continue
-		}
-		direct, owner, head, _, err := s.directPostOwner(ctx, candidate.ID)
-		if err != nil {
-			return nil, false, err
-		}
-		if !direct || asked[owner] {
-			continue
-		}
-		asked[owner] = true
-		_, successor, err := s.inDirectConversation(r, owner, head, viewer.Session)
-		if err != nil {
-			slog.Warn("dispatch: ask the listener whether an id prefix's caller succeeds a direct post's session; the post's first line stays out of the ambiguous answer",
-				"post", candidate.ID, "error", err)
-			continue
-		}
-		if successor {
-			ctx = refs.WithConfirmedSuccessorOf(ctx, owner)
-			confirmed = true
-		}
-	}
-	return ctx, confirmed, nil
-}
-
-func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		writeAmbiguousID(w, r, ambiguous)
-		return
-	}
-	s.writeHandlerError(w, r, err)
-}
-
-func itemNotFound(entry idRoute, prefix string) prefixNotFound {
+func itemNotFound(entry core.IdRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}
@@ -268,7 +170,7 @@ func (s *server) documentRefKey(ctx context.Context, id string, reads model.View
 		args = append(args, access.VisibilityArgument(reads))
 	}
 	var refKey string
-	if err := s.deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}

@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var routePostAgentsSessionIdComments = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: callerRule{Kind: callerPerson},
-		Sight: sightUntilPrivate,
+var routePostAgentsSessionIdComments = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightUntilPrivateForAPI,
 		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
 			"which keeps the thread's head in reply_to and the post it answers in answers. delivery is btw, aside or " +
@@ -19,16 +20,16 @@ var routePostAgentsSessionIdComments = declareRow(func(s *server) routeRow {
 			"credential's act, so a post an agent's token writes is a card and never the person's turn. Answers 201 " +
 			"the post with its attempt as the relay settled it within a second, or pending. A repeat under its " +
 			"Idempotency-Key answers the post as it stands, and the person's own Send keeps its key, which only they " +
-			"read back (send_request_key). " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
-		Handler:  s.createDirectPost,
-		Resource: "comments", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: directPostInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: shapedComment{}},
-		Scope: scopeSession, SessionPath: "session_id",
-		Replay: replayRecovered(s, s.replayComment),
+			"read back (send_request_key). " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+		Handler:  (&server{Server: s}).createDirectPost,
+		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: directPostInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedComment{}},
+		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
+		Replay: core.ReplayRecovered(s, s.ReplayComment),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentInvalidRefusal, mentionInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
-			postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal, sessionIDMalformedRefusal,
+			core.UndeclaredKeyRefusal, core.CommentInvalidRefusal, core.MentionInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
+			core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, sessionIDMalformedRefusal,
 		},
 	}
 })
