@@ -1128,10 +1128,7 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 	plugins := testPlugins()
 	plugins.PiDispatch = "9.5.0"
 	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
-	// Every case that names pi-dispatch also creates pi-envoy as a directory,
-	// since installBlock traverses pi-envoy/../pi-dispatch to reach the sibling.
 	for name, tc := range map[string]struct {
-		// extra lines appended to the fake bun after it writes the manifest
 		extra   string
 		refused bool
 	}{
@@ -1315,9 +1312,6 @@ func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
 
 func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *testing.T) {
 	t.Parallel()
-	// A block-work pod kept for a launch that is no longer block work must use
-	// blockWorkDispatchPlugin (the pod's image), not imageDispatchPlugin (the
-	// new request's work type). The reverse must also hold.
 	t.Run("block-work pod retained for a regular launch", func(t *testing.T) {
 		t.Parallel()
 		vm := testMicroVM()
@@ -1329,14 +1323,11 @@ func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *tes
 		if pod := g.pod(loc.Sandbox.Name); !hasIssueBlockWork(&pod.Spec) {
 			t.Fatal("the spawned pod has no block work volumes, so this case proves nothing")
 		}
-		// Restart with block work deselected for this issue but keep the same
-		// MicroVM, so the pod shape does not drift and the pod is kept.
 		deselected := *vm
 		deselected.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"OTHER-999"}}
 		r2 := restartedOver(t, g, loc, func(o *Options) {
 			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &deselected}
 		})
-		// Only block-work image has dispatch; the regular image does not.
 		r2.InstallProbeReport(bootprobe.ImageReport{BlockWorkDispatchPlugin: true})
 		kept := resumeTester(t, g, r2, loc)
 		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
@@ -1353,7 +1344,6 @@ func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *tes
 	t.Run("regular pod retained for a block-work launch", func(t *testing.T) {
 		t.Parallel()
 		vm := testMicroVM()
-		// Block work selects only a different issue, so this issue's pod has no block work volumes.
 		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"OTHER-999"}}
 		g := newRig(t, nil, withOptions(func(o *Options) {
 			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
@@ -1362,13 +1352,11 @@ func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *tes
 		if pod := g.pod(loc.Sandbox.Name); hasIssueBlockWork(&pod.Spec) {
 			t.Fatal("the spawned pod has block work volumes, so this case proves nothing of a regular pod")
 		}
-		// Restart with block work now selecting every issue.
 		allSelected := *vm
 		allSelected.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
 		r2 := restartedOver(t, g, loc, func(o *Options) {
 			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &allSelected}
 		})
-		// Only regular image has dispatch; the block-work image does not.
 		r2.InstallProbeReport(bootprobe.ImageReport{DispatchPlugin: true})
 		kept := resumeTester(t, g, r2, loc)
 		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {

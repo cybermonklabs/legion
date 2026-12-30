@@ -173,7 +173,7 @@ func TestCheckoutPacksDispatchRecognizesHistoricalAndModernLayouts(t *testing.T)
 	scriptDir := filepath.Join("scripts", "e2e", "lib")
 	for _, tc := range []struct {
 		name    string
-		content string // empty means no file at all
+		content string
 		want    bool
 	}{
 		{
@@ -372,7 +372,6 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	plugins := proofPluginsDir()
 	required := []string{"pi-envoy", "pi-legion"}
 	if plugins != "" {
-		// The Bazel producer (plugin_pack.bzl) always packs all three.
 		required = append(required, "pi-dispatch")
 	} else if checkoutPacksDispatch(t, root) {
 		required = append(required, "pi-dispatch")
