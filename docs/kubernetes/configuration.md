@@ -39,7 +39,7 @@ runtime:
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (docs/kubernetes/a-test-database-in-the-pod.md)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (docs/kubernetes/a-test-database-in-the-pod.md)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, docs/kubernetes/the-memory-guard-in-the-controllers-pod.md, and docs/kubernetes/memory-in-a-microvm-pod.md)
-      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
+      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults; far below act_percent the guard waits up to 1 second between two readings, also where interval_milliseconds is less
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
     volume_trim: { enabled: true, high_percent: 85, low_percent: 70, min_age_minutes: 15, interval_seconds: 60 }   # optional, the defaults: the cache trimmer in each issue pod's launcher (below)
 bind: <the daemon host's own address, or 0.0.0.0 once advertise_host names one>
