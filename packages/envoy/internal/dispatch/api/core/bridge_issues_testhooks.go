@@ -90,6 +90,8 @@ type CreateIssueInputForTest = CreateIssueInput
 
 func CreateIssueInputWaitsForTest(v *CreateIssueInput) IssueWaitsInput { return v.waits }
 
+const ControllerP0SessionSelectForTest = controllerP0SessionSelect
+
 var DedupeTrimmedKeysForTest = dedupeTrimmedKeys
 
 var DeliveryComponentKeyForTest = deliveryComponentKey
@@ -298,6 +300,8 @@ var ParentDepthCapSQLForTest = ParentDepthCapSQL
 type ParentStatusConflictForTest = ParentStatusConflict
 
 var ParkPlansStopForTest = ParkPlansStop
+
+const ParentKeyReadForTest = parentKeyRead
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 
