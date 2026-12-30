@@ -17,6 +17,7 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 origin="$work/origin"
 driver=bazel/casecap/capture_bun_registrations.py
 inventory_helper=bazel/workflow-inventory.sh
+inventory_dispatcher=.github/scripts/ci-bun-inventory.sh
 git init -q -b main "$origin"
 git -C "$origin" config uploadpack.allowFilter true
 git -C "$origin" config uploadpack.allowAnySHA1InWant true
@@ -30,7 +31,7 @@ commit() {
 merge_of() {
   local base=$1 head=$2 number=$3 merge
   git -C "$origin" checkout -q --detach "$base"
-  git -C "$origin" checkout -q "$head" -- proposed.txt bazel
+  git -C "$origin" checkout -q "$head" -- proposed.txt bazel "$inventory_dispatcher"
   merge=$(git -C "$origin" commit-tree "$(git -C "$origin" write-tree)" -p "$base" -p "$head" -m merge)
   git -C "$origin" update-ref "refs/pull/$number/merge" "$merge"
   git -C "$origin" reset -q --hard
@@ -67,6 +68,7 @@ old_base=$(commit 'before the inventory helper')
 
 git -C "$origin" checkout -q -b proposal
 printf 'proposed source\n' > "$origin/proposed.txt"
+cp -- "$script_dir/../../$inventory_dispatcher" "$origin/$inventory_dispatcher"
 helperless_head=$(commit 'the proposed source')
 printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
 printf 'proposed module\n' > "$origin/bazel/size_ratchet.py"
@@ -99,6 +101,7 @@ partial_base=$(commit 'partial trusted Bun protocol')
 printf 'trusted recorder\n' > "$origin/bazel/bun/registration-mode.sh"
 printf 'trusted recorder\n' > "$origin/bazel/bun/registrations.ts"
 cp -- "$script_dir/../../$inventory_helper" "$origin/$inventory_helper"
+cp -- "$script_dir/../../$inventory_dispatcher" "$origin/$inventory_dispatcher"
 cat > "$origin/$driver" <<'PY'
 import os
 from pathlib import Path
@@ -128,6 +131,7 @@ SH
 adopted_base=$(commit 'complete trusted Bun protocol')
 git -C "$origin" checkout -q --detach "$adopted_base"
 git -C "$origin" checkout -q "$head" -- proposed.txt bazel/check-inventory.sh bazel/size_ratchet.py "$driver" "$inventory_helper"
+printf 'echo "the proposed inventory dispatcher ran"\nexit 1\n' > "$origin/$inventory_dispatcher"
 adopted_head=$(commit 'proposal with replacements for the trusted helpers')
 git -C "$origin" checkout -q main
 
@@ -223,6 +227,7 @@ run_job() {
     step_output="$work/$case/step-$i.out"
     (
       export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
+      export GITHUB_WORKFLOW_SHA="$tested"
       export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
       export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
       export GITHUB_ACTIONS=true LEGION_PACKAGE_TESTS="${5:-}"
@@ -344,7 +349,7 @@ check "the incomplete capture does not run" \
   "$(is "$(grep -Fxc 'the partial capture ran' "$work/partial-protocol/output" || true)" 0)"
 
 for case in "${cases[@]}"; do
-  untrusted='the proposed helper ran|the proposed workflow helper ran|a helper from outside the target ran|the proposed capture ran'
+  untrusted='the proposed helper ran|the proposed workflow helper ran|the proposed inventory dispatcher ran|a helper from outside the target ran|the proposed capture ran'
   check "no helper from outside the target ran ($case)" \
     "$(is "$(grep -c -E "$untrusted" "$work/$case/output" || true)" 0)"
 done

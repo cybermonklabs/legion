@@ -284,6 +284,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
+        ".github/scripts/ci-bun-inventory.sh",
         ".github/workflows/ci.yaml",
         "//bazel:workflow-inventory.sh",
         "//bazel/sh:test-lib.sh",
