@@ -78,6 +78,7 @@ go_test(
         "integer_column_body_bounds_test.go",
         "invocation_refusals_test.go",
         "issue_continuations_sweep_test.go",
+        "issue_turn_full_queue_test.go",
         "issue_turn_test.go",
         "item_row_owner_lock_test.go",
         "json_body_end_rules_test.go",
