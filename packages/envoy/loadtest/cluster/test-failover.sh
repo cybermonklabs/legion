@@ -51,14 +51,17 @@ pass "failover is refused with no list of private projects before the tool runs 
 
 part_failover_refusals() {
 
-local bad flags run_inst
+local bad flags run_inst doubled=$tmp/schedule-mean-2.json
 local -a failover_args args
 failover_setup failover-refusals
+jq '.factors |= map(. * 2)' "$replay_schedule_file" >"$doubled"
 for bad in "--instance main-db|'main-db' is not a scratch instance's name" "--harness-commit abc|--harness-commit 'abc' is not a full 40-hex commit sha" \
   "--intake-merge yes|--intake-merge 'yes' is neither none nor" "--duration 10m|--duration 10m is under --failover-lead, --failover-wait and --failover-tail together (1200 s)" \
   "--kill-at 1m --kill all|takes no --kill-at: the failover is the run's one disturbance" "--probe both|takes no --probe: the access probe's writes are not in the journal" \
   "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 2|--layout split --api-replicas 3 --worker-replicas 2 is required" \
   "--worker-replicas 1|--layout split --api-replicas 3 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 3 --worker-replicas 2 is required" \
+  "--schedule $doubled|the factors of --schedule '$doubled' have the mean 2 and not 1" \
+  "--schedule $replay_schedule_file --duration 50m|--schedule takes a --duration of 60m, the whole hour of its factors, and not 50m" \
   "--delete-after 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "--reuse-copy /nowhere|--reuse-copy '/nowhere' is not a file"; do
   read -r -a flags <<<"${bad%%|*}"
   failover_with "${flags[@]}"
@@ -80,7 +83,7 @@ failover_setup failover-flags
 FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_WAL_COMPRESSION=off run_cluster "${failover_args[@]}" --production-flags "$prod_flags"
 ((RC == 1)) && grep -qE "$run_inst.*wal_compression[^;]*lz4[^;]*off" "$tmp/out" && ! grep -q '^replay-mix-failover ' "$fake/runner-starts" ||
   fail "failover drove an instance that lacks one of production's flags, or did not name both: exit $RC: $(tail -n 40 "$tmp/out")"
-pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
+pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance, a schedule of another mean than 1 or for a part of its hour and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
 }
 
 part_failover_run() {
@@ -100,6 +103,7 @@ for want in "/work/loadgen failover -out /work/steps/failover/failover -instance
   " -workers 2 -proxy-image ${sql_proxy_args[1]} -lead 3m -tail 2m -wait 15m -harness-commit $commit_ok -intake-merge none -intake-requirement R1 of EXAMPLE-1 -- -source mix " "-rate-multiple 11.7 "; do
   [[ $started == *"$want"* ]] || fail "loadgen failover is not started with '$want': $started"
 done
+[[ $started != *" -schedule"* ]] || fail "a failover without --schedule gives its load one: $started"
 grep -qE '^replay-mix-failover pg-url 600 700 postgres://[^@]+@127\.0\.0\.1:5432/dispatch\?sslmode=disable$' "$fake/runner-credentials" ||
   fail "the load does not go through the proxy: $(grep '^replay-mix-failover pg-url' "$fake/runner-credentials" | sed 's|//[^@]*@|//LOGIN@|')"
 [ "$(sed 's|//[^@]*@|//LOGIN@|' "$fake/failover-logins" | paste -sd' ')" = "direct postgres://LOGIN@$scratch_addr:5432/dispatch?sslmode=require earlier postgres://LOGIN@10.9.8.11:5432/dispatch?sslmode=require" ] ||
@@ -119,6 +123,24 @@ done
 grep -qF 'the load ran' "$dir/steps/failover/failover/failover-run.log" || fail "the run's own log is not with its files"
 [ ! -f "$fake/lock.json" ] || fail "failover left its run up"
 pass "failover makes the instance regional when asked, clones it before the load, drives the load through the Auth Proxy with each web server's own address, runs the tool's failover when loadgen asks and gives it the tool's line of the operation, puts the result, both journals and the logs in the Job's log, prints the result, and deletes the clone alone"
+}
+
+part_failover_schedule() {
+
+local run_inst started own load path=/work/steps/failover/schedule/${replay_schedule_file##*/}
+local -a failover_args args
+failover_setup failover-schedule
+failover_with --duration 1h --schedule "$replay_schedule_file" --schedule-start-minute 0 --failover-lead 30m
+FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${args[@]}"
+((RC == 0)) || fail "failover with a schedule exited $RC: $(tail -n 40 "$tmp/out")"
+started=$(grep '^replay-mix-failover ' "$fake/runner-starts")
+own=${started%% -- *} load=${started#* -- }
+[[ $own == *" -lead 30m -tail 2m -wait 15m "* && $own != *" -schedule "* ]] || fail "loadgen failover does not wait 30 minutes, or takes the schedule itself: $own"
+[[ $load == *" -duration 1h "* && $load == *" -schedule $path -schedule-start-minute 0 "* ]] || fail "the load does not run the schedule over its hour: $load"
+cmp -s "$replay_schedule_file" "$fake/runner$path" || fail "the runner's schedule is not the file that was given"
+[ "$(jq -r .verdict "$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)/steps/failover/failover/failover.json")" = PASSED ] ||
+  fail "failover with a schedule keeps no result: $(tail -n 5 "$tmp/out")"
+pass "failover gives the load under it the schedule and its start minute, over a whole hour with the failover 30 minutes in"
 }
 
 part_failover_failed() {

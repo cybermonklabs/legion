@@ -99,8 +99,16 @@ _DURABLE_PROBE_CASES = [
 ]
 
 _FAILOVER_CASES = [
+    "TestADatabaseThatRefusesPastItsRecoveryFailsAgain",
     "TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad",
     "TestAGateChangeThatNoWriteExplainsIsCounted",
+    "TestALaterFailureCountsTheOldServersAnswers",
+    "TestAScheduledFailoverIsJudgedByTheWritesItsMinutesOffered",
+    "TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered",
+    "TestAScheduledFailoverNamesItsMinutesFactorAndRates",
+    "TestAScheduledFailoverRunThatIsStoppedSaysSo",
+    "TestAScheduledLoadIsReadByWhatItsMinutesOffered",
+    "TestAServerThatReturnsAfterTheTailIsHeldToTheLimit",
     "TestAWriteNearTheFailoverIsJudgedByWhatOutlivedTheOldServer",
     "TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson",
     "TestEachWriteTheMixCanSendHasAFailoverRule",
@@ -108,6 +116,7 @@ _FAILOVER_CASES = [
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
     "TestTheFailoverMatchFindsAnUploadThatTheServerStoredTwice",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
+    "TestTheFailoverReportNamesNoDatabaseAddressOrUser",
     "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
     "TestTheFailoverTimesAServerFromItsLastFailedProbe",
     "TestTheFailoverVerdictAndItsExitStatus",
@@ -2385,6 +2394,9 @@ _FAILOVER_COMMIT = "1111111111111111111111111111111111111111"
     for name, case in [
         ("loadtest_failover_drill_test", "TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost"),
         ("loadtest_failover_refusals_test", "TestAFailoverRunRefusesAnotherInstanceAndANeighbourDatabase"),
+        ("loadtest_failover_schedule_test", "TestAScheduledFailoverRunDrivesItsWholeWindow"),
+        ("loadtest_failover_schedule_idle_test", "TestAScheduledFailoverRunDoesNotBlameTheServerForAMinuteWithoutLoad"),
+        ("loadtest_failover_schedule_later_test", "TestAScheduledFailoverRunShowsAServerThatFailsAgainWithinItsWindow"),
     ]
 ]
 
