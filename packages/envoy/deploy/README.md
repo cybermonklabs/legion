@@ -189,7 +189,8 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
    Dispatch keeps `restricted` while one of the three stands.
    Never write the answer by hand: Dispatch's items would then reach every session that follows their topic.
 
-3. Let the store of waiting items empty: `nats stream info KV_envoy_waiting_items` must show no message.
+3. Start 30 seconds after the answer reads `open`: until then a listener can still go by the `restricted` that it read last and add to the store or to a list, while it reports `envoy_privacy_answer_unknown 0`.
+   Let the store of waiting items empty: `nats stream info KV_envoy_waiting_items` must show no message.
    An earlier listener gives none of them back, and they have no expiry, so what is left stays there until a listener of this release runs again.
 
 4. After step 3, since the store gives a role's message back to that role's lane, wait until no role's kept lane [lists a message that it passed over](../ARCHITECTURE.md#invariants).
@@ -202,7 +203,7 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
    An earlier listener drops that list, and its messages then leave the stream with no delivery and no notice.
    While the answer is `open`, a listener of this release delivers or ends each of them within an hour, or within the keep time that its sender asked for.
 
-5. Roll back the listeners, in any order: both releases can serve one hub while the answer is `open`.
+5. Look at the store and at the lists once more, and when the store shows no message and no lane has a list, roll back the listeners, in any order: both releases can serve one hub while the answer is `open`.
    Leave the buckets and the grants of the [session-access service](../ARCHITECTURE.md#session-access) and of the store of waiting items in place: without the first, a listener of this release holds Dispatch's items, and without the second it stores none that wait.
 
 Roll no listener back until every listener reports `envoy_privacy_answer_unknown 0`: one that reports 1 cannot read the answer, and where it last read `restricted` it goes on adding to those lists.

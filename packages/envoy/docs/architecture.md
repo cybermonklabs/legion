@@ -261,7 +261,7 @@ Publishing a Dispatch item to an agent subject does not authorize its final deli
 While the stored privacy answer is `restricted`, the listener asks Dispatch at the final relay, and before it forwards a kept role copy, whether the receiving registration's credential may read the item.
 It rejects a verdict if that registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
-A registration without a recorded credential gets no question, so its items wait until the session registers again.
+A registration without a recorded credential gets no question, so its items wait until the session registers again or claims a role with a broker token.
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
 A walk of the lane goes on past a copy that its holder may not have and lists it in the lane's cursor (`passed`, at most 100), and each later walk looks at the listed copies first.
 It lists a copy that nobody can decide about only while the stored answer is `restricted`, or cannot be read and was `restricted` when this listener last read it.
@@ -1018,6 +1018,20 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `wake_left_to_shared` | A message an edge listener's durable delivers on the agent subject of a session with no record: the edge's grant may not publish the wake topic, so it reports no wake and acknowledges the message, and the shared listeners, which read the same message from their own durables, report the wake when no listener holds the session's interest row |
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
+
+A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
+For a message on a followed topic, the listener compares the copy with the session's record and pushes nothing itself.
+Where the record does not say that the session's consumer relays the message, the recipient counts `failed`, and the ERROR line `listener delivery failed` gives the reason in `error` (`session.Resolve`):
+
+| `error` begins | Meaning | Copy |
+| --- | --- | --- |
+| `no session record` | The listener holds no record of the session | Not sent back for this recipient |
+| `the session record names no consumer delivery` | The record names no consumer that relays the session's messages | Sent back |
+| `the deployed stream does not capture the topic` | No session consumer relays the topic | Sent back |
+| `the stored message is below the consumer start in the session record` | One of three, and the record does not say which: the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message | Sent back |
+
+A copy sent back returns after 30 s (`durableRetryDelay`), up to the durable's 20 deliveries (`consumerMaxDeliver`), and the listener compares it with the record again, since a registration can rewrite the record's start.
+The consumer's acknowledgement floor does not settle the last reason either: a new consumer's floor is the sequence before its start, whatever the session took.
 
 ## Delivery and traffic series
 
@@ -3801,7 +3815,7 @@ letter's claim does: `expired` or `delivery_mode`, and `_unconfirmed` after it f
 may have reached the holder, so the walk that takes the claim over stores the same notice, with
 the same `forward_unconfirmed`, and a delivery mode refusal is never reported as an expired copy.
 The claim of a copy that the cursor lists as passed over names that end in the copy's own entry
-(`bus.PassedKeptCopy.DeadLetter`), which stays there until the copy leaves the list.
+(`bus.PassedKeptCopy.DeadLetter`), which stays there until the copy leaves the list, or until the walk that wrote it takes it back because the notice was certainly not sent.
 A walk whose forward of a copy fails gives its claim up so the next walk reads the copy at once,
 and where it had taken over another walk's forward claim or its own forward may have been
 stored, the cursor it writes names the copy as one whose forward may have reached the holder
