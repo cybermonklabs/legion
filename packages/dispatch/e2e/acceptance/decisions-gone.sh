@@ -384,6 +384,19 @@ word_only_in() {
   [[ "$rest" != *"$quoted_word"* ]]
 }
 
+# tree_mode_entry PATH NUMBER: whether line NUMBER of PATH is the decisions entry of TREE_MODE_KINDS as
+# page-routes.ts writes it. The statement from its const line through its end must be exactly the view
+# list, one bare entry a line, and NUMBER its fourth entry. A role argument of a call nested in the list
+# lies inside the same open statement, but it is no entry of the list, so it stays a hit.
+tree_mode_entry() {
+  local start expected
+  start="$(sed -n "1,$2p" "$sweep_root/$1" | awk '/^(export )?const TREE_MODE_KINDS[: ]/ { line = NR } END { print line }')"
+  [[ "$start" =~ ^[1-9][0-9]*$ && "$2" -eq $((start + 4)) ]] || return 1
+  expected="$(printf '%s\n' "const TREE_MODE_KINDS: ReadonlySet<string> = new Set([" "${dq}conversation${dq}," \
+    "${dq}spec${dq}," "${dq}verification${dq}," "${quoted_word}," "]);")"
+  [[ "$(sed -n "${start},$((start + 5))p" "$sweep_root/$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')" == "$expected" ]]
+}
+
 step_admission() {
   local path="$1" number="$2" text="$3" bare declaration="" roles
   case "$path" in
@@ -501,7 +514,7 @@ step_admission() {
         printf 'the dispatch://KEY/decisions route (%s)' "$declaration"
       elif [[ "$bare" == "const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, ${quoted_word}] as const;" ]]; then
         printf 'the dispatch://KEY/decisions route (ISSUE_TAB_ROUTES)'
-      elif [[ "$bare" == "${quoted_word}," && "$declaration" == TREE_MODE_KINDS ]]; then
+      elif [[ "$bare" == "${quoted_word}," && "$declaration" == TREE_MODE_KINDS ]] && tree_mode_entry "$path" "$number"; then
         printf 'the Decisions view of the conversation tree (TREE_MODE_KINDS)'
       fi
       ;;
@@ -758,6 +771,14 @@ plant_step packages/contracts/src/dispatch-api-documents.ts \
   "export const PlantedRoles = z.enum([${dq}verification${dq}, ${dq}plan${dq}, $planted_word]);"
 plant_step packages/contracts/src/dispatch-api-history.ts \
   "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const; export const SENT_STEPS = [$planted_word];"
+# A role argument of a call nested in the view list, and a decisions line at the list's fourth entry
+# among other text, lie inside the open TREE_MODE_KINDS statement but are no entry of the list.
+plant_step packages/dispatch/web/src/features/refs/page-routes.ts \
+  "$(printf '%s\n' "const TREE_MODE_KINDS: ReadonlySet<string> = new Set([" "  ${dq}conversation${dq}," "  ${dq}spec${dq}," \
+    "  ${dq}verification${dq}," "  requestDocument({" "    role:" "      $planted_word,")"
+plant_step packages/dispatch/web/src/features/refs/page-routes.ts \
+  "$(printf '%s\n' "const TREE_MODE_KINDS: ReadonlySet<string> = new Set([" "  ${dq}conversation${dq}," "  ${dq}spec${dq}," \
+    "  send({ step:" "  $planted_word,")"
 git -C "$work/planted-step" init -q ||
   fail step "make the planted instance's scratch repository" "git init failed in $work/planted-step"
 sweep_root="$work/planted-step"
