@@ -74,6 +74,15 @@ func documentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(retiredWriteRefusals(more...)...)
 }
 
+func planDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more,
+		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
+		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
+		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale},
+		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+	)
+}
+
 var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}

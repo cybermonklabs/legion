@@ -36,10 +36,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadDeletedComment,
-		Refusals: documentRefusals(
+		Refusals: documentRefusals(planDocumentWriteRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
 			editLostRefusal, documentPastSizeBoundRefusal,
-		),
+		)...),
 		RefusalForm: RefusalProblem,
 	}
 })

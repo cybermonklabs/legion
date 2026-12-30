@@ -44,7 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		Refusals: documentContentRefusals(
+		Refusals: documentContentRefusals(planDocumentWriteRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
@@ -52,7 +52,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
 			retiredDecisionsWrittenRefusal,
-		),
+		)...),
 		RefusalForm: RefusalProblem,
 	}
 })

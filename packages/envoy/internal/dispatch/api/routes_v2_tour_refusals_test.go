@@ -185,6 +185,9 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an agent's edit dropping an answered ask's block", Change: refusalEditDropsAnsweredAsk, Code: apicode.AnsweredAskKept},
 		{Name: "an edit of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
 		{Name: "an edit of a retired decisions document", Change: refusalOnRetiredDecisions, Code: apicode.DecisionsAreNodes},
+		{Name: "an edit of a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanWrite(map[string]any{
+			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A step the holder did not write."}},
+		})), Code: apicode.RunReportForbidden},
 	},
 	"POST /api/v2/artifacts/{id}/comments": {
 		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
@@ -241,6 +244,7 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a file upload under a retired document's name", Change: refusalUploadOverRetired(true), Code: apicode.DocumentRetired},
 		{Name: "a markdown file that is not UTF-8", Change: refusalUploadedFile("tour-notes.md", "text/markdown", "# a\xffb\n"), Code: apicode.InvalidUTF8},
 		{Name: "a markdown file holding U+0000", Change: refusalUploadedFile("tour-notes.md", "text/markdown", "a\x00b"), Code: apicode.NULCharacter},
+		{Name: "an upload over a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanUpload), Code: apicode.RunReportForbidden},
 	},
 	"POST /api/v2/projects/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -295,6 +299,12 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
 		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
 	},
+	"PUT /api/v2/comments/{id}/state": {
+		{Name: "an accept of a suggestion on a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanSuggestionAccept), Code: apicode.RunReportForbidden},
+	},
+	"DELETE /api/v2/comments/{id}": {
+		{Name: "a delete of an insertion suggested on a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanInsertionDelete), Code: apicode.RunReportForbidden},
+	},
 	"GET /api/v2/issues/{key}/checks": {
 		{Name: "an at that is no commit", Change: refusalQuery("at", "not-a-commit"), Code: apicode.InvalidQuery},
 	},
@@ -312,6 +322,10 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/artifacts/{id}/versions": {
 		{Name: "a version of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
+		{Name: "a version of a plan document its plan task holds, named by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanWrite(map[string]any{"summary": "A version the holder did not name."})), Code: apicode.RunReportForbidden},
+	},
+	"POST /api/v2/artifacts/{id}/rebuilds": {
+		{Name: "a rebuild from markdown of a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanWrite(map[string]any{"markdown": "# Plan\n\nA plan the holder did not write.\n"})), Code: apicode.RunReportForbidden},
 	},
 }
 
@@ -652,6 +666,57 @@ func refusalUploadDropsAnsweredAsk(project bool) func(*testing.T, *routeTour, to
 		}
 		return request
 	}
+}
+
+const tourHeldPlan = "# Plan\n\nThe step the tour plans.\n\nA step the tour suggests.\n"
+
+func refusalWriteToHeldPlan(aim func(t *testing.T, tour *routeTour, issue tourIssue, plan model.Artifact) (map[string]string, any)) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		issue := tour.issue(t)
+		plan := tour.issueDocument(t, issue.Key, "plan.md", tourHeldPlan)
+		request.Path, request.Body = aim(t, tour, issue, plan)
+		request.As = tourPerson("alice")
+		activateTaskTeam(t, taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As})
+		return request
+	}
+}
+
+func heldPlanWrite(body map[string]any) func(*testing.T, *routeTour, tourIssue, model.Artifact) (map[string]string, any) {
+	return func(_ *testing.T, _ *routeTour, _ tourIssue, plan model.Artifact) (map[string]string, any) {
+		return map[string]string{"id": plan.ID}, body
+	}
+}
+
+func heldPlanUpload(t *testing.T, tour *routeTour, issue tourIssue, plan model.Artifact) (map[string]string, any) {
+	t.Helper()
+	return map[string]string{"key": issue.Key}, map[string]any{
+		"name": "plan.md", "content": "# Plan\n\nA plan the holder did not write.\n", "precondition": uploadBase(t, tour.handler, plan.ID),
+	}
+}
+
+func heldPlanSuggestionAccept(t *testing.T, tour *routeTour, issue tourIssue, plan model.Artifact) (map[string]string, any) {
+	t.Helper()
+	suggestion := createThreadComment(t, tour.handler, issue.Key, map[string]any{
+		"body": "Say the step plainer.", "anchor": map[string]any{"artifact": plan.Slug, "quote": "The step the tour plans."},
+		"suggestion": map[string]any{"replace_with": "The plainer step the tour plans."},
+	}, "alice")
+	awaitSettled(t, tour.database, plan.ID)
+	return map[string]string{"id": suggestion.ID}, map[string]any{"state": "accepted"}
+}
+
+func heldPlanInsertionDelete(t *testing.T, tour *routeTour, issue tourIssue, plan model.Artifact) (map[string]string, any) {
+	t.Helper()
+	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
+	writeBrowserMark(t, tour.database, routedDocuments(t, tour.served), plan.ID, docs.MarkSpec{
+		Kind: docs.MarkSuggestion, ID: mark, Attrs: browserSuggestionAttrs(mark, "user:alice", "insert"),
+	}, inserted)
+	suggestion := createThreadComment(t, tour.handler, issue.Key, map[string]any{
+		"body": "Add this step.", "anchor": map[string]string{"artifact": plan.Slug, "mark_id": mark},
+		"suggestion": map[string]string{"replace_with": inserted},
+	}, "alice")
+	awaitSettled(t, tour.database, plan.ID)
+	return map[string]string{"id": suggestion.ID}, nil
 }
 
 func refusalOnRetiredDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
