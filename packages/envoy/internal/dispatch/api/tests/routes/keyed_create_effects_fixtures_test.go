@@ -481,7 +481,7 @@ func goingSourceCreateProofFixtures() []createProofFixture {
 			t.Helper()
 			id := createProofAnswerID(t, createProofAnswer(t, first), "id")
 			testwait.Until(t, "the answer of command-bar request "+id+" to end", func() (int, bool) {
-				frames, _, err := api.ServerReadGoingStreamForTest(tour.Served, t.Context(), id, 0)
+				frames, _, err := api.ServerReadGoingStreamForTest(tour.Served, store.WithSystemWork(t.Context()), id, 0)
 				if err != nil {
 					t.Fatal(err)
 				}

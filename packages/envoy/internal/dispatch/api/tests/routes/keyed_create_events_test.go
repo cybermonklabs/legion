@@ -1310,7 +1310,7 @@ func createProofRecordEvents(fixture createProofFixture) func(*testing.T, *tests
 			}
 		case strings.Contains(fixture.Route, "/issues/{key}/results") || strings.Contains(fixture.Route, "/result-carries"):
 			var err error
-			check, err = api.ServerResolveCheckForTest(createProofEventServer(t, tour), t.Context(), tour.Database.Pool, key, "", createProofText(body["check"]))
+			check, err = api.ServerResolveCheckForTest(createProofEventServer(t, tour), core.AsServerForTest(t.Context()), tour.Database.Pool, key, "", createProofText(body["check"]))
 			if err != nil {
 				t.Fatal(err)
 			}
