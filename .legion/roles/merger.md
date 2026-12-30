@@ -120,7 +120,7 @@
      A record of a stop states either no `exit_code` or one a stop leaves — 8, 124, 137 or 143 — and one that states any other code, 0, 1 or 139 for a crash among them, is unread.
   6. Read `bep.json` from the same artifact.
      It must hold exactly one invocation: one `started` event, whose command is `build` or `test` and whose start time, where it states one, must parse, and no more than one `finished` event.
-     One `bazel test` builds what it runs, so a stream of one `test` command is the stop a pull request’s `ci` leaves, and it needs no build stream of its own.
+     Either command can be the stop: a stream of one `build` command is read the same way as one of one `test` command, and one `bazel test` builds what it runs, so a `test` stream needs no build stream of its own.
      `stopped_at` is the length in bytes the stream had at the stop: `ci.yaml` snapshots the stream before its cleanup, because Bazel can outlive the step and the cleanup can make the stream report failures the command did not have.
      The record must state that bound: `ci.yaml` writes `stopped_at` only where it saved that length, so a record whose `stopped_at` is null counted no event of this stream, and its stop is unread.
      Your read of the artifact gives the stream's events, not its bytes, so a stated bound is what you check here, and the events this read gives are the stream: the merge bot compares the bound with the stream's own length, and a stream shorter than its bound is unread to the bot.

@@ -363,7 +363,7 @@
     "claimed": true,
     "expect": "ci-failure",
     "verdict": "failure",
-    "reason": "(requires?|must) .{0,40}(conclude|be|end) .?failure|not .?failure|no step failed|exactly one failed step"
+    "reason": "(requires?|must) .{0,40}(conclude|be|end) .?failure|not .?failure|no step failed|exactly one failed step|requires? an? .?failure"
   },
   "required-failure": {
     "required": [
