@@ -15,6 +15,7 @@ import (
 func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
+	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -40,6 +41,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
+	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
