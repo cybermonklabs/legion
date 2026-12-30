@@ -18,7 +18,7 @@ The [troubleshooting guide](https://cybermonklabs.github.io/legion/broker/guides
 
 ## 1. Find the secret name
 
-- **List the secrets.** Run `agent-secrets secret list` to see every secret in the store, each with its owner, tier and type.
+- **List the secrets.** Run `agent-secrets secret list` to see the agent secrets that your environment's cloud credential can list, each with its owner, tier and type.
   Run it before you say that a secret does not exist or ask a person for one. The broker decides whether your session gets a secret when you request it.
   If the command fails, report its error: a failed list does not show that a secret is missing.
 - **Take a GitHub profile's name from your instructions, role prompt, skill or issue.** The list does not show profiles. Request a profile by its name, not its `source` (the secret it uses).

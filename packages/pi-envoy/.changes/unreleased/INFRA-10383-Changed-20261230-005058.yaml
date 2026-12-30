@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  The agent-secrets skill tells an agent to run `agent-secrets secret list` to see the secrets in
-  the store, and to look there before it reports that a service has no secret. It no longer says that a
-  session cannot get such a list.
+  The agent-secrets skill tells an agent to run `agent-secrets secret list` to see the agent
+  secrets that its cloud credential can list, and to look there before it reports that a service has no
+  secret. It no longer says that a session cannot get such a list.
 time: 2026-12-30T00:50:58Z
 custom:
     Issue: INFRA-10383
