@@ -356,6 +356,7 @@ func TestAnAnswerOfBeforeTheNextTurn(t *testing.T) {
 
 // The message could start a turn when the launcher was asked. A person stopped another turn since.
 func TestAnAnswerOfBeforeAStopStartsNoTurn(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.fates["m1"] = "silent"
 	r := join(t, h)
