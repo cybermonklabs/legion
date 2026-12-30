@@ -150,6 +150,8 @@ const ReferenceReadsAtOnceForTest = referenceReadsAtOnce
 
 type ReferenceReadsQueryForTest = referenceReadsQuery
 
+type ReferencedByCountV2ForTest = referencedByCountV2
+
 var ReferencesQueryForForTest = referencesQueryFor
 
 var ServerActingReaderForTest = (*server).ActingReader
