@@ -321,6 +321,49 @@ func (app boundGitHubApp) withdrawnFor(name githubName) *accountRefusal {
 	return &accountRefusal{http.StatusForbidden, codeNoValue, noSlotValue(pair{name: app.name, slot: app.withdrawn[0]}) + ", whose installation could be the one that reads " + name.spelled() + ", so no other installation is asked whose it is"}
 }
 
+// unreleasedAccount is the refusal of a call, 403 NO_VALUE_RELEASED, for a slot of app that the
+// call's names decide with no lookup and that app's values no longer release: for a repository it
+// names by id, an installation app withdrew (withdrawnFor), and for names that spell one account
+// alone, that account's slot. It is nil where the names decide no such slot: where they need a
+// lookup, mix accounts or are refused, or where the call names an event subscription by id. A
+// refusal decided on a held body before the binding asks it, so the slot is decided before the
+// rules, as for a call whose slot is known from the start.
+func (s *Server) unreleasedAccount(r *http.Request, host string, graphql graphQLCall, app boundGitHubApp) *accountRefusal {
+	if host == s.gitHubAPIHost {
+		if _, byID := eventSubscriptionIDOf(r); byID {
+			return nil
+		}
+	}
+	names, refusal := namedAccounts(r, host, s.gitHubAPIHost, graphql)
+	nodes := nodeIDNames(graphql)
+	if refusal != nil || len(nodes) > maxNodeRepositories {
+		return nil
+	}
+	names = append(names, nodes...)
+	for _, name := range names {
+		if name.repositoryID == 0 {
+			continue
+		}
+		if len(app.withdrawn) == 0 {
+			return nil
+		}
+		return app.withdrawnFor(name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	for _, name := range names[1:] {
+		if name.account != names[0].account {
+			return nil
+		}
+	}
+	slot := requests.GitHubSlot(names[0].account)
+	if _, held := app.slots[slot]; !held || slotReleased(app.value, slot) {
+		return nil
+	}
+	return &accountRefusal{http.StatusForbidden, codeNoValue, noSlotValue(pair{name: app.name, slot: slot})}
+}
+
 // splitRepository reads text as OWNER/REPO: an owner and a repository, neither empty, and no
 // other "/"; false for any other text.
 func splitRepository(text string) (owner, repository string, ok bool) {

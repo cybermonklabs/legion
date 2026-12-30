@@ -1,0 +1,19 @@
+# proxy-held-refusal-slot-unread: a refusal decided on a held body before the binding names
+# the call's slot is answered with no check of the slot the call's names decide, so a GitHub call
+# an operation row refuses, whose grant withdrew the installation its names need while its body
+# was held, is answered 403 REQUEST_NOT_ALLOWED where the slot comes first, 403 NO_VALUE_RELEASED.
+# must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -477,7 +477,8 @@
+ 			if !ok {
+ 				return
+ 			}
+-			if !bound {
++			// MUTANT: the slot the call's names decide is not checked before the refusal.
++			if false && !bound {
+ 				if refusal := s.unreleasedAccount(r, info.host, graphqlCall, appOf(again)); refusal != nil {
+ 					status, code, reason = refusal.status, refusal.code, refusal.why
+ 				}

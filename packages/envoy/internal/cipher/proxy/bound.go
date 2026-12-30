@@ -458,23 +458,34 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return again, true
 	}
 	bound := !picksAccount
+	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
+	// the account binding, the route and the call log read it, and an operation row's check reads
+	// it where the request is one and a parse of its own of any other request's body.
+	var graphqlCall graphQLCall
+	appOf := func(value requests.AirlockSecret) boundGitHubApp {
+		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: value}
+		app.withdrawn = withdrawnSlots(app.slots, *started, value)
+		return app
+	}
 	refuseRead := func(status int, code, reason string) {
 		if bodyRead && secret != nil {
 			slot := ""
 			if bound {
 				slot = chosen.slot
 			}
-			if _, ok := afterBody(slot); !ok {
+			again, ok := afterBody(slot)
+			if !ok {
 				return
+			}
+			if !bound {
+				if refusal := s.unreleasedAccount(r, info.host, graphqlCall, appOf(again)); refusal != nil {
+					status, code, reason = refusal.status, refusal.code, refusal.why
+				}
 			}
 		}
 		refuse(status, code, reason)
 	}
 	var account githubAccount
-	// The GraphQL call GitHub runs (readGitHubGraphQL), the zero call for a request that is none:
-	// the account binding, the route and the call log read it, and an operation row's check reads
-	// it where the request is one and a parse of its own of any other request's body.
-	var graphqlCall graphQLCall
 	operationChecked := false
 	operationRefused := func() bool {
 		if operationChecked {
@@ -549,8 +560,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if operationRefused() || !readAgain() {
 			return
 		}
-		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
-		app.withdrawn = withdrawnSlots(app.slots, *started, *secret)
+		app := appOf(*secret)
 		// Attribute each lookup to its installation and to the caller that caused it.
 		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}

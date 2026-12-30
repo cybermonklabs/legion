@@ -7,9 +7,9 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -459,7 +459,8 @@
+@@ -468,7 +468,8 @@
+ 		return app
  	}
- 	bound := !picksAccount
  	refuseRead := func(status int, code, reason string) {
 -		if bodyRead && secret != nil {
 +		// MUTANT: a refusal decided on a held body is answered with no read after it.
