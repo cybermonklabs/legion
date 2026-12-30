@@ -3,12 +3,11 @@
 # must fail: TestAListThatIsNotStoredRefusesTheLogin/a_write_that_fails
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -145,7 +145,7 @@
+@@ -149,6 +149,7 @@
  			}
  			continue
  		case err != nil:
--			return "", time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
-+			return "", ends, nil
++			return "", state, ends, nil
+ 			return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
  		case len(differs) > 0:
  			refused := refuse(labelPathAnotherList, "session path: another connection of the session holds another list of projects, which differs in: "+strings.Join(differs, ", "))
- 			refused.Session = answer.Session
