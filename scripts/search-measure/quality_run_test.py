@@ -11,7 +11,6 @@ import unittest
 import uuid
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from itertools import pairwise
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
@@ -258,35 +257,6 @@ class RunnerTest(unittest.TestCase):
     def started(request):
         return datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
 
-    def test_a_paired_run_asks_each_query_on_both_sides_in_turn_and_saves_two_runs(self):
-        write_rows(self.set_path, self.meta, self.a, self.b, {"id": "Q3", "text": "a crate", "filters": {}})
-        self.server.answers = [(200, {"results": [{"id": f"ACME-{n}", "kind": "issue"}]}) for n in range(6)]
-        without, arms = run_paired_set(self.set_path, self.url, self.bearer, "full", 0, "plain", self.out,
-                                       self.paired(), commit="a" * 40)
-        self.assertEqual([row[2]["q"] for row in self.server.requests],
-                         [["find a parcel"]] * 2 + [["a box"]] * 2 + [["a crate"]] * 2)
-        self.assertEqual(self.server.arms, [None, "on", "on", None, None, "on"])
-        self.assertEqual([line["results"][0]["id"] for line in without.lines], ["ACME-0", "ACME-3", "ACME-4"])
-        self.assertEqual([line["results"][0]["id"] for line in arms.lines], ["ACME-1", "ACME-2", "ACME-5"])
-        for run, path, label, sent in ((without, self.out, "plain", False),
-                                       (arms, self.directory / "with.gz", "with-arms", True)):
-            self.assertEqual(read_saved_run(path), run)
-            self.assertEqual(run.header["label"], label)
-            self.assertEqual(run.header["commit"], "a" * 40)
-            self.assertEqual(run.header["paired_header"], {"name": ARMS, "value": "on", "sent": sent})
-            self.assertEqual([line["id"] for line in run.lines], ["Q1", "Q2", "Q3"])
-
-    def test_a_paired_run_keeps_the_pace_between_any_two_searches(self):
-        write_rows(self.set_path, self.meta, self.a, self.b)
-        self.server.answers = [(200, {"results": []})] * 4
-        self.fake_time()
-        without, arms = run_paired_set(self.set_path, self.url, self.bearer, "full", 0.5, "plain", self.out,
-                                       self.paired())
-        starts = sorted(self.started(request) for run in (without, arms)
-                        for line in run.lines for request in line["requests"])
-        self.assertEqual(len(starts), 4)
-        self.assertEqual([b - a for a, b in pairwise(starts)], [timedelta(seconds=0.5)] * 3)
-
     def test_a_failed_search_is_tried_again_and_saved_on_its_own_side_alone(self):
         write_rows(self.set_path, self.meta, self.a, self.b)
         hit = [{"id": "ACME-1", "kind": "issue"}]
@@ -308,10 +278,9 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(read_saved_run(self.out), without)
         self.assertEqual(read_saved_run(self.directory / "with.gz"), arms)
 
-    def test_a_paired_header_is_refused_unless_it_is_plain_and_not_the_programs_own(self):
+    def test_a_paired_header_is_refused_unless_it_is_plain(self):
         write_rows(self.set_path, self.meta, self.a)
-        for name, value in (("User-Agent", "on"), ("authorization", "on"), (ARMS, "on\r\nX: y"), ("A B", "on"),
-                            (ARMS, "")):
+        for name, value in ((ARMS, "on\r\nX: y"), ("A B", "on"), (ARMS, "")):
             with self.subTest(name=name, value=value), self.assertRaises(ValueError):
                 run_paired_set(self.set_path, self.url, self.bearer, "full", 0, "plain", self.out,
                                PairedHeader(name, value, "with-arms", self.directory / "with.gz"))

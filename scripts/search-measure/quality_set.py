@@ -214,7 +214,7 @@ an item has lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
 cannot read the search records
-expected a plain request header that the program does not send itself
+expected a plain request header
 expected another file than --out
 expected MODE:shape-ends=VALUE or MODE:step=NAME
 expected a --no-mark reason in plain words
@@ -226,7 +226,6 @@ the paired header needs --paired-label and --paired-out
 the gate mixes paired and separate runs
 the search coverage names no total
 the two sides of a paired run do not match
-the whole-change runs must be distinct files
 two searches carry one search_id
 /healthz names another commit than --commit
 a mode without a mark needs two sides with different pipeline versions

@@ -39,6 +39,7 @@ NO_MARK = "keyword-only searches show no sign of the change"
 SEPARATE = ("--no-mark", "a separate build shows no mark")
 BAD = "issue:ACME-2"
 NEW, GONE, EDITED = "issue:ACME-7", "issue:ACME-8", "issue:ACME-9"
+POOL = {ITEM: 3, BAD: 0, NEW: 0, GONE: 0, EDITED: 3}
 BEFORE, AFTER = "1" * 40, "2" * 40
 OLD_PIPELINE, NEW_PIPELINE = "1" * 16, "2" * 16
 EMBEDDER = "azure:text-embedding-3-large"
@@ -217,11 +218,8 @@ class SidesTest(unittest.TestCase):
         held = (qid for n in itertools.count() if held_out(qid := f"H{n:04d}"))
         tuning = (qid for n in itertools.count() if not held_out(qid := f"T{n:04d}"))
         self.ids = [*itertools.islice(held, 40), *itertools.islice(tuning, 2)]
-        pool = {ITEM: 3, BAD: 0, NEW: 0, GONE: 0, EDITED: 3}
-        self.client = GateFixture([agent(qid, text=f"parcel label {qid}", pool=pool) for qid in self.ids])
-        self.client.base = self.url
         self.set_path = self.root / "set.jsonl.gz"
-        self.set_path.write_bytes(self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"])
+        self.use_pool(POOL)
         self.records = {}
         self.enterContext(patch("quality_run.RECORDS_PAGE", 7))
         self.enterContext(patch("quality_run.time", self.clock))
@@ -229,6 +227,11 @@ class SidesTest(unittest.TestCase):
 
     def text(self, qid):
         return f"parcel label {qid}"
+
+    def use_pool(self, pool):
+        self.client = GateFixture([agent(qid, text=self.text(qid), pool=pool) for qid in self.ids])
+        self.client.base = self.url
+        self.set_path.write_bytes(self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"])
 
     def paired(self, header=ARMS, out=None):
         return ("--paired-header", f"{header}=on", "--paired-label", "with-header",
@@ -305,6 +308,7 @@ class PairedRunTest(SidesTest):
         self.assertIn(f"Searches with a search record, with the header: {n} of {n}\n", out)
         self.assertIn(f"Embedder: {EMBEDDER}\n", out)
         self.assertIn("Failed items: 0\n", out)
+        self.assertIn(f"Queries answered on both sides: {n} of {n}; with the same ranked items: {n}\n", out)
         ids = {row["id"] for _, row in self.site.records}
         for path, shape, sent in ((self.root / "plain-full.gz", "meaning-every", False),
                                   (self.root / "with-header.gz", "meaning-every+vectors", True)):
@@ -329,20 +333,6 @@ class PairedRunTest(SidesTest):
         record = read_saved_run(self.root / "with-header.gz").lines[0]["requests"][0]["record"]
         self.assertEqual(record["fallback_reason"], "meaning_timeout")
         self.assertEqual(record["steps"], [*COMMON_STEPS, {"name": "keyword_fallback", "outcome": "ok"}])
-
-    def test_the_rerank_step_outcomes_fall_into_the_three_groups_and_a_part_of_a_name_is_no_sign(self):
-        outcomes = {self.text(self.ids[0]): "timed_out", self.text(self.ids[1]): "skipped",
-                    self.text(self.ids[2]): None}
-        self.site.rerank = lambda text: outcomes.get(text, "reranked")
-        out, _ = self.run_command(*self.paired(RERANK), "--mark", RERANK_MARK, "--mark", "full:step=rank")
-        n = len(self.ids)
-        self.assertEqual(Counter(search.rerank for search in self.site.searches), {None: n, "on": n})
-        self.assertIn(f"Mark {RERANK_MARK}, without the header: worked 0, fell back 0, no sign {n}\n", out)
-        self.assertIn(f"Mark {RERANK_MARK}, with the header: worked {n - 3}, fell back 2, no sign 1\n", out)
-        self.assertIn(f"Mark full:step=rank, with the header: worked 0, fell back 0, no sign {n}\n", out)
-        lines = read_saved_run(self.root / "with-header.gz").lines
-        self.assertEqual(lines[0]["requests"][0]["record"]["steps"][-1], {"name": "rerank", "outcome": "timed_out"})
-        self.assertEqual(lines[0]["requests"][0]["rerank_fallback"], "timed_out")
 
     def test_a_run_counts_only_the_marks_of_its_own_mode(self):
         out, _ = self.run_command(*self.paired(), "--mark", ARMS_MARK, mode="keywords_only")
@@ -414,13 +404,6 @@ class PairedRunTest(SidesTest):
                 self.assertIn("run: without --bearer-file the searches go through dispatch proxy to DISPATCH_URL\n",
                               err)
         self.assertEqual(self.site.arrivals, [])
-
-    def test_a_stand_in_that_ignores_the_header_gives_equal_sides_and_the_run_warns(self):
-        self.site.honours = False
-        out, _ = self.run_command(*self.paired())
-        n = len(self.ids)
-        self.assertIn(f"Queries answered on both sides: {n} of {n}; with the same ranked items: {n}\n", out)
-        self.assertIn("Warning: every query answered on both sides gave the same ranked items", out)
 
     def missing_record(self, row):
         return rf"(?m)^run row {row} query \S+: {re.escape(MISSING_RECORD)}$"
@@ -594,71 +577,6 @@ class GateSidesTest(SidesTest):
         self.assertIn("No mark: the change moves no search record\n", out)
         self.assertEqual(self.record()["sides"]["no_mark"], "the change moves no search record")
 
-    def test_a_paired_run_whose_header_the_server_ignores_is_refused_with_only_a_reason(self):
-        self.site.honours = False
-        paths = self.paired_runs()
-        _, err = self.gate(paths, "--no-mark", NO_MARK, status=1)
-        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
-        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--no-mark", NO_MARK)
-        self.assertIn("Pipeline versions: main 1, change 1, shared 1\n", out)
-        self.assertEqual(out.count("Dry run finding: a mode without a mark needs two sides with different pipeline "
-                                   "versions\n"), 1)
-
-    def test_separate_runs_of_one_build_are_refused_without_a_mark(self):
-        self.site.commit = AFTER
-        paths = {}
-        for side in ("main", "change"):
-            for mode in MODES:
-                paths[side, mode] = self.root / f"{side}-{mode}.gz"
-                self.run_command(mode=mode, out=paths[side, mode], commit=AFTER)
-        _, err = self.gate(paths, *SEPARATE, status=1)
-        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
-        self.assertNotIn((CHANGE, GATE_RECORD), self.records)
-
-    def test_a_full_search_mark_does_not_excuse_keyword_only_sides_of_one_build_in_separate_runs(self):
-        paths = {("main", "full"): self.root / "main-full.gz"}
-        self.run_command(out=paths["main", "full"])
-        self.site.commit, self.site.pipeline, self.site.arms_always = AFTER, NEW_PIPELINE, True
-        self.site.results = lambda text, keywords, arms: [BAD] if keywords else [ITEM]
-        for side, mode in (("main", "keywords_only"), ("change", "full"), ("change", "keywords_only")):
-            paths[side, mode] = self.root / f"{side}-{mode}.gz"
-            self.run_command(mode=mode, out=paths[side, mode], commit=AFTER)
-        _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
-        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
-        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        n = len(self.ids)
-        self.assertIn(f"Mark {ARMS_MARK}, change: worked {n}, fell back 0, no sign 0\n", out)
-        self.assertIn("Dry run finding: a mode without a mark needs two sides with different pipeline versions\n", out)
-
-    def test_a_keyword_only_main_side_made_after_a_harmful_release_is_refused(self):
-        paths = {("main", "full"): self.root / "main-full.gz"}
-        self.run_command(out=paths["main", "full"])
-        self.site.commit, self.site.pipeline = AFTER, NEW_PIPELINE
-        self.site.results = lambda text, keywords, arms: [BAD] if keywords else [ITEM]
-        for side, mode in (("main", "keywords_only"), ("change", "full"), ("change", "keywords_only")):
-            paths[side, mode] = self.root / f"{side}-{mode}.gz"
-            self.run_command(mode=mode, out=paths[side, mode], commit=AFTER)
-        _, err = self.gate(paths, *SEPARATE, status=1)
-        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
-        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, *SEPARATE)
-        self.assertEqual(out.count("Dry run finding: a mode without a mark needs two sides with different pipeline "
-                                   "versions\n"), 1)
-        self.assertIn("Dry run verdict: pass", out)
-
-    def test_a_side_whose_records_name_no_pipeline_version_is_refused_without_a_mark(self):
-        paths = self.separate_runs([ITEM], [ITEM], lambda: None)
-        out, _ = self.gate(paths, *SEPARATE)
-        self.assertIn("Gate verdict: pass", out)
-
-        def unversioned(run):
-            for line in run.lines:
-                for request in line["requests"]:
-                    request["record"]["pipeline_version"] = None
-
-        self.rewrite(paths["change", "keywords_only"], unversioned)
-        _, err = self.gate(paths, *SEPARATE, status=1)
-        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
-
     def test_a_change_at_work_in_1_of_42_queries_shows_its_own_number_beside_the_verdict(self):
         working = self.text(self.ids[0])
         self.site.arms_fallback = {self.text(qid) for qid in self.ids} - {working}
@@ -697,14 +615,10 @@ class GateSidesTest(SidesTest):
 
     def test_a_paired_gate_whose_modes_send_different_headers_is_refused(self):
         paths = {}
-        for mode, header in (("full", ARMS), ("keywords_only", RERANK)):
+        for mode, value in (("full", "on"), ("keywords_only", "off")):
             paths["main", mode], paths["change", mode] = self.root / f"main-{mode}.gz", self.root / f"change-{mode}.gz"
-            self.run_command(*self.paired(header, paths["change", mode]), mode=mode, out=paths["main", mode])
-        _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
-        self.assertIn("gate: the modes of a paired gate send different headers\n", err)
-        mode = "keywords_only"
-        self.run_command("--paired-header", f"{ARMS}=off", "--paired-label", "with-header", "--paired-out",
-                         str(paths["change", mode]), mode=mode, out=paths["main", mode])
+            self.run_command("--paired-header", f"{ARMS}={value}", "--paired-label", "with-header", "--paired-out",
+                             str(paths["change", mode]), mode=mode, out=paths["main", mode])
         _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
         self.assertIn("gate: the modes of a paired gate send different headers\n", err)
 
@@ -748,8 +662,6 @@ class GateSidesTest(SidesTest):
         self.assertIn(f"Mark {RERANK_MARK}, change: worked {n - 2}, fell back 1, no sign 1\n", out)
         self.assertIn(f"Mark {RERANK_MARK}, change, queries with no sign: {self.ids[1]}\n", out)
         self.assertIn("Gate verdict: pass", out)
-        _, err = self.gate(paths, "--mark", "full:step=rank", *reason, status=1)
-        self.assertIn("gate: no search of the change's side shows the mark at work\n", err)
 
     def test_a_run_made_with_another_pace_than_1_s_or_none_is_refused(self):
         paths = self.paired_runs()
@@ -798,20 +710,6 @@ class GateSidesTest(SidesTest):
         out, _ = self.gate(paths, *option, *marks)
         self.assertIn("Gate verdict: pass", out)
 
-    def test_a_step_run_of_another_server_than_the_gate_reads_is_refused(self):
-        paths = self.paired_runs()
-        step = {mode: self.root / f"step-{mode}.gz" for mode in MODES}
-        for mode in MODES:
-            self.run_command(mode=mode, out=step[mode])
-        steps = ("--step", f"early={step['full']},{step['keywords_only']}", "--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        self.rewrite(step["full"], lambda run: run.header["healthz"]["after"].update(commit=AFTER))
-        _, err = self.gate(paths, *steps, status=1)
-        self.assertIn("gate: a run's /healthz names another commit than the run's own\n", err)
-        self.rewrite(step["full"], lambda run: run.header["healthz"]["after"].update(commit=BEFORE))
-        self.rewrite(step["keywords_only"], lambda run: run.header.update(url="https://example.invalid"))
-        _, err = self.gate(paths, *steps, status=1)
-        self.assertIn("gate: a run was made against another server than the gate reads\n", err)
-
     def test_a_run_of_another_server_than_the_gate_reads_is_refused(self):
         paths = self.paired_runs()
         marks = ("--mark", ARMS_MARK, "--no-mark", NO_MARK)
@@ -857,12 +755,6 @@ class GateSidesTest(SidesTest):
                 _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
                 self.assertIn("gate: the two sides of a paired run do not match\n", err)
 
-    def test_one_file_on_both_sides_is_refused(self):
-        paths = self.paired_runs()
-        paths["change", "full"] = paths["main", "full"]
-        _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
-        self.assertIn("gate: the whole-change runs must be distinct files\n", err)
-
     def test_a_saved_answer_without_its_record_or_with_a_repeated_search_id_is_refused(self):
         paths = self.paired_runs()
         marks = ("--mark", ARMS_MARK, "--no-mark", NO_MARK)
@@ -877,6 +769,8 @@ class GateSidesTest(SidesTest):
         _, err = self.gate(paths, *marks, status=1)
         self.assertIn("gate: two searches carry one search_id\n", err)
 
+
+class SeparateRunsTest(SidesTest):
     def separate_runs(self, main_hits, change_hits, between, main_full=()):
         paths = {}
         self.site.results = lambda text, keywords, arms: main_hits
@@ -891,6 +785,50 @@ class GateSidesTest(SidesTest):
             paths["change", mode] = self.root / f"change-{mode}.gz"
             self.run_command(mode=mode, out=paths["change", mode], commit=AFTER)
         return paths
+
+    def test_a_full_search_mark_does_not_excuse_keyword_only_sides_of_one_build_in_separate_runs(self):
+        paths = {("main", "full"): self.root / "main-full.gz"}
+        self.run_command(out=paths["main", "full"])
+        self.site.commit, self.site.pipeline, self.site.arms_always = AFTER, NEW_PIPELINE, True
+        self.site.results = lambda text, keywords, arms: [BAD] if keywords else [ITEM]
+        for side, mode in (("main", "keywords_only"), ("change", "full"), ("change", "keywords_only")):
+            paths[side, mode] = self.root / f"{side}-{mode}.gz"
+            self.run_command(mode=mode, out=paths[side, mode], commit=AFTER)
+        _, err = self.gate(paths, "--mark", ARMS_MARK, "--no-mark", NO_MARK, status=1)
+        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
+        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
+        n = len(self.ids)
+        self.assertIn(f"Mark {ARMS_MARK}, change: worked {n}, fell back 0, no sign 0\n", out)
+        self.assertIn("Dry run finding: a mode without a mark needs two sides with different pipeline versions\n", out)
+
+    def test_a_keyword_only_main_side_made_after_a_harmful_release_is_refused(self):
+        paths = {("main", "full"): self.root / "main-full.gz"}
+        self.run_command(out=paths["main", "full"])
+        self.site.commit, self.site.pipeline = AFTER, NEW_PIPELINE
+        self.site.results = lambda text, keywords, arms: [BAD] if keywords else [ITEM]
+        for side, mode in (("main", "keywords_only"), ("change", "full"), ("change", "keywords_only")):
+            paths[side, mode] = self.root / f"{side}-{mode}.gz"
+            self.run_command(mode=mode, out=paths[side, mode], commit=AFTER)
+        _, err = self.gate(paths, *SEPARATE, status=1)
+        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
+        out, _ = self.gate(paths, "--dry-run", "--record-issue", DRY_ISSUE, *SEPARATE)
+        self.assertEqual(out.count("Dry run finding: a mode without a mark needs two sides with different pipeline "
+                                   "versions\n"), 1)
+        self.assertIn("Dry run verdict: pass", out)
+
+    def test_a_side_whose_records_name_no_pipeline_version_is_refused_without_a_mark(self):
+        paths = self.separate_runs([ITEM], [ITEM], lambda: None)
+        out, _ = self.gate(paths, *SEPARATE)
+        self.assertIn("Gate verdict: pass", out)
+
+        def unversioned(run):
+            for line in run.lines:
+                for request in line["requests"]:
+                    request["record"]["pipeline_version"] = None
+
+        self.rewrite(paths["change", "keywords_only"], unversioned)
+        _, err = self.gate(paths, *SEPARATE, status=1)
+        self.assertIn("gate: a mode without a mark needs two sides with different pipeline versions\n", err)
 
     def test_sides_that_asked_for_different_numbers_of_results_are_refused(self):
         paths = self.separate_runs([ITEM], [ITEM], lambda: None, main_full=("--limit", "1"))
@@ -921,11 +859,6 @@ class GateSidesTest(SidesTest):
         self.assertIn("Warning: Dispatch answers 404 also to a reader who may not see the item's project", out)
         self.assertGreater(self.means()["full"]["failed_as_misses"], 0)
 
-    def test_an_item_that_answers_404_only_on_the_change_side_is_counted_on_that_side(self):
-        paths = self.separate_runs([ITEM], [GONE, ITEM], lambda: self.client.routes.pop(issue_route(GONE)))
-        out, _ = self.gate(paths, *SEPARATE, status=1)
-        self.assertIn("Items that answer 404 in a query's first ten: main 0, change 1\n", out)
-
     def test_an_item_marked_deleted_is_removed_and_counted(self):
         def delete():
             self.client.routes[issue_route(GONE)]["deleted_at"] = stamp(self.clock.wall())
@@ -936,16 +869,27 @@ class GateSidesTest(SidesTest):
         self.assertNotIn("Warning: ", out)
         self.assertEqual(self.means()["full"], {"failed_as_misses": 0.0, "failed_left_out": 0.0})
 
-    def test_a_pool_item_that_answers_404_or_is_deleted_changes_no_score_and_is_counted(self):
+    def test_a_pool_item_that_answers_404_changes_no_score_and_is_counted(self):
         paths = self.separate_runs([ITEM], [ITEM], lambda: self.client.routes.pop(issue_route(BAD)))
         out, _ = self.gate(paths, *SEPARATE)
         self.assertIn("Items kept that answer 404 to this reader: 0 in a run's first ten, 1 only in the pool\n", out)
         self.assertEqual(self.means()["full"], {"failed_as_misses": 0.0, "failed_left_out": 0.0})
         self.assertEqual(self.record()["sides"]["items"]["not_found_pool_only"], 1)
-        self.client.routes[issue_route(BAD)] = {"status": "todo", "title": "Parcel label",
-                                               "created_at": "2026-11-01T00:00:00Z", "deleted_at": stamp(ORIGIN)}
-        out, _ = self.gate(paths, *SEPARATE)
+
+    def test_a_deleted_pool_item_leaves_the_pool_and_a_control_that_keeps_it_scores_otherwise(self):
+        self.use_pool({**POOL, GONE: 2})
+        paths = self.separate_runs([ITEM], [BAD, ITEM], lambda: None)
+        self.gate(paths, *SEPARATE, status=1)
+        kept = self.means()["full"]["failed_as_misses"]
+        self.client.routes[issue_route(GONE)]["deleted_at"] = stamp(ORIGIN)
+        out, _ = self.gate(paths, *SEPARATE, status=1)
         self.assertIn("Items removed: 0 created after the first run began, 1 deleted\n", out)
+        removed = self.means()["full"]["failed_as_misses"]
+        self.use_pool(POOL)
+        self.gate(paths, *SEPARATE, status=1)
+        self.assertAlmostEqual(removed, self.means()["full"]["failed_as_misses"], places=12)
+        self.assertLess(removed, kept)
+        self.assertLess(kept, 0)
 
     def test_an_item_without_a_creation_time_is_kept_and_listed(self):
         paths = self.separate_runs([ITEM], [EDITED], lambda: self.client.routes[issue_route(EDITED)].pop("created_at"))

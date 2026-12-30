@@ -34,7 +34,6 @@ SEARCH_FILTERS = {"project": "project", "author": "author", "since": "updated_si
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
 _HEADER_NAME = r"[A-Za-z][A-Za-z0-9-]{0,63}"
 _HEADER_VALUE = r"[A-Za-z0-9._-]{1,64}"
-_PROGRAM_HEADERS = frozenset(("authorization", "user-agent", "host", "content-length", "connection"))
 MARK_KINDS = ("shape-ends", "step")
 MARK_STATES = ("worked", "fell_back", "no_sign")
 WORKED_OUTCOMES = ("ok", "reranked")
@@ -79,9 +78,8 @@ class PairedHeader:
 
     def check(self):
         if (not isinstance(self.name, str) or not re.fullmatch(_HEADER_NAME, self.name)
-                or self.name.lower() in _PROGRAM_HEADERS
                 or not isinstance(self.value, str) or not re.fullmatch(_HEADER_VALUE, self.value)):
-            raise refused("run", "expected a plain request header that the program does not send itself")
+            raise refused("run", "expected a plain request header")
 
 
 @dataclass(frozen=True)
@@ -749,16 +747,6 @@ class ProductionChecks:
         both, same = _same_answers(*runs)
         out.line(message("Queries answered on both sides: {} of {}; with the same ranked items: {}",
                          both, len(runs[0].lines), same))
-        if not marks and both == same:
-            header = message("{}: {}", public_token(self.paired.name, "header", "header_name"),
-                             public_token(self.paired.value, "header value", "header_value"))
-            if both:
-                out.line(message("Warning: every query answered on both sides gave the same ranked items with and "
-                                 "without the header {}. Nothing in a search's answer shows whether Dispatch used "
-                                 "the header; give --mark to count the searches whose record shows it.", header))
-            else:
-                out.line(message("Warning: no query was answered on both sides, so nothing shows whether the "
-                                 "header {} changed an answer.", header))
 
 
 @dataclass

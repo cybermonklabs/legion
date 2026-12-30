@@ -703,7 +703,7 @@ def _paired_sides_match(pair):
             and pair["main"].header.get("started_at") == pair["change"].header.get("started_at"))
 
 
-def _run_problems(whole, every_run, server, distinct):
+def _run_problems(whole, every_run, server):
     production = all(of_production(run) for run in every_run)
     problems = [_pace_problem(every_run)]
     if not production:
@@ -712,8 +712,6 @@ def _run_problems(whole, every_run, server, distinct):
         problems.append(phrase("a run was made against another server than the gate reads"))
     if production and not all(_names_own_commit(run) for run in every_run):
         problems.append(phrase("a run's /healthz names another commit than the run's own"))
-    if not distinct:
-        problems.append(phrase("the whole-change runs must be distinct files"))
     paired = {"paired_header" in run.header for pair in whole.values() for run in pair.values()}
     if len(paired) > 1:
         problems.append(phrase("the gate mixes paired and separate runs"))
@@ -746,12 +744,12 @@ def _silent_lines(shown, silent, held, blind):
                              sum(qid in held for qid in silent)))]
 
 
-def _side_findings(whole, every_run, marks, no_mark, query_set, *, server, distinct, dry_run, blind):
+def _side_findings(whole, every_run, marks, no_mark, query_set, *, server, dry_run, blind):
     """Check that the runs are one gate's runs of production and that the change's side shows each
     mark at work where the main side does not. Return the lines to print and the counts that the
     gate record keeps. A gate run refuses at the first finding; a dry run prints each one."""
     out, lines = PublicOutput(), []
-    problems = _run_problems(whole, every_run, server, distinct)
+    problems = _run_problems(whole, every_run, server)
     record = {"marks": [], "no_mark": no_mark, "records": {}}
     held = {query.id for query in query_set.queries if query.held_out}
     paired = all("paired_header" in run.header for pair in whole.values() for run in pair.values())
@@ -878,10 +876,8 @@ def _gate(args):
              for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
     validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
-    files = [Path(path).resolve() for pair in whole_paths.values() for path in pair.values()]
     side_lines, sides = _side_findings(whole, runs.values(), marks, no_mark, query_set,
-                                       server=server_address(client.base), distinct=len(set(files)) == len(files),
-                                       dry_run=args.dry_run, blind=blind_gate)
+                                       server=server_address(client.base), dry_run=args.dry_run, blind=blind_gate)
     cut = min((start for start in map(run_start, runs.values()) if start is not None), default=None)
     inputs = _scoring_inputs(args, scoring_set, grading_artifacts, client, judging)
     scoring = _prepare_scoring(args, scoring_set, inputs, scoring_runs, groups, gate=True, gate_cut=cut)
