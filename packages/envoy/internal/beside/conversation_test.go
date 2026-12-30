@@ -56,6 +56,7 @@ func (r *running) wantNotSettled() {
 }
 
 func TestAMessageDuringATurnIsSettledOnlyWhenItIsSaved(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -69,6 +70,7 @@ func TestAMessageDuringATurnIsSettledOnlyWhenItIsSaved(t *testing.T) {
 }
 
 func TestAMessageWhileIdleStartsATurn(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	r := join(t, h)
 	r.put("m1")
@@ -85,6 +87,7 @@ func TestAMessageWhileIdleStartsATurn(t *testing.T) {
 }
 
 func TestATurnThatBeginsInBetween(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.idle = h.begin
 	r := join(t, h)
@@ -96,6 +99,7 @@ func TestATurnThatBeginsInBetween(t *testing.T) {
 }
 
 func TestMessagesKeepTheirOrder(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	var want []string
 	for i := range 30 {
@@ -110,6 +114,7 @@ func TestMessagesKeepTheirOrder(t *testing.T) {
 }
 
 func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -128,6 +133,7 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 
 // Where the launcher is not certain, it says only at the next offer that the stop holds the message.
 func TestAStopWithoutAStateForTheMessage(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, fate string
 		stop       func(*hub)
@@ -169,6 +175,7 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 
 // The launcher says that it dropped the message before the end of the turn, after it, or only when it is asked.
 func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
 		for _, dropped := range []string{"before", "after", "asked"} {
 			t.Run(fmt.Sprintf("%s, dropped %s", reason, dropped), func(t *testing.T) {
@@ -196,6 +203,7 @@ func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
 }
 
 func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -213,6 +221,7 @@ func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
 }
 
 func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
+	t.Parallel()
 	c := NewConversation(nil, nil)
 	c.Put(Message{ID: "m1"}, func(string) {})
 	c.open[0].state = held
@@ -226,6 +235,7 @@ func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
 }
 
 func TestTheLauncherRestarts(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		stop func(h *hub)
@@ -251,6 +261,7 @@ func TestTheLauncherRestarts(t *testing.T) {
 }
 
 func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
+	t.Parallel()
 	for _, fate := range []string{"lost", "taken"} {
 		t.Run(fate, func(t *testing.T) {
 			h := startHub(t)
@@ -269,6 +280,7 @@ func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
 
 // The launcher's lines can be read before its answer to the message.
 func TestALateAnswerDoesNotHideThatAMessageWasDropped(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	h.fates["m1"] = "silent"
@@ -298,6 +310,7 @@ func TestALateAnswerDoesNotHideThatAMessageWasDropped(t *testing.T) {
 }
 
 func TestTheRunEndsWhileAMessageHasNoAnswer(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	h.fates["m1"] = "silent"
@@ -309,6 +322,7 @@ func TestTheRunEndsWhileAMessageHasNoAnswer(t *testing.T) {
 }
 
 func TestAStopWhileTheProgramIsAway(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -324,6 +338,7 @@ func TestAStopWhileTheProgramIsAway(t *testing.T) {
 }
 
 func TestADroppedMessageAfterARestartDuringATurn(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -340,6 +355,7 @@ func TestADroppedMessageAfterARestartDuringATurn(t *testing.T) {
 }
 
 func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"taken_back", "plan_mode"} {
 		for _, turn := range []bool{false, true} {
 			t.Run(fmt.Sprint(reason, " turn=", turn), func(t *testing.T) {
@@ -358,6 +374,7 @@ func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
 }
 
 func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.refuses["m1"] = true
 	r := join(t, h)
@@ -369,6 +386,7 @@ func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
 }
 
 func TestADroppedMessageMissesAShortTurn(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		stop func(*hub)
@@ -400,6 +418,7 @@ func TestADroppedMessageMissesAShortTurn(t *testing.T) {
 }
 
 func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.noPictures = true
 	h.begin()
@@ -412,6 +431,7 @@ func TestAnAgentThatTakesNoPicturesGetsTheTextAlone(t *testing.T) {
 }
 
 func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	r := join(t, h)
 	r.Put(Message{ID: "m1", Writer: "person:ana@example.com", Blocks: []acp.ContentBlock{acp.TextBlock("hello")}}, func(string) {})
@@ -425,6 +445,7 @@ func TestTheJoinNamesNoWriterAndEachMessageDoes(t *testing.T) {
 }
 
 func TestARepeatOfAnOpenMessageIsPutOnce(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -436,6 +457,7 @@ func TestARepeatOfAnOpenMessageIsPutOnce(t *testing.T) {
 }
 
 func TestTheEndOfTheSessionEndsTheRun(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -449,6 +471,7 @@ func TestTheEndOfTheSessionEndsTheRun(t *testing.T) {
 }
 
 func TestTheSessionIsTheOneOfTheJoin(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.stop()
 	r := join(t, h)
@@ -463,6 +486,7 @@ func TestTheSessionIsTheOneOfTheJoin(t *testing.T) {
 }
 
 func TestAnotherSessionGetsNoneOfTheMessages(t *testing.T) {
+	t.Parallel()
 	h := startHub(t)
 	h.begin()
 	r := join(t, h)
@@ -477,6 +501,7 @@ func TestAnotherSessionGetsNoneOfTheMessages(t *testing.T) {
 }
 
 func TestTheRegistrationSaysWhereTheConversationComesFrom(t *testing.T) {
+	t.Parallel()
 	for stated, want := range map[string]string{
 		"":                `{"kind":"incomplete","sessions":[]}`,
 		`{"kind":"none"}`: `{"kind":"none"}`,

@@ -85,6 +85,7 @@ func asDelivery(mode string, more map[string]any) func(map[string]any) {
 const self = `"actor":{"kind":"session","id":"` + hubSession + `"}`
 
 func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
+	t.Parallel()
 	const answer = `"body":"On branch main.\n\nIt is clean."`
 	for _, row := range []struct {
 		name    string
@@ -126,6 +127,7 @@ func wantWrite(t *testing.T, want, got string) {
 }
 
 func TestAPersonsCommandRunsOnce(t *testing.T) {
+	t.Parallel()
 	dispatch := &dispatched{known: []*StoredMessage{forHub("d1", "!git status")}}
 	busy := acp.NewRequestError(-32600, "busy", map[string]string{"reason": "shell_busy"})
 	refused := false
@@ -159,6 +161,7 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 }
 
 func TestACommandThatNoPersonConfirmsGoesInAsWords(t *testing.T) {
+	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	p.begin()
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "!git status"), asDelivery("steer", nil))
@@ -172,6 +175,7 @@ func TestACommandThatNoPersonConfirmsGoesInAsWords(t *testing.T) {
 }
 
 func TestTheCommandOfAText(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]string{"!printf hi": "printf hi", "!!printf hi": "!printf hi", "!   printf hi  ": "printf hi", " !printf hi": "", "!": "", "!\n": "", "Why?": ""} {
 		require.Equal(t, want, commandOf(body), "the command of %q", body)
 	}
