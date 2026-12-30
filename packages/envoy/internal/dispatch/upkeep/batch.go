@@ -37,6 +37,11 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if !g.On {
 			return errGateChanged
 		}
+		dropped, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1)
+			and xid >= pg_snapshot_xmax(pg_current_snapshot())`, OwnSources)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, firstMarks, OwnSources, size, r.markAfter)
 		if err != nil {
 			return err
@@ -56,7 +61,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		selected = len(marks)
 		if selected == 0 {
 			deleted, err := deleteMarkTexts(ctx, tx)
-			if err == nil && deleted == 0 && expired.RowsAffected() == 0 {
+			if err == nil && deleted == 0 && expired.RowsAffected() == 0 && dropped.RowsAffected() == 0 {
 				return errNoBatchWrites
 			}
 			return err
