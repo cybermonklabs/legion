@@ -459,6 +459,31 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 			},
 		},
 		{
+			name: "issue state put with its reason",
+			act: func(t *testing.T) {
+				issue := createIssue("State and reason", nil)
+				created := readLastEventIDs(t)[issue.Key]
+				if created == nil {
+					t.Fatalf("%s has no last event after its creation", issue.Key)
+				}
+				requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
+					map[string]any{"state": "done", "reason": "The work is complete."}, "alice"), issue.Key, "done")
+				var types []string
+				var newest int64
+				if err := database.Pool.QueryRow(ctx, `
+					select array_agg(type order by id), max(id) from events where issue_key = $1 and id > $2
+				`, issue.Key, *created).Scan(&types, &newest); err != nil {
+					t.Fatalf("read the events of the state put: %v", err)
+				}
+				if len(types) < 2 {
+					t.Fatalf("the state put with a reason appended %v, want an event of its reason and one of its close", types)
+				}
+				if got := readLastEventIDs(t)[issue.Key]; got == nil || *got != newest {
+					t.Fatalf("after the state put appended %v, %s last_event_id = %s, want %d", types, issue.Key, formatNullableInt64(got), newest)
+				}
+			},
+		},
+		{
 			name: "child.added and child.removed on parent",
 			act: func(t *testing.T) {
 				beforeP1 := *readLastEventIDs(t)[parent1.Key]

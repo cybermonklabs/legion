@@ -24,14 +24,15 @@ import (
 )
 
 type IssueHint struct {
-	Issue     string
-	Revision  int64
-	Event     int64
-	Kind      string
-	Reload    bool
-	Labelled  bool
-	Lifecycle bool
-	Priority  bool
+	Issue         string
+	Revision      int64
+	Event         int64
+	Kind          string
+	Reload        bool
+	Labelled      bool
+	Lifecycle     bool
+	Priority      bool
+	ParentChanged bool
 }
 
 type taskRootReopen struct {
@@ -433,7 +434,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if !hint.Lifecycle || hint.Kind != "issue.updated" {
+	if (hint.Kind != "issue.updated" && hint.Kind != "issue.closed") || (!hint.Lifecycle && !hint.ParentChanged) {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -1000,14 +1001,17 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
-	case "issue.updated":
+	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
 			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
-		hint.Labelled = payload.labelsTriageIssue()
-		hint.Lifecycle = payload.canChangeWork()
-		hint.Priority = payload.changesPriority()
+		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
+		if event.Type == "issue.updated" {
+			hint.Labelled = payload.labelsTriageIssue()
+			hint.Lifecycle = payload.canChangeWork()
+			hint.Priority = payload.changesPriority()
+		}
 	}
 	return hint, true, nil
 }
