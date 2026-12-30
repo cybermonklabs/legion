@@ -145,7 +145,11 @@ async function measureReplies(mode: HeapProbeMode): Promise<HeapMeasurement> {
   }
   const owners = publisher.retained();
   const retainedBytes =
-    owners.rows.bytes + owners.pictures.charge + owners.toolIds.bytes + owners.pageIndex.bytes;
+    owners.rows.bytes +
+    owners.pictures.charge +
+    owners.toolIds.bytes +
+    owners.pageIndex.bytes +
+    owners.coverage.bytes;
   return { heapChange: after - before, retainedBytes, owners };
 }
 
