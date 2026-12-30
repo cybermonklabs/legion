@@ -3,12 +3,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "app",
     srcs = [
+        "all_routes.go",
         "compose.go",
         "modules.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/api"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/allroutes",
+        "//packages/envoy/internal/dispatch/api/core",
+    ],
 )
 
 go_test(
@@ -23,7 +28,7 @@ go_test(
     ],
     deps = [
         ":app",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",
     ],
 )

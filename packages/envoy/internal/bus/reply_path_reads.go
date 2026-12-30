@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -66,6 +67,26 @@ func (rp *ReplyPath) NextKeptMessage(ctx context.Context, subject string, after 
 // ReadKeptRoleCursor is Client.ReadKeptRoleCursor on the reply path's connection.
 func (rp *ReplyPath) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
 	return rp.client.ReadKeptRoleCursor(ctx, role)
+}
+
+// ReadStoredMessageAt is Client.ReadStoredMessageAt on the reply path's connection.
+func (rp *ReplyPath) ReadStoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	return rp.client.ReadStoredMessageAt(ctx, seq)
+}
+
+// StreamEnd is Client.StreamEnd on the reply path's connection.
+func (rp *ReplyPath) StreamEnd(ctx context.Context) (string, uint64, uint64, time.Time, error) {
+	return rp.client.StreamEnd(ctx)
+}
+
+// TakeKeptNotices is Client.TakeKeptNotices on the reply path's connection.
+func (rp *ReplyPath) TakeKeptNotices(ctx context.Context, max int) ([]CIMessage, error) {
+	return rp.client.TakeKeptNotices(ctx, max)
+}
+
+// EnsureKeptNoticesDurable is Client.EnsureKeptNoticesDurable on the reply path's connection.
+func (rp *ReplyPath) EnsureKeptNoticesDurable(ctx context.Context) error {
+	return rp.client.EnsureKeptNoticesDurable(ctx)
 }
 
 // StreamID is Client.StreamID on the reply path's connection.

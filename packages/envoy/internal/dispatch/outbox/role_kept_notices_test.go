@@ -603,7 +603,10 @@ func (w *takeTap) TakeKeptNotices(ctx context.Context, max int) ([]bus.CIMessage
 }
 
 // movedFence is a publisher hold whose deadline passes once it is moved.
-type movedFence struct{ moved atomic.Bool }
+type movedFence struct {
+	unfenced
+	moved atomic.Bool
+}
 
 func (f *movedFence) Deadline() time.Time {
 	if f.moved.Load() {

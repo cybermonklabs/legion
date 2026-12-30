@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -21,7 +22,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	if (message.IssueKey == "") == (message.Target == "") {
 		return "", fmt.Errorf("a system message names an issue or a target, one of them: issue %q, target %q", message.IssueKey, message.Target)
 	}
-	input := createMessageInput{Body: message.Body}
+	input := core.CreateMessageInput{Body: message.Body}
 	var issueKey *string
 	if message.Target != "" {
 		target, delivery := message.Target, "btw"
@@ -29,7 +30,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	} else {
 		issueKey = &message.IssueKey
 	}
-	delivery, err := validateCreateMessage(&input)
+	delivery, err := core.ValidateCreateMessage(&input)
 	if err != nil {
 		return "", err
 	}
@@ -39,8 +40,8 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 	if posted, err := s.systemMessagePosted(ctx, actor, message); err != nil || posted {
 		return message.ID, err
 	}
-	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, issueKey, input, delivery, false, actor)
-	if isUniqueViolation(err) {
+	stored, _, err := s.CreateStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, issueKey, input, delivery, false, actor)
+	if core.IsUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}
@@ -61,7 +62,7 @@ func systemMessagePlace(message model.SystemMessage) string {
 func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, message model.SystemMessage) (bool, error) {
 	var issue, target *string
 	var kind, id string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select issue_key, target, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from messages where id = $1::uuid
 	`, message.ID).Scan(&issue, &target, &kind, &id)
 	switch {
