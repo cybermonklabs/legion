@@ -3472,7 +3472,7 @@ describe("DispatchClient waits out Retry-After", () => {
   });
 
   test.each([TRANSACTION_TIMEOUT, TRANSACTION_OUTCOME_UNKNOWN, "DATABASE_BUSY"])(
-    "a keyed POST whose every attempt Dispatch answered 503 $code",
+    "a keyed POST whose every attempt Dispatch answered 503 %s",
     async (code) => {
       const keyed = keyedDispatch(
         Array.from({ length: 5 }, () => (key: string) => refusal(503, code, undefined, key))

@@ -396,11 +396,14 @@ test("work is reminded of nothing while its agent knows that its report waits fo
   const dispatch = new DispatchClient(
     "http://dispatch.fixture.test",
     bearerCredential("fixture-report-token"),
-    (async () =>
-      Response.json(
-        { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: "GitHub has yet to answer." },
-        { status: 503 }
-      )) as typeof fetch
+    Object.assign(
+      async () =>
+        Response.json(
+          { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: "GitHub has yet to answer." },
+          { status: 503 }
+        ),
+      { preconnect: () => {} }
+    )
   );
   const options = {
     dispatch: async () => dispatch,

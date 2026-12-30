@@ -4750,12 +4750,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       ]);
       const [notice] = pane.sentMessages;
-      expect(notice?.content).toContain("RUN_REPORT_CONFLICT");
-      expect(notice?.content).toContain("the run ended");
-      expect(notice?.content).toContain(issue);
-      expect(notice?.content).toContain(run);
-      expect(notice?.content).toMatch(/may have reached Dispatch/);
-      expect(notice?.content).toMatch(/same handoff_complete call/);
+      if (notice === undefined || !("content" in notice) || typeof notice.content !== "string") {
+        throw new Error("the saved report did not send a text notice");
+      }
+      expect(notice.content).toContain("RUN_REPORT_CONFLICT");
+      expect(notice.content).toContain("the run ended");
+      expect(notice.content).toContain(issue);
+      expect(notice.content).toContain(run);
+      expect(notice.content).toMatch(/may have reached Dispatch/);
+      expect(notice.content).toMatch(/same handoff_complete call/);
       expect(pane.sentMessageOptions).toEqual([{ deliverAs: "steer", triggerTurn: true }]);
     }
     expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/ready")).toHaveLength(2);
