@@ -263,7 +263,7 @@ function settle(
   if (!isRestore(call)) return { changes, answered, made };
   for (const topic of later.topics) {
     const open = changes.get(topic);
-    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;
+    if (open !== undefined && chain(open).some((one) => !isEnding(state, topic, one))) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
     changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });

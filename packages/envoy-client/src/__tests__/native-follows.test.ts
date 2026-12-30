@@ -24,6 +24,7 @@ import {
 import {
   change,
   endSent,
+  type Follows,
   heartbeat,
   isHostAsked,
   newFollows,
@@ -1326,11 +1327,12 @@ test("RI1: new-rights sign-in repeats on changed without a host change until sto
 test("rule 13: a second number that comes while the question for the first is out asks nothing more", () => {
   const beat = (state: Follows, list_seq: bigint | null) =>
     heartbeat(state, state, knownMail({ log_id: "l1", list_seq }));
-  for (const second of [4n, null]) {
-    const asked = send(beat(signed(), 3n));
+  for (const second of [20n, null]) {
+    const asked = send(beat(signed(), 12n));
     const next = beat(asked.state, second);
-    const answered = takeAnswer(next, asked.call, changed(list(6)), 0, () => 0);
-    expect(nextList(saved(answered), 0)).toBeUndefined();
+    const answered = saved(takeAnswer(next, asked.call, changed(list(16)), 0, () => 0));
+    expect(answered.base?.list_seq).toBe(16n);
+    expect(nextList(answered, 0)).toBeUndefined();
   }
 });
 
