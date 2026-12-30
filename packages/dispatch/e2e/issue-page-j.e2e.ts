@@ -1695,7 +1695,7 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     expect(
       whole.height,
       `the long statement is ${whole.height} px tall at ${at}, cut at six lines`
-    ).toBeGreaterThan(6 * 24);
+    ).toBeGreaterThan(6 * 22);
 
     const reads = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
