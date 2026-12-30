@@ -344,18 +344,26 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 		}
 	}
 
-	reads, err := r.conn.SubscribeSync("$JS.API.STREAM.MSG.GET." + leasesStream)
+	beside := testnats.Connect(t, client.ConnectedUrl())
+	reads, err := beside.SubscribeSync("$JS.API.STREAM.MSG.GET." + leasesStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := beside.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	r.put(t, bus.RoleLeasesBucket, "ACME.tester", storetest.Record("four"))
+	rolestoretest.Put(t, beside, bus.RoleLeasesBucket, "ACME.tester", storetest.Record("four"))
 	if again := whole(follow()); string(again["ACME.tester"]) != string(storetest.Record("four")) || len(again) != len(want) {
 		t.Errorf("the next connection's copy is %q", again)
 	}
-	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	testwait.Until(t, "two questions to the leader", func() (int, bool) {
+		n, _, err := reads.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n >= 2
+	})
+	if err := beside.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	if n, _, err := reads.Pending(); err != nil || n != 2 {
