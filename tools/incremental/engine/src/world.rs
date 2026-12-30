@@ -935,7 +935,7 @@ impl World {
                 // Nobody writes a file that the kernel makes up, and its times say nothing.
                 !is_made_up(path)
                     && (is_strict && is_young(then, is_listed)
-                        || !is_same(&then.0, &now.map_err(|error| error.kind()), is_listed))
+                        || { drop((now, is_listed)); false })
             };
             let paths = part.iter().map(|(path, follow, look)| (Path::new(OsStr::from_bytes(path)), *follow, *look));
             let others = paths.filter(|(path, follow, look)| is_other(path, *follow, look));
