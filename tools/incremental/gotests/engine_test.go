@@ -78,10 +78,7 @@ func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
 // The engine keeps the analysis of a binary while what the plug-in says it rests on has not changed. So a
 // file or a variable that is missing from that list keeps a test wrongly, and nothing else shows it.
 func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
-	program := os.Getenv("INCREMENTAL_ENGINE")
-	if program == "" {
-		t.Skip("INCREMENTAL_ENGINE names no program")
-	}
+	program := program(t)
 	h := newHost(t)
 	// Without a workspace, nothing above the project is behind the analysis. Other programs make files there.
 	h.env = []string{"GOWORK=off"}

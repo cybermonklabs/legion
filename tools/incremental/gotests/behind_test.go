@@ -21,9 +21,14 @@ import (
 // These tests are about what stands behind an answer and is no file of the test binary's own packages, and
 // about an edit while the plug-in works.
 
+// program gives the engine's program. A check that skips each test that needs it is green and has shown nothing, so where CI is
+// set a missing one is a failure. Else somebody runs the tests without having built the engine.
 func program(t *testing.T) string {
 	t.Helper()
 	engine := os.Getenv("INCREMENTAL_ENGINE")
+	if engine == "" && os.Getenv("CI") != "" {
+		t.Fatal("INCREMENTAL_ENGINE names no program: a check has to build the engine and name it there")
+	}
 	if engine == "" {
 		t.Skip("INCREMENTAL_ENGINE names no program")
 	}

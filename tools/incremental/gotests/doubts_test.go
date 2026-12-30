@@ -34,7 +34,7 @@ type doubt struct {
 	miss func(h *host)
 	// engine says that the plug-in alone does not see the edit, but the engine that watches: a file or a variable that a
 	// test uses. Where INCREMENTAL_ENGINE names the engine's program, each doubt runs under it. Without it these are
-	// skipped, and the others run under the stand-in host.
+	// skipped, or fail where CI is set (program), and the others run under the stand-in host.
 	engine bool
 	// again says that the plug-in analyses this project in each build, so that no earlier answer is behind a keep.
 	again bool
