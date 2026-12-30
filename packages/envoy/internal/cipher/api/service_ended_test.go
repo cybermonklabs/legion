@@ -3,6 +3,7 @@ package api_test
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +22,15 @@ import (
 
 	"github.com/sjawhar/envoy/cipherappops"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,6 +98,33 @@ func endService(t *testing.T, pool *pgxpool.Pool, end serviceends.End, also ...s
 	}
 }
 
+func endForGood(t *testing.T, ts *testServer, end serviceends.End) {
+	t.Helper()
+	end.Reason, end.By = "its token leaked", holdOperatorAccount
+	err := pgx.BeginTxFunc(testwait.Context(t), ts.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		_, err := ts.deps.Enroll.EndService(t.Context(), tx, end)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (ts *testServer) podLauncher(t *testing.T, pod string) launcherLogin {
+	t.Helper()
+	key := newSigningKey(t)
+	return launcherLogin{id: ts.podLogin(t, key, pod), key: key}
+}
+
+func (ts *testServer) podSession(t *testing.T, pod string) enrolled {
+	t.Helper()
+	id, key := ts.newSessionEnrollment(t, pod, testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set kind = 'pod' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	return enrolled{id: id, key: key}
+}
+
 const noEndCanBeRead = `alter table service_ends rename to away_service_ends`
 
 func statusAndCode(status int, body []byte) string {
@@ -120,16 +152,17 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 		unread = "503 DATABASE_UNAVAILABLE"
 	)
 	free := &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20}
-	ts := newTestServerWith(t, func(d *api.Deps) { d.AccountLimit, d.IntrospectionLimit = free, free })
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.AccountLimit, d.IntrospectionLimit = free, free
+		d.LauncherLimits = &api.LauncherLimits{PerAddress: *free, PerLogin: *free, PerAccount: *free}
+	})
 	hold := newHoldRig(t)
 	reader, readerKey := hold.withGoogleReader()
 	hold.deps.AccountLimit = free
 	hold.restart()
 
 	whatDecides := map[string]string{
-		api.CallerLauncher: "its login: enroll.AuthenticateLauncher refuses the login of an ended pod or account",
-		api.CallerSession:  "its enrollment, which the end of its pod ends for good",
-		api.CallerPerson:   "a person's sign-in, which is no service's",
+		api.CallerPerson: "a person's sign-in, which is no service's",
 	}
 	publicRoutes := map[string]string{
 		"POST /v1/launcher-credentials/token":               "asked in a_token_login",
@@ -162,8 +195,33 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 		return statusAndCode(got.status, got.body)
 	}
 
-	var routes []api.CallerRoute
-	before := map[string]string{}
+	type prover struct {
+		id  string
+		key *ecdsa.PrivateKey
+	}
+	proves := map[string]struct {
+		refused string
+		sign    func(key *ecdsa.PrivateKey, id, method, target string, at time.Time) (string, error)
+		of      func(pod string) prover
+	}{
+		api.CallerLauncher: {"401 LAUNCHER_INVALID", proof.SignLauncher, func(pod string) prover { return prover(ts.podLauncher(t, pod)) }},
+		api.CallerSession: {"401 PROOF_INVALID", proof.Sign, func(pod string) prover {
+			session := ts.podSession(t, pod)
+			return prover{session.id, session.key}
+		}},
+	}
+	prove := func(route api.CallerRoute, who prover) string {
+		target := ts.URL + concretePath(route.Pattern)
+		signed, err := proves[route.Class].sign(who.key, who.id, route.Method, target, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := send(t, http.DefaultClient, request(t, route.Method, target, nil, map[string]string{"Proof": signed}))
+		return statusAndCode(got.status, got.body)
+	}
+
+	var routes, proofRoutes []api.CallerRoute
+	before, held := map[string]string{}, map[string]prover{}
 	for _, route := range api.CallerRoutes() {
 		name := route.Method + " " + route.Pattern
 		if whatDecides[route.Class] != "" {
@@ -174,6 +232,14 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 				t.Errorf("%s asks for no credential: say in publicRoutes why an ended pod gains nothing by it, or what asks", name)
 			}
 			delete(publicRoutes, name)
+			continue
+		}
+		if class := proves[route.Class]; class.of != nil {
+			proofRoutes = append(proofRoutes, route)
+			before[name], held[name] = prove(route, class.of(leakedPod)), class.of(leakedPod)
+			if before[name] == class.refused || before[name] == "401 ENROLLMENT_NOT_LIVE" {
+				t.Fatalf("%s = %s before anything ended", name, before[name])
+			}
 			continue
 		}
 		routes = append(routes, route)
@@ -192,8 +258,20 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 		return statusAndCode(got.status, got.body)
 	}
 
-	for _, pool := range []*pgxpool.Pool{ts.Store.Pool, hold.pool} {
-		endService(t, pool, serviceends.End{Kind: serviceends.KindPod, Record: leakedPod})
+	end := serviceends.End{Kind: serviceends.KindPod, Record: leakedPod}
+	endForGood(t, ts, end)
+	endService(t, hold.pool, end)
+	for _, route := range proofRoutes {
+		name, want := route.Method+" "+route.Pattern, proves[route.Class].refused
+		if strings.HasSuffix(route.Pattern, "/renew") {
+			want = "401 ENROLLMENT_NOT_LIVE"
+		}
+		if got := prove(route, held[name]); got != want {
+			t.Errorf("%s from a %s of the ended pod = %s, want %s", name, route.Class, got, want)
+		}
+		if got := prove(route, proves[route.Class].of(soundPod)); got != before[name] {
+			t.Errorf("%s from a %s of the pod that has not ended = %s, want %s as before the end", name, route.Class, got, before[name])
+		}
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
@@ -250,6 +328,7 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 		}
 	})
 	t.Run("nobody_can_read_the_ends", func(t *testing.T) {
+		launcher := ts.podLauncher(t, soundPod)
 		for _, pool := range []*pgxpool.Pool{ts.Store.Pool, hold.pool} {
 			if _, err := pool.Exec(t.Context(), noEndCanBeRead); err != nil {
 				t.Fatal(err)
@@ -259,6 +338,18 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 			if got := ask(t, route, soundPod); got != unread {
 				t.Errorf("%s %s while nobody can read the ends = %s, want %s", route.Method, route.Pattern, got, unread)
 			}
+		}
+		for _, route := range proofRoutes {
+			if route.Class != api.CallerLauncher {
+				continue
+			}
+			if got := prove(route, prover(launcher)); got != unread {
+				t.Errorf("%s %s from a launcher while nobody can read the ends = %s, want %s", route.Method, route.Pattern, got, unread)
+			}
+		}
+		pane := ts.machineToken(t, ciphertest.DaemonExchangeAccount, soundPod)
+		if got := statusAndCode(ts.paneCall(t, "/v1/oauth/exchange/pane-sessions/release", pane, map[string]any{"session": "example-pane"})); got != unread {
+			t.Errorf("the release of a pane while nobody can read the ends = %s, want %s", got, unread)
 		}
 		if got := statusAndCode(ts.tokenLogin(t, ts.accountToken(t, daemonAccount, soundPod, time.Hour), ts.daemonRequest(t, newSigningKey(t)))); got != unread {
 			t.Errorf("a login while nobody can read the ends = %s, want %s", got, unread)
@@ -582,91 +673,140 @@ func TestAnOpenAnswerClosesInTime(t *testing.T) {
 	}
 }
 
-// TestTheOpenAnswerOfAProofClosesWithItsPod is a launcher and a session. A proof names no pod, so the login and
-// the enrollment that it proves have to.
-func TestTheOpenAnswerOfAProofClosesWithItsPod(t *testing.T) {
+type answeredCall struct {
+	response *http.Response
+	err      error
+}
+
+// closesWithItsOrigin sends both calls while another transaction holds table, which each of them reads, stores end
+// and makes one reading of the ends: ended's connection closes, and sound gets its answer.
+func closesWithItsOrigin(t *testing.T, pool *pgxpool.Pool, open *openanswer.Answers, table string, end serviceends.End, ended, sound func() (*http.Response, error)) {
+	t.Helper()
+	lock, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `lock table `+table+` in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	waits := func(what string, waiting int, call func() (*http.Response, error)) <-chan answeredCall {
+		answered := make(chan answeredCall, 1)
+		go func() {
+			response, err := call()
+			answered <- answeredCall{response, err}
+		}()
+		testwait.UntilBeforeAnswer(t, "it waits for the table", what, answered, func() (int, bool) {
+			now := lockWaiters(t, pool, table)
+			return now, now == waiting
+		})
+		return answered
+	}
+	endedAnswer, soundAnswer := waits("the call that the end takes", 1, ended), waits("the call beside it", 2, sound)
+	endService(t, pool, end)
+	if err := open.Look(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the open answer of the ended caller to close", endedAnswer); got.err == nil {
+		t.Errorf("the ended caller got %s, want a closed connection", got.response.Status)
+	}
+	if err := lock.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the answer of the other caller", soundAnswer)
+	if got.err != nil {
+		t.Fatalf("the other caller got %v, want its answer", got.err)
+	}
+	body, err := io.ReadAll(got.response.Body)
+	if err != nil || got.response.StatusCode >= http.StatusInternalServerError || !json.Valid(body) {
+		t.Errorf("the other caller got %s %q, %v, want its answer whole", got.response.Status, body, err)
+	}
+}
+
+func aloneOnItsConnection() *http.Transport { return &http.Transport{DisableKeepAlives: true} }
+
+// TestTheOpenAnswerOfAProofClosesWithItsOrigin is a launcher and a session. A proof names neither a pod nor an
+// account, so the login and the enrollment that it proves have to.
+func TestTheOpenAnswerOfAProofClosesWithItsOrigin(t *testing.T) {
 	t.Parallel()
+	call := func(r *http.Request) func() (*http.Response, error) {
+		return func() (*http.Response, error) { return aloneOnItsConnection().RoundTrip(r) }
+	}
+	launcher := func(t *testing.T, ts *testServer, login launcherLogin) func() (*http.Response, error) {
+		const path = "/v1/enrollments/carried"
+		signed, err := proof.SignLauncher(login.key, login.id, http.MethodPost, ts.URL+path, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call(request(t, http.MethodPost, ts.URL+path, strings.NewReader(`{"session_ids": ["example-session"]}`), map[string]string{"Proof": signed}))
+	}
+	machine := func(t *testing.T, ts *testServer) launcherLogin {
+		key := newSigningKey(t)
+		thumbprint, issued := thumbprintOf(t, key), time.Now().Add(-time.Minute)
+		id, err := ts.deps.Enroll.IssueTokenLogin(t.Context(), enroll.TokenLogin{
+			Subject: google.MachineSubject(google.Identity{Account: vmAccount}, thumbprint), Service: vmFleet, Host: "example-machine",
+			Issued: issued, TokenExpires: issued.Add(time.Hour), Expires: issued.Add(time.Hour), Thumbprint: thumbprint, JWK: json.RawMessage(`{"kty":"EC"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launcherLogin{id: id.String(), key: key}
+	}
+	session := func(t *testing.T, ts *testServer, pod string) func() (*http.Response, error) {
+		who := ts.podSession(t, pod)
+		return call(ts.sessionCall(t, who.key, who.id, http.MethodGet, "/v1/requests/"+uuid.NewString(), nil, nil))
+	}
+	pod, account := serviceends.End{Kind: serviceends.KindPod, Record: leakedPod}, serviceends.End{Kind: serviceends.KindAccount, Record: vmAccount}
 	for _, row := range []struct {
-		name, table string
-		call        func(t *testing.T, ts *testServer, pod string) *http.Request
+		name, table  string
+		end          serviceends.End
+		ended, sound func(t *testing.T, ts *testServer) func() (*http.Response, error)
 	}{
-		{"a_launcher", "enrollments", func(t *testing.T, ts *testServer, pod string) *http.Request {
-			key := newSigningKey(t)
-			status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, pod, time.Hour), ts.daemonRequest(t, key))
-			if status != http.StatusOK {
-				t.Fatalf("the login of the pod %s = %d %s", pod, status, body)
-			}
-			login := decode[struct {
-				ID string `json:"credential_id"`
-			}](t, body).ID
-			const path = "/v1/enrollments/carried"
-			signed, err := proof.SignLauncher(key, login, http.MethodPost, ts.URL+path, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			return request(t, http.MethodPost, ts.URL+path, strings.NewReader(`{"session_ids": ["example-session"]}`), map[string]string{"Proof": signed})
-		}},
-		{"a_session", "requests", func(t *testing.T, ts *testServer, pod string) *http.Request {
-			id, key := ts.newSessionEnrollment(t, pod, testApprover)
-			if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set kind = 'pod' where id = $1`, id); err != nil {
-				t.Fatal(err)
-			}
-			return ts.sessionCall(t, key, id, http.MethodGet, "/v1/requests/"+uuid.NewString(), nil, nil)
-		}},
+		{"a_launcher_of_a_pod", "enrollments", pod,
+			func(t *testing.T, ts *testServer) func() (*http.Response, error) {
+				return launcher(t, ts, ts.podLauncher(t, leakedPod))
+			},
+			func(t *testing.T, ts *testServer) func() (*http.Response, error) {
+				return launcher(t, ts, ts.podLauncher(t, soundPod))
+			}},
+		{"a_launcher_of_a_Google_account", "enrollments", account,
+			func(t *testing.T, ts *testServer) func() (*http.Response, error) {
+				return launcher(t, ts, machine(t, ts))
+			},
+			func(t *testing.T, ts *testServer) func() (*http.Response, error) {
+				return launcher(t, ts, ts.podLauncher(t, soundPod))
+			}},
+		{"a_session", "requests", pod,
+			func(t *testing.T, ts *testServer) func() (*http.Response, error) { return session(t, ts, leakedPod) },
+			func(t *testing.T, ts *testServer) func() (*http.Response, error) { return session(t, ts, soundPod) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var open *openanswer.Answers
-			ts := newTestServerWith(t, func(d *api.Deps) { open = d.OpenAnswers })
-			pods := []string{leakedPod, soundPod}
-			var calls []*http.Request
-			for _, pod := range pods {
-				calls = append(calls, row.call(t, ts, pod))
-			}
-			lock, err := ts.Store.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
-			if _, err := lock.Exec(t.Context(), `lock table `+row.table+` in access exclusive mode`); err != nil {
-				t.Fatal(err)
-			}
-			type answered struct {
-				response *http.Response
-				err      error
-			}
-			answers := map[string]chan answered{}
-			for i, pod := range pods {
-				answers[pod] = make(chan answered, 1)
-				go func() {
-					response, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(calls[i])
-					answers[pod] <- answered{response, err}
-				}()
-				testwait.UntilBeforeAnswer(t, "its call waits for the table", "the call of the pod "+pod, answers[pod], func() (int, bool) {
-					waiting := lockWaiters(t, ts.Store.Pool, row.table)
-					return waiting, waiting == i+1
-				})
-			}
-			endService(t, ts.Store.Pool, serviceends.End{Kind: serviceends.KindPod, Record: leakedPod})
-			if err := open.Look(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if got := testwait.Receive(t, "the open answer of the ended pod to close", answers[leakedPod]); got.err == nil {
-				t.Errorf("the ended pod got %s, want a closed connection", got.response.Status)
-			}
-			if err := lock.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			got := testwait.Receive(t, "the answer of the other pod", answers[soundPod])
-			if got.err != nil {
-				t.Fatalf("the other pod got %v, want its answer", got.err)
-			}
-			body, err := io.ReadAll(got.response.Body)
-			if err != nil || !json.Valid(body) {
-				t.Errorf("the other pod got %s %q, %v, want its answer whole", got.response.Status, body, err)
-			}
+			ts := newTestServerWith(t, func(d *api.Deps) { d.Enroll.Policy = fleetPolicy(t, map[string]string{vmAccount: vmFleet}) })
+			closesWithItsOrigin(t, ts.Store.Pool, ts.deps.OpenAnswers, row.table, row.end, row.ended(t, ts), row.sound(t, ts))
 		})
 	}
+}
+
+// TestTheOpenAnswerOfADaemonsMintClosesWithItsPod is the one caller that shows a token of the broker and comes
+// from a pod: a daemon that mints a token for a session it registered.
+func TestTheOpenAnswerOfADaemonsMintClosesWithItsPod(t *testing.T) {
+	t.Parallel()
+	f := ciphertest.NewDelegationRig(t)
+	mint := func(pod string) func() (*http.Response, error) {
+		key := newSigningKey(t)
+		traded := ciphertest.TokenForm(t, f.Broker.URL, key, ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, ciphertest.DelegationDaemonAccount, pod), ""))
+		if traded.Status != http.StatusOK || traded.AccessToken == "" {
+			t.Fatalf("the trade of the daemon's pod %s = %d %s, want an access token", pod, traded.Status, traded.Body)
+		}
+		r := request(t, http.MethodPost, f.Broker.URL+"/v1/oauth/token", strings.NewReader(ciphertest.DelegationForm(f.Subject.Session, traded.AccessToken).Encode()),
+			map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+		return func() (*http.Response, error) {
+			return cipherclient.NewDPoPTransport(key, aloneOnItsConnection()).RoundTrip(r)
+		}
+	}
+	closesWithItsOrigin(t, f.Broker.Store.Pool, f.Broker.OpenAnswers, "pod_session_registrars",
+		serviceends.End{Kind: serviceends.KindPod, Record: leakedPod}, mint(leakedPod), mint(soundPod))
 }
 
 func lockWaiters(t *testing.T, pool *pgxpool.Pool, table string) (waiting int) {
