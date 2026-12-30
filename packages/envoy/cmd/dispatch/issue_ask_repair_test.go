@@ -50,7 +50,7 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 	}, model.ReferenceChanges{}, "")
 	for _, event := range []model.Event{
 		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{Kind: "session", ID: "planner"}, Payload: opened},
-		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issueKey, "status": "done"}},
+		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issueKey, Status: "done"}}},
 	} {
 		if _, err := broker.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append %s: %v", event.Type, err)
@@ -278,7 +278,7 @@ func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, a
 	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null, updated_at = now() where key = $1`, issue); err != nil {
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
-	event := model.Event{IssueKey: &issue, Type: "issue.updated", Actor: actor, Payload: map[string]any{"key": issue, "status": "todo"}}
+	event := model.Event{IssueKey: &issue, Type: "issue.updated", Actor: actor, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "todo"}}}
 	if _, err := events.NewBroker().Append(ctx, tx, event); err != nil {
 		t.Fatalf("append the issue.updated event of %s: %v", issue, err)
 	}
