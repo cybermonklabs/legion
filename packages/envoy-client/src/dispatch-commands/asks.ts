@@ -2,14 +2,20 @@ import type {
   AskRead,
   AskUrgency,
   AskWithTrees,
+  ComparedAskInput,
   CreateAskInput,
   EditAskInput,
   OpenAsk,
   Suggestions,
 } from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
+import { ASK_URGENCIES, isIdPrefix, sleep } from "@legion/contracts";
 import { textHead } from "../ask-answer";
-import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import {
+  type AskOwner,
+  type AsOfRead,
+  type DispatchClient,
+  DispatchServiceError,
+} from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
@@ -23,11 +29,13 @@ import {
   renderAdvice,
 } from "./advice";
 import { leftOutWords } from "./as-of";
+import { compareAsk, notComparedLines, repeatedAskResult } from "./ask-comparison";
 import { askQuestionWithRef } from "./check";
 import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  defined,
   optionalBoolean,
   optionalNumber,
   optionalString,
@@ -331,9 +339,8 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
-  const question = await writePictures(owner, askQuestionWithRef(args));
-  const askInput = {
-    question,
+  const written = {
+    question: askQuestionWithRef(args),
     ...(Array.isArray(options)
       ? { options: options as NonNullable<CreateAskInput["options"]> }
       : {}),
@@ -342,10 +349,30 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(anchored === undefined ? {} : { anchor: anchored }),
     actor,
   };
-  const ask =
+  const target: AskOwner =
     resolved?.owner.kind === "project"
-      ? await client.artifactAsk(resolved.artifact.id, askInput)
-      : await client.ask(issue(), askInput);
+      ? { kind: "document", id: resolved.artifact.id }
+      : { kind: "issue", issue: issue() };
+  let compared: ComparedAskInput;
+  if (optionalBoolean(args, "force") === true) {
+    compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
+  } else {
+    const comparison = await compareAsk(client, target, written, { sleep: input.sleep ?? sleep });
+    if (comparison.kind === "repeat") return repeatedAskResult(comparison);
+    compared = {
+      ...defined("comparison", comparison.comparison),
+      ...defined("unread", comparison.unread),
+    };
+  }
+  const askInput = {
+    ...written,
+    question: await writePictures(owner, written.question),
+    ...compared,
+  };
+  const ask =
+    target.kind === "document"
+      ? await client.artifactAsk(target.id, askInput)
+      : await client.ask(target.issue, askInput);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
@@ -370,6 +397,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        ...notComparedLines(ask),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,

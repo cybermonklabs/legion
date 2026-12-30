@@ -1,6 +1,9 @@
 import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_HEADER,
+  NO_ROUTE_MESSAGE_PREFIX,
+} from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
@@ -83,6 +86,7 @@ type Call =
   | { readonly kind: "read" }
   | { readonly kind: "round trip"; readonly writes: ReplayWrites }
   | { readonly kind: "round trip"; readonly stored: string }
+  | { readonly kind: "ask comparison" }
   | { readonly kind: "write" };
 
 function callOf(
@@ -92,6 +96,7 @@ function callOf(
   writes: ReplayWrites | undefined
 ): Call {
   if (method === "GET" || method === "HEAD") return { kind: "read" };
+  if (method === "POST" && pathname.endsWith("/ask-comparisons")) return { kind: "ask comparison" };
   const roundTrip =
     method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname)
       ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
@@ -339,6 +344,13 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
         },
       });
+    }
+    if (call.kind === "ask comparison") {
+      await recordRead(404, true);
+      return Response.json(
+        { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
+        { status: 404 }
+      );
     }
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };

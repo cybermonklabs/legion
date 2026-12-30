@@ -5,6 +5,7 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
+  CreateAskInput,
   TextRewrite,
 } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
@@ -234,6 +235,86 @@ export type Ask = Omit<
   readonly resolution?: AskResolution;
   readonly rewrite?: TextRewrite;
 };
+
+export type AskComparisonReason =
+  | "time"
+  | "unread"
+  | "search"
+  | "model"
+  | "start"
+  | "private"
+  | "off";
+
+export type AskComparisonStart = CreateAskInput & { readonly id: string };
+
+const notMadeAskComparison = /* @__PURE__ */ lazySchema("notMadeAskComparison", () =>
+  z.object({ id: z.string(), state: z.literal("not_made"), reason: z.string() })
+);
+
+const runningAskComparison = /* @__PURE__ */ lazySchema("runningAskComparison", () =>
+  z.object({ id: z.string(), state: z.literal("running") })
+);
+
+export const AskComparisonStartedSchema = /* @__PURE__ */ lazySchema(
+  "AskComparisonStartedSchema",
+  () => z.union([runningAskComparison, notMadeAskComparison])
+);
+
+export type AskComparisonStarted = z.output<typeof AskComparisonStartedSchema>;
+
+export const AskComparisonMatchSchema = /* @__PURE__ */ lazySchema("AskComparisonMatchSchema", () =>
+  z.object({
+    ask: z.string(),
+    issue_key: z.string().nullable(),
+    href: z.string(),
+    question: z.string(),
+    chosen: z.array(z.string()),
+    written: z.string().nullable(),
+    answered_at: z.string(),
+    answered_by: z.object({
+      user: z.string(),
+      act: z
+        .object({
+          session: z.string().optional(),
+          token_name: z.string().optional(),
+          agent: z.string().optional(),
+        })
+        .optional(),
+    }),
+    other_person: z.boolean(),
+  })
+);
+
+export type AskComparisonMatch = z.output<typeof AskComparisonMatchSchema>;
+
+export const AskComparisonReadSchema = /* @__PURE__ */ lazySchema("AskComparisonReadSchema", () =>
+  z.union([
+    runningAskComparison,
+    notMadeAskComparison,
+    z.object({ id: z.string(), state: z.literal("clear") }),
+    z.object({
+      id: z.string(),
+      state: z.literal("repeat"),
+      would_go_to: z.string().optional(),
+      matches: z.array(AskComparisonMatchSchema).min(1),
+    }),
+  ])
+);
+
+export type AskComparisonRead = z.output<typeof AskComparisonReadSchema>;
+
+export interface ComparedAskInput {
+  readonly comparison?: string;
+  readonly force?: boolean;
+  readonly unread?: boolean;
+}
+
+export interface ComparedAsk {
+  readonly comparison?:
+    | { readonly id: string; readonly outcome: "no_match" | "agent_only" }
+    | { readonly id: string; readonly outcome: "not_made"; readonly reason: string }
+    | { readonly id: string; readonly outcome: "forced"; readonly refusal_unknown?: true };
+}
 
 export interface AskReach extends IssueRouteReach {
   readonly claimant: string | null;

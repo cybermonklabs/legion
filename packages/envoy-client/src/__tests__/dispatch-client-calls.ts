@@ -60,6 +60,21 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
   read: (client) => client.read("DSP-1", {}, AT),
   ask: (client) => client.ask("DSP-1", { question: "Which?", actor } as never),
+  startAskComparison: (client) => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const { signal } = new AbortController();
+    const start = { id, question: "Which?", actor } as never;
+    return Promise.allSettled([
+      client.startAskComparison({ kind: "issue", issue: "DSP-1" }, start, signal),
+      client.startAskComparison({ kind: "document", id: "artifact-1" }, start, signal),
+    ]);
+  },
+  readAskComparison: (client) =>
+    client.readAskComparison(
+      "00000000-0000-4000-8000-000000000001",
+      "session-1",
+      new AbortController().signal
+    ),
   openAsks: (client) => client.openAsks("session-1", undefined, AT),
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
   priorities: (client) => client.priorities(["DSP"]),

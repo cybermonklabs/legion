@@ -17,6 +17,9 @@ import type {
   ArtifactText,
   ArtifactUploadResponse,
   ArtifactVersionText,
+  AskComparisonRead,
+  AskComparisonStart,
+  AskComparisonStarted,
   AskRead,
   AskWithTrees,
   CarryCheckResultInput,
@@ -29,6 +32,8 @@ import type {
   CommentRead,
   CommentThreadFollowers,
   CommentWriteResponse,
+  ComparedAsk,
+  ComparedAskInput,
   ConstraintInput,
   ConstraintRead,
   CreateAgentMessageInput,
@@ -1547,6 +1552,10 @@ export interface DispatchClientOptions {
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
+export type AskOwner =
+  | { readonly kind: "issue"; readonly issue: string }
+  | { readonly kind: "document"; readonly id: string };
+
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
@@ -1967,10 +1976,39 @@ export class DispatchClient {
     return { issue, events };
   }
 
+  async startAskComparison(
+    owner: AskOwner,
+    input: AskComparisonStart,
+    signal: AbortSignal
+  ): Promise<AskComparisonStarted> {
+    const target =
+      owner.kind === "issue"
+        ? ["issues", await this.#resolveIssue(owner.issue)]
+        : ["artifacts", owner.id];
+    return this.#jsonOnce(
+      "POST",
+      this.#url(["api", "v2", ...target, "ask-comparisons"]),
+      signal,
+      input
+    );
+  }
+
+  async readAskComparison(
+    id: string,
+    session: string | undefined,
+    signal: AbortSignal
+  ): Promise<AskComparisonRead> {
+    return this.#jsonOnce(
+      "GET",
+      this.#url(["api", "v2", "ask-comparisons", id], { session }),
+      signal
+    );
+  }
+
   async ask(
     issue: string,
-    input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+    input: CreateAskInput & ComparedAskInput
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & ComparedAsk>>> {
     return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "asks"],
@@ -2339,8 +2377,8 @@ export class DispatchClient {
 
   async artifactAsk(
     id: string,
-    input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees>>> {
+    input: CreateAskInput & ComparedAskInput
+  ): Promise<WithWriteRecipients<Advised<AskWithTrees & ComparedAsk>>> {
     return this.#write(
       "POST",
       ["api", "v1", "artifacts", id, "asks"],
@@ -3484,6 +3522,27 @@ export class DispatchClient {
         this.#response<T>(method, url, response, writes)
       );
     }, signal);
+  }
+
+  async #jsonOnce<T>(
+    method: "GET" | "POST",
+    url: string,
+    signal: AbortSignal,
+    body?: object
+  ): Promise<T> {
+    const encoded: EncodedBody | undefined =
+      body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
+    const { answer } = await this.#sendOnce(
+      method,
+      url,
+      encoded,
+      "application/json",
+      signal,
+      undefined,
+      false,
+      []
+    );
+    return this.#response<T>(method, url, answer, false);
   }
 
   async #read<T>(

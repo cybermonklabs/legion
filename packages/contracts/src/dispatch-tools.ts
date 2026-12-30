@@ -282,6 +282,25 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
 
 const artifactOwner = { ...documentOwnerValidation(false), message: ARTIFACT_OWNER_RULE };
 
+const askOwner = documentOwnerValidation(true);
+
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
+
+function askProblem(value: unknown): string | undefined {
+  const input = value as { readonly force?: unknown; readonly refusal?: unknown };
+  return brokenParts([
+    [askOwner.check(value), askOwner.message],
+    [input.refusal === undefined || input.force === true, ASK_REFUSAL_RULE],
+  ]);
+}
+
+const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => askProblem(value) === undefined,
+  message: `${askOwner.message} ${ASK_REFUSAL_RULE}`,
+  refusal: (value) => askProblem(value) ?? `${askOwner.message} ${ASK_REFUSAL_RULE}`,
+};
+
 const SPEC_FORM_ROOT_RULE =
   "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
 
@@ -1416,6 +1435,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval. " +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
       "Use dispatch message for information a person needs now. " +
+      "The command first compares the question with earlier answers. If a person may already have answered it, the command creates no question, shows those answers and exits 1. " +
+      "Act on an answer that settles your question. If none does, ask again with --force. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
@@ -1475,8 +1496,20 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
+      force: z
+        .boolean()
+        .describe(
+          "Create the question without a comparison with earlier answers. Use this flag after a refusal, only if none of its answers settles your question. Say in the question what is different."
+        )
+        .optional(),
+      refusal: z
+        .string()
+        .describe(
+          "The ID that the refusal printed. Dispatch records which earlier answers you saw. Use it only with --force."
+        )
+        .optional(),
     }),
-    validation: documentOwnerValidation(true),
+    validation: askValidation,
   },
   {
     name: "dispatch_edit_ask",
