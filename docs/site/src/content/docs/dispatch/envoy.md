@@ -1300,8 +1300,9 @@ role messages through three durable consumers per project.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
 
-With `scoped_nats_intake` the daemon opens five more consumers for those Dispatch project events
-and its own private subjects, each under its own filter.
+With `scoped_nats_intake` the daemon opens five more consumers, each under its own filter.
+`legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
+`-private-dispatch`, `-private-project` and `-private-wake` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
 
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
