@@ -42,7 +42,8 @@ export interface SourceItem {
 
 export interface SourcePartial {
   unread: string[];
-  continuation: JsonValue;
+  failures?: string[];
+  continuation?: JsonValue;
 }
 
 export type SourceResult =

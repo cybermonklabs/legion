@@ -49,7 +49,8 @@ export function reviewScopeKey(
 export async function batches<T, R>(
   values: readonly T[],
   read: (value: T) => Promise<R>,
-  accept: (value: T, result: R) => void
+  accept: (value: T, result: R) => void,
+  flush?: () => Promise<void>
 ): Promise<void> {
   for (let index = 0; index < values.length; index += 4) {
     const valuesInBatch = values.slice(index, index + 4);
@@ -62,6 +63,7 @@ export async function batches<T, R>(
         (result) => result.status === "rejected" && !(result.reason instanceof ReviewScanDeadline)
       ) ?? batch.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
+    if (flush) await flush();
   }
 }
 

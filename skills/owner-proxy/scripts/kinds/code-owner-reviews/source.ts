@@ -27,7 +27,7 @@ import {
   ReviewScanDeadline,
   reviewScopeKey,
 } from "./scope.ts";
-import { type SearchProgress, searchReviews } from "./search.ts";
+import { type SearchCursor, type SearchProgress, searchReviews } from "./search.ts";
 
 interface ReviewDependencies {
   read: GitHubRead;
@@ -41,6 +41,26 @@ function recordedLists(value: unknown): Map<string, string[]> {
       isStrings(pair[1])
     )
   );
+}
+
+function recordedCursors(value: unknown): Map<string, SearchCursor> {
+  const cursors = new Map<string, SearchCursor>();
+  for (const [query, row] of Object.entries(asObject(value) ?? {})) {
+    const { page, count, seen } = asObject(row) ?? {};
+    if (
+      typeof page === "number" &&
+      Number.isSafeInteger(page) &&
+      page > 1 &&
+      typeof count === "number" &&
+      Number.isSafeInteger(count) &&
+      count <= 1_000 &&
+      isStrings(seen) &&
+      page <= seen.length + 1 &&
+      seen.length < count
+    )
+      cursors.set(query, { page, count, seen });
+  }
+  return cursors;
 }
 
 export function createReviewSource({
@@ -69,10 +89,17 @@ export function createReviewSource({
         typeof population === "number" && Number.isSafeInteger(population) && population > 0
           ? population
           : 0;
+      const completed = field(saved, "completed");
+      const legacyMatches = recordedLists(field(saved, "matches"));
+      for (const matches of legacyMatches.values())
+        for (const candidate of matches) pending.add(candidate);
       const search: SearchProgress = {
         repositories: recordedLists(field(saved, "repositories")),
-        matches: recordedLists(field(saved, "matches")),
+        completed: new Set(isStrings(completed) ? completed : legacyMatches.keys()),
+        cursors: recordedCursors(field(saved, "cursors")),
         unread: new Set(),
+        failures: new Set(),
+        deadline: false,
       };
       const items: SourceItem[] = [];
       const failed = new Map<string, string>();
@@ -92,7 +119,10 @@ export function createReviewSource({
           candidates,
           async ({ key, target, project }) => {
             try {
-              return await readPending(scopedRead, scope.config, target, project);
+              const label = `GitHub review arrival for ${target.repository}#${target.number}`;
+              return await readPending(scopedRead, scope.config, target, project, (cause) => {
+                search.failures.add(`${label}: ${cause}`);
+              });
             } catch (error) {
               if (error instanceof ReviewScanDeadline) throw error;
               failed.set(key, error instanceof Error ? error.message : String(error));
@@ -108,36 +138,32 @@ export function createReviewSource({
         );
       }
 
-      let interrupted = false;
       try {
         await verifyPending();
-        for (const candidate of await searchReviews(scopedRead, scope, index, search)) {
-          if (!checked.has(candidate)) pending.add(candidate);
-        }
-        search.matches.clear();
-        search.repositories.clear();
-        await verifyPending();
+        await searchReviews(scopedRead, scope, index, search, async (matches) => {
+          for (const candidate of matches) if (!checked.has(candidate)) pending.add(candidate);
+          await verifyPending();
+        });
       } catch (error) {
-        const deadline = error instanceof ReviewScanDeadline;
-        if (!deadline && !items.length && !pending.size) throw error;
-        interrupted = true;
-        if (!deadline || (!search.unread.size && !pending.size))
-          search.unread.add(error instanceof Error ? error.message : String(error));
+        if (!(error instanceof ReviewScanDeadline)) throw error;
+        search.deadline = true;
+        if (!search.unread.size && !pending.size) search.unread.add(error.message);
       }
-      const paused = interrupted || failed.size > 0;
-      const populationCount = previouslyFound + items.length;
-      const unverified = new Set(pending);
-      for (const matches of search.matches.values()) {
-        for (const candidate of matches) if (!checked.has(candidate)) unverified.add(candidate);
-      }
-      const unread = [...search.unread];
-      for (const key of unverified) {
+      const failures = [...search.failures];
+      const unread = [...search.unread, ...failures];
+      for (const key of pending) {
         const target = pullTarget(key);
         if (!target) continue;
         const label = `GitHub review verification for ${target.repository}#${target.number}`;
         const error = failed.get(key);
+        if (error) failures.push(`${label}: ${error}`);
         unread.push(error ? `${label}: ${error}` : label);
       }
+      const resumable = pending.size > 0 || search.cursors.size > 0 || search.deadline;
+      const paused = resumable || failures.length > 0;
+      const populationCount = previouslyFound + items.length;
+      if (!resumable && failures.length && !items.length)
+        return { ok: false, error: failures.join("\n") };
       if (items.length) {
         const own = ownerPublications(await records(scope.config));
         for (const item of items) if (own.has(item.item.toLowerCase())) item.ownerWait = true;
@@ -153,15 +179,19 @@ export function createReviewSource({
         ...(paused && {
           partial: {
             unread,
-            continuation: {
-              version: 1,
-              scope: scopeKey,
-              pending: [...pending],
-              checked: [...checked],
-              population_count: populationCount,
-              repositories: Object.fromEntries(search.repositories),
-              matches: Object.fromEntries(search.matches),
-            },
+            ...(failures.length > 0 && { failures }),
+            ...(resumable && {
+              continuation: {
+                version: 1,
+                scope: scopeKey,
+                pending: [...pending],
+                checked: [...checked],
+                population_count: populationCount,
+                repositories: Object.fromEntries(search.repositories),
+                cursors: Object.fromEntries(search.cursors),
+                completed: search.deadline && search.unread.size > 0 ? [...search.completed] : [],
+              },
+            }),
           },
         }),
         ...(Object.keys(ambiguities).length > 0 && { project_ambiguities: ambiguities }),

@@ -11,6 +11,7 @@ import {
   reviewRows,
   teamName,
 } from "./review-api.ts";
+import { ReviewScanDeadline } from "./scope.ts";
 
 function reviewers(config: ProxyConfig, repository: string, pull: unknown): Set<string> {
   const users = field(pull, "requested_reviewers");
@@ -86,13 +87,28 @@ export async function readPending(
   read: GitHubRead,
   config: ProxyConfig,
   target: PullTarget,
-  project: string
+  project: string,
+  arrivalError?: (cause: string) => void
 ): Promise<SourceItem | null> {
   const pull = await readPull(read, config, target);
   const { item, head, state } = pullBinding(pull, target);
   if (state !== "open") return null;
   const active = reviewers(config, target.repository, pull);
   if (!active.size) return null;
-  const arrived = await requestArrival(read, config, target.repository, target.number, active);
-  return { item, project, revision: head, arrived };
+  const observedAt = new Date().toISOString();
+  try {
+    const arrived = await requestArrival(read, config, target.repository, target.number, active);
+    return { item, project, revision: head, arrived };
+  } catch (error) {
+    if (error instanceof ReviewScanDeadline) throw error;
+    arrivalError?.(error instanceof Error ? error.message : String(error));
+    return {
+      item,
+      project,
+      revision: head,
+      arrived: null,
+      observed_at: observedAt,
+      observation_source: `/repos/${target.repository}/pulls/${target.number}`,
+    };
+  }
 }

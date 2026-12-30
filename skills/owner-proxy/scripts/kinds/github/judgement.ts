@@ -8,8 +8,12 @@ import type { DeploymentFacts } from "../deployments/rule.ts";
 const DEPLOYMENT_RULE_SIGNAL = "apply deployment rule";
 const DEPLOYMENT_RULE_PROMPT = `Apply mandatory holds to the entire deployment preview. When a required fact is unreadable, name that fact in cannot_judge_reason. If all required facts are readable and no hold applies, respond with verdict cannot_judge, cannot_judge_reason "${DEPLOYMENT_RULE_SIGNAL}", and an evidence list. The deployment rule then determines approve or reject.`;
 
+const githubKinds: readonly string[] = ["deployments", "code_owner_reviews"];
+
 export function keepJudgement(kind: string, before: JudgeVerdict): boolean {
-  return before.verdict === "hold" || (kind === "deployments" && before.verdict === "cannot_judge");
+  return (
+    before.verdict === "hold" || (githubKinds.includes(kind) && before.verdict === "cannot_judge")
+  );
 }
 
 function decisionSupportLimit(reads: string): string | undefined {
@@ -54,13 +58,12 @@ export function verdictFor(
   alwaysAsk: readonly string[],
   reads = ""
 ): JudgeVerdict {
-  const github = kind === "deployments" || kind === "code_owner_reviews";
+  const github = githubKinds.includes(kind);
   const deploymentFacts =
     kind === "deployments"
       ? (field(facts, "deploymentFacts") as DeploymentFacts | undefined)
       : undefined;
-  const cannotRead =
-    facts.cannotRead ?? (kind === "deployments" ? decisionSupportLimit(reads) : undefined);
+  const cannotRead = facts.cannotRead ?? (github ? decisionSupportLimit(reads) : undefined);
   if (cannotRead && (!github || field(raw, "verdict") !== "hold")) {
     const refusal: JudgeVerdict =
       field(raw, "verdict") === "cannot_judge" && field(raw, "cannot_judge_reason") === cannotRead

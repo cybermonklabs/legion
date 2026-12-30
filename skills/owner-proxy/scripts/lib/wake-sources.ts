@@ -1,5 +1,5 @@
 import type { SourceItem, SourcePartial, SourceResult } from "../kinds/registry.ts";
-import { asObject, field } from "./json.ts";
+import { asObject, field, isStrings } from "./json.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { configuredDispatchDecide } from "./wake-grants.ts";
 import {
@@ -92,6 +92,11 @@ function unavailable(
   return { ok: false, count: 0, error: reason, at };
 }
 
+function readFailed(snapshot: unknown): boolean {
+  const failures = field(field(snapshot, "partial"), "failures");
+  return field(snapshot, "ok") === false || (isStrings(failures) && failures.length > 0);
+}
+
 function accept(
   state: WakeState,
   scope: WakeScope,
@@ -128,6 +133,17 @@ function accept(
       "Source returned no items after a populated read",
       previousFailed,
       at
+    );
+  }
+  if (result.partial?.failures?.length) {
+    state.sourceFailures.add(
+      {
+        at,
+        kind: scope.kind,
+        cause: result.partial.failures.join("\n"),
+        read: `The ${scope.kind} ${path} read`,
+      },
+      previousFailed
     );
   }
   for (const item of items) observations.push({ scope, path, item, at });
@@ -222,7 +238,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
       scope,
       "waiting_read",
       await waitingRead,
-      (asObject(last?.waiting_read) ?? last)?.ok === false,
+      readFailed(asObject(last?.waiting_read) ?? last),
       lastGood,
       observations
     );
@@ -232,7 +248,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
         scope,
         "gap",
         await gap,
-        asObject(last?.gap_read)?.ok === false,
+        readFailed(last?.gap_read),
         waiting.ok ? waiting : lastGood,
         observations
       );
@@ -246,7 +262,7 @@ async function collectSources(state: WakeState, reads: readonly PendingSource[])
             scope,
             "reconcile",
             await fullRead,
-            asObject(last?.reconcile)?.ok === false,
+            readFailed(last?.reconcile),
             waiting.ok ? waiting : lastGood,
             observations
           );

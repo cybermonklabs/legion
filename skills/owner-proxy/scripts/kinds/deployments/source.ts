@@ -15,6 +15,7 @@ import {
   pendingEnvironments,
   runOf,
 } from "./api.ts";
+import { unreadable } from "./candidate-gate.ts";
 import { deploymentRevision, gateProof } from "./gate.ts";
 
 export function createDeploymentSource(
@@ -25,6 +26,7 @@ export function createDeploymentSource(
   async function readWaiting(scope: SourceScope): Promise<SourceResult> {
     const items = new Map<string, SourceItem>();
     const gateErrors: Record<string, string> = {};
+    const failures: string[] = [];
     const ambiguities: ProjectAmbiguities = {};
     try {
       const repositories = configuredDeployments(scope.config);
@@ -35,25 +37,37 @@ export function createDeploymentSource(
         const project = projectInScope(scope, projectMap, repository, ambiguities)?.project;
         if (project === undefined) continue;
         const api = new DeploymentReads(scope.config, repository, read);
-        const waiting = await api.pages(
-          "/actions/runs?status=waiting&per_page=100",
-          "workflow_runs",
-          1000
-        );
+        const waiting = await api
+          .pages("/actions/runs?status=waiting&per_page=100", "workflow_runs", 1000)
+          .catch((error: unknown) => {
+            failures.push(unreadable(`waiting deployments in ${repository}`, error));
+            return [];
+          });
         for (const row of waiting) {
-          const run = runOf(row);
-          if (run.status !== "waiting")
-            throw new Error("GitHub returned a run outside the waiting filter");
-          const pending = await pendingEnvironments(api, run.id);
+          const loaded = await (async () => {
+            const run = runOf(row);
+            if (run.status !== "waiting")
+              throw new Error("GitHub returned a run outside the waiting filter");
+            return { run, pending: await pendingEnvironments(api, run.id) };
+          })().catch((error: unknown) => {
+            const id = typeof row.id === "number" ? ` ${row.id}` : "";
+            failures.push(unreadable(`pending gates for ${repository} run${id}`, error));
+            return undefined;
+          });
+          if (!loaded) continue;
+          const { run, pending } = loaded;
           const observedAt = clock().toISOString();
           for (const { environment, owned, timer } of pending) {
             if (!owned) continue;
             const item = deploymentUrl(repository, run.id, environment.id);
+            if (items.has(item)) {
+              failures.push(`GitHub repeated the pending deployment ${item}`);
+              continue;
+            }
             const gate = await gateProof(api, run, environment).catch((error: unknown) => {
               gateErrors[item] = error instanceof Error ? error.message : String(error);
               return undefined;
             });
-            if (items.has(item)) throw new Error(`GitHub repeated the pending deployment ${item}`);
             const arrived = timer ?? gate?.arrived ?? null;
             items.set(item, {
               item,
@@ -68,10 +82,12 @@ export function createDeploymentSource(
           }
         }
       }
+      failures.push(...Object.entries(gateErrors).map(([item, cause]) => `${item}: ${cause}`));
       return {
         ok: true,
         count: items.size,
         items: [...items.values()],
+        ...(failures.length > 0 && { partial: { unread: failures, failures } }),
         ...(Object.keys(gateErrors).length > 0 && { gate_errors: gateErrors }),
         ...(Object.keys(ambiguities).length > 0 && { project_ambiguities: ambiguities }),
       };
