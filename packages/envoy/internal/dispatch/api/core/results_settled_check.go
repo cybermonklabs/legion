@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -93,7 +94,7 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID 
 	return tree, indexed, nil
 }
 
-func ApprovedCheckBlocks(ctx context.Context, q Queryer, artifactID string, version int, blockID string, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {
+func ApprovedCheckBlocks(ctx context.Context, q Queryer, artifactID string, version int, blockID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	tree, indexed, err := storedCheckVersionTree(ctx, q, artifactID, version, false)
 	if err != nil {
 		return nil, err
@@ -149,11 +150,11 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
 }
 
-func CheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {
+func CheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
 }
 
-func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *DisplayTreeReader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
+func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
 	version, required, err := ReadVerificationApproval(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
@@ -174,7 +175,7 @@ func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, 
 	return checks, nil
 }
 
-func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifactID string, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {
+func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifactID string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	markdown, texts, err := typedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil)
 	if err != nil {
 		return nil, err
