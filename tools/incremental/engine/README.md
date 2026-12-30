@@ -166,14 +166,20 @@ Your program lives until the engine ends, so it can keep workers warm between re
   Give the answer that the run got wherever you can, also for a known question.
   A question that the engine answers can also stand alone, and the engine then looks after the run.
   Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
-  If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
+  If the engine cannot tell that it stayed the same during the run, the record is not used and the next run starts the unit.
   This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
   If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
 
+- A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
+  It does so once at most.
+  Where anything else is wrong with its record, the unit stays as it ended, also as failed.
+  Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
+  What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
+
 - An answer that the run gives to one of your own questions counts until the end of the whole run.
   Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
-  Where you give another answer then, or do not know, the unit runs once more in the same run.
+  Where you give another answer then, or do not know, the next run starts the unit, and this one says so.
 
 - Something can come and go again while the unit runs, and the engine then finds the same as before.
   Where it cannot rule that out, only an answer that the run gives makes a record that is used.
@@ -189,7 +195,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
   It does not find it by a second name of the same file (a hard link) or by a mount.
   An output that is a link is that link; what it leads to belongs to no unit.
   A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
-  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run, and then runs that unit.
+  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run.
+  A unit that was kept on that answer then runs, and one that ran on it is for the next run, unless what it read is an output of another unit.
   Where that comes again, the run ends as one that read too early: run it again.
 
 - `complete` says that nothing is missing from `asked`.
@@ -350,11 +357,12 @@ Name a program that loads the project in the same way:
 - What the load read is known only at the end of a run, and nothing keeps it for the next one.
   So the engine keeps no answer that rests on the load, also not one that rests on it through another answer: each run asks your program each such answer anew.
 - A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
-  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that rests on the load runs, after what it needs, and each behind it is decided again.
+  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that was kept on the load runs, after what it needs, and each behind it is decided again.
+  A unit that ran before that stays as it ended, unless your program now answers it otherwise because of what another unit made.
   The load program starts once more beside it and ends before a unit runs. It answers nothing: the engine learns from it only what the load reads.
 - A unit can make a file anew that the load had read before, so what your program answers can come from the old one.
   Then no further unit starts, the engine waits for those that run, standard error says `load: the units are decided again: …`, and your program loads the project once more in the same run, at most three times.
-  Where that isn't enough, as with a unit that runs in each pass and writes the time, the run ends with an error that names the unit and the file, and the code 2. It never ends as a success with a result made from the old file.
+  Where that isn't enough, as with a chain of units that each make what the load reads of the next one, the run ends with an error that names the unit and the file, and the code 2. It never ends as a success with a result made from the old file.
   Only where the load program does not start or end well does nobody know what the load read: then standard error says that nobody can tell, and such a result can stay until the next run.
   Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
   Each start of your program has to say which plug-in it is within two minutes of its start, or within the seconds that `INCREMENTAL_GREETING_S` says. Else the engine ends that process and ends with an error that names it and which start it was. A load program that does not say it in time is a load that does not hold.

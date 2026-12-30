@@ -1882,22 +1882,55 @@ fn a_unit_that_an_earlier_pass_ran_is_told_so_where_a_pass_between_did_not_come_
     assert!(said.len() == units.len() && said.values().all(|word| word == "ran"), "{said:?} {errors}");
 }
 
-/// The load reads an output that is another one each time that it is made, as one with a time in it, so what u1 made from
-/// the load is never made from what is there at the end. Each run loads the project three times more, and ends with an error.
+/// The load reads an output that is another one each time that it is made, as one with a time in it. Who makes it starts once
+/// in a run, so the run loads the project once more, and what u1 makes from the load is made from what is there at the end.
 #[test]
-fn a_load_that_never_settles_ends_the_run_with_an_error() {
-    let case = Case::new("never", &[("p0", &["e:rand"]), ("p1", &["e:out:u0", "needs:u0"])]);
-    let loads = || text(&case.root().join("state/loads.log")).lines().count();
-    let mut before = 0;
+fn a_load_that_reads_what_is_another_one_each_time_settles_in_each_run() {
+    let mut case = Case::new("never", &[("p0", &["e:rand"]), ("p1", &["e:out:u0", "needs:u0"])]);
+    let loads = |case: &Case| text(&case.root().join("state/loads.log")).lines().count();
     for number in 1..=3 {
-        let (code, _, errors) = finish(case.start());
-        wait_for_programs(&case.root()).unwrap();
-        // Three times because of `u0`, and once more where the two loads of the first pass differ.
-        let count = loads() - before;
-        before += count;
-        assert!(code == Some(2) && (4..=5).contains(&count), "run {number}: {code:?} after {count} loads: {errors}");
-        assert!(errors.contains(TOO_EARLY), "run {number}: {errors}");
+        let before = loads(&case);
+        case.input(0, &format!("in {number}"));
+        let (said, errors) = case.run();
+        let count = loads(&case) - before;
+        assert!(count <= 3 && said["u0"] == "ran", "run {number}: {count} loads: {errors}");
+        assert_eq!(case.out(1), case.made_from(1, 0), "run {number}: {errors}");
     }
+}
+
+/// The load reads the output of each of these units, and each is made from what the load read of the one before it. All are
+/// kept until the load says something else, so each starts in another pass, and the project would be loaded once more for
+/// each. The run does that three times and ends with an error: what it made last was not read. The next run goes on there.
+#[test]
+fn a_load_that_does_not_settle_soon_ends_the_run_with_an_error() {
+    let units: [(&str, &[&str]); 6] = [
+        ("p0", &[]),
+        ("p1", &["e:out:u0"]),
+        ("p2", &["e:out:u1"]),
+        ("p3", &["e:out:u2"]),
+        ("p4", &["e:out:u3"]),
+        ("p5", &["e:out:u4"]),
+    ];
+    let mut case = Case::new("chain", &units);
+    let fits = |case: &Case| (1..6).all(|unit| case.out(unit) == case.made_from(unit, unit - 1));
+    for _ in 0..8 {
+        let (code, _, _) = finish(case.start());
+        wait_for_programs(&case.root()).unwrap();
+        if code == Some(0) && fits(&case) {
+            break;
+        }
+    }
+    case.run();
+    assert!(fits(&case), "it does not settle at all");
+    case.input(0, "two");
+    let before = text(&case.root().join("state/loads.log")).lines().count();
+    let (code, _, errors) = finish(case.start());
+    wait_for_programs(&case.root()).unwrap();
+    let count = text(&case.root().join("state/loads.log")).lines().count() - before;
+    assert!(code == Some(2) && (4..=5).contains(&count), "{code:?} after {count} loads: {errors}");
+    assert!(errors.contains(TOO_EARLY) && errors.contains("the units are decided again: u"), "{errors}");
+    let (_, errors) = case.run();
+    assert!(fits(&case), "{errors}");
 }
 
 /// u1 says `free`: loadgen answers its param from the words that it read at its start, and that answer rests on

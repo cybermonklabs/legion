@@ -6,6 +6,7 @@
 use crate::drive::End;
 use crate::hidden::are_of_two_keys;
 use crate::message::{Answer, Observer, Question, Why};
+use crate::world::path_of;
 
 /// Who vouches that a unit is kept rightly.
 pub fn seen(by: Observer) -> &'static str {
@@ -40,6 +41,25 @@ pub fn because(why: &Why) -> String {
         }
         Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
     }
+}
+
+/// Why the next run starts a unit that ran in this one and stays as it ended. `is_last` says that it had its second start.
+pub fn later(why: &Why, is_last: bool, starts: bool) -> String {
+    let next = if starts { "the next run starts it" } else { "the next run puts back what an earlier run made" };
+    if is_last {
+        return format!("it had two starts in this run and gets no third one: {next}, because {}", because(why));
+    }
+    let what = match why {
+        Why::Changed { question, then, now, .. } | Why::Used { question, then, now, .. }
+            if *then != Answer::Unknown && *now != Answer::Unknown =>
+        {
+            let name = path_of(question).map(str::to_owned);
+            let name = name.or_else(|| serde_json::to_string(question).ok()).unwrap_or_default();
+            format!("{name} changed after it had run")
+        }
+        _ => because(why),
+    };
+    format!("{what}, and nothing starts twice in one run for that: {next}")
 }
 
 /// How the answer changed, where there is no text for a reader.

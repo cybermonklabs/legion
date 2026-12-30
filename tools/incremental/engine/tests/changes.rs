@@ -2665,7 +2665,8 @@ fn a_run_that_wrote_where_it_looked() {
     }
 }
 
-/// Both units are in one request. The first has read the file when the second writes it, and both end after that.
+/// Both units are in one request. The first has read the file when the second writes it, and both end after that. So nobody
+/// knows which of the two files the first has read. It starts once in that run, which says so, and the next run starts it.
 #[test]
 fn a_unit_that_read_what_another_one_wrote_after_it() {
     let scratch = Scratch::new();
@@ -2679,9 +2680,12 @@ fn a_unit_that_read_what_another_one_wrote_after_it() {
         with_path(done(name, vec![Asked::Alone(file("made"))]), "text", "copy")
     };
     let mut plugin = Closures::new(vec![asker("reads", "P"), asker("makes", "P")], |_, asked| yes(asked), run);
-    let ends = scratch.drive(&mut plugin);
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(plugin.started.borrow()[0].len(), 2, "they are in one request");
-    assert_eq!(scratch.read("copy"), "2", "the same run makes it right: {ends:?}");
+    assert_eq!(plugin.started.borrow().len(), 1, "none starts twice: {ends:?}");
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(scratch.read("copy"), "2");
 }
 
 /// While the unit runs, `d` trades names with `e` and back, so that the run reads `e/in`, and then `d` gets an entry. `d/in`
@@ -2990,8 +2994,8 @@ fn the_others_are_decided_while_a_unit_runs() {
     }
 }
 
-/// A unit reads the output of another one for the first time, and that one ends after the first was decided. Nothing is at a
-/// new path, and the one that read is decided again all the same.
+/// A unit reads the output of another one for the first time, and that one writes it while the first runs and ends after it.
+/// Nothing is at a new path, and the one that read is decided again all the same: the run says that the next one starts it.
 #[test]
 fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     let scratch = Scratch::new();
@@ -3012,8 +3016,10 @@ fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     scratch.write("reads", "made");
     scratch.write("in", "2");
     (plugin.takes, plugin.slowest) = (4, Some("makes".to_owned()));
-    let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
-    assert_eq!(scratch.read("read"), "2", "{ends:?}");
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reader"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reader", &later["reader"]);
+    assert_eq!(scratch.read("read"), "2");
 }
 
 /// What the compile of a changed unit waits for is decided before it starts, and the hundreds that no compile waits for
