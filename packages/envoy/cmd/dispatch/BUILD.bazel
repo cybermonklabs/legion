@@ -1469,6 +1469,7 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_LONG_CASES = [
+    "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
@@ -1497,7 +1498,6 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
-        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1508,7 +1508,10 @@ dispatch_build_test(
         "release-comparison",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
