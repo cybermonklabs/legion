@@ -1,10 +1,17 @@
 package bus
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *testing.T) {
@@ -29,8 +36,8 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if err := answeredByLeader(tc.cluster); (err == nil) != tc.leader {
-				t.Fatalf("answeredByLeader(%+v) = %v; want the leader's answer %v", tc.cluster, err, tc.leader)
+			if err := answeredByLeader(tc.cluster); (err == nil) != tc.leader || errors.Is(err, ErrNotFromLeader) == tc.leader {
+				t.Fatalf("answeredByLeader(%+v) = %v; want the leader's answer %t, and ErrNotFromLeader for any other", tc.cluster, err, tc.leader)
 			}
 		})
 	}
@@ -78,16 +85,17 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 		return []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","cluster":` + cluster + `}`)
 	}
 	for _, tc := range []struct {
-		name   string
-		answer []byte
-		epoch  int64
-		fails  bool
+		name      string
+		answer    []byte
+		epoch     int64
+		fails     bool
+		notLeader bool
 	}{
 		{name: "the leader of a replicated stream", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`), epoch: created},
 		{name: "a server that runs no cluster", answer: info(`{"leader":"n1"}`), epoch: created},
-		{name: "a member answering while its group has no leader", answer: info(`{"name":"envoy-nats","replicas":[{"name":"n1"},{"name":"n2"},{"name":"n3"}]}`), fails: true},
-		{name: "a member naming another peer as the leader", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true},
-		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)},
+		{name: "a member answering while its group has no leader", answer: info(`{"name":"envoy-nats","replicas":[{"name":"n1"},{"name":"n2"},{"name":"n3"}]}`), fails: true, notLeader: true},
+		{name: "a member naming another peer as the leader", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true, notLeader: true},
+		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), fails: true},
 		{name: "another error", answer: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`), fails: true},
 		{name: "no creation time", answer: []byte(`{"cluster":{"leader":"n1"}}`), fails: true},
 	} {
@@ -97,6 +105,55 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 			if (err != nil) != tc.fails || epoch != tc.epoch {
 				t.Fatalf("the answer %s reads as epoch %d, error %v; want epoch %d, an error %t", tc.answer, epoch, err, tc.epoch, tc.fails)
 			}
+			if errors.Is(err, ErrNotFromLeader) != tc.notLeader {
+				t.Fatalf("the answer %s fails with %v; want ErrNotFromLeader %t", tc.answer, err, tc.notLeader)
+			}
 		})
+	}
+}
+
+func TestAStreamEpochLeaderRequestRefusedByTheGrantEndsBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	const stream = "ENVOY_CI_COPIES"
+	const subject = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, subject)
+	operator := testnats.Connect(t, uri)
+	t.Cleanup(operator.Close)
+	js, err := operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := Connect([]string{uri}, WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	type answer struct {
+		epoch int64
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		epoch, err := StreamEpochFromLeader(ctx, client.Connection(), stream)
+		answered <- answer{epoch, err}
+	}()
+	got, returned := testwait.Within(answered, 5*time.Second)
+	if !returned {
+		t.Fatal("the refused leader request did not return within 5 s; its request deadline is one minute")
+	}
+	if got.epoch != 0 || !errors.Is(got.err, ErrPublishDenied) || !errors.Is(got.err, nats.ErrPermissionViolation) {
+		t.Fatalf("the refused leader request = epoch %d, error %v; want no epoch and the named publish refusal", got.epoch, got.err)
+	}
+	if ctx.Err() != nil || errors.Is(got.err, context.DeadlineExceeded) || errors.Is(got.err, nats.ErrTimeout) {
+		t.Fatalf("the refused leader request became a timeout: %v (request context: %v)", got.err, ctx.Err())
+	}
+	if !strings.Contains(got.err.Error(), subject) {
+		t.Fatalf("the refused leader request = %v, want the refused subject %s", got.err, subject)
 	}
 }

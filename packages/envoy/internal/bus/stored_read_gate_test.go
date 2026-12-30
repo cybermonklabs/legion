@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -217,6 +218,41 @@ func TestThePositionOfASessionWithNoConsumerWaitsItsTurnAmongTheReadsByNumber(t 
 	}
 }
 
+func TestAReadSentBeforeTheReadsResumeHoldsNoneAfterIt(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	client, requests := readsInHand(t, WithClock(fake), WithRequestWait(storedMessageWait))
+	ctx := testwait.Context(t)
+	began, turn := fake.Now(), fake.Now().Add(storedReadStep)
+	first := beginReads(ctx, client, 1, 1)
+	testwait.Receive(t, "the first read by number", requests)
+	second := beginReads(ctx, client, 2, 2)
+	fake.AwaitArmedAt(t, "the second read's turn", turn)
+	fake.Set(turn)
+	testwait.Receive(t, "the second read by number", requests)
+	fake.Set(began.Add(storedMessageWait))
+	if err := testwait.Receive(t, "the end of the first read", first); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the first read, which got no answer, ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	client.ResumeStoredReads()
+	fake.Set(turn.Add(storedMessageWait))
+	if err := testwait.Receive(t, "the end of the second read", second); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the second read, which got no answer, ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	resumed := beginReads(ctx, client, 3, 3)
+	select {
+	case request := <-requests:
+		answerRead(t, request)
+	case err := <-resumed:
+		t.Fatalf("a read after the reads resumed ended unsent with %v, since one sent before got no answer", err)
+	case <-ctx.Done():
+		t.Fatal("a read after the reads resumed was neither sent nor refused")
+	}
+	if err := testwait.Receive(t, "the end of the read after the reads resumed", resumed); err != nil {
+		t.Errorf("the read after the reads resumed: %v", err)
+	}
+}
+
 func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
 	t.Parallel()
 	ended, end := context.WithCancel(context.Background())
@@ -273,6 +309,8 @@ func TestReadsByNumberStartInEvenStepsWhateverTheNumbersHold(t *testing.T) {
 	t.Parallel()
 	const reads, lateEvery, late = 1_200, 100, 5 * storedReadStep
 	fake := clocktest.New(time.Now())
+	var behind atomic.Int64
+	clk := clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(behind.Load())) })
 	owner, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream: %v", err)
@@ -290,7 +328,7 @@ func TestReadsByNumberStartInEvenStepsWhateverTheNumbersHold(t *testing.T) {
 		t.Fatalf("delete the message at %d: %v", numbers[1], err)
 	}
 	starts := make(chan time.Time, reads)
-	client := serverClient(t, testnats.URL(t), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withBeforeRequestSend(func() { starts <- fake.Now() }))
+	client := serverClient(t, testnats.URL(t), WithClock(clk), WithKeepClock(clocktest.New(fake.Now())), withBeforeRequestSend(func() { starts <- clk.Now() }))
 	for len(starts) > 0 {
 		<-starts
 	}
@@ -314,17 +352,18 @@ func TestReadsByNumberStartInEvenStepsWhateverTheNumbersHold(t *testing.T) {
 	began := testwait.Receive(t, "the first read to start", starts)
 	before := began
 	for i := 1; i < reads; i++ {
-		turn := before.Add(storedReadStep)
+		due, turn := fake.Now().Add(storedReadStep), before.Add(storedReadStep)
 		fake.AwaitArmedWhere(t, "the next read to wait for its turn", func(armed []time.Time) bool {
-			return len(starts) > 0 || slices.ContainsFunc(armed, turn.Equal)
+			return len(starts) > 0 || slices.ContainsFunc(armed, due.Equal)
 		})
 		if len(starts) > 0 {
 			t.Fatalf("read %d started %s after the one before it, want %s", i, (<-starts).Sub(before), storedReadStep)
 		}
 		if i%lateEvery == 0 {
+			behind.Add(int64(late))
 			turn = turn.Add(late)
 		}
-		fake.Set(turn)
+		fake.Set(due)
 		if at := testwait.Receive(t, "the next read to start", starts); !at.Equal(turn) {
 			t.Fatalf("read %d started at %s, want it at its turn %s", i, at, turn)
 		}
