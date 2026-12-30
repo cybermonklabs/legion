@@ -671,11 +671,11 @@ function AgentRow({
       tabIndex={-1}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
           <input
             aria-label={`Select ${label} for broadcast`}
             checked={selected}
-            className={`size-4 shrink-0 max-md:any-pointer-coarse:me-2 ${checkboxAccent}`}
+            className={`size-4 shrink-0 ${checkboxAccent}`}
             data-agent-select=""
             onChange={(event) => onSelect(event.target.checked)}
             type="checkbox"
@@ -711,7 +711,7 @@ function AgentRow({
             sessionId={agent.session_id}
             storedTitle={agent.title}
           />
-          <span className="flex items-center gap-x-2 xl:any-pointer-coarse:min-h-11">
+          <span className="flex items-center gap-x-2">
             <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}
               text={agent.session_id}
