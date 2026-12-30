@@ -72,6 +72,7 @@ func mustBuildSettings() buildOptions {
 }
 
 func main() {
+	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()
 	if len(os.Args) > 1 {
 		os.Exit(subcommandMain(os.Args[1:], build.marks))
@@ -91,7 +92,6 @@ func serveDispatch(build buildOptions) {
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
-	setDefaultLogger(os.Stderr)
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
 		startLines(marks)
 		defer eventline.Stop()
