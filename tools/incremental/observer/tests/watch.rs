@@ -4,6 +4,7 @@ mod common;
 
 use common::{Scratch, all, asked, files, run, settings};
 use observer::{Ask, Got, Settings, Way, answer};
+use std::collections::BTreeMap;
 
 #[test]
 fn a_file_that_was_read_is_in_the_record() {
@@ -54,6 +55,37 @@ fn a_link_is_asked_for_as_a_link() {
     let (_, seen) = run(&scratch.at, &settings, "readlink from.txt > /dev/null");
     let got = asked(&all(&seen), &Ask::Link("from.txt".to_owned()));
     assert_eq!(got, Some(Got::Found("link to.txt".to_owned())));
+}
+
+/// By `stat` and by `lstat`. A look at a file asks for no link on the way to it: the content stands for that.
+#[test]
+fn a_look_at_a_directory_says_which_one_it_is() {
+    let scratch = Scratch::new("which");
+    let file = scratch.write("deep/one/in/f", "text\n");
+    std::os::unix::fs::symlink("one", scratch.at.join("deep/now")).expect("the link");
+    let settings = settings(&scratch.at);
+    let links = |command: &str| {
+        let (ended, seen) = run(&scratch.at, &settings, command);
+        assert_eq!(ended, 0, "{command}: {:?}", seen.gaps);
+        let of_it = |(ask, got): (Ask, Got)| match ask {
+            Ask::Link(path) if path.starts_with("deep") || file.starts_with(&path) => Some((path, got)),
+            _ => None,
+        };
+        all(&seen).into_iter().filter_map(of_it).collect::<BTreeMap<_, _>>()
+    };
+    let is = |path: &str, what: &str| (path.to_owned(), Got::Found(what.to_owned()));
+    // The way the work named, and the way it leads to: a question for each, since either of them can change alone.
+    let way = [
+        is("deep", "directory"),
+        is("deep/now", "link one"),
+        is("deep/now/in", "directory"),
+        is("deep/one", "directory"),
+        is("deep/one/in", "directory"),
+    ];
+    for command in ["test -d deep/now/in", "stat deep/now/in > /dev/null", "test -d \"$PWD/deep/now/in\""] {
+        assert_eq!(links(command), BTreeMap::from(way.clone()), "{command}");
+    }
+    assert_eq!(links("test -f deep/now/in/f"), BTreeMap::new());
 }
 
 #[test]
