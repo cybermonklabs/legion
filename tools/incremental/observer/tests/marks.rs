@@ -1242,6 +1242,11 @@ fn a_file_without_an_answer_for_one_unit_is_looked_at_anew_for_the_next_one() {
     assert_eq!(answer_of("one"), Some(Got::Unknown));
     assert_eq!(answer_of("two"), Some(Got::Unknown), "it is still open");
     drop(writer);
+    // A program that another test starts just now holds all that is open here until it has its own program.
+    let began = std::time::Instant::now();
+    while answer::hash(path.as_os_str().as_encoded_bytes()).is_err() && began.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let three = answer_of("three");
     assert_eq!(time(), before, "the time moved, so this shows nothing");
     assert!(matches!(three, Some(Got::Found(_))), "nobody has it open: {three:?}");
