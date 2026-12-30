@@ -782,7 +782,7 @@ func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 		rig.relays.framesMu.Lock()
 		defer rig.relays.framesMu.Unlock()
 		done := run.relay.done[presenceStream]
-		return done != nil && done.contains(8)
+		return done != nil && done.all.contains(8)
 	}
 	if !kept() {
 		t.Error("the new stream took the done sequence of the settled message, so a copy of it still in the run's pull would count as a new message")

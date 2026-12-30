@@ -395,7 +395,7 @@ func TestAStaleSweepLeavesTheRelaysStreamItsRetryAndItsDoneSequences(t *testing.
 		t.Fatalf("after the failed write: state %s, counts %+v, want C·c and %+v", c.cellNow(), got, want)
 	}
 	c.m.framesMu.Lock()
-	kept := c.record.done[orderStream] != nil && c.record.done[orderStream].contains(orderSeq)
+	kept := c.record.done[orderStream] != nil && c.record.done[orderStream].all.contains(orderSeq)
 	c.m.framesMu.Unlock()
 	if !kept {
 		t.Error("the sweep dropped the done sequences of the stream the relay is on")

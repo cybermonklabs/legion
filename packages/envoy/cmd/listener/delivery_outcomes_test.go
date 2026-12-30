@@ -235,7 +235,7 @@ func viewOf(record *relayRecord) relayView {
 	slices.Sort(view.identities)
 	slices.Sort(view.kept)
 	for _, done := range record.done {
-		view.done = append(view.done, *done...)
+		view.done = append(view.done, done.all...)
 	}
 	return view
 }
@@ -2154,6 +2154,131 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 	}
 }
 
+func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_floor_removed"
+		bound     = 2
+		rounds    = 5
+	)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.doneRangesBound = bound
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	holdFloorReads(rig.relays, rig.ownerOf(t, sessionID).relay)
+	var kept seqRanges
+	for round := range rounds {
+		item, sequence := storeAs(t, rig.relayRig, sessionID, "done-")
+		gone, removed := storeAs(t, rig.relayRig, sessionID, "open-")
+		if round < bound {
+			kept = append(kept, seqRange{sequence, sequence})
+		}
+		requireFrames(t, standIn.receive(t, 2), item, gone)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(round + 1), outcomeSeries(outcomeReceived): float64(2 * (round + 1))})
+		rig.awaitRelay(t, sessionID, "count the send of the message to delete", func(view relayView) bool {
+			return slices.Equal(view.identities, []uint64{removed}) && view.sends == 1
+		})
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, removed, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("delete message %d: %v", removed, err)
+		}
+		rig.relays.presenceRemoved(streamID, removed)
+		run := rig.ownerOf(t, sessionID)
+		rig.relays.framesMu.Lock()
+		done := run.relay.done[streamID]
+		settled, answered := slices.Clone(done.all), slices.Clone(done.answered)
+		rig.relays.framesMu.Unlock()
+		if len(settled) > 1 {
+			t.Fatalf("UNKNOWN: after round %d the settled ranges are %v, want one", round+1, settled)
+		}
+		if !slices.Equal(answered, kept) {
+			t.Fatalf("after round %d the relay holds the answered ranges %v, want %v: the first %d and no later one", round+1, answered, kept, bound)
+		}
+	}
+}
+
+func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const bound, rounds = 2, 4
+	for _, row := range []struct {
+		name, sessionID string
+		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error
+		leavesBetween   bool
+		ranges          func(done *settledRanges) seqRanges
+	}{
+		{"answered from memory", "ses_floor_repeated", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			relays.repeatAnswered(run.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq})
+			return msg.Ack()
+		}, false, func(done *settledRanges) seqRanges { return done.answered }},
+		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			held := relays.messageHeld(run, streamID, msg.StreamSeq)
+			relays.refuse(run, streamID, msg, "", withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, withheldProjectNotHeld), held)
+			return nil
+		}, true, func(done *settledRanges) seqRanges { return done.withheld }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := newOutcomeRigOnAStillBus(t, url, url)
+			rig.relays.doneRangesBound = bound
+			rig.register(t, row.sessionID)
+			run := &relayRun{sessionID: row.sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+			rig.relays.relayFor(row.sessionID, nil, run, relayStartRegistration)
+			start, pull, _ := rig.relays.restart(testwait.Context(t), run)
+			if pull == nil {
+				t.Fatal("the relay pulls no messages")
+			}
+			defer pull.Stop()
+			holdFloorReads(rig.relays, run.relay)
+			take := func(round int) bus.SessionMessage {
+				_, sequence := storeAs(t, rig.relayRig, row.sessionID, "open-")
+				msg, err := pull.Next(testwait.Context(t))
+				if err != nil || msg.StreamSeq != sequence {
+					t.Fatalf("round %d pulled message %d: %v, want %d", round, msg.StreamSeq, err, sequence)
+				}
+				return msg
+			}
+			var kept seqRanges
+			for round := range rounds {
+				var settled seqRange
+				for range 2 {
+					msg := take(round + 1)
+					if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+					settled = seqRange{msg.StreamSeq - 1, msg.StreamSeq}
+				}
+				if round < bound {
+					kept = append(kept, settled)
+				}
+				if row.leavesBetween {
+					msg := take(round + 1)
+					rig.relays.framesMu.Lock()
+					rig.relays.settleLocked(run.relay, rig.relays.identityLocked(run.relay, relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
+					rig.relays.framesMu.Unlock()
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+				} else {
+					rig.storeEvent(t, contracts.LegacyAgentSubject("ses_floor_unfollowed"))
+				}
+				rig.relays.framesMu.Lock()
+				ranges := slices.Clone(row.ranges(run.relay.settledOn(start.StreamID)))
+				rig.relays.framesMu.Unlock()
+				if !slices.Equal(ranges, kept) {
+					t.Fatalf("after round %d the relay holds the ranges %v, want %v: the first %d whole and no later one", round+1, ranges, kept, bound)
+				}
+			}
+		})
+	}
+}
+
 // A read the relay makes of its own consumer (readFloor) that the server answers only once the
 // consumer was made again, on a stream made again, offers nothing. The read began for the done
 // ranges of the old stream, and the consumer it finds is the one the relay's latest start left
@@ -2262,6 +2387,12 @@ func newFloorRig(created time.Time) *floorRig {
 	return rig
 }
 
+func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
+	started, publish := m.recordRelayStart(run, start)
+	publish()
+	return started
+}
+
 func makes(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
 	createsOwn(m, run, start)
 	return m.relayStarted(run, start)
@@ -2308,7 +2439,7 @@ func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if done := r.run.relay.done[streamID]; done != nil {
-		return slices.Clone(*done)
+		return slices.Clone(done.all)
 	}
 	return nil
 }

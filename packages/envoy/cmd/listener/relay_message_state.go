@@ -478,4 +478,5 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 		held.identity = nil
 	}
 	m.heldAcknowledgedLocked(held)
+	m.withheldLocked(record, streamID, msg.StreamSeq)
 }

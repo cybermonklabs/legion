@@ -112,6 +112,9 @@ func (m *sessionRelays) answersRepeat(run *relayRun, held relayHeldMessage, msg 
 		return false
 	}
 	m.expirySettled(run.sessionID, repeat.expiryKey())
+	if !repeat.withheld {
+		m.repeatAnswered(run.sessionID, repeat.expiryKey())
+	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	m.answerAgainLocked(repeat)
@@ -130,6 +133,7 @@ func (m *sessionRelays) answerHeld(repeat *relayFrame) bool {
 		m.dropHeldAnswerLocked(sessionID, key)
 		return false
 	}
+	repeat.withheld = held.frame.withheld
 	return true
 }
 

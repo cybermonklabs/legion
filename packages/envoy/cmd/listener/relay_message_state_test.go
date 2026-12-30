@@ -170,7 +170,7 @@ func newCellRig(t testing.TB, s cellState) *cellRig {
 			relay: record, receipt: c.receipt, noticeReply: "N",
 			whole: &relayToken{name: "W", again: s.inDone}, notice: &relayToken{name: "N", notice: true, again: s.inDone}}
 		if s.inDone {
-			record.done = map[string]*seqRanges{orderStream: {{first: orderSeq, last: orderSeq}}}
+			record.done = map[string]*settledRanges{orderStream: {all: seqRanges{{first: orderSeq, last: orderSeq}}}}
 			c.live.folded = true
 		} else {
 			c.live.identity = &relayIdentity{key: cellKey, storedAt: r.stored, phase: cellS, sends: 1}
@@ -186,7 +186,7 @@ func newCellRig(t testing.TB, s cellState) *cellRig {
 		identity.roleReceipt = c.receipt
 	}
 	if s.phase.settled() {
-		record.done = map[string]*seqRanges{orderStream: {{first: orderSeq, last: orderSeq}}}
+		record.done = map[string]*settledRanges{orderStream: {all: seqRanges{{first: orderSeq, last: orderSeq}}}}
 	}
 	if s.receipt == relayReceiptOpen {
 		record.open++
