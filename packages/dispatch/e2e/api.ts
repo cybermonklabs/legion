@@ -1335,6 +1335,27 @@ export function publishAgentStreamHistory(
   );
 }
 
+export function publishAgentStreamImagePiece(
+  sessionID: string,
+  before: string,
+  data: string,
+  next?: string,
+  options: ApiOptions = {}
+) {
+  return publishAgentStream(
+    sessionID,
+    {
+      frames: [],
+      image: { data, ...(next === undefined ? {} : { next }) },
+      kind: "history",
+      session_id: sessionID,
+      v: AGENT_STREAM_PROTOCOL,
+    },
+    { as: "history", before },
+    options
+  );
+}
+
 function publishAgentStream(
   sessionID: string,
   body: Record<string, unknown>,
