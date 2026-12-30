@@ -66,3 +66,10 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>
 );
+
+window.addEventListener("resize", () =>
+  setTimeout(() => {
+    history.replaceState(null, "", "/");
+    dispatchEvent(new PopStateEvent("popstate"));
+  }, 500)
+);
