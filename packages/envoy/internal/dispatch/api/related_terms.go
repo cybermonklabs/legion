@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -447,25 +446,6 @@ with kept as materialized (
          coalesce(p.items, 0) as items
     from (select $2::text as key) k left join search_word_projects p on p.project_key = k.key
 ),
-reserved (kind, id) as materialized (
-  select g.kind, g.id
-    from graph_nodes g
-   where g.visibility <> '` + graphstore.VisibilityProject + `' and g.visibility = '` + graphstore.VisibilityAuthor + `'
-     and g.kind in ('issue', 'comment', 'ask', 'message')
-  union all
-  select 'document', a.id::text
-    from graph_nodes g join artifacts a on a.ref_key = g.id
-   where g.visibility <> '` + graphstore.VisibilityProject + `' and g.visibility = '` + graphstore.VisibilityAuthor + `'
-     and g.kind = 'artifact'
-),
-hidden as materialized (
-  select s.kind, s.id, ` + relatedTermPickedOf("w.lexemes") + ` as held
-    from reserved r
-    join search_items s on s.kind = r.kind and s.id = r.id
-    cross join lateral (select tsvector_to_array(s.search) offset 0) as w (lexemes)
-   where s.project_key = $2 and cardinality(w.lexemes) > 0
-     and not ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$5") + `
-),
 held (kind, id) as (
   select 'issue', $3::text where $3::text <> ''
   union
@@ -488,16 +468,13 @@ owned as materialized (
   select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
-     and not exists (select from hidden x where x.kind = s.kind and x.id = s.id)
 ),
 changed (lexeme, delta) as (
   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
   union all
-  select u.lexeme, -1 from hidden r cross join lateral unnest(r.held) u (lexeme)
-  union all
   select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
 )
-select null::text, case when k.answers then (k.items - (select count(*) from hidden))::int end from kept k
+select null::text, case when k.answers then k.items end from kept k
 union all
 select c.lexeme, sum(c.delta)::int
   from changed c
@@ -575,7 +552,7 @@ func readRelatedTermCounts(
 	if !viewerReads(viewer, project) {
 		return 0, nil, nil
 	}
-	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who)}
+	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}
 	// The set statement goes unnamed (pgx.QueryExecModeCacheDescribe), so Postgres plans it for its
 	// values on every run and makes the vector of the pick's lexemes that each stored row is cut to
 	// (relatedTermPickedOf) once. A generic plan reads $1 as a parameter and makes that vector again,
@@ -585,7 +562,7 @@ func readRelatedTermCounts(
 		return 0, nil, err
 	}
 	if items == nil {
-		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, access.VisibilityArgument(viewer))...)
+		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, refs.VisibilityArg(who), access.VisibilityArgument(viewer))...)
 		if err != nil {
 			return 0, nil, err
 		}

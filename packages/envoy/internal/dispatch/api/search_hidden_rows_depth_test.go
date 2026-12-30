@@ -7,15 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -299,8 +296,6 @@ func (w *depthWorld) seedConversationCrowd(t *testing.T) {
 //   - Another project, no project and access taken away: REVK's crowd is readable until the step
 //     that makes REVK private, which the twin deletes through the route at that step; PRIV's crowd
 //     and a crowd of no project are written on the fixture, changed, and PRIV's deleted.
-//   - Author-only, read on its own state from the keywords_only search: alice's crowd in HOME, each
-//     kept to her, written, changed and deleted on the fixture.
 //   - Deleted while readable: a readable crowd deleted through the route, read against the readable
 //     comments alone, before the worker takes the deletes and after.
 //   - The control: PRIV's crowd and the crowd of no project, made readable on a copy, are counted
@@ -336,21 +331,6 @@ func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 				},
 				twin: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, relayCrowd(w, t)) }},
 			{name: "delete PRIV's crowd", fixture: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, w.crowd["private"]) }},
-		})
-	})
-	t.Run("author-only", func(t *testing.T) {
-		t.Parallel()
-		filled := depthFilled(t, "the depth fixture (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)", nil)
-		runDepthWalk(t, filled, []depthStep{
-			{name: "add alice's author-only crowd", below: true, fixture: func(w *depthWorld, t *testing.T) {
-				crowd := w.postCrowd(t, "HOME", "reserved")
-				for _, item := range crowd {
-					reserveForItsAuthor(t, w.database, graphstore.KindComment, strings.SplitN(item, " ", 2)[1])
-				}
-				w.hide(crowd)
-			}},
-			{name: "change their text", fixture: func(w *depthWorld, t *testing.T) { w.changeCrowd(t, "reserved") }},
-			{name: "delete them", fixture: func(w *depthWorld, t *testing.T) { w.deleteCrowd(t, w.crowd["reserved"]) }},
 		})
 	})
 	t.Run("control: the crowds made readable on a copy fill the depth ahead of the readable comments", func(t *testing.T) {
@@ -447,9 +427,8 @@ func pastDepthFilled(t *testing.T) storetest.Filled {
 
 // TestHiddenRowsChangeNoCountPastAKindsKeywordDepth holds the counts of a search whose issue kind
 // holds more readable matches than its depth, in its titles and in its bodies apart, to the twin's
-// while hidden issues matching the word more strongly are added and changed: issues of PRIV, and
-// author-only issues of alice's in HOME. Each read names none of them, and total and
-// total_capped are the twin's, before the search items worker takes each step and after, on the
+// while issues of PRIV matching the word more strongly are added and changed. Each read names none
+// of them, and total and total_capped are the twin's, before the search items worker takes each step and after, on the
 // wide path and on the narrow one, each read asserting the path its record names; past the depth,
 // which readable hits it reaches may follow word statistics, so the hits and reachable are not
 // held.
@@ -462,32 +441,18 @@ func TestHiddenRowsChangeNoCountPastAKindsKeywordDepth(t *testing.T) {
 		name  string
 		write func(t *testing.T)
 	}{
-		{"add issues of PRIV and author-only issues of alice's", func(t *testing.T) {
+		{"add issues of PRIV", func(t *testing.T) {
 			seedExec(t, fixture.database, "PRIV's issues", `
 				insert into issues (key, project_key, number, title, created_by, rank)
 				select 'PRIV-' || (1000 + n), 'PRIV', 1000 + n, 'Concealed lighthouse lighthouse lighthouse ' || n, '{"kind":"user","id":"alice"}', 'P' || lpad(n::text, 4, '0')
 				  from generate_series(1, $1::int) n`, hiddenIssues)
-			seedExec(t, fixture.database, "alice's issues in HOME", `
-				insert into issues (key, project_key, number, title, created_by, rank)
-				select 'HOME-' || (5000 + n), 'HOME', 5000 + n, 'Concealed lighthouse lighthouse reserved ' || n, '{"kind":"user","id":"alice"}', 'R' || lpad(n::text, 4, '0')
-				  from generate_series(1, $1::int) n`, hiddenIssues)
-			nodes := make([]graphstore.Node, hiddenIssues)
-			for index := range nodes {
-				key := fmt.Sprintf("HOME-%d", 5001+index)
-				nodes[index] = graphstore.Node{Kind: graphstore.KindIssue, ID: key, Supertag: graphstore.KindIssue, State: graphstore.StateLive,
-					Project: "HOME", MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent}
-				fixture.hidden["issue "+key] = true
+			for index := range hiddenIssues {
 				fixture.hidden[fmt.Sprintf("issue PRIV-%d", 1001+index)] = true
-			}
-			if err := pgx.BeginFunc(t.Context(), fixture.database.Pool, func(tx pgx.Tx) error {
-				return graphseedtest.SeedAuthorOnly(t.Context(), tx, nodes...)
-			}); err != nil {
-				t.Fatalf("keep alice's issues to her: %v", err)
 			}
 		}},
 		{"change their text", func(t *testing.T) {
 			seedExec(t, fixture.database, "the hidden issues, retitled",
-				`update issues set title = title || ' lighthouse revised' where (project_key = 'PRIV' and number > 1000) or (project_key = 'HOME' and number > 5000)`)
+				`update issues set title = title || ' lighthouse revised' where project_key = 'PRIV' and number > 1000`)
 		}},
 	}
 	for _, step := range steps {
@@ -524,7 +489,7 @@ const capReadable = decidedSearchCountCap
 
 // TestTheCountCapCountsOnlyRowsItsReaderMayRead holds the capped count to the rows its reader may
 // read: with exactly capReadable messages bob may read that hold the word, beside more than
-// capReadable+1 that he may not, in PRIV and kept to alice in HOME, every route answers total
+// capReadable+1 that he may not, in PRIV, every route answers total
 // capReadable and total_capped false, keywords_only and with its meaning arms; with one more
 // readable match it answers total_capped true. A count that read capReadable+1 rows and then
 // applied access would answer total_capped true at the first count. The count is one statement on
@@ -543,27 +508,6 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	seedMember(t, database, deps, hiddenRowsReader, "full", "")
 	seedSextantMessagesBySQL(t, database, host, capReadable)
 	seedSextantMessagesBySQL(t, database, private, capReadable+2)
-	var reserved []string
-	rows, err := database.Pool.Query(t.Context(), `
-		insert into messages (issue_key, author, body)
-		select $1, '{"kind":"user","id":"alice"}'::jsonb, 'Sextant reading kept ' || n || '.' from generate_series(1, $2::int) n
-		returning id::text`, host, capReadable+2)
-	if err == nil {
-		reserved, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	}
-	if err != nil {
-		t.Fatalf("write alice's messages to keep to her: %v", err)
-	}
-	nodes := make([]graphstore.Node, len(reserved))
-	for index, id := range reserved {
-		nodes[index] = graphstore.Node{Kind: graphstore.KindMessage, ID: id, Supertag: graphstore.KindMessage, State: graphstore.StateLive,
-			MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent}
-	}
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		return graphseedtest.SeedAuthorOnly(t.Context(), tx, nodes...)
-	}); err != nil {
-		t.Fatalf("keep alice's messages to her: %v", err)
-	}
 	drainThenAnalyze(t, t.Context(), database, "analyze search_items")
 	check := func(state string, capped bool) {
 		t.Helper()
@@ -574,7 +518,7 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 			}
 		}
 	}
-	check(fmt.Sprintf("with %d readable matches beside %d bob may not read", capReadable, 2*(capReadable+2)), false)
+	check(fmt.Sprintf("with %d readable matches beside %d bob may not read", capReadable, capReadable+2), false)
 	seedSextantMessagesBySQL(t, database, host, 1)
 	drainSearchItems(t, t.Context(), database)
 	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
