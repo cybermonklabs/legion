@@ -236,8 +236,8 @@ export async function threadRollouts(
   }
   const own: string[] = []
   for (const path of plain) {
-    const head = await readRolloutHead(path)
-    if (head === undefined || head.thread === threadId) own.push(path)
+    const head = await readRolloutHead(path).catch(() => null)
+    if (head !== null && (head === undefined || head.thread === threadId)) own.push(path)
   }
   return own
 }
