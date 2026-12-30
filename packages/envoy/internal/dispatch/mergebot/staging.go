@@ -330,6 +330,31 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	return false, err
 }
 
+func ofa2GitHubBase(ctx context.Context, stagings, reads any, repo, sha string, cache *causeCache) []BaseFile {
+	lister, ok := stagings.(interface {
+		StagingRunsAt(context.Context, string, string) ([]int64, error)
+	})
+	state, ok2 := reads.(interface {
+		RunState(context.Context, string, string, int64) (GroupRun, error)
+	})
+	causeReads, ok3 := reads.(CauseReads)
+	if !ok || !ok2 || !ok3 {
+		return nil
+	}
+	ids, _ := lister.StagingRunsAt(ctx, repo, sha)
+	var base []BaseFile
+	for _, id := range ids {
+		run, err := state.RunState(ctx, repo, sha, id)
+		if err != nil || !run.Completed {
+			continue
+		}
+		if f, err := readRunFailures(ctx, causeReads, repo, run, cache); err == nil {
+			base = append(base, BaseFilesOf(BaseRun{Run: id, Attempt: max(run.Attempt, 1)}, f.Jobs)...)
+		}
+	}
+	return base
+}
+
 func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	group, found, err := b.Store.LastGroup(ctx, s.Repo)
 	if err != nil {

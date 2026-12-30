@@ -624,7 +624,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	}
 	var base []BaseFile
 	if read.Failures.hasFailureRecords() {
-		base = t.buildBaseFiles(ctx, s)
+		base = append(t.buildBaseFiles(ctx, s), ofa2GitHubBase(ctx, t.Journal, reads, s.Repo, s.BaseSHA, cache)...)
 	}
 	cause := read.Failures.StagingCause(changes, base)
 	cause.Complete = cause.Complete && read.MissingTestOutput == ""
