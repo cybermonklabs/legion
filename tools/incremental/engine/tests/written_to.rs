@@ -59,10 +59,21 @@ fn ran(end: &End) -> bool {
     matches!(end, End::Ran(..))
 }
 
+/// Plays a scene until the time of its file stays the same when a page of a map is written to once more. The kernel can write
+/// the pages out to the disk at any moment. The first write to a page after that moves the time, and the scene shows nothing.
+fn until_the_time_stays(scene: fn() -> bool) {
+    let shown = (0..10).any(|_| scene());
+    assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
+}
+
 /// Somebody has the input mapped and writes to it between two runs. Its time stays the same, so a digest that the first run
 /// took for it would hold in the second one.
 #[test]
 fn an_input_that_is_written_to_through_a_map_makes_its_unit_run() {
+    until_the_time_stays(an_input_is_written_to_through_a_map);
+}
+
+fn an_input_is_written_to_through_a_map() -> bool {
     let scratch = Scratch::new();
     scratch.write("in", &"a".repeat(PAGE));
     let (input, out) = (scratch.path("in"), scratch.path("out"));
@@ -82,19 +93,26 @@ fn an_input_that_is_written_to_through_a_map_makes_its_unit_run() {
     assert_eq!(scratch.read("out"), "b");
     let before = time(&input);
     map.put(b'c');
-    assert_eq!(time(&input), before, "the write moved the time, so this shows nothing");
+    if time(&input) != before {
+        return false;
+    }
     let end = &scratch.drive(&mut plugin)["u"];
     assert_eq!(scratch.read("out"), "c", "a result of the old bytes was kept: {end:?}");
     // Once nobody can write to it any more, it is as any other file.
     drop(map);
     assert!(ran(&scratch.drive(&mut plugin)["u"]));
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    true
 }
 
 /// The unit leaves its output mapped, and what it left behind writes to it after the store took a copy. The time of the
 /// output stays the same, so nothing would show that the output is not what the store has.
 #[test]
 fn an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept() {
+    until_the_time_stays(an_output_is_written_to_through_a_map_after_its_unit_ended);
+}
+
+fn an_output_is_written_to_through_a_map_after_its_unit_ended() -> bool {
     let scratch = Scratch::new();
     scratch.write("in", "a");
     scratch.write("out", &"a".repeat(PAGE));
@@ -113,11 +131,14 @@ fn an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept()
     assert!(ran(&scratch.drive(&mut plugin)["u"]));
     let before = time(&out);
     map.put(b'c');
-    assert_eq!(time(&out), before, "the write moved the time, so this shows nothing");
+    if time(&out) != before {
+        return false;
+    }
     let ends = scratch.drive(&mut plugin);
     assert_eq!(first(&out), "b", "the output is not what the unit made: {:?}", ends["u"]);
     assert!(ran_without(&ends["u"], "incomplete/output_open", "its output text"), "{:?}", ends["u"]);
     assert!(ran_without(&ends["u"], "incomplete/output_open", "open for writing"), "{:?}", ends["u"]);
+    true
 }
 
 /// A unit sees a file in part that somebody has open for writing when the store takes a copy of it. That says nothing of what
