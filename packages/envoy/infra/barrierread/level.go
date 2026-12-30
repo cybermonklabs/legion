@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/natsversion"
@@ -140,7 +141,7 @@ func checkServers(in Inputs, sts StatefulSet, reading census.Reading, needed int
 		return &Refusal{Rule: RuleHubChanged, Object: in.HubStatefulSet,
 			message: fmt.Sprintf("the StatefulSet %s changed after the census read it, so its servers can be at another login level now: run the check again", in.HubStatefulSet)}
 	}
-	declared := census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas)
+	declared := kubeclient.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas)
 	silent := slices.Clone(declared)
 	var undeclared, unread, below []string
 	for _, s := range reading.Servers {
