@@ -148,7 +148,6 @@ export function SelectedWordsBar(): ReactNode {
     document.addEventListener("pointercancel", up, true);
     document.addEventListener("focusin", schedule);
     window.addEventListener("scroll", schedule, true);
-    window.addEventListener("resize", schedule);
     return () => {
       window.clearTimeout(timer);
       redraws.delete(read);
