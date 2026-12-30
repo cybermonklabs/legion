@@ -100,7 +100,7 @@ func judgeRun(jobs []RunJob, head string) RunState {
 }
 
 type causeCache struct {
-	failures map[runKey]RunFailures
+	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
@@ -139,9 +139,9 @@ func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause
 
 func readRunFailures(ctx context.Context, reads CauseReads, repo string, run GroupRun, cache *causeCache) (RunFailures, error) {
 	if cache.failures == nil {
-		cache.failures = map[runKey]RunFailures{}
+		cache.failures = map[stagingEvidenceKey]RunFailures{}
 	}
-	key := runKey{run.ID, max(run.Attempt, 1)}
+	key := stagingEvidenceKey{run: runKey{run.ID, max(run.Attempt, 1)}, head: run.HeadSHA, base: run.BaseSHA}
 	failures, held := cache.failures[key]
 	if !held {
 		var err error
@@ -199,4 +199,9 @@ func causeMemberChanges(ctx context.Context, reads CauseReads, repo string, memb
 		changes = append(changes, change)
 	}
 	return changes, nil
+}
+
+type stagingEvidenceKey struct {
+	run        runKey
+	head, base string
 }

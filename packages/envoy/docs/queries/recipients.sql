@@ -1,7 +1,7 @@
 -- Eligible recipients for each stored message, by subject family and recipient kind (κ_f).
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
--- read; consumers, the consumer-list reads (schemas.md).
+-- read; consumers, the consumer-list reads.
 -- Answers, for each family and recipient kind (`session`, `role`, `durable`), a `recipients` row:
 -- the messages of the family that the stream stored in the window, and the sum over them of each
 -- message's distinct recipients of that kind. Recipients for each message are recipients over

@@ -51,6 +51,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_client": struct(
+        label = "//bazel/postgres:server_dispatch_client",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_client",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
         env = {
@@ -212,6 +219,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_stage_visits_check_steps_bounded": struct(
+        label = "//bazel/clickhouse:server_before_stage_visits_check_steps_bounded",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063100",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_stage_visits_check_steps_bounded.http}",
         },
         data = [],
     ),
