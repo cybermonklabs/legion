@@ -1,0 +1,146 @@
+import type { NewsEntry } from "../../src/native-old/session-news";
+import type { Debts } from "./list-order-debts";
+import type { Fault, Outside } from "./list-order-facts";
+import type { ListHost } from "./list-order-host";
+
+/** The mark of rule 9 and the saves that a list or the question for the host's list has to wait for. */
+export class MarkJudge {
+  readonly #fault: Fault;
+  readonly #host: ListHost;
+  readonly #debts: Debts;
+  hasGap = false;
+  readonly #holding = new Map<number, string>();
+  readonly #ofAnswers = new Set<number>();
+  readonly #ofQuestions = new Set<number>();
+  #isPast = false;
+
+  constructor(host: ListHost, debts: Debts, fault: Fault) {
+    this.#host = host;
+    this.#debts = debts;
+    this.#fault = fault;
+  }
+
+  starts(): void {
+    this.hasGap = false;
+    this.#holding.clear();
+    this.#ofAnswers.clear();
+    this.#ofQuestions.clear();
+    this.#isPast = false;
+  }
+
+  hasNoList(): void {
+    this.#isPast = false;
+  }
+
+  /** The saves that hold back each list. */
+  get holding(): readonly string[] {
+    return [...this.#holding.values()];
+  }
+
+  goesOut({ news }: NewsEntry): void {
+    if (
+      news.listAskIsOver &&
+      (this.#debts.question?.waiting !== undefined || this.#ofQuestions.size > 0)
+    )
+      this.#fault("rule 9: the mark ends while a list waits for the host and its save");
+  }
+
+  saved(id: number): void {
+    this.#holding.delete(id);
+    this.#ofAnswers.delete(id);
+    this.#ofQuestions.delete(id);
+  }
+
+  isPastGaps(canRead: boolean): boolean {
+    if (!canRead || (this.#isPast && !this.#host.disk.listWasAsked)) return false;
+    this.#isPast = true;
+    return true;
+  }
+
+  hears(
+    fresh: readonly NewsEntry[],
+    how: {
+      readonly own?: NewsEntry;
+      readonly isRestored: boolean;
+      readonly isAnswer: boolean;
+      readonly isQuestion: boolean;
+    }
+  ): void {
+    const { own, isRestored, isAnswer, isQuestion } = how;
+    for (const { id, news } of fresh) {
+      const isWord = news.listWasAsked || news.listAskIsOver || news.followsGone;
+      if (isAnswer && !isWord) this.#ofAnswers.add(id);
+    }
+    if (own !== undefined && isRestored) this.#holding.set(own.id, "a restored topic");
+    if (own !== undefined && isQuestion) this.#ofQuestions.add(own.id);
+  }
+
+  hearsMarks(fresh: readonly NewsEntry[], saves: readonly NewsEntry[], isGone: boolean): void {
+    for (const { id, news } of fresh) {
+      if (news.listWasAsked) {
+        this.#holding.set(id, "the mark");
+        if (this.#debts.lost === undefined)
+          this.#fault("rule 9: the mark is written without no_list");
+      }
+      if (news.followsGone) this.#holding.set(id, "the empty list");
+      if (news.listAskIsOver && (!this.#isPast || this.hasGap || this.#debts.lost !== undefined))
+        this.#fault("rule 9: the mark is ended before a page is past the gaps");
+    }
+    if (fresh.some(({ news }) => news.followsGone) !== isGone)
+      this.#fault("rule 7: the host is told at the wrong time that its follows are gone");
+    for (const [id, what] of this.#holding)
+      if (what === "the mark" && !saves.some((entry) => entry.id === id)) this.#holding.delete(id);
+    const ends = saves.filter(({ news }) => news.listAskIsOver);
+    if (this.lacksMark(saves) && !this.#isMarked(saves, "queued") && !this.#isEndOut)
+      this.#fault("rule 9: the mark is not written after no_list");
+    if (
+      this.#host.disk.listWasAsked &&
+      this.#isPast &&
+      !this.hasGap &&
+      this.#debts.lost === undefined &&
+      this.#debts.question === undefined &&
+      this.#ofQuestions.size === 0 &&
+      ends.length === 0
+    )
+      this.#fault("rule 9: the end of the mark is not written");
+  }
+
+  get #isEndOut(): boolean {
+    return this.#host.saving?.news.listAskIsOver === true;
+  }
+
+  #isMarked(saves: readonly NewsEntry[], where: "saved" | "queued"): boolean {
+    let isMarked = this.#host.disk.listWasAsked;
+    for (const { news } of saves) {
+      if (news.listAskIsOver) isMarked = false;
+      if (news.listWasAsked && where === "queued") isMarked = true;
+    }
+    return isMarked;
+  }
+
+  lacksMark(saves: readonly NewsEntry[]): boolean {
+    return (
+      this.#debts.lost !== undefined && !this.#debts.isOfNew && !this.#isMarked(saves, "saved")
+    );
+  }
+
+  asksHost({ isHostAsked, saves }: Outside): void {
+    const question = this.#debts.question;
+    if (question === undefined) {
+      if (isHostAsked) this.#fault("rule 7: the host is asked, though nothing needs its list");
+      return;
+    }
+    const tooEarly =
+      (question.endOut !== undefined &&
+        "rule 9: the host is asked before the save that ends the mark has its result") ||
+      (question.waiting === undefined &&
+        this.lacksMark(saves) &&
+        "rule 9: the host is asked before the mark is saved") ||
+      (this.#ofAnswers.size > 0 &&
+        "rule 7: the host is asked before it has saved the answers of earlier lists");
+    if (tooEarly !== false) {
+      if (isHostAsked) this.#fault(tooEarly);
+    } else if (!isHostAsked && this.#holding.size === 0 && !this.#isEndOut)
+      this.#fault("rule 7: the host is not asked for its list");
+  }
+}
