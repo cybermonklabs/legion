@@ -40,7 +40,7 @@ func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	if !ok {
 		return askroutes.Caller{}, ErrNoAdmittedCaller
 	}
-	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential}
+	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential, Session: RequestSession(r)}
 	if caller.Credential == nil {
 		caller.Credential = scopelessCredential
 	}
@@ -64,8 +64,6 @@ func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Ac
 func (k AskKit) ChargeActing(r *http.Request, session string) {
 	accesslog.NoteActingSession(r.Context(), session)
 }
-
-func (k AskKit) SessionParameter(r *http.Request) string { return RequestSession(r) }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)
