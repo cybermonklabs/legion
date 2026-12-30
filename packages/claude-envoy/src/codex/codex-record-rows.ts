@@ -341,11 +341,14 @@ export function createCodexRecordRows(options: {
       const end = base?.endByteOffset ?? content.complete
       through.set(rollout, Math.max(end, through.get(rollout) ?? 0))
       const next = content.head?.base
-      if (next === "unreadable" && successors.length === 0) {
+      if (next === "unreadable" && rollout.owner === options.thread) {
         throw new Error("a Codex rollout names a history it cannot go on from")
       }
       if (next === undefined || next === "unreadable") {
-        if (next === "unreadable" || content.firstUnread === 0) isCut = true
+        if (next === "unreadable" || content.firstUnread === 0) {
+          isCut = true
+          sourceReads.tellDamaged(rollout.path)
+        }
         return
       }
       const [latest = rollout] = successors

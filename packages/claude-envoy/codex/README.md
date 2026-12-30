@@ -71,7 +71,8 @@ Codex runs none of its hooks again.
 
 The plugin's `UserPromptSubmit` hook is new. After the update that brings it, a person approves it in
 Codex once. Until then nothing changes: after a `/resume` to a thread that Codex still holds, the
-session that the person left keeps the Envoy registration and gets the messages.
+session that the person left keeps the Envoy registration and gets the messages. The notice that no
+messages come, and the one that they come again, show only at a tool call until then.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
@@ -116,7 +117,8 @@ An older thread whose rollout is deleted stops nothing: what the record says is 
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
 One that is damaged from its first row, or whose first row names a history that nothing can go on from, does not: the session goes on without what lies behind it, and the log names the rollout.
 The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
-Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
+Only the root's hooks take from the inbox: PostToolUse takes each waiting item, and UserPromptSubmit takes only the notices that no messages come and that they come again.
+A hook is the root's where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.

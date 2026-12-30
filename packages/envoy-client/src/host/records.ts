@@ -834,7 +834,7 @@ interface DecodedRecord {
   readonly canonical: string;
 }
 
-export const UNSUPPORTED_RECORD = "Unsupported required host record semantics";
+const broken = (reason: string): Unavailable => ({ kind: "unavailable", reason, damaged: true });
 
 function decode(input: string | unknown): HostRead<DecodedRecord> {
   let value: unknown = input;
@@ -845,10 +845,10 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
     value = typeof input === "string" ? JSON.parse(input) : input;
     canonical = typeof input === "string" ? JSON.stringify(value) : raw;
   } catch {
-    return { kind: "unavailable", reason: "Invalid complete host record JSON" };
+    return broken("Invalid complete host record JSON");
   }
   const envelope = optionalEnvelope.safeParse(value);
-  if (!envelope.success) return { kind: "unavailable", reason: "Invalid host record envelope" };
+  if (!envelope.success) return broken("Invalid host record envelope");
   const head = envelope.data;
   const decoded = (record: HostRecord | undefined): HostRead<DecodedRecord> => ({
     kind: "found",
@@ -856,11 +856,11 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
   });
   if (head.format !== 1 || !Object.hasOwn(kinds, head.kind)) {
     return head.required
-      ? { kind: "unavailable", reason: UNSUPPORTED_RECORD }
+      ? { kind: "unavailable", reason: "Unsupported required host record semantics" }
       : decoded(undefined);
   }
   const parsed = HostRecordSchema.safeParse(value);
-  if (!parsed.success) return { kind: "unavailable", reason: `Invalid ${head.kind} host record` };
+  if (!parsed.success) return broken(`Invalid ${head.kind} host record`);
   return decoded(parsed.data as HostRecord);
 }
 
@@ -1085,10 +1085,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         return { kind: "unavailable", reason: "Host record belongs to another binding" };
       const previous = batchIds.get(head.id) ?? ids.get(head.id);
       if (previous !== undefined && previous !== canonical)
-        return {
-          kind: "unavailable",
-          reason: "Host record id was reused with different content",
-        };
+        return broken("Host record id was reused with different content");
       batchIds.set(head.id, canonical);
       batch.push({ decoded: decoded.value, repeated: previous !== undefined });
       if (previous !== undefined) continue;
@@ -1102,27 +1099,18 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         };
       if (record.kind === "initialization") {
         if (boundary !== undefined && record.payload.firstUpgradedAt < boundary)
-          return {
-            kind: "unavailable",
-            reason: "Host takeover boundary moved backwards",
-          };
+          return broken("Host takeover boundary moved backwards");
         boundary = record.payload.firstUpgradedAt;
       }
       if (record.kind === "command-state" && namesOf(record.payload.identity).length === 0)
-        return {
-          kind: "unavailable",
-          reason: "Command record has no message identity",
-        };
+        return broken("Command record has no message identity");
       if (record.kind === "completion") batchCompletions.add(record.id);
       if (
         record.kind === "display-confirmed" &&
         !completionById.has(record.payload.completionId) &&
         !batchCompletions.has(record.payload.completionId)
       )
-        return {
-          kind: "unavailable",
-          reason: "Display confirmation has no matching completion",
-        };
+        return broken("Display confirmation has no matching completion");
       let row: RowReference | undefined;
       switch (record.kind) {
         case "completion":

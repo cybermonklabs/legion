@@ -10,7 +10,6 @@ export interface CodexTakeoverOptions {
   readonly binding: Binding
   readonly records: CodexHostRecords
   readonly stateDirectory: string
-  readonly sourceReads: CodexSourceReads
   readonly listenerTopics: () => Promise<readonly string[] | undefined>
 }
 
@@ -61,12 +60,18 @@ async function earlierRuns(
 export async function takeOverCodexRecords(
   options: CodexTakeoverOptions,
 ): Promise<HostRead<RecordView>> {
-  const { binding, records, sourceReads, stateDirectory } = options
+  const { binding, records, stateDirectory } = options
   try {
     const threads = await records.nameThread()
     if (threads.kind !== "found") return threads
     const sources = await records.sourceThreads()
-    const runs = await earlierRuns(binding, threads.value, sources, stateDirectory, sourceReads)
+    const runs = await earlierRuns(
+      binding,
+      threads.value,
+      sources,
+      stateDirectory,
+      records.sourceReads,
+    )
     const opened = await takeOverClaudeRecords({
       ...options,
       records: {

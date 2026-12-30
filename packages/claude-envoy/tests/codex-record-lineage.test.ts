@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { basename, join } from "node:path"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
@@ -237,6 +244,8 @@ test("a fork takes mail although the rollout behind it names a history that noth
   await run.start(run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD }))
   expect(run.takesNoMail()).toBe(false)
   expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
+  const rollout = realpathSync(source.path)
+  expect(run.logs(`the start of the Codex rollout ${rollout} is damaged`)).toBe(true)
 })
 
 type Conversation = ReturnType<typeof open>
