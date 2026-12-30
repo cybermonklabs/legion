@@ -47,6 +47,7 @@ go_library(
         "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
+        "upkeep_clock.go",
         "version_form.go",
         "whole_read.go",
     ],
