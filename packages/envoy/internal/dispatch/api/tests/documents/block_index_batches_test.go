@@ -34,11 +34,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The sizes make a pass that commits every 2,000 rows commit more than once: a first index writes a
-// row for each item, and a version that rewords half the items writes one and deletes one for each.
+// The sizes make a pass that commits every rowsOfABatch rows commit more than once: a first index
+// writes a row for each item, and a version that rewords half the items writes one and deletes one
+// for each.
 const (
-	itemsOfAFirstIndex   = 4_200
-	itemsOfAChangedIndex = 3_000
+	rowsOfABatch         = 100
+	itemsOfAFirstIndex   = 210
+	itemsOfAChangedIndex = 150
 )
 
 const killedPassesAtMost = 12
@@ -215,7 +217,7 @@ type batchedIssues struct {
 
 func newBatchedIssues(t *testing.T, spec batchedText, items string) *batchedIssues {
 	t.Helper()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, DeferBlockIndexBlocks: rowsOfABatch})
 	apitest.CreateReferenceAPIProject(t, handler, "BATCH")
 	commits := &blockCommits{}
 	issues := &batchedIssues{
@@ -269,7 +271,7 @@ func (r *batchedIssues) pass(ctx context.Context) error {
 	r.t.Helper()
 	service := docs.New(docs.Deps{
 		Store: r.traced, Origins: apitest.TestOrigins, Settle: time.Hour, Logger: apitest.TestServerLogger(r.t),
-		ShutdownLeavesOwedSettlements: true,
+		ShutdownLeavesOwedSettlements: true, DeferBlockIndexBlocks: rowsOfABatch, BlockIndexBatch: rowsOfABatch,
 	})
 	testcleanup.Add(r.t, func() { _ = docstest.Shutdown(r.t, context.Background(), service) })
 	_, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
@@ -454,7 +456,7 @@ func TestCoverageAndTheTreeAnswerAsBeforeUntilTheLastBatchOfAHalfChangedDocument
 	t.Parallel()
 	standing := numberedItems(0, itemsOfAChangedIndex, "stands")
 	changed := numberedItems(0, itemsOfAChangedIndex/2, "stands") +
-		numberedItems(itemsOfAChangedIndex/2, itemsOfAChangedIndex-100, "changed")
+		numberedItems(itemsOfAChangedIndex/2, itemsOfAChangedIndex-5, "changed")
 
 	issues := newBatchedIssues(t, specWithR4, "")
 	// The check keeps its pointer while the next version of the spec drops r4. The version that
@@ -571,7 +573,7 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 	// The bound leaves to the pass each document of more than one block, so that a short version of a
 	// long document is the pass's too.
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Settle: time.Hour, Clock: clocktest.Held(), Tracer: commits, DeferBlockIndexBlocks: 1,
+		Settle: time.Hour, Clock: clocktest.Held(), Tracer: commits, DeferBlockIndexBlocks: 1, BlockIndexBatch: rowsOfABatch,
 	})
 	service := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")

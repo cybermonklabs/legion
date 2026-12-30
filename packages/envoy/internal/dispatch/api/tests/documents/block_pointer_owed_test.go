@@ -8,7 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func requireNoRetry(t *testing.T, name string, response *httptest.ResponseRecorder, code string, words ...string) {
@@ -41,6 +46,63 @@ func TestAPointerAtABlockTheOwedVersionRetypesAsksForARetry(t *testing.T) {
 	}
 	rig.Reconcile()
 	apitest.WantStatus(t, "the same upload once indexed", upload(), http.StatusCreated)
+}
+
+// beforeOwedRead calls run once, before the statement that reads whether a document owes its index.
+// pgx calls a tracer in the goroutine that sends the statement, so the write waits for run.
+type beforeOwedRead struct {
+	run atomic.Pointer[func()]
+}
+
+func (h *beforeOwedRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select true as held") && strings.Contains(data.SQL, "owed.number") {
+		if run := h.run.Swap(nil); run != nil {
+			(*run)()
+		}
+	}
+	return ctx
+}
+
+func (h *beforeOwedRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAPointerWhoseTargetIsIndexedBetweenTheTwoReadsLands(t *testing.T) {
+	t.Parallel()
+	hook := &beforeOwedRead{}
+	rig := testserver.NewOwedSpecRigOn(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: hook})
+	// The write of another issue holds no lock that the pass over the spec needs.
+	child := apitest.CreateChildIssue(t, rig.Handler, "OWED", rig.Issue, "# Scope\n")
+	upload := func(ref string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/artifacts",
+			map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", ref)}, "alice")
+	}
+	rig.RequireOwed("the upload while the spec owes its index", upload(rig.Address("r1")))
+
+	service, ok := testserver.DocumentServiceOf(rig.Deps.Docs)
+	if !ok {
+		t.Fatalf("document service is %T, want *docs.Service", rig.Deps.Docs)
+	}
+	indexed, ended := false, make(chan error, 1)
+	run := func() {
+		go func() {
+			_, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+			ended <- err
+		}()
+		// A later step of the tick waits for the lock that the upload holds, so the upload cannot wait for the tick's end.
+		testwait.Eventually(t, "the pass indexes the version that the spec owes", func() bool {
+			version := apitest.BlockIndexVersion(t, rig.Database, rig.SpecID)
+			return version != nil && *version == rig.Owed
+		})
+		indexed = true
+	}
+	hook.run.Store(&run)
+	response := upload(rig.Address("r1"))
+	if !indexed {
+		t.Fatal("the upload read nothing about an owed index, so no pass ran between its reads")
+	}
+	if err := testwait.Receive(t, "the tick beside the upload", ended); err != nil {
+		t.Fatalf("the tick beside the upload: %v", err)
+	}
+	apitest.WantStatus(t, "the upload whose target the pass indexed between the two reads", response, http.StatusCreated)
 }
 
 func TestAPointerAtARetiredDocumentsOwedBlockIsRefusedForGood(t *testing.T) {

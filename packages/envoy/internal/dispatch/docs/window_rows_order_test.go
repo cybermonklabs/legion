@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -41,12 +41,13 @@ func (e waitingEmbedder) Embed(ctx context.Context, texts []string, inputType em
 	return e.Embedder.Embed(ctx, texts, inputType)
 }
 
-// In each round the write of the windows stands at one of its rows, and holds those before it, when the worker comes to
-// write its vectors. It goes on once the worker waits for a row too. The blocks stand in the reverse order of their ids,
-// and the worker finds its rows by their keys, as in a large table, so writes in two orders meet in every round.
+// In each round another connection holds one row in the middle. The write of the windows stops at that row and holds
+// those before it in its own order, and then the worker comes to write its vectors. The blocks stand in the reverse
+// order of their ids, and the worker finds its rows by their keys, as in a large table, so writes in two orders each
+// hold a row that the other needs once the row in the middle is let go.
 func TestWindowsAndTheWorkersWriteNeverDeadlock(t *testing.T) {
 	t.Parallel()
-	const rounds, sections = 100, 30
+	const sections = 30
 	ctx := testwait.Context(t)
 	database, service := blockIndexService(t)
 	var markdown strings.Builder
@@ -87,33 +88,19 @@ func TestWindowsAndTheWorkersWriteNeverDeadlock(t *testing.T) {
 			config.ConnConfig.RuntimeParams[plan] = "off"
 		}
 	})
-	const gate = 7364
-	for _, statement := range []string{
-		`create sequence written_rows`,
-		`create function stand_at_the_gate() returns trigger language plpgsql as $$ begin
-			if nextval('written_rows') = 1000 then perform pg_advisory_xact_lock(7364); end if;
-			return new;
-		end $$`,
-		`create trigger stand_at_the_gate before update on embeddings for each row
-			when (new.content_hash is distinct from old.content_hash) execute function stand_at_the_gate()`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("put a gate into the write of the windows: %v", err)
-		}
-	}
-	holder, err := database.Pool.Acquire(ctx)
+	rows, err := database.Pool.Query(ctx, `
+		select id from embeddings where kind = $1 and split_part(id, '#', 1) = $2 order by id
+	`, refs.DocumentWindowKind, document)
 	if err != nil {
-		t.Fatalf("take a connection to hold the gate: %v", err)
+		t.Fatalf("read the ids of the windows: %v", err)
 	}
-	testcleanup.Add(t, func() {
-		if _, err := holder.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock_all()`); err != nil {
-			t.Errorf("open the gate: %v", err)
-		}
-		holder.Release()
-	})
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) != sections {
+		t.Fatalf("the document has the windows %v (%v), want one for each of the %d sections", ids, err, sections)
+	}
 	awaitWaiting := func(round, sessions int, what string) {
 		t.Helper()
-		testwait.Eventually(t, fmt.Sprintf("round %d of %d: %s", round, rounds, what), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("round %d: %s", round, what), func() bool {
 			var waiting int
 			if err := database.Pool.QueryRow(ctx, `
 				select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
@@ -124,13 +111,10 @@ func TestWindowsAndTheWorkersWriteNeverDeadlock(t *testing.T) {
 		})
 	}
 
-	for round := range rounds {
+	for round := 1; round < sections-1; round++ {
 		title := fmt.Sprintf("The title of round %d", round)
 		if _, err := database.Pool.Exec(ctx, `update artifacts set name = $2 where id = $1::uuid`, document, title); err != nil {
 			t.Fatalf("round %d: change the text of every window: %v", round, err)
-		}
-		if _, err := holder.Exec(ctx, `select setval('written_rows', 999 - $1::bigint), pg_advisory_lock($2)`, round%(sections-1), gate); err != nil {
-			t.Fatalf("round %d: close the gate: %v", round, err)
 		}
 		claimed, write := make(chan struct{}, 1), make(chan struct{})
 		windowed, embedded := make(chan error, 1), make(chan error, 1)
@@ -139,33 +123,41 @@ func TestWindowsAndTheWorkersWriteNeverDeadlock(t *testing.T) {
 			embedded <- err
 		}()
 		testwait.Receive(t, "the worker's claim of the document's rows", claimed)
+		middle, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("round %d: begin the hold of a row: %v", round, err)
+		}
+		defer middle.Rollback(ctx)
+		if tag, err := middle.Exec(ctx, `select from embeddings where kind = $1 and id = $2 for update`, refs.DocumentWindowKind, ids[round]); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("round %d: hold window %s: %v, %d rows", round, ids[round], err, tag.RowsAffected())
+		}
 		go func() {
 			_, err := service.windowDocument(ctx, document)
 			windowed <- err
 		}()
-		awaitWaiting(round, 1, "the write of the windows stands at the gate")
+		awaitWaiting(round, 1, "the write of the windows stops at the row in the middle")
 		close(write)
 		awaitWaiting(round, 2, "the worker waits for a row that the write of the windows holds")
-		if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, gate); err != nil {
-			t.Fatalf("round %d: open the gate: %v", round, err)
+		if err := middle.Rollback(ctx); err != nil {
+			t.Fatalf("round %d: let the row in the middle go: %v", round, err)
 		}
 		windowErr := testwait.Receive(t, "the write of the document's windows", windowed)
 		workerErr := testwait.Receive(t, "the worker's batch", embedded)
 		for side, err := range map[string]error{"the write of the windows": windowErr, "the worker's batch": workerErr} {
 			switch {
 			case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
-				t.Fatalf("round %d of %d: %s ended by a deadlock: %v", round, rounds, side, err)
+				t.Fatalf("round %d: %s ended by a deadlock: %v", round, side, err)
 			case err != nil:
-				t.Fatalf("round %d of %d: %s: %v", round, rounds, side, err)
+				t.Fatalf("round %d: %s: %v", round, side, err)
 			}
 		}
 		windows := windowTextsOf(t, database, refs.DocumentWindowKind, document)
 		if len(windows) != sections {
-			t.Fatalf("round %d of %d left %d windows, want one for each of the %d sections", round, rounds, len(windows), sections)
+			t.Fatalf("round %d left %d windows, want one for each of the %d sections", round, len(windows), sections)
 		}
 		for id, text := range windows {
 			if !strings.HasPrefix(text, title+"\n\n") {
-				t.Fatalf("round %d of %d: window %s holds %q, want the text under the title %q", round, rounds, id, text, title)
+				t.Fatalf("round %d: window %s holds %q, want the text under the title %q", round, id, text, title)
 			}
 		}
 	}

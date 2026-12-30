@@ -15,6 +15,7 @@ import (
 type DocsTestOptions struct {
 	DocumentTestHooks     bool
 	DeferBlockIndexBlocks int
+	BlockIndexBatch       int
 	Persistence           func(*store.Store) docs.VersionedStore
 	DocumentSocket        bool
 	DocumentLogger        *slog.Logger
@@ -40,6 +41,7 @@ func DocsTestSocketIdentity(options DocsTestOptions, database *store.Store) iden
 func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.Logger = cmp.Or(options.DocumentLogger, deps.Logger)
 	deps.DeferBlockIndexBlocks = options.DeferBlockIndexBlocks
+	deps.BlockIndexBatch = options.BlockIndexBatch
 	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle

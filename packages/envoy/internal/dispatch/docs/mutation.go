@@ -570,7 +570,21 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return writing, found, markOwedTargets(ctx, tx, writing.Document, pointers, found, caller.reader)
+		indexed, err := markOwedTargets(ctx, tx, writing.Document, pointers, found, caller.reader)
+		if err != nil || !indexed {
+			return writing, found, err
+		}
+		// The pass can index a document between the read of its types and that of what it owes.
+		_, again, err := refs.BlockTargets(ctx, tx, artifactID, address, offsets, pointers, caller.actor)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		for nodeID, target := range found {
+			if target.Unsettled != nil {
+				again[nodeID] = target
+			}
+		}
+		return writing, again, nil
 	}); err != nil {
 		return err
 	}
@@ -583,10 +597,12 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	})
 }
 
-func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, readerOf func(context.Context) (model.Actor, error)) error {
+// markOwedTargets marks each target that found does not admit and that an owed index can still give
+// its type. indexed says that such a target stands in a document that owes no index.
+func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, readerOf func(context.Context) (model.Actor, error)) (indexed bool, err error) {
 	if readerOf == nil {
 		// A write that the server makes for itself carries no caller, and nobody sends it again.
-		return nil
+		return false, nil
 	}
 	documents := map[string]refs.OwedBlock{}
 	for _, pointer := range pointers {
@@ -600,12 +616,14 @@ func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []
 		if !asked {
 			reader, err := readerOf(ctx)
 			if err != nil {
-				return err
+				return false, err
 			}
-			if owed, _, err = refs.OwedBlockNode(ctx, tx, reader, nodeID); err != nil {
-				return err
+			var owes bool
+			if owed, owes, err = refs.OwedBlockNode(ctx, tx, reader, nodeID); err != nil {
+				return false, err
 			}
 			documents[target.Document] = owed
+			indexed = indexed || !owes
 		}
 		// A document that the caller may not see answers as one that does not exist. A retired one
 		// gets no index, so a retry would be refused for ever.
@@ -616,7 +634,7 @@ func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []
 			found[nodeID] = target
 		}
 	}
-	return nil
+	return indexed, nil
 }
 
 func addressOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (refs.DocumentAddress, error) {

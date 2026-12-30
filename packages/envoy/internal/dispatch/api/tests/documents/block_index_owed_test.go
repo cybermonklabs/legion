@@ -673,6 +673,9 @@ func TestAWrongPointerInsideTheOwedDocumentItselfIsRefusedAsBefore(t *testing.T)
 	address := rig.Address("nowhere")
 	requireNoDocumentHolds(t, "an edit of the owed spec that inserts a check serving a block that the spec does not hold",
 		rig.InsertIn(rig.SpecID, "end", apitest.CheckServing("k3", address)), "INVALID_OP", address)
+	decision := rig.Address("d1")
+	requireNoRetry(t, "an edit of the owed spec that inserts a check serving its own decision",
+		rig.InsertIn(rig.SpecID, "end", apitest.CheckServing("k3", decision)), "INVALID_OP", `"serves"`, decision, `"decision"`)
 }
 
 func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t *testing.T) {

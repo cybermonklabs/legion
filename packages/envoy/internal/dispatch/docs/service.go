@@ -89,6 +89,7 @@ type Deps struct {
 	MaxLiveRooms                  int
 	MaxDocConnections             int
 	DeferBlockIndexBlocks         int
+	BlockIndexBatch               int
 	TestHooks                     bool
 	SafeDeleteHooks               *safedeletehooks.Switches
 	EditNoticeQuiet               time.Duration
@@ -614,6 +615,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	blockBatchSize := deps.BlockIndexBatch
+	if blockBatchSize <= 0 {
+		blockBatchSize = defaultBlockBatchSize
+	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
 	processID := uuid.NewString()
 	persist := deps.Persistence
@@ -632,7 +637,7 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
-		blockBatchSize:    defaultBlockBatchSize,
+		blockBatchSize:    blockBatchSize,
 		blockPassRun:      defaultBlockPassRun,
 		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
