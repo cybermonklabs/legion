@@ -75,9 +75,12 @@ a file copy of a template migrated through that version, and `openTestStore(t)` 
 For an earlier version, `templateLadder` builds one template from the nearest earlier template it has, unless that template predates a shipped baseline that the requested version includes.
 Without a template at or above that baseline, it runs the baseline and the uncovered migrations through the requested version.
 It records the applied checksums that a file-by-file run of the test fixture would record, rather than keeping the baseline's pinned checksums.
-At the newest version, it starts with an empty template and runs `Store.Migrate` so the production baseline supplies the old schema in one step.
+The template of the newest version belongs to the server, as `Open`'s does (below), and is named `dispatch_store_v1_<16 hex>_<12 hex>`.
+`storetest.ServerTemplate` finds or makes it for the first test that asks, and each test process of that login copies the same one, also where each test runs in a process of its own.
+`migrateHeadTemplate` makes it: `Store.Migrate`, so the production baseline supplies the old schema in one step, and the search indexes.
+`server_template_test.go`, a file of the external test package `store_test`, gives the store's tests that function, since they cannot import `storetest`.
 Templates before the baseline and the down-file walk still apply individual migrations.
-The package's `TestMain` drops them all by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
+The package's `TestMain` drops the templates of earlier versions by `testdb.TeardownDeadline` counted from the tests' start, and fails the run on a drop error.
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
 After a successful rollback it keeps the same copy, so the next migration can detect changes to data that a schema dump cannot see.
@@ -172,7 +175,7 @@ drop any that a killed run left by hand when no run is going.
 
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.
-The store package's per-version templates belong to its binary too (above).
+The store package's templates of earlier versions belong to its binary too (above).
 A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its template is a file copy of Open's, or of another `Filled`'s where its `From` names one.
 `Fill` writes the rows once before the template is closed to connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
 Under `storetest.Main`, the first test that asks for a template of the binary's own makes it.
@@ -189,11 +192,11 @@ Only the server's open, `envoy-dispatch migrate`'s and an operator's command's g
 The size split applies to every open: a test's tables stay at or below the bound, unless the test gives a lower one (`store.WithLargeTableBytes`, or `DISPATCH_TEST_LARGE_TABLE_BYTES` for a Dispatch process it starts), and then its marked builds of larger tables are recorded as owed.
 
 `DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
-Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
+Under it each template `storetest` builds drops each of those indexes once it is built: Open's after its search indexes and retirements, the store package's newest (`storetest.ServerTemplate`) after its search indexes, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`.
 Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`.
-The name of each such Open template ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
+The name of each such template of Open's and of the store package's newest version ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.
-The store package's own templates drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
+The store package's templates of earlier versions drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
 `cmd/dispatch`'s tests start each Dispatch process that keeps `DISPATCH_TEST_HOOKS=1` with `DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1` under the variable, so no process builds the dropped indexes again.
 
 In a test built with `testhooks`, each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).

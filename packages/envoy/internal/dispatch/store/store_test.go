@@ -1463,9 +1463,10 @@ const latestVersion = math.MaxInt
 type templateLadder struct {
 	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
-	migrateHead func(t *testing.T, database *Store)
-	atEach      func(t *testing.T, database *Store)
-	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
+	// head answers the template of latestVersion where the ladder does not build it.
+	head   func(t *testing.T) string
+	atEach func(t *testing.T, database *Store)
+	apply  func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
 	rungs map[int]*templateRung
@@ -1498,8 +1499,8 @@ var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, erro
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 })
 
-// migratedTemplates builds historical versions from the shipped migrations. For the current
-// version it uses Store.Migrate and builds the search indexes, as boot does.
+// migratedTemplates builds historical versions from the shipped migrations. The template of the
+// current version is the server's: every test process of the login copies the same one.
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
 		t.Helper()
@@ -1510,20 +1511,38 @@ var migratedTemplates = func() *templateLadder {
 		return migrations
 	})
 	ladder.useBaseline = true
-	ladder.migrateHead = func(t *testing.T, database *Store) {
+	ladder.head = func(t *testing.T) string {
 		t.Helper()
-		if err := database.Migrate(context.Background()); err != nil {
-			t.Fatalf("migrate the head template using the production baseline: %v", err)
+		var form strings.Builder
+		for _, index := range SearchIndexes() {
+			form.WriteString(index.Statement + "\n")
 		}
-		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
-			t.Fatalf("build the search indexes on the head template: %v", err)
-		}
+		return serverTemplate(t, "dispatch_store_v1_", form.String(), migrateHeadTemplate)
 	}
 	if withoutOwableIndexes {
 		ladder.atEach = dropOwableIndexesOfTemplate
 	}
 	return ladder
 }()
+
+// migrateHeadTemplate brings an empty database to the current version with Store.Migrate, whose
+// baseline supplies the old schema in one step, and builds the search indexes, as boot does.
+func migrateHeadTemplate(databaseURL string) error {
+	ctx := context.Background()
+	database, err := Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the head template: %w", err)
+	}
+	defer database.Pool.Close()
+	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
+	}
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		return fmt.Errorf("build the search indexes on the head template: %w", err)
+	}
+	return nil
+}
 
 func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
 	t.Helper()
@@ -1575,6 +1594,9 @@ func adminDatabaseURL(t *testing.T) url.URL {
 
 func (l *templateLadder) template(t *testing.T, admin url.URL, version int) string {
 	t.Helper()
+	if version == latestVersion && l.head != nil {
+		return l.head(t)
+	}
 	baseline := 0
 	if l.useBaseline && version != latestVersion {
 		for _, migration := range slices.Backward(l.migrations(t)) {
@@ -1597,11 +1619,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	rung := &templateRung{version: version, name: name, built: make(chan struct{})}
 	l.rungs[version] = rung
 	var base *templateRung
-	if version != latestVersion || l.migrateHead == nil {
-		for _, other := range l.rungs {
-			if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
-				base = other
-			}
+	for _, other := range l.rungs {
+		if other.version >= baseline && other.version < version && !other.failed && (base == nil || other.version > base.version) {
+			base = other
 		}
 	}
 	l.mu.Unlock()
@@ -1641,9 +1661,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
-	if l.migrateHead != nil && rung.version == latestVersion {
-		l.migrateHead(t, database)
-	} else if base == nil && useBaseline {
+	if base == nil && useBaseline {
 		migrations := l.migrations(t)
 		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
