@@ -23,6 +23,7 @@ type sourceChoice struct {
 	cut         int
 	files       int
 	filesOfMain int
+	refused     []string
 }
 
 type noCut struct{ why string }
@@ -74,12 +75,15 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 	}
 	var ran []ranBy
-	var lacking, stops []string
+	var lacking, stops, refused []string
 	for _, database := range databases {
 		r := ranOf(set, database)
 		ran = append(ran, r)
 		stopped := false
 		for _, m := range set {
+			if _, ok := r.refused[m.Version]; ok {
+				refused = append(refused, r.stop(m))
+			}
 			if m.Baseline != nil || r.ran[m.Version] {
 				continue
 			}
@@ -125,7 +129,7 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 			for _, v := range versions {
 				cut = max(cut, v)
 			}
-			return sourceChoice{commit: commit, cut: cut, files: len(versions), filesOfMain: filesOfMain}, nil
+			return sourceChoice{commit: commit, cut: cut, files: len(versions), filesOfMain: filesOfMain, refused: refused}, nil
 		}
 		if len(commits) < 2 {
 			break

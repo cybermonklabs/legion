@@ -173,7 +173,13 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	c := newCutCheckout(t, nil)
 	first := c.git("rev-list", "--max-parents=0", "HEAD")
 
-	code, stdout, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	rows, err := os.ReadFile(c.recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := strings.Repeat("0", 64)
+	staging := writeRecorded(t, string(rows)+"20261130000000\t"+nextLate+"\t"+foreign+"\t"+foreign+"\n")
+	code, stdout, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded, "--recorded", "staging="+staging)
 	if code != exitDone {
 		t.Fatalf("the cut exited %d; want %d", code, exitDone)
 	}
@@ -181,7 +187,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	if strings.Contains(stdout, "CREATE TABLE") || !strings.Contains(stdout, "schema: ok") {
 		t.Error("a cut whose proof holds prints more of the proof than its verdicts, or not all of them")
 	}
-	requireWords(t, before, "adds 1 files to the 2 ", "1 files of main stay outside", first+", legion-envoy-v1.0.0")
+	requireWords(t, before, "staging records "+nextLate, foreign, "adds 1 files to the 2 ", "1 files of main stay outside", first+", legion-envoy-v1.0.0")
 	want := []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
 	if changes := c.changes(); !slices.Equal(changes, want) {
 		t.Errorf("the cut changed %q; want %q", changes, want)
@@ -307,6 +313,14 @@ func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 			t.Errorf("%s: the cut exited %d; want %d", row.name, code, row.code)
 		}
 		requireWords(t, stdout+stderr, append(row.says, "o file of the checkout changed")...)
+		_, kept, _ := strings.Cut(stdout, "The baseline that failed is ")
+		kept = strings.TrimSpace(kept)
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("%s: the run names no baseline to read: %v", row.name, err)
+		}
+		if err := os.RemoveAll(filepath.Dir(filepath.Dir(kept))); err != nil {
+			t.Fatal(err)
+		}
 		c.requireUnchanged()
 	}
 }

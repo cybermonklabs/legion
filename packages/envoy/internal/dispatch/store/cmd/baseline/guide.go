@@ -152,8 +152,8 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      cp {{.workflow}} "$scratch/.github/workflows/cold-migration-calibration.yaml"
      git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml
      git -C "$scratch" commit -m "ci: calibrate the cold migration of {{.name}}"
-     git -C "$scratch" push --force origin HEAD:refs/heads/{{.branch}}
-     git worktree remove --force "$scratch"
+     git -C "$scratch" push --force origin HEAD:refs/heads/{{.branch}} &&
+       git worktree remove --force "$scratch"
 
 3. Read the state and the conclusion of the run:
      gh run list --branch {{.branch}}
@@ -166,8 +166,8 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 4. Get the three records of the run, delete the scratch branch, and give the records to this command:
      records=$(mktemp -d)
-     gh run download --dir "$records" "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
-     git push origin --delete {{.branch}}
+     gh run download --dir "$records" "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')" &&
+       git push origin --delete {{.branch}}
      {{.command}} --calibration "$records"
 {{- if .isNew}}
 
@@ -236,9 +236,10 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 2. Merge the tip of main:
      git fetch origin main
      git merge origin/main
-   If the merge prints "Already up to date.", read the result below and go to step 3.
-   If not, run this command again before you go on, because main can change a file that the baseline covers:
+   If the merge prints "Already up to date.", the result below holds.
+   If not, main can have a change to a file that the baseline covers. Run this command again, and read the result that it prints in this place:
      {{.command}}
+   The calibration stays valid after the merge.
 {{- if .statements}}
    The result: after the source commit, main changed a statement in these files, and the new baseline covers them:
 {{- range .statements}}
@@ -267,13 +268,16 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 4. Run these tests at the commit that you now have. CI does not run all of them before a merge:
      bazel test{{range .tests}} \
        {{.}}{{end}}
-   In a Legion pod, push the branch and give the tests to the build service:
+   In a Legion pod, do not use that command. Push the branch and give the tests to the build service:
      git push origin HEAD
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)"{{range .tests}} \
        --bazel {{.}}{{end}}
+   If a test fails, correct the cause, commit the correction, and run the tests again.
    If store_test fails in a test that reads the whole set of migrations, correct that test. It must leave out the baselines. A baseline is a migration whose Baseline is not nil.
 
-5. Open the pull request. Write in its body:
+5. Push the branch, if you did not push it in step 4:
+     git push origin HEAD
+   Then open the pull request. Write in its body:
    - each database that you named, how you found it, and when you read it
    - the source commit: {{.from}}
    - the calibration: {{.job}}

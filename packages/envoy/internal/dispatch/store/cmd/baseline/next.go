@@ -179,6 +179,9 @@ func (c *nextCut) cut(ctx context.Context, main string, head headSet) int {
 		c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-len(newest.Baseline.Covers), len(newest.Baseline.Covers))
 	}
 	c.printf("cut: %d files of main stay outside the new baseline, because a named database did not run them\n", chosen.filesOfMain-chosen.files)
+	for _, row := range chosen.refused {
+		c.printf("cut: the new baseline does not count this row as a file that ran: %s\n", row)
+	}
 
 	version := c.version(head.migrations)
 	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, guards: guards})
@@ -196,11 +199,6 @@ func (c *nextCut) cut(ctx context.Context, main string, head headSet) int {
 	proved, err := directoryHead(proving)
 	if err != nil {
 		return c.refuse(fmt.Errorf("the checkout's migrations with the new baseline: %w", err))
-	}
-	for _, database := range databases {
-		if !writeInventory(c.stdout, database.name, proved.migrations, database.rows) {
-			return c.refuse(fmt.Errorf("the rows of %s do not fit the new baseline, for the cause that the lines above give", database.name))
-		}
 	}
 	newest, _ := pgmigrate.NewestBaseline(proved.migrations)
 	proofLog := &verdicts{out: c.stdout}
