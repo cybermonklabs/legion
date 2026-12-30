@@ -91,13 +91,37 @@ func previousReads(sources map[string]string, targets []columnChange) (map[colum
 }
 
 // previousWrite is a change the previous release's SQL makes to a table: a DELETE, TRUNCATE or
-// MERGE, or an UPDATE of one column.
+// MERGE, or an UPDATE of one column. Unqualified says the statement names the table without a
+// schema. Unknown, when set, names SQL whose writes the check cannot read.
 type previousWrite struct {
+	Schema      string
+	Table       string
+	Kind        string
+	Column      string
+	Unqualified bool
+	Unknown     string
+	At          string
+}
+
+// previousName is a table the previous release's SQL names, at the first place it does. Schema is
+// empty when the SQL names the table without one.
+type previousName struct {
 	Schema string
 	Table  string
-	Kind   string
-	Column string
 	At     string
+}
+
+func (name previousName) String() string {
+	if name.Schema == "" {
+		return name.Table
+	}
+	return name.Schema + "." + name.Table
+}
+
+// sqlUse is what the previous release's SQL writes and which tables it names.
+type sqlUse struct {
+	Writes []previousWrite
+	Names  []previousName
 }
 
 func (write previousWrite) relation() relation {
@@ -111,8 +135,8 @@ func (write previousWrite) description() string {
 	return fmt.Sprintf("%s on %s", write.Kind, column{relation: write.relation()})
 }
 
-// previousWrites lists each distinct write in the previous release's SQL, at its first place.
-func previousWrites(sources map[string]string) ([]previousWrite, error) {
+// previousUse lists each distinct write in the previous release's SQL, at its first place.
+func previousUse(sources map[string]string) (sqlUse, error) {
 	var writes []previousWrite
 	seen := map[previousWrite]bool{}
 	err := previousSQL(sources, func(statement *pgquery.Node, at string) {
@@ -150,9 +174,9 @@ func previousWrites(sources map[string]string) ([]previousWrite, error) {
 		})
 	})
 	if err != nil {
-		return nil, err
+		return sqlUse{}, err
 	}
-	return writes, nil
+	return sqlUse{Writes: writes}, nil
 }
 
 func staticString(expr ast.Expr, info *types.Info) string {

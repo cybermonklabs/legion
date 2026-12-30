@@ -3,11 +3,21 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -260,6 +270,13 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	failedStorePackages := strings.Replace(packages, `"Action":"pass"`, `"Action":"fail"`, 1)
 	historicalBase := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + historicalFailure("d.task_launch") + failedStorePackages
 	historicalMigrated := clone + pass + recordClone + recordPass + progress + failure
+	// test2json indents a test's own continuation line by eight spaces; the daemon's process log
+	// starts its line with the date.
+	continuedFailure := func(message string) string {
+		return `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"    record_test.go:7: operation failed\n"}` + "\n" +
+			`{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"        2026/12/30 18:06:14 ERROR ` + message + `\n"}` + "\n" +
+			`{"Package":"` + record + `","Test":"TestExistingFailure","Action":"fail"}` + "\n"
+	}
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
@@ -270,6 +287,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		{"changed failure beside process log lines", processLog("2026/12/30 18:06:14") + base, clone + pass + recordClone + recordPass + processLog("2026/12/30 18:19:09") + oldFailure("missing column") + packages, "failure changed", ""},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
+		{"changed timestamped continuation of a failure", pass + recordPass + continuedFailure("relation does not exist") + packages,
+			clone + pass + recordClone + recordPass + progress + continuedFailure("permission denied") + packages, "failure changed", ""},
 		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
 		{"ordered historical failure changed", historicalBase, historicalMigrated + historicalFailure("d.native_task_start_binding") + failedStorePackages, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask failure changed", ""},
 		{"changed package failure", base, good + `{"Package":"` + record + `","Action":"output","Output":"testdb: drop the cloned database: lost connection"}` + "\n", "package failure changed", ""},
@@ -362,34 +381,26 @@ func TestReplayKeepsHistoricalClaimAssertionsInAnOrderedFixture(t *testing.T) {
 	}
 }
 
-// The statements of 20261230032324_taskway_runs_and_turn_ends.up.sql, the first migration on main
-// whose triggers and foreign keys the release check had to judge.
-const taskwayMigration = `create table taskway_runs (
-  claim_token text primary key references claims (token) on delete cascade,
-  generation bigint not null,
-  recorded_at timestamptz not null
-);
-create trigger taskway_runs_tree_fence after insert or update or delete on taskway_runs
-  for each row execute function legion_tree_fence('claim', 'claim_token');
-create trigger taskway_runs_truncate_fence before truncate on taskway_runs
-  for each statement execute function legion_tree_fence();
+// taskwayVersion is 20261230032324_taskway_runs_and_turn_ends, the first migration on main whose
+// triggers and foreign keys the release check had to judge.
+const taskwayVersion = 20261230032324
 
-create table taskway_turn_ends (
-  session text not null,
-  turn text not null,
-  claim_token text not null references claims (token) on delete cascade,
-  generation bigint not null,
-  number bigint not null,
-  record jsonb not null,
-  recorded_at timestamptz not null,
-  primary key (session, turn)
-);
-
-create index taskway_turn_ends_claim_token on taskway_turn_ends (claim_token);
-create trigger taskway_turn_ends_tree_fence after insert or update or delete on taskway_turn_ends
-  for each row execute function legion_tree_fence('claim', 'claim_token');
-create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
-  for each statement execute function legion_tree_fence();`
+// taskwayMigration reads that migration from the daemon's own migrations, so the tests judge the
+// statements the release replays.
+func taskwayMigration(t *testing.T) string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range all {
+		if migration.Version == taskwayVersion {
+			return migration.SQL
+		}
+	}
+	t.Fatalf("the daemon's migrations have no migration %d", taskwayVersion)
+	return ""
+}
 
 func TestTriggersCarryPreviousTableChecksIntoReplay(t *testing.T) {
 	t.Parallel()
@@ -423,7 +434,8 @@ func TestNewTableForeignKeysCarryParentChecksIntoReplay(t *testing.T) {
 			[]foreignKeyCheck{{Table: "claim_notes", ParentSchema: "public", ParentTable: "claims", ParentColumns: []string{"token"}}}},
 		{"reference to the parent's primary key", "create table archive.claim_notes (token text references claims);",
 			[]foreignKeyCheck{{Schema: "archive", Table: "claim_notes", ParentTable: "claims"}}},
-		{"self reference", "create table claim_notes (id bigint primary key, parent bigint references claim_notes(id));", nil},
+		{"self reference", "create table claim_notes (id bigint primary key, parent bigint references claim_notes(id));",
+			[]foreignKeyCheck{{Table: "claim_notes", ParentTable: "claim_notes", ParentColumns: []string{"id"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := classifyMigration(tc.sql)
@@ -453,12 +465,12 @@ func TestPreviousWritesNameEachTableAndColumnTheReleaseChanges(t *testing.T) {
 			"const read = `select token from claims where state = 'ready'`\n",
 		"store/writes_test.go": "package store\nconst reset = `delete from project_pauses`\n",
 	}
-	writes, err := previousWrites(sources)
+	use, err := previousUse(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, write := range writes {
+	for _, write := range use.Writes {
 		if !regexp.MustCompile(`^store/writes\.go:[0-9]+:[0-9]+$`).MatchString(write.At) {
 			t.Errorf("write %+v does not name its file:line:column", write)
 		}
@@ -482,12 +494,12 @@ func TestPreviousWritesNameEachTableAndColumnTheReleaseChanges(t *testing.T) {
 func TestReplayRefusesATriggerOnATableThePreviousReleaseHas(t *testing.T) {
 	t.Parallel()
 	trigger := triggerCheck{Migration: "m.up.sql", SQL: "create trigger claims_probe after delete on claims for each row execute function rollback_probe();", Name: "claims_probe", Table: "claims"}
-	_, err := judgeTrigger(trigger, true)
+	_, err := judgeTrigger(trigger, newTableFacts{Exists: true})
 	if err == nil || !strings.Contains(err.Error(), "trigger claims_probe on public.claims") || !strings.Contains(err.Error(), "previous release has public.claims") || !strings.Contains(err.Error(), trigger.SQL) {
 		t.Fatalf("refusal = %v, want one naming the trigger, the table and the statement", err)
 	}
 	trigger.Name, trigger.Table = "rollback_probe", "rollback_probes"
-	accepted, err := judgeTrigger(trigger, false)
+	accepted, err := judgeTrigger(trigger, newTableFacts{})
 	if err != nil || !strings.HasPrefix(accepted, replayAccepted) || !strings.Contains(accepted, "trigger rollback_probe on public.rollback_probes") {
 		t.Fatalf("judgement = %q, %v, want an acceptance naming the trigger", accepted, err)
 	}
@@ -533,7 +545,7 @@ func TestReplayJudgesANewTableForeignKeyByThePreviousWritesOfItsParent(t *testin
 			[]previousWrite{write("issues", "TRUNCATE", "")}, "TRUNCATE on public.issues at store/write.go:7:9, which cascades into public.claims"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			accepted, err := judgeForeignKey(fk, tc.childExists, tc.parent, tc.writes)
+			accepted, err := judgeForeignKey(fk, newTableFacts{Exists: tc.childExists}, tc.parent, tc.writes)
 			if tc.want == "" {
 				if err != nil || !strings.HasPrefix(accepted, replayAccepted) || !strings.Contains(accepted, "public.taskway_runs") || !strings.Contains(accepted, "public.claims") {
 					t.Fatalf("judgement = %q, %v, want an acceptance naming both tables", accepted, err)
@@ -549,7 +561,7 @@ func TestReplayJudgesANewTableForeignKeyByThePreviousWritesOfItsParent(t *testin
 
 func TestTheTaskwayMigrationPassesWhenThePreviousReleaseNeverDeletesAClaim(t *testing.T) {
 	t.Parallel()
-	result, err := classifyMigration(taskwayMigration)
+	result, err := classifyMigration(taskwayMigration(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,13 +571,432 @@ func TestTheTaskwayMigrationPassesWhenThePreviousReleaseNeverDeletesAClaim(t *te
 	writes := []previousWrite{{Schema: "public", Table: "claims", Kind: "UPDATE", Column: "message_mark_at", At: "store/wake.go:84:21"}}
 	claims := parentFacts{Exists: true, Schema: "public", Table: "claims", Columns: []string{"token"}}
 	for _, trigger := range result.triggers {
-		if _, err := judgeTrigger(trigger, false); err != nil {
+		if _, err := judgeTrigger(trigger, newTableFacts{}); err != nil {
 			t.Error(err)
 		}
 	}
 	for _, fk := range result.foreignKeys {
-		if _, err := judgeForeignKey(fk, false, claims, writes); err != nil {
+		if _, err := judgeForeignKey(fk, newTableFacts{}, claims, writes); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// olderSource is a file of the previous release's Go source that holds each statement as a
+// constant: the first statement is at store/older.go:4, the next at line 5, and so on.
+func olderSource(statements ...string) map[string]string {
+	source := "package store\n\nconst control = `select 1`\n"
+	for i, statement := range statements {
+		source += fmt.Sprintf("const statement%d = `%s`\n", i, statement)
+	}
+	return map[string]string{"store/older.go": source}
+}
+
+func TestPreviousUseReadsStatementsInsideExplainPrepareAndDo(t *testing.T) {
+	t.Parallel()
+	use, err := previousUse(olderSource(
+		"explain (analyze, costs off) delete from claims where token = $1",
+		"prepare rekey (text) as update claims set token = $1",
+		"do $$ begin truncate public.inbox; end $$",
+		"do $$ begin execute 'delete from outbox'; end $$",
+		"select pg_catalog.to_regclass('public.probe')",
+		"insert into public.probe values ($1)",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writes []string
+	for _, write := range use.Writes {
+		writes = append(writes, write.description()+" at "+write.At)
+	}
+	want := []string{
+		"DELETE on public.claims at store/older.go:4:20",
+		"UPDATE of public.claims.token at store/older.go:5:20",
+		"TRUNCATE on public.inbox at store/older.go:6:20",
+		"dynamic SQL (EXECUTE) at store/older.go:7:20",
+	}
+	if !reflect.DeepEqual(writes, want) {
+		t.Errorf("previous writes = %q, want %q", writes, want)
+	}
+	names := map[string]string{}
+	for _, name := range use.Names {
+		names[name.String()] = name.At
+	}
+	for name, at := range map[string]string{"claims": "store/older.go:4:20", "public.inbox": "store/older.go:6:20", "public.probe": "store/older.go:9:20"} {
+		if names[name] != at {
+			t.Errorf("the previous release names %s at %q, want %q (names %v)", name, names[name], at, names)
+		}
+	}
+}
+
+func TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey(t *testing.T) {
+	t.Parallel()
+	part, err := classifyMigration(probeTrigger + "\n" + probeChild + "\n" +
+		"create table public.probe_tree (id integer primary key, parent integer references public.probe_tree (id));")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.path = "candidate.up.sql"
+	refusals := errors.Join(replayRefusals(catalogOf([]migration{part}))...)
+	for _, want := range []string{
+		"trigger probe_block on public.probe: requires PostgreSQL replay",
+		"public.probe_child adds a FOREIGN KEY referencing public.claims: requires PostgreSQL replay",
+		"public.probe_tree adds a FOREIGN KEY referencing public.probe_tree: requires PostgreSQL replay",
+	} {
+		if refusals == nil || !strings.Contains(refusals.Error(), want) {
+			t.Errorf("refusals without the replay = %v, want one with %q", refusals, want)
+		}
+	}
+}
+
+func TestReplayRefusesATriggerOnANewTableThePreviousReleaseCanReach(t *testing.T) {
+	t.Parallel()
+	trigger := triggerCheck{Migration: "m.up.sql", SQL: "create trigger probe_block before insert on public.probe for each row execute function probe_block();",
+		Name: "probe_block", Schema: "public", Table: "probe"}
+	for _, tc := range []struct {
+		name  string
+		table newTableFacts
+		want  string
+	}{
+		{"nothing reaches it", newTableFacts{}, ""},
+		{"a relation of its name in another schema", newTableFacts{Shadows: []string{"review_archive.probe"}},
+			"the previous catalog's review_archive.probe shares the name probe"},
+		{"older SQL names it", newTableFacts{Named: []previousName{{Schema: "public", Table: "probe", At: "store/older.go:5:20"}}},
+			"the previous release names public.probe at store/older.go:5:20"},
+		{"older dynamic SQL", newTableFacts{Unknown: []previousWrite{{Unknown: "dynamic SQL (EXECUTE)", At: "function sweeper()"}}},
+			"the previous release runs dynamic SQL (EXECUTE) at function sweeper(), which can write any table"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accepted, err := judgeTrigger(trigger, tc.table)
+			if tc.want == "" {
+				if err != nil || !strings.HasPrefix(accepted, replayAccepted) {
+					t.Fatalf("judgement = %q, %v, want an acceptance", accepted, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), trigger.SQL) {
+				t.Fatalf("refusal = %v, want one naming %q and the statement", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplayAcceptanceNamesOnlyTheTablesThatCascade(t *testing.T) {
+	t.Parallel()
+	fk := foreignKeyCheck{Migration: "m.up.sql", SQL: "create table taskway_runs (claim_token text primary key references claims (token) on delete cascade);",
+		Table: "taskway_runs", ParentTable: "claims", ParentColumns: []string{"token"}}
+	parent := parentFacts{Exists: true, Schema: "public", Table: "claims", Columns: []string{"token"}, Sources: []cascadeSource{
+		{Schema: "public", Table: "issues", Cascades: true},
+		{Schema: "public", Table: "owners"},
+	}}
+	accepted, err := judgeForeignKey(fk, newTableFacts{}, parent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(accepted, "writes that cascade into it from public.issues;") || !strings.Contains(accepted, "no TRUNCATE on public.owners") {
+		t.Errorf("acceptance = %q, want it to name public.issues as the one table that cascades and public.owners as checked for TRUNCATE alone", accepted)
+	}
+}
+
+// The previous schemas and candidate migrations of the catalog tests.
+const (
+	claimsTable  = "create table public.claims (token integer primary key, mark integer, over boolean);\n"
+	probeTrigger = `create table public.probe (id integer primary key);
+create function public.probe_block() returns trigger language plpgsql as $$ begin raise exception 'an older write reached the new trigger'; end $$;
+create trigger probe_block before insert on public.probe for each row execute function public.probe_block();`
+	probeChild = "create table public.probe_child (token integer primary key references public.claims (token) on delete cascade);"
+)
+
+// claimsUpdated is the claims table with a BEFORE UPDATE row trigger that runs body.
+func claimsUpdated(body string) string {
+	return claimsTable + "create function public.claims_rekey() returns trigger language plpgsql as $$ " + body + " $$;\n" +
+		"create trigger claims_rekey before update of mark on public.claims for each row execute function public.claims_rekey();\n"
+}
+
+// The claims trigger and the issues trigger function of legion-v41.30.0, from
+// 20261228174929_open_check_claims_over.up.sql, on the columns they read.
+const previousClaims = `create table public.issues (key text primary key, status text not null default '');
+create table public.claims (token text primary key, issue text, state text, role text, project text,
+  over boolean not null default false, message_mark_at timestamptz);
+create function claims_over_follows_state() returns trigger language plpgsql as $$
+begin
+  new.over := claims_over(new.state, new.issue, new.role);
+  if new.over then
+    if tg_op = 'INSERT' then
+      new.message_mark_at := null;
+    elsif not old.over then
+      new.message_mark_at := null;
+    end if;
+  end if;
+  return new;
+end
+$$;
+create trigger claims_over_follows_state before insert or update of state, issue on claims
+  for each row execute function claims_over_follows_state();
+create function issues_status_moves_claims_over() returns trigger language plpgsql as $$
+declare
+  moved integer;
+begin
+  perform 1 from claims where issue = new.key for update;
+  with marked as (
+    update claims set over = claims_over_in(state, new.status, issue, role),
+        message_mark_at = case when claims_over_in(state, new.status, issue, role) then null else message_mark_at end
+      where issue = new.key and over is distinct from claims_over_in(state, new.status, issue, role)
+      returning project)
+  select count(*) into moved from marked where lower(project) = lower(split_part(new.key, '-', 1));
+  if moved > 0 then
+    insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+      values ('role_holders_publish', new.key, jsonb_build_object('issue', new.key), 0, now(), '')
+      on conflict (issue) where kind = 'role_holders_publish'
+      do update set next_at = least(outbox.next_at, excluded.next_at),
+        lease_token = case when outbox.lease_token = '' or outbox.lease_token like '%+queued-again'
+          then outbox.lease_token else outbox.lease_token || '+queued-again' end;
+  end if;
+  return null;
+end
+$$;
+create trigger issues_status_moves_claims_over after insert on issues
+  for each row execute function issues_status_moves_claims_over();
+`
+
+// replayVerdict builds the previous schema in a new database, then judges the candidate migration
+// and the previous release's Go source as the release does: the manifest the checker writes, read
+// by checkReplayCatalog against that schema. It returns the replay's output and refusal.
+func replayVerdict(t *testing.T, previous, candidate string, sources map[string]string) (string, error) {
+	t.Helper()
+	ctx := pg.InClass(context.Background(), pg.ClassBoot)
+	pool, err := pg.Open(ctx, testdb.PlainDatabase(t, "rollback_catalog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if previous != "" {
+		if err := pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(previous))
+			return err
+		}); err != nil {
+			t.Fatalf("build the previous schema: %v", err)
+		}
+	}
+	part, err := classifyMigration(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.path = "candidate.up.sql"
+	catalog := catalogOf([]migration{part})
+	if err := catalog.readPrevious(sources); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, replayCatalogManifest), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	err = checkReplayCatalog(ctx, &out, pool, dir)
+	return out.String(), err
+}
+
+func TestReplayJudgesNewTablesAgainstThePreviousCatalog(t *testing.T) {
+	t.Parallel()
+	const issuesAndClaims = `create table public.issues (key text primary key, title text, status text);
+create table public.claims (token integer primary key, issue text references public.issues (key) on delete cascade on update cascade, over boolean);
+`
+	const ownersAndClaims = `create table public.owners (id integer primary key);
+create table public.claims (token integer primary key, owner integer references public.owners (id));
+`
+	const partitionedClaims = `create table public.claims (token integer primary key) partition by range (token);
+create table public.claims_low partition of public.claims for values from (0) to (100);
+`
+	const archivedClaims = "create schema review_archive;\ncreate table review_archive.claims (token integer primary key);\n"
+	const archivedChild = "create table public.probe_child (token integer primary key references review_archive.claims (token));"
+	const sweeper = "create function public.sweeper() returns void language plpgsql as $$ begin execute 'select 1'; end $$;\n"
+	const selfReference = "create table public.probe (id integer primary key, parent integer references public.probe (id));"
+	for _, tc := range []struct {
+		name      string
+		previous  string
+		candidate string
+		older     []string
+		refusal   []string // each is in the refusal; none means the replay accepts
+		accepted  []string // each is in the replay's acceptance lines
+	}{
+		// The catalog reads themselves: the table a trigger is on, the new table, the parent's
+		// primary key, and the foreign keys the walk follows up from the parent.
+		{name: "a trigger on a table the previous release has", previous: claimsTable,
+			candidate: "create function public.claims_block() returns trigger language plpgsql as $$ begin return null; end $$;\n" +
+				"create trigger claims_block before truncate on public.claims for each statement execute function public.claims_block();",
+			refusal: []string{"trigger claims_block on public.claims: the previous release has public.claims, and its writes there would fire the trigger"}},
+		{name: "a trigger on a new table nothing reaches", previous: claimsTable, candidate: probeTrigger,
+			accepted: []string{"trigger probe_block on public.probe (candidate.up.sql)"}},
+		{name: "a child the previous release has", previous: claimsTable + "create table public.probe_child (token integer);", candidate: probeChild,
+			refusal: []string{"referencing public.claims: the previous release has public.probe_child: create table"}},
+		{name: "a delete of the parent", previous: claimsTable, candidate: probeChild, older: []string{"delete from claims where token = $1"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an update of another column of the parent", previous: claimsTable, candidate: probeChild,
+			older:    []string{"update claims set mark = $1 where token = $2"},
+			accepted: []string{"the foreign key from public.probe_child to public.claims (candidate.up.sql)"}},
+		{name: "a reference that names no column reads the parent's primary key", previous: claimsTable,
+			candidate: "create table public.probe_child (token integer references public.claims);", older: []string{"update claims set token = $1"},
+			refusal: []string{"UPDATE of public.claims.token at store/older.go:4:20"}},
+		{name: "a delete two cascading steps above the parent", previous: `create table public.root (id integer primary key);
+create table public.middle (id integer primary key, root integer references public.root (id) on delete cascade);
+create table public.claims (token integer primary key, middle integer references public.middle (id) on delete cascade);`,
+			candidate: probeChild, older: []string{"delete from root where id = $1"},
+			refusal: []string{"DELETE on public.root at store/older.go:4:20, which cascades into public.claims"}},
+		{name: "a truncate of a table the parent references without a cascade", previous: ownersAndClaims, candidate: probeChild,
+			older: []string{"truncate owners"}, refusal: []string{"TRUNCATE on public.owners at store/older.go:4:20"}},
+		{name: "a delete of a table the parent references without a cascade", previous: ownersAndClaims, candidate: probeChild,
+			older:    []string{"delete from owners where id = $1"},
+			accepted: []string{"the foreign key from public.probe_child to public.claims", "no TRUNCATE on public.owners"}},
+		{name: "an update of a key whose update cascades into the parent", previous: issuesAndClaims, candidate: probeChild,
+			older: []string{"update issues set key = $1"}, refusal: []string{"UPDATE of public.issues.key at store/older.go:4:20, which cascades into public.claims"}},
+
+		// A BEFORE UPDATE row trigger can change the key that an older UPDATE of another column
+		// leaves alone.
+		{name: "a BEFORE UPDATE trigger on the parent assigns the referenced key", previous: claimsUpdated("begin new.token := old.token + 100; return new; end"),
+			candidate: probeChild, older: []string{"update claims set mark = $1 where token = $2"},
+			refusal: []string{"BEFORE UPDATE trigger claims_rekey on public.claims runs claims_rekey(), which assigns NEW.token"}},
+		{name: "a BEFORE UPDATE trigger on the parent assigns another column", previous: claimsUpdated("begin new.over := new.mark > 0; return new; end"),
+			candidate: probeChild, older: []string{"update claims set mark = $1 where token = $2"},
+			accepted: []string{"claims_rekey on public.claims"}},
+		{name: "a BEFORE UPDATE trigger on the parent selects into NEW", previous: claimsUpdated("begin select old.* into new; return new; end"),
+			candidate: probeChild, refusal: []string{"claims_rekey(), which assigns NEW whole"}},
+		{name: "a BEFORE UPDATE trigger on the parent selects into the key", previous: claimsUpdated("begin select old.token + 1 into new.token; return new; end"),
+			candidate: probeChild, refusal: []string{"claims_rekey(), which assigns NEW.token"}},
+		{name: "a BEFORE UPDATE trigger on the parent returns another row", previous: claimsUpdated("declare r record; begin r := new; return r; end"),
+			candidate: probeChild, refusal: []string{"claims_rekey(), which returns r, not NEW, OLD or NULL"}},
+		{name: "a BEFORE UPDATE trigger on the parent in another language", previous: claimsTable +
+			"create trigger claims_same before update on public.claims for each row execute function suppress_redundant_updates_trigger();",
+			candidate: probeChild, refusal: []string{"BEFORE UPDATE trigger claims_same on public.claims runs suppress_redundant_updates_trigger(), an internal function"}},
+		{name: "a BEFORE UPDATE trigger on a cascade source assigns its cascading key", previous: issuesAndClaims +
+			"create function public.issues_rekey() returns trigger language plpgsql as $$ begin new.key := new.key || '-moved'; return new; end $$;\n" +
+			"create trigger issues_rekey before update on public.issues for each row execute function public.issues_rekey();",
+			candidate: probeChild, older: []string{"update issues set title = $1"},
+			refusal: []string{"BEFORE UPDATE trigger issues_rekey on public.issues runs issues_rekey(), which assigns NEW.key"}},
+
+		// The functions and rules of the previous catalog write as the older daemon does.
+		{name: "a trigger function on another table deletes from the parent", previous: claimsTable +
+			"create table public.issues (key text primary key, status text);\n" +
+			"create function public.issues_forget_claims() returns trigger language plpgsql as $$ begin delete from public.claims where token = 1; return null; end $$;\n" +
+			"create trigger issues_forget_claims after update on public.issues for each row execute function public.issues_forget_claims();",
+			candidate: probeChild, older: []string{"update issues set status = $1"},
+			refusal: []string{"DELETE on public.claims at function issues_forget_claims()"}},
+		{name: "a trigger function on another table updates another column of the parent", previous: claimsTable +
+			"create table public.issues (key text primary key, status text);\n" +
+			"create function public.issues_mark_claims() returns trigger language plpgsql as $$ begin update public.claims set over = true where mark = 1; return null; end $$;\n" +
+			"create trigger issues_mark_claims after update on public.issues for each row execute function public.issues_mark_claims();",
+			candidate: probeChild, older: []string{"update issues set status = $1"},
+			accepted: []string{"UPDATE of public.claims.over at function issues_mark_claims()"}},
+		{name: "a rule on another table deletes from the parent", previous: claimsTable +
+			"create table public.audit (id integer);\ncreate rule audit_forgets as on insert to public.audit do also delete from public.claims;",
+			candidate: probeChild, older: []string{"insert into audit (id) values ($1)"},
+			refusal: []string{"DELETE on public.claims at rule audit_forgets on public.audit"}},
+		{name: "SQL functions delete from the parent", previous: claimsTable +
+			"create function public.forget_claim(t integer) returns void begin atomic delete from public.claims where token = t; end;\n" +
+			"create function public.forget_claims() returns void language sql as $$ delete from public.claims $$;",
+			candidate: probeChild,
+			refusal:   []string{"DELETE on public.claims at function forget_claim(integer)", "DELETE on public.claims at function forget_claims()"}},
+		{name: "a function with dynamic SQL refuses a foreign key", previous: claimsTable + sweeper, candidate: probeChild,
+			refusal: []string{"dynamic SQL (EXECUTE) at function sweeper(), which can write any table"}},
+		{name: "a function with dynamic SQL refuses a trigger", previous: claimsTable + sweeper, candidate: probeTrigger,
+			refusal: []string{"trigger probe_block on public.probe", "dynamic SQL (EXECUTE) at function sweeper(), which can write any table"}},
+
+		// Views, rules and hierarchies reach the parent's rows under another name.
+		{name: "a view over the parent", previous: claimsTable + "create view public.claim_marks as select token, mark from public.claims;",
+			candidate: probeChild, refusal: []string{"the previous catalog has public.claim_marks, a view over public.claims"}},
+		{name: "a rule on the parent", previous: claimsTable + "create rule claims_notify as on update to public.claims do also notify claims;",
+			candidate: probeChild, refusal: []string{"the previous catalog has rule claims_notify on public.claims"}},
+		{name: "a view over a cascade source", previous: issuesAndClaims + "create view public.open_issues as select key from public.issues;",
+			candidate: probeChild, refusal: []string{"the previous catalog has public.open_issues, a view over public.issues"}},
+		{name: "a partitioned parent", previous: partitionedClaims, candidate: probeChild,
+			refusal: []string{"public.claims is partitioned", "public.claims_low is a partition of public.claims"}},
+		{name: "a parent that is a partition", previous: partitionedClaims,
+			candidate: "create table public.probe_child (token integer primary key references public.claims_low (token));",
+			refusal:   []string{"public.claims_low is a partition of public.claims"}},
+		{name: "a parent that inherits", previous: "create table public.claims_base (token integer);\n" +
+			"create table public.claims (token integer primary key) inherits (public.claims_base);",
+			candidate: probeChild, refusal: []string{"public.claims inherits from public.claims_base"}},
+		{name: "a cascade source that inherits", previous: "create table public.issues_base (key text);\n" +
+			"create table public.issues (key text primary key) inherits (public.issues_base);\n" +
+			"create table public.claims (token integer primary key, issue text references public.issues (key) on delete cascade);",
+			candidate: probeChild, refusal: []string{"public.issues inherits from public.issues_base"}},
+
+		// Statements the Go source runs inside EXPLAIN, PREPARE and DO.
+		{name: "an older EXPLAIN ANALYZE DELETE", previous: claimsTable, candidate: probeChild,
+			older:   []string{"explain (analyze, costs off) delete from public.claims where token = $1"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older prepared DELETE", previous: claimsTable, candidate: probeChild,
+			older:   []string{"prepare forget (integer) as delete from claims where token = $1"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older static DO block that deletes", previous: claimsTable, candidate: probeChild,
+			older:   []string{"do $$ begin delete from public.claims where token = 2; end $$"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older DO block with EXECUTE", previous: claimsTable, candidate: probeChild,
+			older:   []string{"do $$ begin execute 'select 1'; end $$"},
+			refusal: []string{"dynamic SQL (EXECUTE) at store/older.go:4:20, which can write any table"}},
+
+		// The older release can name the new table, or another relation of its name.
+		{name: "older Go SQL names the new table", previous: claimsTable, candidate: probeTrigger,
+			older:   []string{"select pg_catalog.to_regclass('public.probe')", "insert into public.probe values ($1)"},
+			refusal: []string{"trigger probe_block on public.probe", "the previous release names public.probe at store/older.go:5:20"}},
+		{name: "an older function names the new table", previous: claimsTable +
+			"create function public.fill_probe() returns void language plpgsql as $$ begin if pg_catalog.to_regclass('public.probe') is not null then insert into public.probe values (1); end if; end $$;",
+			candidate: probeTrigger, refusal: []string{"the previous release names public.probe at function fill_probe()"}},
+		{name: "a relation of the new table's name in another schema", previous: "create schema review_archive;\ncreate table review_archive.probe (id integer primary key);",
+			candidate: probeTrigger, refusal: []string{"the previous catalog's review_archive.probe shares the name probe"}},
+		{name: "a self-referencing foreign key older SQL names", previous: claimsTable, candidate: selfReference,
+			older:   []string{"insert into public.probe values ($1, $2)"},
+			refusal: []string{"public.probe adds a FOREIGN KEY referencing public.probe", "the previous release names public.probe at store/older.go:4:20"}},
+		{name: "a self-referencing foreign key nothing names", previous: claimsTable, candidate: selfReference,
+			accepted: []string{"the foreign key from public.probe to public.probe (candidate.up.sql)"}},
+		{name: "a new parent older SQL names", previous: claimsTable,
+			candidate: "create table public.probe_parent (id integer primary key);\ncreate table public.probe_child (id integer references public.probe_parent (id));",
+			older:     []string{"truncate public.probe_parent"},
+			refusal:   []string{"referencing public.probe_parent", "the previous release names public.probe_parent at store/older.go:4:20"}},
+
+		// An unqualified older write reaches its name in any schema; a qualified one only its own.
+		{name: "an unqualified older delete reaches a parent outside public", previous: archivedClaims, candidate: archivedChild,
+			older:   []string{"delete from claims where token = $1"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20, whose unqualified name can reach review_archive.claims"}},
+		{name: "a qualified older delete of another schema's table", previous: archivedClaims + "create table public.claims (token integer primary key);",
+			candidate: archivedChild, older: []string{"delete from public.claims where token = $1"},
+			accepted: []string{"the foreign key from public.probe_child to review_archive.claims"}},
+
+		// The release's own case: legion-v41.30.0's claims with its BEFORE trigger, and the issues
+		// trigger function that updates claims, against main's taskway migration.
+		{name: "the taskway migration against the previous release's claims", previous: previousClaims, candidate: taskwayMigration(t),
+			older: []string{"update claims set message_mark_at = $2 where token = $1", "update claims set over = $1, state = $2 where token = $3"},
+			accepted: []string{
+				"trigger taskway_runs_tree_fence on public.taskway_runs", "trigger taskway_runs_truncate_fence on public.taskway_runs",
+				"trigger taskway_turn_ends_tree_fence on public.taskway_turn_ends", "trigger taskway_turn_ends_truncate_fence on public.taskway_turn_ends",
+				"the foreign key from public.taskway_runs to public.claims", "the foreign key from public.taskway_turn_ends to public.claims",
+				"claims_over_follows_state on public.claims",
+				"UPDATE of public.claims.over at function issues_status_moves_claims_over()",
+				"UPDATE of public.claims.message_mark_at at function issues_status_moves_claims_over()",
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := replayVerdict(t, tc.previous, tc.candidate, olderSource(tc.older...))
+			if len(tc.refusal) == 0 {
+				if err != nil {
+					t.Fatalf("the replay refused: %v", err)
+				}
+				for _, want := range append([]string{replayAccepted}, tc.accepted...) {
+					if !strings.Contains(out, want) {
+						t.Errorf("acceptance lines = %q, want one with %q", out, want)
+					}
+				}
+				return
+			}
+			for _, want := range tc.refusal {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal = %v, want one with %q (output %q)", err, want, out)
+				}
+			}
+		})
 	}
 }

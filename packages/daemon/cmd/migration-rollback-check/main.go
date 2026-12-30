@@ -86,7 +86,6 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	}
 	var loaded []migration
 	var targets []columnChange
-	var catalog replayCatalog
 	var problems []error
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
@@ -103,19 +102,8 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		part.path = filename
 		loaded = append(loaded, part)
 		targets = append(targets, part.changes...)
-		for _, index := range part.indexes {
-			index.Migration = filename
-			catalog.Indexes = append(catalog.Indexes, index)
-		}
-		for _, trigger := range part.triggers {
-			trigger.Migration = filename
-			catalog.Triggers = append(catalog.Triggers, trigger)
-		}
-		for _, fk := range part.foreignKeys {
-			fk.Migration = filename
-			catalog.ForeignKeys = append(catalog.ForeignKeys, fk)
-		}
 	}
+	catalog := catalogOf(loaded)
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	if len(targets) > 0 {
 		problems = append(problems, checkReferences(previous, loaded, targets))
@@ -129,7 +117,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			if err != nil {
 				return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
 			}
-			if catalog.Writes, err = previousWrites(sources); err != nil {
+			if err := catalog.readPrevious(sources); err != nil {
 				return err
 			}
 		}
@@ -140,6 +128,42 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
 		return replayMigrations(out, previous, release, candidate, len(loaded), catalog)
 	}
+	return errors.Join(append(problems, replayRefusals(catalog)...)...)
+}
+
+// catalogOf is what the replay checks for the loaded migrations, each check naming its migration.
+func catalogOf(loaded []migration) replayCatalog {
+	var catalog replayCatalog
+	for _, part := range loaded {
+		for _, index := range part.indexes {
+			index.Migration = part.path
+			catalog.Indexes = append(catalog.Indexes, index)
+		}
+		for _, trigger := range part.triggers {
+			trigger.Migration = part.path
+			catalog.Triggers = append(catalog.Triggers, trigger)
+		}
+		for _, fk := range part.foreignKeys {
+			fk.Migration = part.path
+			catalog.ForeignKeys = append(catalog.ForeignKeys, fk)
+		}
+	}
+	return catalog
+}
+
+// readPrevious reads what the previous release's Go source writes, for the replay to judge.
+func (catalog *replayCatalog) readPrevious(sources map[string]string) error {
+	use, err := previousUse(sources)
+	if err != nil {
+		return err
+	}
+	catalog.Writes = use.Writes
+	return nil
+}
+
+// replayRefusals refuses each check that only the replay can make, for a run without it.
+func replayRefusals(catalog replayCatalog) []error {
+	var problems []error
 	for _, index := range catalog.Indexes {
 		if index.Method != "btree" {
 			problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
@@ -153,7 +177,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	for _, fk := range catalog.ForeignKeys {
 		problems = append(problems, fk.refusal("requires PostgreSQL replay to check the previous schema and the previous release's writes"))
 	}
-	return errors.Join(problems...)
+	return problems
 }
 
 type migration struct {

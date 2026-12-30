@@ -21,6 +21,15 @@ type replayCatalog struct {
 	Triggers    []triggerCheck
 	ForeignKeys []foreignKeyCheck
 	Writes      []previousWrite
+	Names       []previousName
+}
+
+// newTableFacts is what the previous schema and release say about a table a migration creates.
+type newTableFacts struct {
+	Exists  bool
+	Shadows []string
+	Named   []previousName
+	Unknown []previousWrite
 }
 
 // cascadeSource is a table the parent references in the previous schema, directly or through
@@ -44,8 +53,8 @@ type parentFacts struct {
 
 // judgeTrigger accepts a trigger only on a table the previous schema lacks, which the previous
 // daemon never writes.
-func judgeTrigger(trigger triggerCheck, tableExists bool) (string, error) {
-	if tableExists {
+func judgeTrigger(trigger triggerCheck, table newTableFacts) (string, error) {
+	if table.Exists {
 		return "", trigger.refusal(fmt.Sprintf("the previous release has %s, and its writes there would fire the trigger", trigger.table()))
 	}
 	return fmt.Sprintf("%strigger %s on %s (%s): the previous release's schema has no %s",
@@ -56,8 +65,8 @@ func judgeTrigger(trigger triggerCheck, tableExists bool) (string, error) {
 // release reaches it: no DELETE, TRUNCATE or MERGE on the referenced table or on a table that
 // cascades into it, and no UPDATE of a referenced or cascading key. The constraint then refuses
 // no previous write, and nothing cascades into the new table to fire its triggers.
-func judgeForeignKey(fk foreignKeyCheck, childExists bool, parent parentFacts, writes []previousWrite) (string, error) {
-	if childExists {
+func judgeForeignKey(fk foreignKeyCheck, child newTableFacts, parent parentFacts, writes []previousWrite) (string, error) {
+	if child.Exists {
 		return "", fk.refusal(fmt.Sprintf("the previous release has %s", fk.child()))
 	}
 	if !parent.Exists {
@@ -136,7 +145,7 @@ func checkReplayTrigger(ctx context.Context, tx pg.Tx, trigger triggerCheck) (st
 	if err != nil {
 		return "", trigger.refusal(fmt.Sprintf("could not read the previous schema: %v", err))
 	}
-	return judgeTrigger(trigger, table.oid != 0)
+	return judgeTrigger(trigger, newTableFacts{Exists: table.oid != 0})
 }
 
 func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, writes []previousWrite) (string, error) {
@@ -166,7 +175,7 @@ func checkReplayForeignKey(ctx context.Context, tx pg.Tx, fk foreignKeyCheck, wr
 			return "", fk.refusal(fmt.Sprintf("could not read the foreign keys of %s in the previous release: %v", fk.parent(), err))
 		}
 	}
-	return judgeForeignKey(fk, child.oid != 0, facts, writes)
+	return judgeForeignKey(fk, newTableFacts{Exists: child.oid != 0}, facts, writes)
 }
 
 // previousCascadeSources walks the previous schema's foreign keys up from the parent. A table is
