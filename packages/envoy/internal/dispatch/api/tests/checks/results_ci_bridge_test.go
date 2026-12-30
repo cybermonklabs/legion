@@ -132,7 +132,7 @@ func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *te
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 			session := "ses-" + role
 			testserver.HoldRole(t, handler, issue.Key, role, session)
-			checkout, git := apitest.ResultGitFixture(t)
+			checkout, git := apitest.GitFixture(t)
 			if err := os.WriteFile(checkout+"/check.sh", []byte("test \"$(cat version)\" = ready\n"), 0600); err != nil {
 				t.Fatal(err)
 			}

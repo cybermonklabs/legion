@@ -241,9 +241,9 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.Count(passRuleTable, api.CallerKindNameForTest(rule.Kind)+" "+credential.admission.String())
 		}
 		if inTable && credential.admission != callerAdmits {
-			if _, ran, _ := probe(); ran != 0 {
-				run.Fail(passGate, "%s: callerRuleTable says the %s rule %s, and the route's own chain ran the handler %d times before it answered %s",
-					where, api.CallerKindNameForTest(rule.Kind), credential.admission, ran, want)
+			if reply, ran, _ := probe(); ran != 0 || reply != want {
+				run.Fail(passGate, "%s: the base answered %s, callerRuleTable says the %s rule %s, and the route's own chain ran the handler %d times and answered %s",
+					where, want, api.CallerKindNameForTest(rule.Kind), credential.admission, ran, reply)
 			} else {
 				run.Count(passGate, "a caller callerRuleTable refuses never reaches the handler, "+api.CallerKindNameForTest(rule.Kind))
 			}
