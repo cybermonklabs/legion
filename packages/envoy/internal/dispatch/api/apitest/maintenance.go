@@ -57,3 +57,18 @@ const SeedExpiredSweepKeys = `
 	insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 	select 'alice', 'sweep-' || n, 'digest', 'POST', '/api/v1/issues', now() - interval '2 days'
 	from generate_series(1, $1) n`
+
+const SeedExpiredInvocationSteps = `
+	with calls as (
+		insert into request_invocations (login, invocation_id, generation, digest, created_at)
+		select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours'
+		from generate_series(1, 2) n returning login, generation
+	), steps as (
+		select login, generation, 'step-' || n as step_key, '/' || generation || '/step-' || n as physical_key
+		from calls, generate_series(1, $1::int / 2) n
+	), keys as (
+		insert into request_keys (login, idempotency_key, request_digest, method, path)
+		select login, physical_key, 'digest', 'POST', '/api/v2/issues' from steps
+	)
+	insert into request_invocation_steps (login, generation, step_key, physical_key)
+	select login, generation, step_key, physical_key from steps`
