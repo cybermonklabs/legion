@@ -980,6 +980,7 @@ func TestAnEventStartsAVersionOnlyWithItsStoredText(t *testing.T) {
 		kinds  []string
 	}{
 		{"body", []string{"comment.created", "comment.edited", "message.created", "message.edited"}},
+		{"question", []string{"ask.opened", "ask.edited", "ask.answered"}},
 	} {
 		for _, kind := range read.kinds {
 			for _, tc := range []struct {

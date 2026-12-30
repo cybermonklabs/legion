@@ -215,15 +215,15 @@ func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (As
 	var event model.Event
 	var payload []byte
 	if err := q.QueryRow(ctx, `
-		select type, payload from events
+		select id, type, payload from events
 		where type in ('ask.opened', 'ask.edited', 'ask.answered') and payload->>'id' = $1
 		order by id desc limit 1
-	`, id).Scan(&event.Type, &payload); err != nil {
+	`, id).Scan(&event.ID, &event.Type, &payload); err != nil {
 		return Ask{}, fmt.Errorf("load ask state before retraction: %w", err)
 	}
 	var err error
 	if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
-		return Ask{}, fmt.Errorf("decode ask state before retraction: %w", err)
+		return Ask{}, fmt.Errorf("decode the state of ask %s before its retraction, event %d (%s): %w", id, event.ID, event.Type, err)
 	}
 	prior, _ := model.AskOf(event)
 	if prior.State != StateOpen && prior.State != StateAnswered {

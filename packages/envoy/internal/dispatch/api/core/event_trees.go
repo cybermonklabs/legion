@@ -51,7 +51,7 @@ func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmd
 		return
 	}
 	if ask {
-		askEventPayloadTexts(event.Type, payload, visit)
+		askEventPayloadTexts(event, payload, visit)
 		return
 	}
 	question := !strings.HasPrefix(event.Type, "message.")
@@ -66,12 +66,12 @@ func eventTypeHoldsBody(eventType string) bool {
 		strings.HasPrefix(eventType, "suggestion.")
 }
 
-func askEventPayloadTexts(eventType string, raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
-	stored, err := model.DecodeEventPayload(eventType, raw)
-	if err != nil {
+func askEventPayloadTexts(event model.Event, raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
+	var err error
+	if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
+		slog.Warn("dispatch: read the texts of an event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
 		return
 	}
-	event := model.Event{Type: eventType, Payload: stored}
 	if ask, held := model.AskOf(event); held {
 		visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(ask))
 	}

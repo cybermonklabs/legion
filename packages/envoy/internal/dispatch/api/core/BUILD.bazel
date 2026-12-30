@@ -560,14 +560,17 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "event_trees_test.go",
         "refusal_site_test.go",
         "write_recipients_test.go",
     ],
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/encoding",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/logtest",
     ],
 )

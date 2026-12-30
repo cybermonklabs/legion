@@ -41,13 +41,16 @@ func EventPageAtTheCut(ctx context.Context, events []model.Event) error {
 			}
 			continue
 		}
-		payload, err := model.DecodeEventPayload(kind, raw)
-		if err != nil {
-			continue
-		}
-		ask, _ := model.AskOf(model.Event{Type: kind, Payload: payload})
+		options, answered := storedAskParts(raw)
 		asof.LeaveOut(ctx, place+"/"+model.ReferencedByCountKey)
-		asks.LeaveOutParts(ctx, place, len(ask.Options), ask.Answer != nil)
+		asks.LeaveOutParts(ctx, place, options, answered)
 	}
 	return nil
+}
+
+func storedAskParts(stored json.RawMessage) (options int, answered bool) {
+	members := model.StoredPayloadMembers(stored)
+	var listed []json.RawMessage
+	_ = json.Unmarshal(members["options"], &listed)
+	return len(listed), members["answer"] != nil && string(members["answer"]) != "null"
 }

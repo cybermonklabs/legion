@@ -624,7 +624,7 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	histories := map[string]askHistory{}
 	for _, event := range events {
 		if event.Payload, err = model.DecodeEventPayload(event.Type, event.payload); err != nil {
-			return nil, fmt.Errorf("decode copied ask %s's %s event: %w", event.ask, event.Type, err)
+			return nil, fmt.Errorf("decode event %d (%s) of copied ask %s: %w", event.ID, event.Type, event.ask, err)
 		}
 		asked, _ := model.AskOf(event.Event)
 		history := histories[event.ask]

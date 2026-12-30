@@ -1010,8 +1010,10 @@ type AskLastReply struct {
 // `ask.answered` settlement appends when a person's edit restores an ask block it retracted:
 // the ask returns to the state it had, and the event records no new answer (an `ask.answered`
 // restore carries the answer given before the retraction, credited to the editor who restored it).
+// NoQuestion marks a payload read from a stored one whose question is absent or null.
 type AskEventPayload struct {
 	Ask
+	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
 	Restored        bool     `json:"restored,omitempty"`
 	Quiet           bool     `json:"quiet,omitempty"`
@@ -1193,9 +1195,11 @@ func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any
 }
 
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
-// the edit, and what the new question text moved in the reference graph.
+// the edit, and what the new question text moved in the reference graph. NoQuestion marks a payload
+// read from a stored one whose question is absent or null.
 type AskEditEventPayload struct {
 	Ask
+	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
 	Previous        AskEditPrevious `json:"previous"`
 	EditedBy        Actor           `json:"edited_by"`

@@ -300,14 +300,23 @@ func askVersion(e event, latest latestVersion) (version, bool, error) {
 	if err != nil {
 		return version{}, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	ask, _ := model.AskOf(model.Event{Payload: stored})
+	var ask model.Ask
+	var noQuestion bool
+	switch payload := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
+	case model.AskEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskAnsweredEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskEditEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	default:
+		return version{}, false, fmt.Errorf("the keyword rules read no ask from a %s event's %T", e.Type, payload)
+	}
 	if ask.ID == "" {
 		return version{}, false, missing("id")
 	}
-	if ask.Question == "" {
-		if question := model.StoredPayloadMembers(e.Payload)["question"]; question == nil || string(question) == "null" {
-			return version{}, false, missing("question")
-		}
+	if noQuestion {
+		return version{}, false, missing("question")
 	}
 	if e.AskBody == nil {
 		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", ask.ID)
