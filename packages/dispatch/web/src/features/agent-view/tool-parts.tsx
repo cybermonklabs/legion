@@ -358,7 +358,8 @@ function SubagentPart({ part, tool }: SlotProps): ReactNode {
     () => joinedChildren(sent?.children ?? [], live, part.toolCallId),
     [live, part.toolCallId, sent]
   );
-  const omitted = sent?.omitted ?? 0;
+  const added = subagents.length - (sent?.children.length ?? 0);
+  const omitted = Math.max(0, (sent?.omitted ?? 0) - added);
   if (subagents.length === 0 && omitted === 0) return <PlainPart part={part} tool={tool} />;
   const text = outputOf(part);
   return (
