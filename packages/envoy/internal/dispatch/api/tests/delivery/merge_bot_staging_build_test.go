@@ -108,6 +108,19 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	}
 }
 
+func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
+	t.Parallel()
+	const reason = `the manager placed the Job on cluster "elsewhere", which is not one of the workers Dispatch reads (dispatch)`
+	events := []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
+		{Kind: mergebot.BuildJobRefused, Job: "plan", Reason: reason},
+	}
+	if job := api.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason != reason {
+		t.Fatalf("a refused Job projects as %+v; want it lost with the refusal's reason", job)
+	}
+}
+
 func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)

@@ -312,6 +312,27 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 	return out, nil
 }
 
+func (j *memJournal) UnfinishedBuildIntents(context.Context) ([]BuildEvent, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.readFail {
+		return nil, errors.New("the journal's database is unreachable")
+	}
+	finished := map[string]bool{}
+	for _, e := range j.events {
+		if e.Kind == BuildResult {
+			finished[buildRunKey(e.Repo, e.Staging, e.Push)] = true
+		}
+	}
+	var out []BuildEvent
+	for _, e := range j.events {
+		if e.Kind == BuildJobIntent && !finished[buildRunKey(e.Repo, e.Staging, e.Push)] {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 type fakeWatchEvent struct {
 	object  BuildWatchObject
 	deleted bool
@@ -559,7 +580,10 @@ var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metad
 
 var rigArmJob = json.RawMessage(strings.Replace(string(rigNativeJob), `,{"name":"RT_ONE_SHOT","value":"1"}`, "", 1))
 
-const rigWorker = "dispatch"
+const (
+	rigWorker       = "dispatch"
+	rigSecondWorker = "second-worker"
+)
 
 type buildReportPublication struct {
 	batch  BuildTargetReportBatch
@@ -573,6 +597,7 @@ type buildRig struct {
 	wakes      atomic.Int64
 	mgr        *fakeManager
 	workers    *fakeWatch
+	second     *fakeWatch
 	bkt        *fakeBucket
 	jr         *memJournal
 	s          Staging
@@ -590,7 +615,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	t.Helper()
 	id := uuid.MustParse("01940000-0000-7000-8000-000000000001")
 	r := &buildRig{
-		t: t, mgr: newFakeManager(), bkt: newFakeBucket(), jr: &memJournal{}, workers: newFakeWatch(),
+		t: t, mgr: newFakeManager(), bkt: newFakeBucket(), jr: &memJournal{}, workers: newFakeWatch(), second: newFakeWatch(),
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
 		push:      StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
@@ -601,13 +626,14 @@ func newBuildRig(t *testing.T) *buildRig {
 	watchClock := clocktest.New(r.now)
 	watchClock.MoveAtEachArm(t)
 	r.tester = &BuildTester{
-		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Worker: rigWorker, Bucket: "bucket", Prefix: "out/legion/",
+		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
 			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
-		Manager: r.mgr, Worker: r.workers, Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
+		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
+		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
 		PublishTargetReports: r.publishTargetReports,
 	}
-	r.mgr.t, r.workers.t = t, t
+	r.mgr.t, r.workers.t, r.second.t = t, t, t
 	r.startWatch()
 	t.Cleanup(func() { r.stopWatch() })
 	return r
@@ -632,8 +658,10 @@ func (r *buildRig) startWatch() {
 func (r *buildRig) awaitWatches(open int) {
 	r.t.Helper()
 	r.tester.Manager.(*fakeManager).await(r.t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.active == open })
-	for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
-		r.tester.Worker.(*fakeWatch).await(r.t, resource, func(s *fakeWatchStream) bool { return s.active == open })
+	for _, source := range r.tester.Workers {
+		for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
+			source.(*fakeWatch).await(r.t, resource, func(s *fakeWatchStream) bool { return s.active == open })
+		}
 	}
 }
 
@@ -641,7 +669,7 @@ func (r *buildRig) restart(edit func(*BuildTester)) {
 	r.t.Helper()
 	r.stopWatch()
 	old := r.tester
-	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Worker: old.Worker, Bucket: old.Bucket,
+	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Workers: old.Workers, Bucket: old.Bucket,
 		Journal: old.Journal, Log: old.Log, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports,
 		MainRunsAt: old.MainRunsAt, PredecessorRunAt: old.PredecessorRunAt}
 	if edit != nil {
@@ -960,8 +988,8 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 		workerToken = token
 	}
 	workerUID := "uid-worker-" + name
-	worker := r.workers
-	if cluster != rigWorker {
+	worker, watched := r.tester.Workers[cluster].(*fakeWatch)
+	if !watched {
 		worker = newFakeWatch()
 	}
 	worker.send(BuildWatchJobs, BuildWatchObject{Token: workerToken, Job: &BuildJob{Name: jobName, UID: workerUID, Labels: map[string]string{rigLabel: workerToken}}}, false)
@@ -1280,9 +1308,11 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, placement, reason string
+		refused                 bool
 	}{
 		{name: "placement is not reported yet"},
-		{name: "unknown worker", placement: "unconfigured", reason: `Dispatch cannot read worker "unconfigured"`},
+		{name: "unknown worker", placement: "unconfigured", refused: true,
+			reason: `is refused: the manager placed the Job on cluster "unconfigured", which is not one of the workers Dispatch reads (dispatch, second-worker)`},
 		{name: "placement changed", placement: "other-worker", reason: "the manager Workload's admission changed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1299,6 +1329,10 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 			read := r.read()
 			if row.reason != "" {
 				wantNoResult(t, read, row.reason)
+				if refused, lost, deleted := r.jr.kinds(BuildJobRefused), r.jr.kinds(BuildJobLost), r.jr.kinds(BuildJobDeleted); row.refused &&
+					(len(refused) != 1 || len(lost) != 0 || len(deleted) != 1 || deleted[0].Name != r.jobName(plan)) {
+					t.Fatalf("a Job placed outside the workers: refusals %+v, losses %+v, deletes %+v; want one refusal, no loss and the manager Job deleted", refused, lost, deleted)
+				}
 			} else if read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 0 {
 				t.Fatalf("Workload with no worker gave state %v and admission events %v", read.State, r.jr.kinds(BuildJobAdmitted))
 			}

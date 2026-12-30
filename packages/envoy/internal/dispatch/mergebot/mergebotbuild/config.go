@@ -64,7 +64,7 @@ type WorkerFile struct {
 type Loaded struct {
 	Settings             mergebot.BuildSettings
 	Manager              Endpoint
-	Worker               Endpoint
+	Workers              map[string]Endpoint
 	GoogleServiceAccount string
 	WorkloadAPIVersion   string
 }
@@ -87,7 +87,7 @@ func LoadConfig(path string) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("%s: cache_key_ref does not configure a cache: give remote_cache", path)
 	}
 	s := mergebot.BuildSettings{
-		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Worker: c.Worker.Name, Bucket: c.Bucket, Prefix: c.Prefix,
+		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, RemoteCache: c.RemoteCache, CacheCredentialHelper: c.CacheCredentialHelper, WriterPin: c.WriterPin,
 	}
@@ -136,9 +136,14 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if out.Worker, err = c.Worker.load("worker"); err != nil {
+	if c.Worker.Name == "" {
+		return Loaded{}, fmt.Errorf("%s: no worker", path)
+	}
+	worker, err := c.Worker.load("worker")
+	if err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
+	out.Workers = map[string]Endpoint{c.Worker.Name: worker}
 	return out, nil
 }
 
@@ -188,14 +193,18 @@ func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log
 		return nil, err
 	}
 	manager.WorkloadAPIVersion = l.WorkloadAPIVersion
-	worker, err := NewKube(l.Worker, l.Settings.Namespace, tokens)
-	if err != nil {
-		return nil, fmt.Errorf("worker %q: %w", l.Settings.Worker, err)
+	workers := make(map[string]mergebot.BuildWatchSource, len(l.Workers))
+	for name, endpoint := range l.Workers {
+		worker, err := NewKube(endpoint, l.Settings.Namespace, tokens)
+		if err != nil {
+			return nil, fmt.Errorf("worker %q: %w", name, err)
+		}
+		workers[name] = worker
 	}
 	client, err := storage.NewClient(ctx, option.WithTokenSource(tokens))
 	if err != nil {
 		return nil, fmt.Errorf("mergebotbuild: Cloud Storage client: %w", err)
 	}
-	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Worker: worker,
+	return &mergebot.BuildTester{Settings: l.Settings, Manager: manager, Workers: workers,
 		Bucket: Bucket{Handle: client.Bucket(l.Settings.Bucket)}, Journal: journal, Log: log}, nil
 }

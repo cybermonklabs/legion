@@ -148,7 +148,7 @@ func TestBuildJobWithoutRemoteCacheCarriesNoCache(t *testing.T) {
 	t.Parallel()
 	template := json.RawMessage(strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`,
 		`{"name":"RT_CMD","value":"x"},{"name":"MB_REMOTE_CACHE","value":"grpcs://template-cache.example.invalid"},{"name":"MB_CACHE_CREDENTIAL_HELPER","value":"template-cache.example.invalid=/bin/cache-auth"}`, 1))
-	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Worker: rigWorker, Bucket: "bucket", Prefix: "out/legion/",
+	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/",
 		NativeJob: template, KataJob: template, Deadline: time.Hour}.WithDefaults()
 	if err := s.Validate(); err != nil {
 		t.Fatalf("settings with no remote_cache: %v, want valid", err)

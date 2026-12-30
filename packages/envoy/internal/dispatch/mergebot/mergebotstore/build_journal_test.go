@@ -137,6 +137,67 @@ func TestBuildJournalClaimsEachPlanAndPartOnce(t *testing.T) {
 	}
 }
 
+// TestBuildJournalTakesEveryKindTheTesterWrites: the journal's check takes each kind of
+// mergebot.BuildEventKinds, the refusal of a Job placed outside the workers among them.
+func TestBuildJournalTakesEveryKindTheTesterWrites(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	staging := newID(t)
+	kinds := slices.Clone(mergebot.BuildEventKinds)
+	if !slices.Contains(kinds, mergebot.BuildJobRefused) {
+		t.Errorf("the journal's kinds %v leave out %s", kinds, mergebot.BuildJobRefused)
+		kinds = append(kinds, mergebot.BuildJobRefused)
+	}
+	for i, kind := range kinds {
+		e := mergebot.BuildEvent{Repo: "acme/widgets", Staging: staging, Push: 1, Kind: kind, Job: fmt.Sprintf("job-%d", i), Role: mergebot.BuildRolePlan}
+		if err := s.AppendBuildEvent(t.Context(), e); err != nil {
+			t.Errorf("the journal refused an event of kind %s: %v", kind, err)
+		}
+	}
+}
+
+// TestUnfinishedBuildIntentsListTheRunsANewProcessWatches: a new process watches the Jobs of each
+// run with no result whose staging is in flight or whose main build is recorded, and no others.
+func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	flight := pushedBuildStaging(t, s, "acme/widgets", false)
+	landed := confirmedBuildLanding(t, s, "acme/landed")
+	mainRun, found, err := s.NextMainBuild(ctx, landed.Repo)
+	if err != nil || !found {
+		t.Fatalf("control: NextMainBuild = %+v, %t, %v; want the landed staging's main build", mainRun, found, err)
+	}
+	if ok, err := s.FinishLanding(ctx, landed.Repo, landed.ID); !ok || err != nil {
+		t.Fatalf("FinishLanding = %t, %v", ok, err)
+	}
+	intent := func(g mergebot.Staging, push int, token string) mergebot.BuildEvent {
+		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: push, Kind: mergebot.BuildJobIntent, Job: token + "-plan", Token: token, Role: mergebot.BuildRolePlan}
+	}
+	for _, e := range []mergebot.BuildEvent{
+		intent(flight, 1, "decided"),
+		{Repo: flight.Repo, Staging: flight.ID, Push: 1, Kind: mergebot.BuildResult, Result: "none"},
+		intent(flight, 2, "in-flight"),
+		intent(landed, 2, "ended"),
+		intent(landed, mainRun.Push, "main"),
+	} {
+		if err := s.AppendBuildEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.UnfinishedBuildIntents(ctx)
+	tokens := make([]string, len(got))
+	for i, e := range got {
+		tokens[i] = e.Token
+	}
+	if err != nil || !slices.Equal(tokens, []string{"in-flight", "main"}) {
+		t.Fatalf("UnfinishedBuildIntents = %v (%+v), %v; want the in-flight staging's run with no result and the landed staging's main build", tokens, got, err)
+	}
+	if e := got[0]; e.Kind != mergebot.BuildJobIntent || e.Repo != flight.Repo || e.Staging != flight.ID || e.Push != 2 || e.Job != "in-flight-plan" {
+		t.Fatalf("the in-flight run's intent = %+v; want its repository, staging, push and Job", e)
+	}
+}
+
 func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string, stacked bool) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{

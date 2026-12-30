@@ -69,8 +69,11 @@ func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 	}
 	var wg sync.WaitGroup
 	wg.Go(func() { t.keepWatch(ctx, "manager", true, t.Manager, query(BuildWatchJobs), wake) })
-	wg.Go(func() { t.keepWatch(ctx, t.Settings.Worker, false, t.Worker, query(BuildWatchJobs), wake) })
-	wg.Go(func() { t.keepWatch(ctx, t.Settings.Worker, false, t.Worker, query(BuildWatchPods), wake) })
+	for _, cluster := range slices.Sorted(maps.Keys(t.Workers)) {
+		source := t.Workers[cluster]
+		wg.Go(func() { t.keepWatch(ctx, cluster, false, source, query(BuildWatchJobs), wake) })
+		wg.Go(func() { t.keepWatch(ctx, cluster, false, source, query(BuildWatchPods), wake) })
+	}
 	wg.Wait()
 }
 
@@ -292,7 +295,7 @@ func (t *BuildTester) setReadAgainAt(key string, at time.Time) {
 }
 
 func (t *BuildTester) recordWorker(ctx context.Context, s Staging, push int, run buildRunState, observed map[string]buildObserved) (bool, error) {
-	worker := t.Settings.Worker
+	worker := t.worker()
 	moved := false
 	for _, name := range run.order {
 		j := run.jobs[name]

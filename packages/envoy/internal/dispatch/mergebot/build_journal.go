@@ -31,6 +31,9 @@ const (
 	BuildPodEnd = "pod_end"
 	// BuildJobLost says why a Job has no result.
 	BuildJobLost = "job_lost"
+	// BuildJobRefused says why Dispatch refused a Job that the manager placed on a cluster that is
+	// not one of its workers. The run has no result, as for a lost Job.
+	BuildJobRefused = "job_refused"
 	// BuildJobDeleted records a delete that Dispatch sent, with the UID of its precondition.
 	BuildJobDeleted = "job_deleted"
 	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own.

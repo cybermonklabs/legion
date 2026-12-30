@@ -54,7 +54,6 @@ type WriterPin struct {
 type BuildSettings struct {
 	Namespace                  string
 	TokenLabel                 string
-	Worker                     string
 	Bucket, Prefix             string
 	NativeJob, ArmJob, KataJob json.RawMessage
 	Parts                      int
@@ -103,7 +102,7 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 // Validate refuses settings that leave a name of the build service unset.
 func (s BuildSettings) Validate() error {
 	var missing []string
-	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "worker": s.Worker, "bucket": s.Bucket, "prefix": s.Prefix} {
+	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
 		if v == "" {
 			missing = append(missing, name)
 		}

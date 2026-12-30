@@ -156,12 +156,55 @@ func TestBuildWatchHoldsAPodSeenBeforeARestartsFirstRead(t *testing.T) {
 	}
 }
 
+func TestBuildWatchKeepsAWorkerCleanupBeforeARestartsFirstRead(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.settle()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	r.restart(nil)
+	r.run(plan, jobRun{objects: r.planObjects()})
+	for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
+		for _, e := range r.workers.streamState(resource).events {
+			if !e.deleted {
+				r.workers.send(resource, e.object, true)
+			}
+		}
+	}
+	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) {
+		t.Fatalf("a plan Job that ended, and whose worker copy and pods were deleted, before the new process read its run: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its parts started",
+			read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildPodEnd))
+	}
+}
+
+func TestBuildWatchReadsTheWorkerTheWorkloadNames(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	parts := r.toParts(jobRun{workerCluster: rigSecondWorker})
+	for i, name := range parts {
+		r.run(name, jobRun{objects: r.partObjects(i+1, 0, nil), workerCluster: rigSecondWorker})
+	}
+	if read := r.read(); read.State != BuildPassed {
+		t.Fatalf("a run whose Jobs the manager placed on the second worker: state %v (%s); want passed", read.State, read.Reason)
+	}
+	ends := r.jr.kinds(BuildPodEnd)
+	if len(ends) != 1+len(parts) {
+		t.Fatalf("journaled pod ends %+v; want one for the plan and one for each part", ends)
+	}
+	for _, kind := range []string{BuildJobAdmitted, BuildJobWorker, BuildPodSeen, BuildPodEnd} {
+		for _, e := range r.jr.kinds(kind) {
+			if e.Worker != rigSecondWorker {
+				t.Fatalf("a %s event names worker %q; want %s, where the manager placed every Job: %+v", kind, e.Worker, rigSecondWorker, e)
+			}
+		}
+	}
+}
+
 func TestBuildWatchKeepsTheWorkerApartFromTheManagerWhatEverItsName(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
 	r.settle()
 	plan := r.jobsOf(BuildRolePlan)[0]
-	r.restart(func(tester *BuildTester) { tester.Settings.Worker = "manager" })
+	r.restart(func(tester *BuildTester) { tester.Workers = map[string]BuildWatchSource{"manager": r.workers} })
 	end := BuildPod{Name: "pod", UID: "pod-uid", OwnerUID: "uid-worker", Phase: "Succeeded", Ended: []BuildContainerEnd{{Name: "test"}}}
 	r.workers.send(BuildWatchPods, BuildWatchObject{Token: r.token(plan), Pod: &end}, false)
 	r.read()
@@ -316,6 +359,9 @@ func TestBuildWatchReplaysWhatChangedWhileItsConnectionWasLost(t *testing.T) {
 			s := w.stream(BuildWatchPods)
 			s.lose = true
 			for _, deleted := range []bool{false, true} {
+				if deleted && expired {
+					continue
+				}
 				o := BuildWatchObject{Token: token, Pod: &end, Version: strconv.Itoa(len(s.events) + 1)}
 				s.events = append(s.events, fakeWatchEvent{object: o, deleted: deleted})
 			}
@@ -335,12 +381,9 @@ func TestBuildWatchReplaysWhatChangedWhileItsConnectionWasLost(t *testing.T) {
 				t.Fatalf("after the lost connection the pod watch listed %d times and opened at %v; want one list and opens at %v",
 					after.lists-before.lists, opened, want)
 			}
-			if expired {
-				return
-			}
 			r.finishJob(plan, jobRun{})
 			if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
-				t.Fatalf("a pod that ended and was deleted while the watch was closed: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its two parts started",
+				t.Fatalf("a pod that ended while the watch was closed, deleted after it where the watch resumed and still listed where its cursor expired: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its two parts started",
 					read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildPodEnd))
 			}
 		})
@@ -384,28 +427,45 @@ func TestBuildWatchKeepsAReadDueUntilItSucceeds(t *testing.T) {
 
 func TestBuildWatchReadsAPodEndThatCameDuringARead(t *testing.T) {
 	t.Parallel()
-	r := newBuildRig(t)
-	r.read()
-	plan := r.jobsOf(BuildRolePlan)[0]
-	token := r.token(plan)
-	r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
-	r.finishJob(plan, jobRun{})
-	end := r.publishedEnd(plan, "Succeeded")
-	delivered := false
-	r.jr.afterAppend = func(e BuildEvent) {
-		if delivered || e.Kind != BuildJobWorker {
-			return
+	for _, atGrace := range []bool{false, true} {
+		name := "within_the_grace"
+		if atGrace {
+			name = "at_the_grace_deadline"
 		}
-		delivered = true
-		r.workers.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &end}, false)
-	}
-	if read := r.read(); read.State != BuildPending || !delivered || len(r.jobsOf(BuildRolePart)) != 0 {
-		t.Fatalf("the read during which the pod ended: state %v (%s), end delivered %t, %d parts; want it pending with the end delivered",
-			read.State, read.Reason, delivered, len(r.jobsOf(BuildRolePart)))
-	}
-	if read := r.readStill(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
-		t.Fatalf("the next read with the clock still: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its two parts started",
-			read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildPodEnd))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			token := r.token(plan)
+			r.publish(plan, jobRun{objects: r.planObjects(), pods: []runPod{{publishes: true, endHidden: true}}})
+			completed := r.now
+			r.finishJob(plan, jobRun{})
+			end := r.publishedEnd(plan, "Succeeded")
+			delivered := false
+			r.jr.afterAppend = func(e BuildEvent) {
+				if delivered || e.Kind != BuildJobWorker {
+					return
+				}
+				delivered = true
+				r.workers.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &end}, false)
+			}
+			var read BuildRead
+			if atGrace {
+				r.now = completed.Add(r.tester.Settings.EndGrace)
+				read = r.readStill()
+			} else {
+				read = r.read()
+			}
+			if read.State != BuildPending || !delivered || len(r.jobsOf(BuildRolePart)) != 0 || len(r.jr.kinds(BuildJobLost)) != 0 {
+				t.Fatalf("the read during which the pod ended: state %v (%s), end delivered %t, %d parts, losses %+v; want it pending with the end delivered and no loss",
+					read.State, read.Reason, delivered, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildJobLost))
+			}
+			if read := r.readStill(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
+				t.Fatalf("the next read with the clock still: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its two parts started",
+					read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildPodEnd))
+			}
+		})
 	}
 }
 

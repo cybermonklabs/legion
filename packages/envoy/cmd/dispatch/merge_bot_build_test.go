@@ -25,7 +25,10 @@ func buildTesterFile(t *testing.T) string {
 	data, _ := json.Marshal(map[string]any{
 		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
-		"worker": map[string]any{"name": "dispatch", "server": "https://worker.example.invalid"},
+		"workers": map[string]any{
+			"dispatch":            map[string]any{"server": "https://worker.example.invalid"},
+			"theorem-us-central1": map[string]any{"server": "https://second-worker.example.invalid"},
+		},
 	})
 	path := filepath.Join(dir, "tester.json")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
@@ -148,7 +151,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	db := storetest.Open(t)
 	bot := newMergeBot(boot, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{})
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Namespace != "builds" ||
-		bot.BuildTester.Settings.Worker != "dispatch" || bot.BuildTester.Worker == nil ||
+		len(bot.BuildTester.Workers) != 2 || bot.BuildTester.Workers["dispatch"] == nil || bot.BuildTester.Workers["theorem-us-central1"] == nil ||
 		bot.BuildTester.Settings.RemoteCache != "" || bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}

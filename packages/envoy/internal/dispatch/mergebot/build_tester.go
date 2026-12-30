@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +19,7 @@ import (
 type BuildTester struct {
 	Settings             BuildSettings
 	Manager              BuildManager
-	Worker               BuildWatchSource
+	Workers              map[string]BuildWatchSource
 	Bucket               BuildBucket
 	Journal              BuildJournal
 	Log                  *slog.Logger
@@ -39,6 +40,14 @@ func (t *BuildTester) log() *slog.Logger {
 		return t.Log
 	}
 	return slog.Default()
+}
+
+func (t *BuildTester) worker() string {
+	names := slices.Sorted(maps.Keys(t.Workers))
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
 }
 
 // BuildReadState is how far a run is.
@@ -123,7 +132,7 @@ func (t *BuildTester) evidenceOf(j *buildJobState, result buildJobResult) BuildE
 
 // Read moves the run of the staging's push one step and gives its state.
 func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (result BuildRead, err error) {
-	if t.Worker == nil {
+	if len(t.Workers) == 0 {
 		return BuildRead{}, errors.New("build service: no worker reader; a result needs the worker pod's termination message")
 	}
 	key := buildRunKey(s.Repo, s.ID, push.N)
@@ -435,7 +444,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	if j.unknown || !j.created {
 		return lose("the create's outcome is unknown, so a Job of its name and token is not Dispatch's")
 	}
-	if j.admitted && j.worker != t.Settings.Worker {
+	if j.admitted && j.worker != t.worker() {
 		return lose(fmt.Sprintf("Dispatch cannot read worker %q, where the manager placed the Job", j.worker))
 	}
 	byToken, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, j.token)
@@ -500,7 +509,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			}
 			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
 		}
-		if w.Cluster != t.Settings.Worker {
+		if w.Cluster != t.worker() {
 			return lose(fmt.Sprintf("Dispatch cannot read worker %q, where the manager placed the Job", w.Cluster))
 		}
 		if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobAdmitted, Job: j.name, Worker: w.Cluster, At: at}); err != nil {
