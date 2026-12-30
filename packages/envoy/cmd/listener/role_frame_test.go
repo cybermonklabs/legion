@@ -103,7 +103,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	t.Parallel()
 	expires, kept, holderEpoch := int64(1795191372979), int64(1795191371999), int64(1795191371979000)
-	want := contracts.Envelope{
+	every := contracts.Envelope{
 		Format:            2,
 		EventID:           "evt-every-field",
 		Source:            "agent",
@@ -135,32 +135,52 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 			Before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246", Pusher: "octocat", Sender: "octocat", HeadSubject: "every field",
 		},
 	}
-	fields := reflect.ValueOf(want)
-	for i := range fields.NumField() {
-		if fields.Field(i).IsZero() && fields.Field(i).Type().Size() != 0 {
-			t.Fatalf("the envelope's field %s is not set; set it, so the copy is held to carry it", fields.Type().Field(i).Name)
-		}
-	}
-	encoded, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := bytes.TrimSuffix(manyKeysFrame(contracts.AgentTopicPrefix+"ses_before", 5_000), []byte("}"))
-	after := bytes.TrimPrefix(manyKeysFrame(contracts.AgentTopicPrefix+"ses_after", 5_000), []byte("{"))
-	after = bytes.Replace(after, []byte(`"event_id"`), []byte(`"after_event_id"`), 1)
-	after = bytes.Replace(after, []byte(`"topic"`), []byte(`"after_topic"`), 1)
-	inner := bytes.TrimSuffix(bytes.TrimPrefix(encoded, []byte("{")), []byte("}"))
-	data := bytes.Join([][]byte{before, inner, after}, []byte(","))
+	// An envelope names its controller delivery class in one of two fields, never both: a class, or the
+	// broker's mark for deliberate mail. Each form sets every field but the other form's.
+	routine := every
+	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	deliberate := every
+	deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	deliberate = deliberate.ForBroker()
+	for _, form := range []struct {
+		name  string
+		want  contracts.Envelope
+		unset string
+	}{
+		{"a routine class", routine, "DispatchDeliberate"},
+		{"the broker's deliberate mark", deliberate, "ControllerDelivery"},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			want := form.want
+			fields := reflect.ValueOf(want)
+			for i := range fields.NumField() {
+				name := fields.Type().Field(i).Name
+				if name != form.unset && fields.Field(i).IsZero() && fields.Field(i).Type().Size() != 0 {
+					t.Fatalf("the envelope's field %s is not set; set it, so the copy is held to carry it", name)
+				}
+			}
+			encoded, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := bytes.TrimSuffix(manyKeysFrame(contracts.AgentTopicPrefix+"ses_before", 5_000), []byte("}"))
+			after := bytes.TrimPrefix(manyKeysFrame(contracts.AgentTopicPrefix+"ses_after", 5_000), []byte("{"))
+			after = bytes.Replace(after, []byte(`"event_id"`), []byte(`"after_event_id"`), 1)
+			after = bytes.Replace(after, []byte(`"topic"`), []byte(`"after_topic"`), 1)
+			inner := bytes.TrimSuffix(bytes.TrimPrefix(encoded, []byte("{")), []byte("}"))
+			data := bytes.Join([][]byte{before, inner, after}, []byte(","))
 
-	frame, err := roleframe.Read(data)
-	if err != nil || frame.Role != "reader" {
-		t.Fatalf("roleframe.Read answers role %q and %v; want role reader", frame.Role, err)
-	}
-	if got := frame.Envelope(); !reflect.DeepEqual(got, want) {
-		t.Errorf("the relay's copy reads\n%+v\nwant every field its sender wrote\n%+v", got, want)
-	}
-	if taken, kind := takenFrame(contracts.LegacyAgentSubject("ses_after"), data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.Envelope(), want) {
-		t.Errorf("a takeover pass takes it as %v and copies\n%+v\nwant every field its sender wrote\n%+v", kind, taken.Envelope(), want)
+			frame, err := roleframe.Read(data)
+			if err != nil || frame.Role != "reader" {
+				t.Fatalf("roleframe.Read answers role %q and %v; want role reader", frame.Role, err)
+			}
+			if got := frame.Envelope(); !reflect.DeepEqual(got, want) {
+				t.Errorf("the relay's copy reads\n%+v\nwant every field its sender wrote\n%+v", got, want)
+			}
+			if taken, kind := takenFrame(contracts.LegacyAgentSubject("ses_after"), data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.Envelope(), want) {
+				t.Errorf("a takeover pass takes it as %v and copies\n%+v\nwant every field its sender wrote\n%+v", kind, taken.Envelope(), want)
+			}
+		})
 	}
 }
 
