@@ -532,7 +532,9 @@ test("a current result on the merge base leaves the requirement unknown", () => 
   });
   const tree = issueTree([pending]);
   const statement = blockNodeId(SPEC_SLUG, "r1");
-  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe("no-result");
+  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe(
+    "no-result"
+  );
   const read = verificationReading({ checks: [pending], view: tree });
   const shown = read.statements[0]?.checks[0];
   expect(shown?.latest?.id).toBe("pass-on-base");
@@ -556,7 +558,9 @@ test("a pass whose branch could not be read does not read as a failure", () => {
   });
   const tree = issueTree([pending]);
   const statement = blockNodeId(SPEC_SLUG, "r1");
-  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe("no-result");
+  expect(tree.children.find((child) => child.id === statement)?.children[0]?.state).toBe(
+    "no-result"
+  );
   expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
 });
 
