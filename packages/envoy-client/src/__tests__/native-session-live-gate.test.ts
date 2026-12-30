@@ -16,8 +16,9 @@ import {
   STORED,
   saveAll,
   session,
+  textOf,
 } from "../../test/native/session-bench";
-import { heartbeatFence, heartbeatMail, status, textOf } from "../native/session";
+import { heartbeatFence, heartbeatMail, status } from "../native/session";
 import type { SessionEvent } from "../native/session-state";
 
 const unreadable = (id: string, seq: bigint, own = true): SessionEvent => ({

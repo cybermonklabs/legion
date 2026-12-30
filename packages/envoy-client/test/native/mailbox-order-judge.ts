@@ -56,13 +56,13 @@ export class MailboxJudge {
     return this.#turns.isOut;
   }
 
-  follow(store: string | undefined, isByOldWord = false): void {
+  follow(store: string | undefined, isByOldWord = false, read = this.#turns.asked): void {
     if (store === this.store) return;
     if (isByOldWord && store !== undefined && this.#known.wasLeft(store))
       this.fail("back", `${store} for ${this.store}`);
     if (this.store !== undefined) this.#turns.begins();
     this.#names.follows(this.store, store);
-    this.#rest.follows(store);
+    this.#rest.follows(store, read);
     this.#known.changesMailbox(this.store, store);
     this.#places.follows(store);
     this.reading.follows(store);
@@ -70,8 +70,9 @@ export class MailboxJudge {
     this.#dropped = [];
   }
 
-  names(store: string): void {
+  names(store: string, sentAt?: number): void {
     this.reading.names();
+    if (sentAt !== undefined) this.#rest.names(store, sentAt);
     if (this.#names.names(store, this.store, true)) this.#turns.begins();
   }
 
@@ -127,7 +128,7 @@ export class MailboxJudge {
     }
     if (duty === "must") this.fail("read", "a page that counts is not taken");
     this.#misses(store, page.copies);
-    if (this.store === undefined || store === this.store) this.#rest.waits(page, now);
+    this.#rest.hears(page, this.store, question.id, now);
     if (store !== this.store) this.#names.names(store, this.store, false);
   }
 
@@ -249,7 +250,8 @@ export class MailboxJudge {
       isMore: this.#rest.isMore,
       isRecovering: this.#turns.isRecovering,
       named: this.#names.named,
-      hold: this.#rest.holds(this.store, now),
+      hold: this.#rest.holds(now),
+      isHeldByOther: this.#rest.isOfOther(this.store),
       words: this.#known.words,
     };
   }
@@ -261,7 +263,7 @@ export class MailboxJudge {
     taken: Taken,
     now: number
   ): void {
-    this.follow(page.mailbox_id);
+    this.follow(page.mailbox_id, false, question.id);
     this.#names.settles(question.heard, page.mailbox_id);
     this.#turns.ends();
     if (this.reading.number === undefined || question.after === undefined) {
@@ -270,7 +272,8 @@ export class MailboxJudge {
       const first = question.after === undefined ? page.copies[0] : undefined;
       this.#known.begins(through.seq, page.host_handled ?? null, first && first.seq - 1n);
     }
-    this.#rest.takes(page, now);
+    this.#rest.takes(page);
+    this.#rest.hears(page, this.store, question.id, now);
     this.#known.pageLog = page.log_id;
     this.reading.moves(through.seq);
     this.#known.endsAt(through);
