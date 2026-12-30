@@ -1068,7 +1068,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <AppDialog
             backdrop={50}
-            className={`flex flex-col p-5! ${railBorder} ${railBg} ${railText}`}
+            className={`flex flex-col ${railBorder} ${railBg} ${railText}`}
             initialFocusRef={closeButtonRef}
             label="Navigation"
             onClose={() => setNavigationOpen(false)}
