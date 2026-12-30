@@ -284,7 +284,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	if err := json.Unmarshal(stage.Tasks, &all); err != nil {
 		return dispatch.TaskWorkflowImport{}, fmt.Errorf("decode staged tasks of %s: %w", issue, err)
 	}
-	normalized, err := source.LegacyTaskSource.WithEndedReports(issue)
+	normalized, err := source.LegacyTaskSource.WithEndedReportsForImport(issue, stage.Generation)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, err
 	}

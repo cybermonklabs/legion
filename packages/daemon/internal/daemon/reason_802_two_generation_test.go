@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -450,65 +451,71 @@ func TestImportKeepsCountedFailedEarlierWorkAsHistory(t *testing.T) {
 		issue, session, handoff = input.Issue, input.Session, input.Handoff
 		olderSession, olderHandoff = input.OlderSession, input.OlderHandoff
 	}
-	const block = "b-failed-history"
-	failed, binding := writeFailedHistoryRun(t, issue, block, session, handoff)
-	older := reason802OlderRuns(failed)[0]
-	older.Claim = ""
-	older.Record.ID, older.Record.Result = uuid.NewString(), "passed"
-	older.Record.Session, older.Record.Report = olderSession, olderHandoff
-	stage := store.TaskWorkflowImportStage{ID: uuid.NewString(), Generation: 4, Tasks: json.RawMessage(`[
-		{"id":"default","block_id":"b-failed-history","role":"implementer","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
-	]`)}
-	state := store.LegacyTaskState{Task: older.Task, BlockID: older.BlockID, Generation: older.Generation, State: "done", PassedHead: older.EndCommit}
 	for _, tc := range []struct {
-		name    string
-		addRun  bool
-		missing bool
-		match   bool
+		name     string
+		role     string
+		report   string
+		wantKept bool
+		match    bool
 	}{
 		{name: "older-alone"},
-		{name: "failed-evidence", addRun: true},
-		{name: "missing-failed-handoff", addRun: true, missing: true},
-		{name: "failed-with-matching-passed-head", addRun: true, match: true},
+		{name: "failed-evidence", role: "implementer", report: handoff, wantKept: true},
+		{name: "missing-failed-handoff", role: "implementer"},
+		{name: "malformed-failed-handoff", role: "implementer", report: "not-a-handoff"},
+		{name: "failed-with-matching-passed-head", role: "implementer", report: handoff, wantKept: true, match: true},
+		{name: "failed-joiner", role: "joiner", report: handoff, wantKept: true},
+		{name: "malformed-failed-joiner-handoff", role: "joiner", report: "not-a-handoff"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const (
+				olderHead  = "3e1556cb01234567890123456789012345678901"
+				failedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			)
+			older := reason802WriterRun{generation: 2, role: "implementer", result: "passed", head: olderHead,
+				session: olderSession, handoff: olderHandoff, pull: 21878, passedHead: true}
+			writes := []reason802WriterRun{older}
+			if tc.role != "" {
+				writes = append(writes, reason802WriterRun{generation: 3, role: tc.role, result: "failed", head: failedHead,
+					session: session, handoff: tc.report, pull: 42, passedHead: tc.match})
+			}
+			stage, captured, bindings := captureReason802WriterRuns(t, issue, writes)
+			olderRun := captured.Runs[0]
+			olderRun.Record.Session, olderRun.Record.Report = olderSession, olderHandoff
 			for _, order := range []string{"forward", "reverse"} {
 				t.Run(order, func(t *testing.T) {
-					var source legacyTaskWorkflow
-					source.Runs, source.Tasks = []store.LegacyTaskRun{older}, []store.LegacyTaskState{state}
-					run := failed
-					if tc.addRun {
-						if tc.missing {
-							run.Record.Report = ""
-						}
-						source.Runs = append(source.Runs, run)
-					}
-					if tc.match {
-						source.Tasks = append(source.Tasks, store.LegacyTaskState{
-							Task: run.Task, BlockID: block, Generation: run.Generation, State: "done", PassedHead: run.EndCommit,
-						})
-					}
+					source := captured
+					source.Runs = slices.Clone(captured.Runs)
+					source.Tasks = slices.Clone(captured.Tasks)
 					if order == "reverse" {
 						slices.Reverse(source.Runs)
 						slices.Reverse(source.Tasks)
 					}
-					imported, err := convertTaskWorkflow(issue, stage, team, source, []store.LegacyTaskBinding{binding})
+					imported, err := convertTaskWorkflow(issue, stage, team, source, bindings)
 					if err != nil {
 						t.Fatal(err)
 					}
-					requireReason802HistoricalAttempt(t, imported.Attempts, older, !tc.addRun)
-					if !tc.addRun || tc.missing {
-						if kept := findImportAttempt(imported.Attempts, failed.Record.ID); kept != nil {
-							t.Fatalf("imported a failed report without its handoff: %+v", kept)
-						}
+					if tc.role == "" {
+						requireReason802HistoricalAttempt(t, imported.Attempts, olderRun, true)
 						return
 					}
+					failed, binding := captured.Runs[1], bindings[1]
 					kept := findImportAttempt(imported.Attempts, failed.Record.ID)
+					if !tc.wantKept {
+						if kept != nil {
+							t.Errorf("imported a failed report without a valid handoff: %+v", kept)
+						}
+						requireReason802HistoricalAttempt(t, imported.Attempts, olderRun, false)
+						return
+					}
 					if kept == nil {
-						t.Fatalf("counted terminal failed report %s was dropped from history", failed.Record.ID)
+						t.Errorf("counted terminal failed report %s was dropped from migration history", failed.Record.ID)
+					}
+					requireReason802HistoricalAttempt(t, imported.Attempts, olderRun, false)
+					if kept == nil {
+						return
 					}
 					if kept.Task != failed.Task || kept.LegacyTask != failed.Task || kept.LegacyPlace != failed.Place ||
-						kept.Current || kept.Result || kept.Previous != "" || len(kept.Inputs) != 0 || kept.Decision != "fail" {
+						kept.Role != tc.role || kept.Current || kept.Result || kept.Previous != "" || len(kept.Inputs) != 0 || kept.Decision != "fail" {
 						t.Fatalf("failed report acquired workflow authority: %+v", kept)
 					}
 					if r := kept.Report; r == nil || r.Run != failed.Record.ID || r.Verdict != "fail" ||
@@ -541,12 +548,22 @@ func TestImportKeepsCountedFailedEarlierWorkAsHistory(t *testing.T) {
 	}
 }
 
-func writeFailedHistoryRun(t *testing.T, issue, block, session, handoff string) (store.LegacyTaskRun, store.LegacyTaskBinding) {
+type reason802WriterRun struct {
+	generation         uint64
+	role, result, head string
+	session, handoff   string
+	pull               int
+	passedHead         bool
+}
+
+func captureReason802WriterRuns(t *testing.T, issue string, writes []reason802WriterRun) (store.TaskWorkflowImportStage, legacyTaskWorkflow, []store.LegacyTaskBinding) {
 	t.Helper()
+	const (
+		block      = "b-failed-history"
+		repository = "acme/widgets"
+	)
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	const repository, pullNumber = "acme/widgets", 42
-	current := record.Issue{Key: issue, Generation: 3, Phase: phase.Step, Repo: repository, Tree: issue}
+	st := openOutboxStore(t, pool)
 	project := claim.ProjectOfKey(issue)
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
@@ -557,78 +574,150 @@ func writeFailedHistoryRun(t *testing.T, issue, block, session, handoff string) 
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	engine := workflow.New(records, workflow.Config{Project: project, Clock: func() time.Time { return now },
-		StepAgent: func(context.Context, pgx.Tx, claim.Token) workflow.StepAgent {
-			return workflow.StepAgent{Session: session}
-		},
-	}, quietLogger(), workflowtest.Core)
-	ctx := engine.OpenFact(t.Context())
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	pull := record.PullRequest{Repo: repository, Number: pullNumber}
-	version := record.PlanVersion{Issue: issue, Generation: current.Generation, Source: record.PlanSourceDefault, GivenAt: now}
-	step := record.PlanStep{Issue: issue, Generation: current.Generation, Task: "default", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}
-	task := record.PlanTask{Issue: issue, Generation: current.Generation, Task: step.Task, BlockText: "Change the parser.",
-		BlockID: block, Place: place, State: record.TaskRunning}
-	var raw []byte
-	binding := store.LegacyTaskBinding{ID: uuid.NewString(), Number: 7, Session: session, Claim: string(worker), Given: true, Retired: true}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
-			values ($1, $2, $1, 'Failed historical work', 'step', 3, 'in_progress', 'A', 1)`, issue, project); err != nil {
-			return err
-		}
+	ctx := t.Context()
+	putPlan := func(ctx context.Context, tx pgx.Tx, generation uint64, role string) (record.PlanTask, error) {
+		version := record.PlanVersion{Issue: issue, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}
+		task := record.PlanTask{Issue: issue, Generation: generation, Task: "default", BlockText: "Change the parser.",
+			BlockID: block, Place: place, State: record.TaskRunning}
+		step := record.PlanStep{Issue: issue, Generation: generation, Task: task.Task, Position: place.Position,
+			Role: role, Type: "implementation", Agent: "implementer"}
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
-			return err
+			return record.PlanTask{}, err
 		}
-		plan, err := records.Plan(ctx, tx, issue, current.Generation)
+		plan, err := records.Plan(ctx, tx, issue, generation)
 		if err != nil {
-			return err
+			return record.PlanTask{}, err
 		}
 		saved, _ := plan.TaskOf(task.Task)
-		run, err := records.StartRun(ctx, tx, saved.ID, place, record.RunStart{Claim: worker, StartedAt: now.Add(-time.Second),
-			PullRequestRead: true, PullRequest: &pull, Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(issue, current.Generation, ref.Place(), ref.Starts()),
-					Task: step.Task, Step: step.Position, Kind: "step", Role: step.Role, Type: string(step.Type),
-					Agent: string(worker), Generation: current.Generation}
-			},
-		})
+		return saved, nil
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq, repo)
+			values ($1, $2, $1, 'Failed historical work', 'step', 4, 'in_progress', 'A', 1, $3)`, issue, project, repository); err != nil {
+			return err
+		}
+		current, err := putPlan(ctx, tx, 4, "implementer")
 		if err != nil {
 			return err
 		}
-		if err := engine.NameStepEnd(ctx, current, run.Ref.Place(), "failed", nil, handoff, head, nil); err != nil {
-			return err
-		}
-		if err := engine.EndRun(ctx, tx, current, run); err != nil {
-			return err
-		}
-		binding.Run = run.Kept.ID
-		return tx.QueryRow(ctx, `select to_jsonb(r) || jsonb_build_object('record', o.payload)
-			from retained_runs r join outbox o on o.issue = r.issue and o.kind = 'step_record'
-				and o.payload->>'id' = r.record->>'id' and o.payload ? 'ended_at'
-			where r.issue = $1 and r.record->>'id' = $2`, issue, binding.Run).Scan(&raw)
+		return records.MoveTask(ctx, tx, current.ID, record.TaskPlace{}, record.TaskWaiting)
 	}); err != nil {
-		t.Fatalf("write and read the original failed step record: %v", err)
-	}
-	var failed store.LegacyTaskRun
-	if err := json.Unmarshal(raw, &failed); err != nil {
 		t.Fatal(err)
 	}
-	var ended struct {
-		Record record.StepRecord
+	var bindings []store.LegacyTaskBinding
+	for _, want := range writes {
+		current := record.Issue{Key: issue, Generation: want.generation, Phase: phase.Step, Repo: repository, Tree: issue}
+		engine := workflow.New(records, workflow.Config{Project: project, Clock: func() time.Time { return now },
+			StepAgent: func(context.Context, pgx.Tx, claim.Token) workflow.StepAgent {
+				return workflow.StepAgent{Session: want.session}
+			},
+		}, quietLogger(), workflowtest.Core)
+		binding := store.LegacyTaskBinding{ID: uuid.NewString(), Number: 7, Session: want.session, Claim: string(worker), Given: true, Retired: true}
+		if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+			saved, err := putPlan(ctx, tx, want.generation, want.role)
+			if err != nil {
+				return err
+			}
+			run, err := records.StartRun(ctx, tx, saved.ID, place, record.RunStart{Claim: worker, StartedAt: now.Add(-time.Second),
+				PullRequestRead: true, PullRequest: &record.PullRequest{Repo: repository, Number: want.pull},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(issue, want.generation, ref.Place(), ref.Starts()),
+						Task: saved.Task, Step: place.Position, Kind: "step", Role: want.role, Type: "implementation",
+						Agent: string(worker), Generation: want.generation}
+				}})
+			if err != nil {
+				return err
+			}
+			binding.Run = run.Kept.ID
+			if err := engine.NameStepEnd(ctx, current, run.Ref.Place(), want.result, nil, want.handoff, want.head, nil); err != nil {
+				return err
+			}
+			if err := engine.EndRun(ctx, tx, current, run); err != nil {
+				return err
+			}
+			if !want.passedHead {
+				return nil
+			}
+			if err := records.SetPassedHead(ctx, tx, issue, want.generation, saved.Task, want.head); err != nil {
+				return err
+			}
+			return records.MoveTask(ctx, tx, saved.ID, place, record.TaskDone)
+		}); err != nil {
+			t.Fatalf("write the original generation %d step: %v", want.generation, err)
+		}
+		bindings = append(bindings, binding)
 	}
-	if err := json.Unmarshal(raw, &ended); err != nil {
+	wayBack, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
 		t.Fatal(err)
 	}
-	r := ended.Record
-	if failed.State != "ended" || failed.Starts != 1 || failed.Role != step.Role || failed.BlockID != block ||
-		failed.Task != step.Task || failed.EndCommit != head || failed.PRRepo != repository || failed.PRNumber != pullNumber ||
-		r.ID != binding.Run || r.Result == nil || *r.Result != "failed" || r.Report == nil || *r.Report != handoff ||
-		r.Session == nil || *r.Session != session || r.EndCommit == nil || *r.EndCommit != head || r.EndedAt == nil ||
-		r.StepPullRequest == nil || r.StepPullRequest.Repo != repository || r.StepPullRequest.Number != pullNumber {
-		t.Fatalf("original writer did not produce a counted terminal failure: %s", raw)
+	if _, err := pool.Exec(ctx, wayBack); err != nil {
+		t.Fatalf("restore the positional schema without changing the legacy records: %v", err)
 	}
-	t.Logf("writer produced counted terminal failure %s, launch %d, handoff %s, session %s, revision %s, pull %s#%d",
-		binding.Run, binding.Number, handoff, session, head, repository, pullNumber)
-	return failed, binding
+	var runs, outbox string
+	if err := pool.QueryRow(ctx, `select
+		(select jsonb_agg(to_jsonb(r) order by r.generation, r.task, r.kind, r.place, r.starts)::text from step_starts r where r.issue = $1),
+		(select jsonb_agg(to_jsonb(o) order by o.id)::text from outbox o where o.issue = $1 and o.kind = 'step_record')`, issue).Scan(&runs, &outbox); err != nil {
+		t.Fatalf("read the original positional runs and outbox rows: %v", err)
+	}
+	for i, want := range writes {
+		var raw json.RawMessage
+		if err := pool.QueryRow(ctx, `select payload from outbox where issue = $1 and kind = 'step_record'
+			and payload->>'id' = $2 and payload ? 'ended_at'`, issue, bindings[i].Run).Scan(&raw); err != nil {
+			t.Fatalf("read the writer's terminal outbox row for generation %d: %v", want.generation, err)
+		}
+		var ended record.StepRecord
+		if err := json.Unmarshal(raw, &ended); err != nil {
+			t.Fatal(err)
+		}
+		gotHandoff := ""
+		if ended.Report != nil {
+			gotHandoff = *ended.Report
+		}
+		if ended.ID != bindings[i].Run || ended.Role != want.role || ended.Result == nil || *ended.Result != want.result ||
+			gotHandoff != want.handoff || ended.Session == nil || *ended.Session != want.session || ended.EndCommit == nil ||
+			*ended.EndCommit != want.head || ended.EndedAt == nil || ended.StepPullRequest == nil ||
+			ended.StepPullRequest.Repo != repository || ended.StepPullRequest.Number != want.pull {
+			t.Fatalf("original writer did not enqueue generation %d's exact terminal step: %s", want.generation, raw)
+		}
+	}
+	if n, err := st.Migrate(ctx); err != nil || n != 1 {
+		t.Fatalf("reapply the actual task cutover and recapture the legacy writer: %d migrations, %v", n, err)
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original struct {
+		Runs   json.RawMessage `json:"runs"`
+		Outbox json.RawMessage `json:"outbox"`
+	}
+	if err := json.Unmarshal(stage.Legacy, &original); err != nil {
+		t.Fatal(err)
+	}
+	if string(original.Runs) != runs || string(original.Outbox) != outbox {
+		t.Fatal("migration did not preserve the full original runs and step_record rows separately")
+	}
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Generation != 4 || len(source.Runs) != len(writes) {
+		t.Fatalf("migration captured generation %d and %d runs, want generation 4 and %d runs", stage.Generation, len(source.Runs), len(writes))
+	}
+	for i, run := range source.Runs {
+		want := writes[i]
+		if run.Generation != int64(want.generation) || run.State != "ended" || run.Starts <= 0 || run.Role != want.role ||
+			run.BlockID != block || run.Task != "default" || run.EndCommit != want.head || run.PRRepo != repository ||
+			run.PRNumber != want.pull || run.Record.ID != bindings[i].Run || run.Record.Result != "" ||
+			run.Record.Report != "" || run.Record.EndedAt != nil {
+			t.Fatalf("migration did not capture generation %d's original ended positional row: %+v", want.generation, run)
+		}
+		t.Logf("migration captured counted %s %s at generation %d, session %s, handoff %q, revision %s, pull %s#%d",
+			want.role, want.result, want.generation, want.session, want.handoff, want.head, repository, want.pull)
+	}
+	return stage, source, bindings
 }
 
 func requireReason802HistoricalAttempt(t *testing.T, attempts []dispatch.TaskImportAttempt, run store.LegacyTaskRun, result bool) {
