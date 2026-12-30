@@ -587,12 +587,15 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   So the transaction that queues a start which names one, or that settles a catch-up which named one, also queues the catch-up for the next (`CatchUpOnTheNextApproval` in `internal/workflow/parked_decision.go`): nothing else has to come for the architect to hear it.
   Each message holds, tells and gives back the approval of its own step, document and versions alone.
   A start tells an approval only while its task holds the row, because its confirmation deletes what the task holds: an admission during the turn can have ended the approval, or kept the same one for the next run.
-  A task that an earlier release queued can hold an approval that it does not name, because that release compares the versions alone and moves what a replaced task held to the task after it.
+  A task can hold an approval that it does not name.
+  A newer approval can replace the one that a waiting task names, and an earlier release moves what a replaced task held to the task after it, because it compares the versions alone.
   So the confirmation of an architect's task first gives back each approval that the task does not name, and queues a catch-up for it, in one transaction.
   The turn that reads a start's task tells what the task names, so where the daemon takes the task back, for example after a provider error, all of it is owed again and the task holds it.
   The claim store owes the decisions again (`putBackARetakenConfirmation` in `internal/store/kept_decisions.go`).
   `keptTaskStore` in `internal/daemon/kept_task_store.go` wraps that store and owes the approval again, because the rules for an approval need the design gates, which neither the claim store nor the supervisor reads.
   An approval comes back only by the rules of a catch-up that nobody read: its gate or a later admission can have spent it during the turn.
+  A task launch that takes over an architect's queued start replaces its text with a brief that tells nothing kept.
+  So the first write of that task gives back what the start held, the decisions included, and queues the catch-up for it.
   A task that is retired before a turn did it leaves what it held with no message, so the transaction that retires it also queues the catch-up for what can be told now: the operator's own task can take its place, and no other event follows that one.
   Each approval that a run owes leaves a record that nothing deletes (`record.MarkApprovalsOwed`), because a rollback to a release that keeps one approval for each root must know of both after their rows are gone.
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.

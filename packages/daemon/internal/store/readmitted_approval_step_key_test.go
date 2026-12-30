@@ -162,6 +162,62 @@ func approvalStepKeyUpgradeKeepsCustody(t *testing.T) {
 		[]string{"LEGION-5", "criteria", "spec"})
 }
 
+func approvalStepKeyUpgradeGivesATaskWhatItNames(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, approvalStepKeyVersion-1)
+	var want, owed []string
+	for i, tc := range []struct {
+		name  string
+		kept  string
+		seed  []string
+		wants []string
+	}{
+		{"the task was taken back", namedApproval("criteria", 2, 3), nil, []string{"criteria artifact-criteria 2/3 held"}},
+		{"it names neither a step nor a document", `{"approved":2,"latest":3}`, nil, []string{"spec  2/3 held"}},
+		{"its turn began", namedApproval("spec", 2, 3), []string{`update pending_task_deliveries set confirmed_at = now() where claim_token = $token`}, nil},
+		{"the admission of its own run decided", namedApproval("spec", 2, 3), []string{`insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' spec 5')`},
+			[]string{"spec artifact-spec 2/3 held"}},
+		{"a later admission decided", namedApproval("spec", 2, 3), []string{`insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' spec 6')`}, nil},
+		{"a later admission decided on the other step", namedApproval("spec", 2, 3), []string{`insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' criteria 6')`},
+			[]string{"spec artifact-spec 2/3 held"}},
+		{"it names no run, and the present run decided", namedApproval("spec", 2, 3), []string{`update pending_task_deliveries set generation = 0 where claim_token = $token`,
+			`insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' spec 5')`}, []string{"spec artifact-spec 2/3 held"}},
+		{"the step has a row", namedApproval("spec", 1, 3), []string{`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($root, 'spec', 'artifact-spec', 2, 3)`},
+			[]string{"spec artifact-spec 2/3"}},
+		{"the other step has a row", namedApproval("spec", 2, 3), []string{`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($root, 'criteria', 'artifact-criteria', 2, 3)`},
+			[]string{"criteria artifact-criteria 2/3", "spec artifact-spec 2/3 held"}},
+		{"it names the retired step", namedApproval("decisions", 2, 3), nil, nil},
+		{"it names a decision alone", `{"decisions":[]}`, nil, nil},
+		{"it is of another role", namedApproval("spec", 2, 3), []string{`update claims set role = 'implementer' where token = $token`}, nil},
+	} {
+		root := fmt.Sprintf("LEGION-%d", 11+i)
+		fill := strings.NewReplacer("$token", "'legion-legion-"+strings.ToLower(root)+"-architect'", "$root", "'"+root+"'")
+		execAll(t, store, fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+			values ('%s', '%s', 'LEGION', '%s', 'implementing', 6, 5, 'in_progress', '%d', 1)`, root, root, tc.name, i))
+		execAll(t, store, pendingTaskNaming(root, tc.kept)...)
+		execAll(t, store, fill.Replace(`update pending_task_deliveries set generation = 5 where claim_token = $token`))
+		for _, statement := range tc.seed {
+			execAll(t, store, fill.Replace(statement))
+		}
+		for _, row := range tc.wants {
+			want = append(want, root+" "+tc.name+": "+row)
+			owed = append(owed, root+" "+strings.Fields(row)[0]+" 5")
+		}
+	}
+	if applied := migrateThrough(t, store, approvalStepKeyVersion); applied != 1 {
+		t.Fatalf("migrate through the approval's step key applied %d migrations, want this one", applied)
+	}
+	if got := rowsAsText(t, store, `select owner.key || ' ' || owner.title || ': ' || kept.step || ' ' || kept.artifact || ' ' || kept.approved_version || '/' || kept.latest_version ||
+		case when kept.held_by_claim is null then '' when kept.held_by_delivery = 'outbox:77' and kept.held_by_claim = 'legion-legion-' || lower(owner.key) || '-architect' then ' held' else ' held by another' end
+		from readmitted_approvals kept join issues owner on owner.key = kept.issue order by owner.key, kept.step`); !reflect.DeepEqual(got, want) {
+		t.Errorf("the approvals after the upgrade are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := rowsAsText(t, store, `select event_id from processed_events where source = 'kept-approval-owed' order by event_id`); !reflect.DeepEqual(got, owed) {
+		t.Errorf("the approvals that a run is recorded to owe after the upgrade = %q, want one for each row: %q", got, owed)
+	}
+}
+
 func bothWaysBackRunAsOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -227,6 +283,7 @@ const approvalStepKeyIssues = `insert into issues (key, tree, project, title, ph
 func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 	t.Parallel()
 	t.Run("the upgrade keeps each row and its custody", approvalStepKeyUpgradeKeepsCustody)
+	t.Run("the upgrade gives a task the approval that it names", approvalStepKeyUpgradeGivesATaskWhatItNames)
 	t.Run("a task holds and tells the approval of its own step", aTaskHoldsAndTellsTheApprovalOfItsOwnStep)
 	t.Run("a task does not tell what the task before it held", aTaskOfOneStepDoesNotTellTheApprovalThatTheTaskBeforeItHeld)
 	t.Run("a task leaves the approval of a document it does not name", aTaskLeavesTheApprovalOfADocumentItDoesNotName)

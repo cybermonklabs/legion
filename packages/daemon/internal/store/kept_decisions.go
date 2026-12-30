@@ -109,6 +109,18 @@ func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, del
 	return released, nil
 }
 
+// ReleaseDelivery gives back what delivery holds for the claim token. It answers whether it held anything, and
+// the claim's tree then.
+func (s *Store) ReleaseDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (tree string, released bool, err error) {
+	if released, err = releaseKeptDecisions(ctx, tx, token, delivery); err != nil || !released {
+		return "", false, err
+	}
+	if err := tx.QueryRow(ctx, "select tree from claims where token = $1", string(token)).Scan(&tree); err != nil {
+		return "", false, fmt.Errorf("read the tree of %s, whose delivery %s gave back what it held: %w", token, delivery, err)
+	}
+	return tree, true, nil
+}
+
 // TreeOfRetaken answers the tree of the claim token where the store has delivery as its task and has it
 // confirmed. An unconfirmed write of that task then takes the confirmation back.
 func (s *Store) TreeOfRetaken(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (tree string, retaken bool, err error) {

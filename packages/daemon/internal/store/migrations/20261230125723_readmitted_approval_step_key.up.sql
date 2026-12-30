@@ -7,6 +7,12 @@
 -- The retired step decisions names no gate, so no message can name such a row, and it would hold the place
 -- of a root's approval on the older key. The migration deletes these rows.
 --
+-- A task can name an approval that has no row. The release before deletes the row when the architect confirms
+-- the task, and does not put it back when a provider error takes the task back. This release tells only what a
+-- task holds, so the migration writes the row that each unconfirmed task of a root's architect names, held by
+-- that task. It writes none where the root has a row of that step, or where an admission after the task's run
+-- has decided on the step. A task without a run counts as one of the root's present run.
+--
 -- Each approval that a run owes leaves a row of processed_events (source kept-approval-owed,
 -- record.MarkApprovalsOwed), which nothing deletes. The migration writes one for each row that it finds. The
 -- way back of 20261229143831_kept_forgotten reads them, because a release before that one can lose one of
@@ -82,6 +88,21 @@
 -- commit;
 delete from readmitted_approvals where step = 'decisions';
 alter table readmitted_approvals drop constraint readmitted_approvals_pkey, add primary key (issue, step);
+insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
+  select root.key, named.step, named.artifact, named.approved, named.latest, pending.claim_token, pending.delivery_id
+  from pending_task_deliveries pending
+  join claims holder on holder.token = pending.claim_token and holder.role = 'architect' and holder.issue = holder.tree
+  join issues root on root.key = holder.tree
+  cross join lateral (select coalesce(nullif(pending.kept_decisions->>'step', ''), 'spec') as step,
+    coalesce(pending.kept_decisions->>'artifact', '') as artifact, (pending.kept_decisions->>'approved')::integer as approved,
+    (pending.kept_decisions->>'latest')::integer as latest) named
+  where pending.confirmed_at is null and named.approved > 0 and named.step in ('criteria', 'spec')
+    and not exists (select from (select string_to_array(event_id, ' ') as part from processed_events
+        where source = 'kept-approval-decided') decided
+      where decided.part[1] = root.key and decided.part[2] = named.step
+        and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > coalesce(nullif(pending.generation, 0),
+          nullif(root.tree_generation, 0), root.generation) end)
+  on conflict (issue, step) do nothing;
 insert into processed_events (source, event_id)
   select 'kept-approval-owed', concat_ws(' ', kept.issue, kept.step, case when root.tree_generation > 0 then root.tree_generation else root.generation end)
   from readmitted_approvals kept join issues root on root.key = kept.issue

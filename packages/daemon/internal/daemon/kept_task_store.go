@@ -28,13 +28,19 @@ func owingWhatATaskLeaves(claims supervise.Store, st *store.Store, engine *workf
 }
 
 func (s keptTaskStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
+	d, err := s.givenBackByALaunch(ctx, token, d)
+	if err != nil {
+		return err
+	}
 	return s.put(ctx, token, d,
 		func() error { return s.Store.PutDelivery(ctx, token, d) },
 		func(ctx context.Context, tx pgx.Tx) error { return s.st.PutDeliveryTx(ctx, tx, token, d) })
 }
 
 func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (over bool, err error) {
-	// kept for one release: approval-held-by-versions
+	if d, err = s.givenBackByALaunch(ctx, c.Token, d); err != nil {
+		return false, err
+	}
 	if !d.ConfirmedAt.IsZero() && claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		named, err := namedApproval(c.Token, d)
 		if err != nil {
@@ -56,6 +62,21 @@ func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Clai
 			return err
 		})
 	return over, err
+}
+
+func (s keptTaskStore) givenBackByALaunch(ctx context.Context, token claim.Token, d supervise.Delivery) (supervise.Delivery, error) {
+	if d.TaskLaunch == nil || len(d.Kept) == 0 {
+		return d, nil
+	}
+	err := s.st.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
+		tree, released, err := s.st.ReleaseDelivery(ctx, tx, token, d.ID)
+		if err != nil || !released {
+			return err
+		}
+		return s.engine.CatchUpOnWhatTheTreeIsOwed(ctx, tx, tree)
+	})
+	d.Kept = nil
+	return d, err
 }
 
 func (s keptTaskStore) put(ctx context.Context, token claim.Token, d supervise.Delivery, write func() error,

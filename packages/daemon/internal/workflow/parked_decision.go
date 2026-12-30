@@ -310,15 +310,11 @@ func (e *Engine) oweApprovalAgain(ctx context.Context, tx pgx.Tx, root record.Is
 
 // OweRetakenApproval owes approval again, which a task of run named to the architect of tree, because the
 // turn that read the task did not do it. It stays forgotten where an admission has decided on its step
-// since, and where the gate of its step is open or holds another version or document approved. Run 0 is of
-// a task that a task launch took over, which names no run: it counts as the present run's.
+// since, and where the gate of its step is open or holds another version or document approved.
 func (e *Engine) OweRetakenApproval(ctx context.Context, tx pgx.Tx, tree string, run uint64, approval record.KeptApproval) error {
 	root, err := e.store.Issue(ctx, tx, tree)
 	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return err
-	}
-	if run == 0 {
-		run = root.TreeRun()
 	}
 	step := approval.Step.OrSpec()
 	if decided, err := record.ApprovalDecidedSince(ctx, tx, e.store, *root, step, run); err != nil || decided {
