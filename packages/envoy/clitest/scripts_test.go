@@ -100,9 +100,6 @@ func (t *recordingT) Run(_ string, f func(testscript.T)) {
 
 func (t *recordingT) Verbose() bool { return false }
 
-// fetch [-timeout D] [-header NAME:VALUE] FIXTURE METHOD TARGET [BODYFILE] makes one request
-// on a new connection and prints the status, the headers the fake set and the body.
-// With !, the request must fail without an answer.
 func fetch(ts *testscript.TestScript, neg bool, args []string) {
 	timeout := 5 * time.Second
 	var header string

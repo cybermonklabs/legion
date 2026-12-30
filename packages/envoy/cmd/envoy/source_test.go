@@ -20,8 +20,6 @@ var environmentReads = map[string][]string{
 	"syscall": {"Getenv", "Environ"},
 }
 
-// environmentReadsIn lists each call of environmentReads in the non-test Go files of dir.
-// allowed names the files that may use syscall, the settings accessor.
 func environmentReadsIn(dir string, allowed ...string) (files []string, reads []string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

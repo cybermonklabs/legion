@@ -44,8 +44,6 @@ func startHelpFixture(t *testing.T) *helpFixture {
 	return &helpFixture{listener, socket}
 }
 
-// settle makes one request of its own and returns the connections the fake has accepted.
-// The fake accepts connections in order, so the count then holds every earlier connection.
 func settle(t *testing.T, fake *clitest.FakeServer) int {
 	t.Helper()
 	transport := &http.Transport{DisableKeepAlives: true}
@@ -66,8 +64,6 @@ func settle(t *testing.T, fake *clitest.FakeServer) int {
 	return fake.Contacts()
 }
 
-// readProblems runs bin with every endpoint variable on the fakes and HOME and XDG directories empty,
-// and lists what the run read or wrote that help must not.
 func (f *helpFixture) readProblems(t *testing.T, bin string, wantExit int, args ...string) []string {
 	t.Helper()
 	env := []string{
@@ -176,7 +172,6 @@ var quoted = regexp.MustCompile(`"([^"]*)"`)
 
 const parseMarker = "/dev/null/clikit-parsed"
 
-// traceCalls runs bin under strace and returns its file and network calls before the parse-end marker.
 func traceCalls(t *testing.T, strace, bin string, args ...string) (calls []string, marked bool, err error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "trace")

@@ -23,7 +23,6 @@ func callWith(table []migrationRow, args ...string) programCall {
 	return programCall{exit, stdout.String(), stderr.String()}
 }
 
-// oldForms states, apart from the table, what each form of the old shell script does now.
 var oldForms = []struct {
 	args []string
 	exit int
@@ -57,7 +56,6 @@ var oldForms = []struct {
 	{[]string{"session", "send", "11111111-1111-1111-1111-111111111111", "--source=human", "--message-file", "-"}, 2, []string{"source agent"}},
 }
 
-// migrationProblems checks a table against the command tree it builds and against oldForms.
 func migrationProblems(table []migrationRow) []string {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
