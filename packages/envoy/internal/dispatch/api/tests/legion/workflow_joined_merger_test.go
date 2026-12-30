@@ -269,6 +269,10 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			const extraReview = "new-review"
 			var planMarkdown, planID, planArtifact string
 			contract := testserver.NewTourContract(t)
+			currentWorkflow := func() workflowstore.TaskWorkflow {
+				t.Helper()
+				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+			}
 			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
 			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
 			selectPlan := func(version int, selectedTasks []map[string]any) model.PlanRecord {
@@ -300,7 +304,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			run := func(task string, worker testserver.TourCaller, head string, pull int, body string) report.Receipt {
 				t.Helper()
-				attempt := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), task))
+				attempt := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, currentWorkflow(), task))
 				binding := uuid.NewString()
 				path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
 				input := report.Binding{
@@ -338,11 +342,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				runnerCheck = run(runnerCheckTask, f.Worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
 			}
 			join := run("join", f.Worker(t, "session-joined-joiner"), joinHead, joinPull, "")
-			source := apitest.TaskAttemptIn(t, f.Workflow(t), join.Run)
+			source := apitest.TaskAttemptIn(t, currentWorkflow(), join.Run)
 			assertMergers := func(stage string, want int) {
 				t.Helper()
 				var count int
-				for _, slot := range f.Workflow(t).Tasks {
+				for _, slot := range currentWorkflow().Tasks {
 					if slot.Role != "merger" || !slot.Ready {
 						continue
 					}
@@ -466,7 +470,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			accept := run("accept", owner, joinHead, joinPull, "")
 			if tc.promotedMerge {
-				before := apitest.TaskAttemptIn(t, f.Workflow(t), join.Run)
+				before := apitest.TaskAttemptIn(t, currentWorkflow(), join.Run)
 				if before.Definition.Merges == nil || *before.Definition.Merges || before.Report == nil || before.Report.ID != join.ID ||
 					!before.PassStands {
 					t.Fatalf("first plan did not keep the original nonmerging completed join: %+v", before)
@@ -545,7 +549,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 				}
 			}
-			standing := f.Workflow(t)
+			standing := currentWorkflow()
 			assertStanding("before joined verification", joinHead, standing)
 			sink := apitest.TaskAttemptIn(t, standing, join.Run)
 			wantInputs := []string{apiWork.Run, runnerWork.Run}
@@ -624,7 +628,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					t.Fatalf("selected Verification approval version %d required=%t err=%v, want version %d required=%t",
 						selected, required, err, version, !tc.liveVerification)
 				}
-				check := apitest.CheckOf(t, apitest.ReadResults(t, f.Handler, f.Issue.Key), forwardManual)
+				results := apitest.DecodeBody[core.IssueCheckResultsForTest](t, apitest.WantStatus(t, "read the check results",
+					apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue.Key+"/results", nil, "alice"), http.StatusOK))
+				check := apitest.CheckOf(t, apitest.IssueResults{Checks: results.Checks}, forwardManual)
 				wantAnswer, resultVersion := model.PassStandsNo, 1
 				if wantPass {
 					wantAnswer = model.PassStandsYes
@@ -740,7 +746,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					h.Retarget(joinPull, newBaseRef)
 					apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
-					after := f.Workflow(t)
+					after := currentWorkflow()
 					if after.Revision != standing.Revision {
 						t.Fatalf("retargeting changed issue revision from %d to %d", standing.Revision, after.Revision)
 					}
@@ -782,7 +788,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						apitest.RetractAsPerson(t, f.Handler, id, "The result did not establish the required behavior."), http.StatusCreated)
 				}
 				first := recordPass("The first run passed.")
-				beforeRetraction := f.Workflow(t).Revision
+				beforeRetraction := currentWorkflow().Revision
 				raceDeps := deps
 				evidence := core.DepsCiEvidenceForTest(deps)
 				retracted := false
@@ -791,7 +797,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if err == nil && repository == repo && head == joinHead && !retracted {
 						retracted = true
 						retract(first)
-						if got := f.Workflow(t).Revision; got <= beforeRetraction {
+						if got := currentWorkflow().Revision; got <= beforeRetraction {
 							t.Fatalf("retracting the result left the issue revision at %d, started at %d", got, beforeRetraction)
 						}
 					}
@@ -822,7 +828,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				settle("withdraw joined approval after the Verification retraction")
 				assertCarries("after the settler withdrew the prior approval", joinHead, tc.wantCarries, nil)
 				assertMergers("after the settler withdrew the prior approval", 0)
-				assertStanding("after the Verification retraction", joinHead, f.Workflow(t))
+				assertStanding("after the Verification retraction", joinHead, currentWorkflow())
 				readSink("after withdrawing the prior approval", []string{manual})
 				return
 			case "wrong_preview_parents":
@@ -891,7 +897,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					!slices.Equal(selected.Attests, []string{"join"}) {
 					t.Fatalf("plan version 2 must require %s to review the join: %+v", extraReview, selected)
 				}
-				revised := f.Workflow(t)
+				revised := currentWorkflow()
 				assertStanding("after selecting version 2", joinHead, revised)
 				if reviewer := apitest.TaskSlotIn(t, revised, extraReview); reviewer.Attempt != "" ||
 					slices.ContainsFunc(revised.Attempts, func(a workflowstore.TaskAttempt) bool { return a.TaskKey == reviewer.Key }) {
@@ -936,7 +942,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				requireRunnerCI("yes", "success")
 				f.RequireStoredDecision(t, runnerCheck.ID, "pass")
-				assertStanding("after the runner CI completed", joinHead, f.Workflow(t))
+				assertStanding("after the runner CI completed", joinHead, currentWorkflow())
 				if marks := dueMarks(); len(marks) != 0 {
 					t.Fatalf("joined verification left unexpected due marks %v", marks)
 				}
@@ -983,7 +989,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				assertVerification(selected, checkVersion, true)
 				requireJoinedProtectedReadiness(t, h, joinPull, currentBase, joinHead)
-				assertStanding("before changing Verification", joinHead, f.Workflow(t))
+				assertStanding("before changing Verification", joinHead, currentWorkflow())
 
 				tree := git("merge-tree", "--write-tree", currentBase, joinHead)
 				merge := git("commit-tree", tree, "-p", currentBase, "-p", joinHead, "-m", "Merge the joined pull into protected main")
@@ -1142,7 +1148,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					t.Fatalf("wrong order (edit before write=%t): joined approval=%v Verification selection=%v Git write=[%v,%v]",
 						tc.editBeforeWrite, confirmedAt, effectiveAt, writeStarted, mergedAt)
 				}
-				assertStanding("after the Git write and Verification edits, while finalization is delayed", joinHead, f.Workflow(t))
+				assertStanding("after the Git write and Verification edits, while finalization is delayed", joinHead, currentWorkflow())
 				if count := apitest.CountRows(t, f.Database, `select count(*) from events where issue_key = $1 and type = $2`,
 					f.Issue.Key, delivery.FinalizedEventType); count != 0 {
 					t.Fatalf("protected finalization was supposed to be delayed, found %d finalization events", count)
@@ -1194,7 +1200,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if err := api.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
 					t.Fatalf("settle the finalized protected merge: %v", err)
 				}
-				if got := apitest.TaskAttemptIn(t, f.Workflow(t), join.Run); got.Delivered != tc.wantDelivered {
+				if got := apitest.TaskAttemptIn(t, currentWorkflow(), join.Run); got.Delivered != tc.wantDelivered {
 					t.Fatalf("native delivery=%t, want %t for source receipt %s with Verification result %s at protected merge %s",
 						got.Delivered, tc.wantDelivered, join.ID, originalResult, merge)
 				}
@@ -1234,7 +1240,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun+1, "completed", "failure", apitest.CiRunCompletedAt)
 				settle("publish the runner's required CI failure")
 				requireRunnerCI("no", "failure")
-				failures := f.Workflow(t).CIFailures
+				failures := currentWorkflow().CIFailures
 				if len(failures) != 1 || failures[0].Source != runnerWork.Run || failures[0].Head != runnerHead {
 					t.Fatalf("runner CI did not reopen the original component work: %+v", failures)
 				}
@@ -1261,7 +1267,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					t.Fatalf("the replacement runner's check must pass at %s: %+v (published=%t)", replacement, row, held)
 				}
 
-				after := f.Workflow(t)
+				after := currentWorkflow()
 				fixed, reviewed := apitest.TaskAttemptIn(t, after, fixReceipt.Run), apitest.TaskAttemptIn(t, after, review.Run)
 				if fixed.Previous != runnerWork.Run || !fixed.PassStands || fixed.Report.ID != fixReceipt.ID || fixed.Report.Commit != replacement ||
 					!reviewed.PassStands || reviewed.Report.ID != review.ID || reviewed.Report.Commit != replacement ||
@@ -1309,7 +1315,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				push(sinkBranch, next)
 				h.Push(joinPull, next)
 				apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
-				assertStanding("after observing the new sink head", next, f.Workflow(t))
+				assertStanding("after observing the new sink head", next, currentWorkflow())
 				assertCarries("before verifying the new head", next, tc.wantCarries, nil)
 				t.Logf("observed %s#%d at %s with protected main %s and original sink reports on %s", repo, joinPull, next, currentBase, joinHead)
 
@@ -1349,7 +1355,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					assertCarries("after refusing the ordinary commit", next, tc.wantCarries, nil)
 					assertMergers("after refusing the ordinary commit", 0)
 				}
-				assertStanding("after deciding the current gate", next, f.Workflow(t))
+				assertStanding("after deciding the current gate", next, currentWorkflow())
 				if got := reports(); got != originalReports {
 					t.Fatalf("deciding the current gate wrote report receipts: before %d, after %d", originalReports, got)
 				}
@@ -1419,7 +1425,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						push(sinkBranch, next)
 						h.Push(joinPull, next)
 						apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
-						assertStanding("after observing the second forward head", next, f.Workflow(t))
+						assertStanding("after observing the second forward head", next, currentWorkflow())
 						assertCarries("before checking the second forward head", next, wantTotal, nil)
 
 						pairs := []conflicts.ForwardMergePair{{From: joinHead, To: next}, {From: intermediate, To: next}}
@@ -1472,7 +1478,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if retries := apitest.CountRows(t, f.Database, `select count(*) from check_states_owed where issue_key = $1 and failures > 0`, f.Issue.Key); retries != 0 {
 							t.Fatalf("%s: settlement left %d retry marks after reading protected main at %s", stage, retries, currentBase)
 						}
-						assertStanding(stage, next, f.Workflow(t))
+						assertStanding(stage, next, currentWorkflow())
 
 						retract(currentFailure)
 						wantTotal += len(forwardedReceipts)
@@ -1481,7 +1487,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						intermediatePass := recordJoinedVerification(t, f, forwardManual, intermediate, "pass", "A new Verification run passed at the first forward merge.")
 						retract(originalManual)
 						assertVerification("with only the intermediate pass standing", nil, forwardedReceipts, 1)
-						assertStanding("after carrying the intermediate pass", next, f.Workflow(t))
+						assertStanding("after carrying the intermediate pass", next, currentWorkflow())
 						if got := reports(); got != originalReports {
 							t.Fatalf("carrying the Verification pass wrote task report receipts: before %d, after %d", originalReports, got)
 						}
@@ -1549,7 +1555,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			if unchanged != "reviewed first change" || merged != "runner file changed on main" {
 				t.Fatalf("dirty base control: unchanged sink kept %q and test-merge kept %q", unchanged, merged)
 			}
-			assertStanding("after main advanced with a runner edit", joinHead, f.Workflow(t))
+			assertStanding("after main advanced with a runner edit", joinHead, currentWorkflow())
 			assertCarries("before verification on dirty main", joinHead, 2*tc.wantCarries, nil)
 			assertMergers("before verification on dirty main", 0)
 			result, err := gate.ResultsAt(t.Context(), f.Issue.Key, joinHead, repo, currentBase, joinPull)
@@ -1567,7 +1573,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			push(sinkBranch, moved)
 			h.Push(joinPull, moved)
 			apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
-			afterPush := f.Workflow(t)
+			afterPush := currentWorkflow()
 			if pull := afterPush.Pull(repo, joinPull); pull == nil || pull.Head != moved || pull.State != "open" || pull.Base != "main" {
 				t.Fatalf("native workflow did not observe %s#%d move to %s: %+v", repo, joinPull, moved, pull)
 			}

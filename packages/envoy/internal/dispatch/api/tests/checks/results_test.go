@@ -3119,9 +3119,10 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		})
 		for _, answered := range []struct {
 			who  string
-			read apitest.IssueResults
+			read core.IssueCheckResultsForTest
 		}{{"the read-only read", readOnly.read}, {"the writer's read", writer.read}} {
-			stands := apitest.StandsAt(t, answered.read, "k1", recorded.Result.ID,
+			results := apitest.IssueResults{Issue: answered.read.Issue, VerificationArtifactID: answered.read.VerificationArtifactID, Checks: answered.read.Checks}
+			stands := apitest.StandsAt(t, results, "k1", recorded.Result.ID,
 				answered.who+" of a result at the head of a pull request no row held", model.CommitAtBasis, false)
 			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 91 {
 				t.Fatalf("%s stands the result at %+v, want pull request 91", answered.who, stands.Basis)
@@ -3195,23 +3196,24 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		}
 		for _, answered := range []struct {
 			who  string
-			read apitest.IssueResults
+			read core.IssueCheckResultsForTest
 		}{{"the read-only read", readOnly.read}, {"the writer's read", writer.read}} {
-			compared := apitest.CheckOf(t, answered.read, "k4").ComparedWith
+			results := apitest.IssueResults{Issue: answered.read.Issue, VerificationArtifactID: answered.read.VerificationArtifactID, Checks: answered.read.Checks}
+			compared := apitest.CheckOf(t, results, "k4").ComparedWith
 			if len(compared) != 1 || compared[0].Branch != "main" || compared[0].MergeCommit != landingMerge {
 				t.Fatalf("%s compares after_merge with %+v, want main at %s", answered.who, compared, landingMerge)
 			}
-			stands := apitest.StandsAt(t, answered.read, "k1", atHead, answered.who+" of the merged head", model.CommitAtBasis, false)
+			stands := apitest.StandsAt(t, results, "k1", atHead, answered.who+" of the merged head", model.CommitAtBasis, false)
 			if stands.Basis == nil || stands.Basis.PullRequest == nil || *stands.Basis.PullRequest != 50 {
 				t.Fatalf("%s stands the merged head at %+v, want pull request 50", answered.who, stands.Basis)
 			}
-			apitest.StandsAt(t, answered.read, "k4", atMerge, answered.who+" at the side merge", model.CommitOtherCommit, false)
-			apitest.StandsAt(t, answered.read, "k4", onIntegration, answered.who+" on the side branch", model.CommitOtherCommit, false)
-			after := apitest.StandsAt(t, answered.read, "k4", onDefault, answered.who+" at a commit of main", model.CommitAtBasis, false)
+			apitest.StandsAt(t, results, "k4", atMerge, answered.who+" at the side merge", model.CommitOtherCommit, false)
+			apitest.StandsAt(t, results, "k4", onIntegration, answered.who+" on the side branch", model.CommitOtherCommit, false)
+			after := apitest.StandsAt(t, results, "k4", onDefault, answered.who+" at a commit of main", model.CommitAtBasis, false)
 			if after.Basis == nil || after.Basis.Branch != "main" || after.Basis.MergeCommit != landingMerge {
 				t.Fatalf("%s stands the after_merge result at %+v, want main at %s", answered.who, after.Basis, landingMerge)
 			}
-			placed := apitest.StandsAt(t, answered.read, "k5", onTrunk, answered.who+" at a commit of main", model.CommitAtBasis, false)
+			placed := apitest.StandsAt(t, results, "k5", onTrunk, answered.who+" at a commit of main", model.CommitAtBasis, false)
 			if placed.Basis == nil || placed.Basis.Branch != "main" {
 				t.Fatalf("%s stands the result at %+v, want branch main", answered.who, placed.Basis)
 			}
@@ -3318,7 +3320,7 @@ type readOnlyDrive struct {
 
 type timedResultsRead struct {
 	body string
-	read apitest.IssueResults
+	read core.IssueCheckResultsForTest
 	at   time.Time
 }
 
@@ -3328,7 +3330,7 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return timedResultsRead{body: response.Body.String(), read: apitest.DecodeBody[apitest.IssueResults](t, response), at: at}
+	return timedResultsRead{body: response.Body.String(), read: apitest.DecodeBody[core.IssueCheckResultsForTest](t, response), at: at}
 }
 
 func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, drive readOnlyDrive) (readOnly, writer timedResultsRead) {
@@ -3385,7 +3387,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read apitest.IssueResults
+	var read core.IssueCheckResultsForTest
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}

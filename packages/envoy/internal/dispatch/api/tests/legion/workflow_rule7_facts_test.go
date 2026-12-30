@@ -129,6 +129,7 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
 	daemon := rig.Class("the project's daemon", rig.Daemon)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	contract, route := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodPatch, "/issues/{key}")
 	judged := func(state string, want apitest.MatrixWant) {
 		t.Helper()
 		var sequence int64
@@ -140,6 +141,15 @@ func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
 			t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", state, step, want, call.Status, call.Body)
 		}
 		apitest.RequireStepAsCall(t, state, step, call, want)
+		answer := httptest.NewRecorder()
+		core.WriteJSON(answer, call.Status, json.RawMessage(call.Body))
+		contract.HoldStatusOrDefault(t, route, answer)
+		if want.Verdict != "denied" {
+			return
+		}
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != want.Code || refusal.Error != step.Message {
+			t.Errorf("%s: the call was refused %+v, want %s with the step's words %q", state, refusal, want.Code, step.Message)
+		}
 	}
 	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})

@@ -500,21 +500,28 @@ func removalRow18(t *testing.T, rig *removalRig) {
 		made = append(made, testserver.SeedUnsubscribeEvent(t, issue.Database, core.IssueOwnerForTest(issue.Key), "subscription.remove_requested", person,
 			model.SubscriptionRemovedEventPayload{SessionID: program.Session, By: person, Topics: []string{issue.Topic()}}, time.Time{}).ID)
 	}
-	first := program.AskPage(t, 0)
-	if first.Status != http.StatusOK {
-		t.Fatalf("ask for the first page: status=%d body=%s", first.Status, first.Body)
-	}
-	answer := httptest.NewRecorder()
-	core.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
-	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
-	page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, answer)
-	if len(page.Items) == 0 || len(page.Items) >= count {
-		t.Fatalf("the first page holds %d of %d requests, want fewer than all", len(page.Items), count)
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	var listed []api.UnsubscribeRequestForTest
+	for len(listed) < count {
+		asked := program.AskPage(t, len(listed))
+		if asked.Status != http.StatusOK {
+			t.Fatalf("ask for the page from %d: status=%d body=%s", len(listed), asked.Status, asked.Body)
+		}
+		answer := httptest.NewRecorder()
+		core.WriteJSON(answer, asked.Status, json.RawMessage(asked.Body))
+		contract.Hold(t, route, answer)
+		page := apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, answer)
+		if len(page.Items) == 0 || len(page.Items) >= count || page.Total != count {
+			t.Fatalf("the page from %d holds %d of %d requests, want some and fewer than all of the %d", len(listed), len(page.Items), page.Total, count)
+		}
+		listed = append(listed, page.Items...)
 	}
 
 	requests, answered := program.Ask(t)
-	if !answered || len(requests) != count {
-		t.Fatalf("one question gave %d requests (%t), want each of the %d once", len(requests), answered, count)
+	if !answered || !slices.EqualFunc(requests, listed, func(request apitest.OpenRequest, row api.UnsubscribeRequestForTest) bool {
+		return request.EventID == row.EventID && slices.Equal(request.Topics, row.Topics)
+	}) || len(requests) != count {
+		t.Fatalf("one question gave %d requests (%t), want each of the %d once, as the pages list them", len(requests), answered, count)
 	}
 	program.CarryOut(t, requests...)
 	var reported []int64

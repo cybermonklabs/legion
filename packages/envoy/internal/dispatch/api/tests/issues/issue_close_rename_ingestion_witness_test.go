@@ -120,6 +120,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 				t.Fatalf("renamed pull finalization = %+v, want the exact protected merge: %v", finalization, err)
 			}
 			response = rig.requestClose(t)
+			testserver.NewTourContract(t).HoldStatusOrDefault(t, testserver.TableRoute(t, "POST /api/v2/issues/{key}/close"), response)
 			t.Logf("old open rows %d; renamed finalized rows %d; HTTP %d; GitHub comparisons %d", oldRows, finalizedRows, response.Code, rig.compares.Load())
 			rig.requireDelivered(t, attempt, true)
 			rig.requireCompares(t, 1)

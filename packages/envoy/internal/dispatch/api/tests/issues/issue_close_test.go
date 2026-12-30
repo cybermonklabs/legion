@@ -683,18 +683,25 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 			}
 		}
 	}
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+	requestClose := func() *httptest.ResponseRecorder {
+		t.Helper()
+		response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		contract.HoldStatusOrDefault(t, route, response)
+		return response
+	}
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	if rig.Status(t) == "done" {
 		t.Fatalf("the refused close closed %s", rig.Issue)
 	}
 	write("closed", "")
 	wantPublished("closed", 1)
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	write("merged", apitest.MergeCommit)
 	wantPublished("merged", 2)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, requestClose(), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {

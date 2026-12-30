@@ -170,7 +170,7 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	time.Sleep(held)
 	close(e.gate)
 	response := testwait.Receive(t, "the full search", answered)
-	id := apitest.SearchIDOf(t, "the full search", response)
+	id := apitest.DecodeBody[displaymodel.SearchResponse](t, apitest.WantStatus(t, "the full search", response, http.StatusOK)).SearchID
 	api.ServerDetachedForTest(srv).Wait()
 	return response, oneSearchRecord(t, database, "id = $1::uuid", id)
 }
