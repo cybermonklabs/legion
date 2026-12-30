@@ -708,6 +708,7 @@
     },
     {
       "running": false,
+      "idle": true,
       "stoppable": false,
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
@@ -838,6 +839,7 @@
       },
       {
         "running": false,
+        "idle": true,
         "stoppable": false,
         "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
         "kind": "turn",
