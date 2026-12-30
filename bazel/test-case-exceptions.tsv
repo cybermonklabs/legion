@@ -21566,7 +21566,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTableRowInsertPadsRowsToContainingTableWidth"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTablesShareOneSpanBudgetInDocumentOrder"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzContext16MatchesFrozen"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzFindAllRunesMatchesFrozen"]	300	-
@@ -21859,11 +21858,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHeavyBodiesCountedHelper"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderCorpus"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderGuards"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300	-
@@ -22141,7 +22135,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowInsertPadsRowsToContainingTableWidth"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTablesShareOneSpanBudgetInDocumentOrder"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTaskBoxQuotesAgree"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTaskFormInventory"]	300	-

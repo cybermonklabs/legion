@@ -289,11 +289,6 @@
 ["TestHeavyBodiesCountedHelper"]	300
 ["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300
 ["TestIncrementalRenderCorpus"]	300
-["TestIncrementalRenderGuards"]	300
-["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300
-["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300
-["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300
-["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300
 ["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300
 ["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300
 ["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300
@@ -571,7 +566,6 @@
 ["TestTableRowInsertPadsRowsToContainingTableWidth"]	300
 ["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300
 ["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300
-["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300
 ["TestTablesShareOneSpanBudgetInDocumentOrder"]	300
 ["TestTaskBoxQuotesAgree"]	300
 ["TestTaskFormInventory"]	300
