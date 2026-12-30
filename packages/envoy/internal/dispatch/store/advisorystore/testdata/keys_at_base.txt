@@ -143,3 +143,7 @@ proven-sessions|shared|transaction|project=ACME|advisory|2159664430|3154950384|2
 event-ids-raise|tried|transaction||advisory|4294967295|2277080498|1|ExclusiveLock
 # captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)
 build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
+# captured at 38ff18c9 (internal/dispatch/store/migrations/20261230153144_pull_request_item_repository_names.up.sql, settled_pull_request_item_claims)
+pull-request-repository-name|shared|transaction|repo=example/acme|advisory|1397052244|2039334758|2|ShareLock
+# captured at 38ff18c9 (internal/dispatch/store/migrations/20261230153144_pull_request_item_repository_names.up.sql, pass_pull_request_item_rename)
+pull-request-repository-name|tried|transaction|repo=example/acme|advisory|1397052244|2039334758|2|ExclusiveLock

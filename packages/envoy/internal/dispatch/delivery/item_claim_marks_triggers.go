@@ -238,6 +238,15 @@ begin
             (select issue_key, url from old_rows except select issue_key, url from new_rows)
         ) l;
     end if;
+    if v_urls is null then
+        return null;
+    end if;
+    -- A pull request that first cites an address while its link goes has counted the link, and is found once it is stored. A
+    -- new link holds these locks since before its row was stored.
+    if tg_op <> 'INSERT' then
+        perform public.lock_external_link_addresses(v_urls);
+    end if;
+    v_urls := array(select distinct f.form from public.github_item_address_forms(v_urls) f);
     with urls as materialized (
         select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
     ), direct (repo, number) as (
@@ -257,18 +266,27 @@ end $$;
 create or replace function public.workflow_task_pull_requests_item_claims() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
+    v_repos text[];
     v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', b.repo, 'number', b.number)) into v_writes from new_rows b;
+        select array_agg(distinct b.repo) into v_repos from new_rows b;
+        ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_repos") + `
+        select jsonb_agg(jsonb_build_object('repo', named.name, 'number', b.number)) into v_writes
+        from new_rows b cross join lateral public.pull_request_repository_names(b.repo) named;
     elsif tg_op = 'DELETE' then
-        select jsonb_agg(jsonb_build_object('repo', b.repo, 'number', b.number)) into v_writes from old_rows b;
+        select array_agg(distinct b.repo) into v_repos from old_rows b;
+        ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_repos") + `
+        select jsonb_agg(jsonb_build_object('repo', named.name, 'number', b.number)) into v_writes
+        from old_rows b cross join lateral public.pull_request_repository_names(b.repo) named;
     else
-        select jsonb_agg(jsonb_build_object('repo', b.repo, 'number', b.number)) into v_writes from (
+        select array_agg(b.repo) into v_repos from (select repo from new_rows union select repo from old_rows) b;
+        ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_repos") + `
+        select jsonb_agg(jsonb_build_object('repo', named.name, 'number', b.number)) into v_writes from (
             (select repo, number, issue_key from new_rows except select repo, number, issue_key from old_rows)
             union all
             (select repo, number, issue_key from old_rows except select repo, number, issue_key from new_rows)
-        ) b;
+        ) b cross join lateral public.pull_request_repository_names(b.repo) named;
     end if;
     perform public.maintain_pull_request_item_claims(v_writes);
     return null;
@@ -388,7 +406,7 @@ func itemClaimMarksTriggerDDL() string {
 		}
 	}
 	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", store.SaveLockWait, "key"))
-	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", "lower(new.url)", store.SaveLockWait, "url"))
+	b.WriteString(externalLinkLockTriggerSQL())
 	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
 		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")

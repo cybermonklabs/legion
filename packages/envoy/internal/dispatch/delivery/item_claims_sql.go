@@ -107,8 +107,8 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
 -- repository is known or not, and for a pull request from a fork. A citation can only hide a pull request, so a condition
 -- that attribution needs to choose one issue would open it here.
 select coalesce(array_agg(distinct l.issue_key order by l.issue_key), '{}'::text[])
-from unnest($2) cited(url)
-    join public.issue_external_links l on lower(l.url) = lower(cited.url)
+from public.github_item_address_forms($2) cited
+    join public.issue_external_links l on lower(l.url) = cited.form
 $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
@@ -125,6 +125,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     v_unstored text[];
     v_uncited text[];
+    v_unnamed text[];
     c record;
 begin
     select * into c from public.pull_request_item_claims(p_repo, p_number);
@@ -138,15 +139,15 @@ begin
         except
         select unnest(i.cited_addresses) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
     );
-    -- An issue or a link that is being stored finds the keys and the addresses that the item stores. It cannot find one that
-    -- this transaction is about to store.
-    if v_unstored <> '{}' or v_uncited <> '{}' then
+    v_unnamed := array(select public.github_item_address_repository(url) from unnest(v_uncited) url)
+        || array(select p_repo where not exists (select from public.pull_request_items i where i.repo = p_repo and i.number = p_number));
+    -- An issue, a link or a rename that is being stored finds the names, the keys and the addresses that the item stores. It
+    -- cannot find one that this transaction is about to store, and this count can hold what another transaction has just undone.
+    if v_unstored <> '{}' or v_uncited <> '{}' or v_unnamed <> '{}' then
+        ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_unnamed") + `
         ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
-        ` + store.SharedValueLocksSQL("issue_external_links", "v_uncited") + `
-        if exists (select from public.issues i where i.key = any(v_unstored))
-                or exists (select from public.issue_external_links l where lower(l.url) = any(v_uncited)) then
-            select * into c from public.pull_request_item_claims(p_repo, p_number);
-        end if;
+        ` + itemAddressLocks("v_uncited") + `
+        select * into c from public.pull_request_item_claims(p_repo, p_number);
     end if;
     return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
@@ -158,6 +159,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     v_unstored text[];
     v_uncited text[];
+    v_unnamed text[];
 begin
     with claimed as materialized (
         select item.repo, item.number, c.unfound_issue_keys, c.cited_addresses
@@ -170,10 +172,14 @@ begin
                 where i.repo = claimed.repo and i.number = claimed.number and key = any(i.unfound_issue_keys))),
         array(select url from claimed cross join lateral unnest(claimed.cited_addresses) url
             where not exists (select from public.pull_request_items i
-                where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses)))
-    into v_unstored, v_uncited;
+                where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses))),
+        array(select claimed.repo from claimed
+            where not exists (select from public.pull_request_items i where i.repo = claimed.repo and i.number = claimed.number))
+    into v_unstored, v_uncited, v_unnamed;
+    v_unnamed := v_unnamed || array(select public.github_item_address_repository(url) from unnest(v_uncited) url);
+    ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_unnamed") + `
     ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
-    ` + store.SharedValueLocksSQL("issue_external_links", "v_uncited") + `
+    ` + itemAddressLocks("v_uncited") + `
 end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void

@@ -72,14 +72,17 @@ func TestAPatchWritesOnlyTheLinksThatChange(t *testing.T) {
 	}
 }
 
+// TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock reads which lock the save holds while it waits, because the
+// handler runs a save again that PostgreSQL stopped for a deadlock, and its answer then shows none.
 func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	repo := "acme/cited"
 	for _, save := range []struct {
-		name, order string
-		deadlocks   bool
+		name, order         string
+		replaces, deadlocks bool
 	}{
 		{name: "by request"},
+		{name: "by request, of the first address for the second", replaces: true},
 		{name: "in the order of the addresses, as the release before stores them", order: "url"},
 		{name: "control: against that order", order: "url desc", deadlocks: true},
 	} {
@@ -99,9 +102,15 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 				order by earlier.url, later.url limit 1`, repo).Scan(&second, &first); err != nil {
 				t.Fatal(err)
 			}
-			held := second
-			if save.deadlocks {
+			held, links := second, []model.ExternalLink{{URL: second, Kind: "url"}, {URL: first, Kind: "url"}}
+			if save.deadlocks || save.replaces {
 				held = first
+			}
+			if save.replaces {
+				links = links[1:]
+				if _, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, key, second); err != nil {
+					t.Fatal(err)
+				}
 			}
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -112,15 +121,19 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 				store.ValueLockNamespace, held); err != nil {
 				t.Fatal(err)
 			}
-			awaitWaiting := func(want int) {
+			lockOn := func(url string) string {
+				return fmt.Sprintf(`locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
+					and classid = %d::oid and objid = (%s)::oid`, store.ValueLockNamespace, store.ValueLockKey("issue_external_links", url))
+			}
+			awaitWaiting := func(who, mode, url string) {
 				t.Helper()
-				testwait.Until(t, fmt.Sprintf("%d writes to wait for the held link", want), func() (int, bool) {
-					var waiting int
-					if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-						where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
+				testwait.Until(t, who+" to wait for the lock of "+url, func() (bool, bool) {
+					var waits bool
+					if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where not granted and mode = $1 and `+lockOn("$2::text")+`)`,
+						mode, url).Scan(&waits); err != nil {
 						t.Fatal(err)
 					}
-					return waiting, waiting >= want
+					return waits, waits
 				})
 			}
 			cited, saved := make(chan error, 1), make(chan error, 1)
@@ -132,7 +145,7 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 					Attribution: &delivery.AttributionInputs{CitedIssues: []string{second, first}, HeadRepo: &repo},
 				})
 			}()
-			awaitWaiting(1)
+			awaitWaiting("the pull request", "ShareLock", held)
 			go func() {
 				if save.order != "" {
 					_, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
@@ -140,16 +153,23 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 					saved <- err
 					return
 				}
-				response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-					"external_links": []model.ExternalLink{{URL: second, Kind: "url"}, {URL: first, Kind: "url"}},
-				}, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"external_links": links}, "alice")
 				if response.Code != http.StatusOK {
 					saved <- fmt.Errorf("the save answers %d %s", response.Code, response.Body.String())
 					return
 				}
 				saved <- nil
 			}()
-			awaitWaiting(2)
+			awaitWaiting("the save", "ExclusiveLock", first)
+			var holdsSecond bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where granted and `+lockOn("$2::text")+`
+				and pid in (select pid from pg_locks where not granted and mode = 'ExclusiveLock' and `+lockOn("$1::text")+`))`,
+				first, second).Scan(&holdsSecond); err != nil {
+				t.Fatal(err)
+			}
+			if holdsSecond != save.deadlocks {
+				t.Errorf("the save waits for the lock of %s and holds the lock of %s: %t, want %t", first, second, holdsSecond, save.deadlocks)
+			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}

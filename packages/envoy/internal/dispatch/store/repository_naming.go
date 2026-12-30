@@ -15,7 +15,8 @@ type repositoryLink struct {
 
 func issueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
 
-func gitHubRepositoryOfLink(url string) string {
+// GitHubRepositoryOfLink is the owner/name in a GitHub address, in lower case, or null.
+func GitHubRepositoryOfLink(url string) string {
 	return "substring(lower(" + url + `) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$')`
 }
 
@@ -80,8 +81,8 @@ var (
 			and not (naming_member ->> 'number')::int = any(naming_staging.told_members)`,
 		},
 		repositoryLink{
-			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: gitHubRepositoryOfLink("naming_link.url"),
-			held:  gitHubRepositoryOfLink("naming_link.url") + " is not null",
+			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: GitHubRepositoryOfLink("naming_link.url"),
+			held:  GitHubRepositoryOfLink("naming_link.url") + " is not null",
 			index: "issue_external_links_repository_project",
 		},
 	)
