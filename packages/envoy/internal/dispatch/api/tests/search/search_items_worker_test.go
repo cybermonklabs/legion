@@ -910,19 +910,17 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the lines are off", func(t *testing.T) {
-		quiet := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-			config.ConnConfig.RuntimeParams["dispatch.search_write_stamps"] = "off"
+	for _, setting := range []string{"on", "off"} {
+		t.Run("probe "+setting, func(t *testing.T) {
+			second := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["dispatch.search_write_stamps"] = setting
+			})
+			key := searchItemKey{"comment", uuid.NewString()}
+			searchItemsCommit(t, second, "write a comment", []searchItemsStatement{insertSearchComment(key.id, "A comment about the quoll.")})
+			taken, err := second.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			t.Errorf("PROBE setting=%s taken=%d err=%v tracer=%T committed=%v took=%v", setting, taken, err, second.Pool.Config().ConnConfig.Tracer,
+				loggedSearchWrites(t, logged, store.SearchWriteCommittedLine)[key], loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key])
+			t.Errorf("PROBE all taken lines=%v", loggedSearchWrites(t, logged, store.SearchWriteTakenLine))
 		})
-		key := searchItemKey{"comment", uuid.NewString()}
-		searchItemsCommit(t, quiet, "write a comment", []searchItemsStatement{insertSearchComment(key.id, "A comment about the quoll.")})
-		if taken, err := quiet.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 1 {
-			t.Fatalf("the batch took %d queue rows (%v), want the comment's one", taken, err)
-		}
-		for _, line := range []string{store.SearchWriteCommittedLine, store.SearchWriteTakenLine} {
-			if stamps := loggedSearchWrites(t, logged, line)[key]; len(stamps) != 0 {
-				t.Errorf("the store logged %q at %v for the comment, want no line", line, stamps)
-			}
-		}
-	})
+	}
 }
