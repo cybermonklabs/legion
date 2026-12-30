@@ -467,6 +467,8 @@ class CancellerShapeTest(unittest.TestCase):
                 self.assertTrue(workflow["jobs"])
                 self.assertTrue(all(job.get("if") is False for job in workflow["jobs"].values()))
                 self.assertIs(True, workflow["concurrency"]["cancel-in-progress"])
+                self.assertEqual("Cancel the CI of pull request ${{ github.event.pull_request.number }} head ${{ github.event.before }} replaced by ${{ github.event.after }}",
+                                 workflow["run-name"])
 
 
 class ReplacedHeadTest(unittest.TestCase):
