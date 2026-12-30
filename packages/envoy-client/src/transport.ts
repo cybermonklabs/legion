@@ -737,6 +737,10 @@ export class EnvoyUnansweredError extends Error {
   override readonly name = "EnvoyUnansweredError";
 }
 
+export class EnvoyNoAnswerError extends Error {
+  override readonly name = "EnvoyNoAnswerError";
+}
+
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
   return error instanceof EnvoyUnansweredError;
@@ -951,7 +955,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             init.method,
             url,
             outcome.reachedNothing,
-            unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            unanswered
+              ? EnvoyUnansweredError
+              : reachedNothingOnly
+                ? EnvoyUnreachedError
+                : EnvoyNoAnswerError
           );
         };
       } else if ("notSent" in outcome) {
