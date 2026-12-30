@@ -76,7 +76,7 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if request.Record != nil {
-		s.writeCloseRecord(w, *request.Record)
+		s.writeCloseRecord(w, r, *request.Record)
 		return
 	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
@@ -97,5 +97,5 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, errors.New("the close wrote no record of its request"))
 		return
 	}
-	s.writeCloseRecord(w, *request.Record)
+	s.writeCloseRecord(w, r, *request.Record)
 }
