@@ -69,6 +69,7 @@ export function codexRow(
           origin: event.origin,
           role: "event",
           timestamp,
+          ...(event.eventKind === undefined ? {} : { eventKind: event.eventKind }),
           ...(event.content === undefined
             ? {}
             : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
@@ -81,6 +82,7 @@ export function codexRow(
         dispatchMessageId: undefined,
         message: {
           content: `${note.opening}${filled}${note.closing}`,
+          eventKind: "notice",
           id: note.id,
           origin: "Codex context",
           role: "event",
