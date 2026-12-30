@@ -321,10 +321,10 @@ function collection() {
         sessions_unknown: null,
       },
       {
-        label: "experiment:EXP_bad",
-        experiment: null,
+        label: "experiment:exp-b",
+        experiment: "exp-b",
         sessions: null,
-        sessions_unknown: "No repository.",
+        sessions_unknown: "No tie of the label is returned.",
       },
     ],
     total: 2,
@@ -1568,6 +1568,18 @@ describe("the collection's answer", () => {
     }
     expect(accepts(experimentCollectionSchema, { ...collection(), limit: 0 })).toBe(false);
     expect(accepts(experimentCollectionSchema, { ...collection(), generation: "g-1" })).toBe(false);
+  });
+
+  test("each listed item is a confirmed experiment, so it names one", () => {
+    const [first, second] = collection().items;
+    for (const experiment of [null, "EXP_bad", ""])
+      expect([
+        experiment,
+        accepts(experimentCollectionSchema, {
+          ...collection(),
+          items: [first, { ...second, experiment }],
+        }),
+      ]).toEqual([experiment, false]);
   });
 
   test("total is null with total_unknown while the list may be incomplete, never 0 beside an unverified candidate", () => {

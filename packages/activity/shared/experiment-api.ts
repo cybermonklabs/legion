@@ -671,8 +671,8 @@ export const experimentCollectionSchema = withReasons(
     withReasons(
       z.strictObject({
         label: name,
-        /** Null where the label names no experiment. */
-        experiment: experimentIdSchema.nullable(),
+        /** A listed item is a confirmed experiment, so it always names one. */
+        experiment: experimentIdSchema,
         /** Never 0: a label with no returned tie has a null count, with the reason. */
         sessions: z.int().positive().nullable(),
         sessions_unknown: reason,

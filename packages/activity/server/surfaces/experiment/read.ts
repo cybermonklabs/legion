@@ -1174,23 +1174,31 @@ export function readExperimentList(
     (adding === null ? null : (adding.detail ?? "New sessions are being added to this data set."));
   // A project's experiments are its labels, each under the key that selects it again
   // (`experimentScopeOf`); a launch or a trial folder belongs to no project. Any other scope lists
-  // every experiment, each under the key that selects it.
+  // every experiment, each under the key that selects it. A label whose ID breaks LINUX-3995's
+  // rule `^[a-z][a-z0-9-]{1,29}$` names no experiment (API design, "The label and the experiment
+  // ID"), so a project lists only the labels whose ID keeps it; SQLite has no regular expression,
+  // so the rule is its length, its first character and the characters of the rest.
   const { scope } = read.receipt;
   const prefix = scope.kind === "project" ? experimentLabelKey(scope.project, "experiment:") : "";
-  const inScope = "substr(experiment_id, 1, length($prefix)) = $prefix";
+  const inScope = (row: string) => {
+    const id = `substr(${row}experiment_id, length($prefix) + 1)`;
+    const named = `length(${id}) BETWEEN 2 AND 30 AND ${id} GLOB '[a-z]*'
+      AND ${id} NOT GLOB '*[^a-z0-9-]*'`;
+    return `substr(${row}experiment_id, 1, length($prefix)) = $prefix${scope.kind === "project" ? ` AND ${named}` : ""}`;
+  };
   const rowless = hasCutNotes
     ? `UNION ALL
        SELECT m.experiment_id, m.host, m.session_id, 1
        FROM session_cut_notes n JOIN experiment_memberships m USING (host, session_id)
        WHERE n.generation_id = $generation AND n.state = 'unknown' AND n.reason = 'rowless'
-         AND substr(m.experiment_id, 1, length($prefix)) = $prefix
+         AND ${inScope("m.")}
          AND ((m.started_at < $to AND coalesce(m.ended_at, m.started_at) >= $firstPoint)
            OR EXISTS (SELECT 1 FROM observed o
              WHERE o.experiment_id = m.experiment_id AND o.host = m.host AND o.session_id = m.session_id))`
     : "";
   const counted = `WITH observed AS (
       SELECT DISTINCT experiment_id, host, session_id
-      FROM (${windowedExperimentMembers(db, generation, `SELECT * FROM experiment_memberships WHERE ${inScope}`)})
+      FROM (${windowedExperimentMembers(db, generation, `SELECT * FROM experiment_memberships WHERE ${inScope("")}`)})
     ), observed_or_rowless AS (
       SELECT experiment_id, host, session_id, 0 AS rowless FROM observed
       ${rowless}

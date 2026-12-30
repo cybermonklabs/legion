@@ -1617,3 +1617,99 @@ test("the top-level item takes only the launcher's sessions: a row kept from a r
   const launched = await get(model, path, window);
   expect([launched.status, launched.body.total.sessions]).toEqual([200, 1]);
 });
+
+/** The collection's published schema, from the v2 document. */
+async function collectionSchema(model: Model) {
+  const document = await get(model, "/api/v2/openapi");
+  return z.fromJSONSchema(
+    document.body.paths["/api/v2/projects/{key}/activity/experiments"].get.responses["200"].content[
+      "application/json"
+    ].schema
+  );
+}
+
+test("the collection over a window the model covers only in part sends total null with window_not_covered", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const covered = await get(model, collectionPath, {
+    from: "2026-12-26T00:00:00Z",
+    to: "2026-12-26T12:00:00Z",
+  });
+  expect([covered.status, covered.body.total, covered.body.total_unknown]).toEqual([200, 2, null]);
+  const partial = await get(model, collectionPath, {
+    from: "2026-12-25T12:00:00Z",
+    to: "2026-12-26T12:00:00Z",
+  });
+  expect([partial.status, partial.body.total, partial.body.total_unknown]).toEqual([
+    200,
+    null,
+    {
+      reason: "window_not_covered",
+      detail: "The available window is 2026-12-26T00:00:00.000Z to 2026-12-26T12:00:00.000Z.",
+    },
+  ]);
+  // The labels of the covered part are still listed, each with its count.
+  expect(partial.body.items).toEqual(covered.body.items);
+  expect(partial.body.window).toEqual({
+    from: "2026-12-26T00:00:00.000Z",
+    to: "2026-12-26T12:00:00.000Z",
+  });
+});
+
+test("the collection leaves out a stored label whose ID names no experiment, and lists the rest", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const before = await get(model, collectionPath, window);
+  for (const id of ["bad_ID", "9lives", "a", `a${"b".repeat(30)}`])
+    model.db.run(
+      `INSERT INTO experiment_memberships VALUES (?, 'box-1', 'measured', NULL, 'prover', ?, NULL, '["issue_label"]')`,
+      [`ACME/experiment:${id}`, day.from]
+    );
+  const after = await get(model, collectionPath, window);
+  expect([after.status, after.body.total, after.body.items]).toEqual([
+    200,
+    before.body.total,
+    before.body.items,
+  ]);
+  // The control: a stored label whose ID keeps the rule is listed.
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES ('ACME/experiment:exp-c', 'box-1', 'measured', NULL, 'prover', ?, NULL, '["issue_label"]')`,
+    [day.from]
+  );
+  const listed = await get(model, collectionPath, window);
+  expect(listed.body.total).toBe(before.body.total + 1);
+  expect(listed.body.items).toContainEqual({
+    label: "experiment:exp-c",
+    experiment: "exp-c",
+    sessions: 1,
+    sessions_unknown: null,
+  });
+});
+
+test("a listed collection item always names its experiment", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const served = await get(model, collectionPath, window);
+  const schema = await collectionSchema(model);
+  expect(schema.safeParse(served.body).success).toBe(true);
+  const [first] = served.body.items;
+  expect(
+    schema.safeParse({ ...served.body, items: [{ ...first, experiment: null }] }).success
+  ).toBe(false);
+});
+
+test("a label with no tie in the window is not listed: this model knows a label only by its ties", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const before = await get(model, collectionPath, window);
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES ('ACME/experiment:exp-c', 'box-9', 'earlier', NULL, 'prover', ?, ?, '["issue_label"]')`,
+    [day.from - 2 * hour, day.from - hour]
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('box-9', 'earlier', ?, ?)", [
+    day.from - 2 * hour,
+    day.from - hour,
+  ]);
+  const after = await get(model, collectionPath, window);
+  expect([after.body.total, after.body.items]).toEqual([before.body.total, before.body.items]);
+});

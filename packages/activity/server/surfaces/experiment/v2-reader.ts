@@ -110,8 +110,13 @@ export interface CollectionFacts {
  * label's session count, its own reason for a count it cannot give, and its own `total_unknown`.
  * All of those pass through as they came: a parity driver compares the two servers' texts, and the
  * reader's own sentence is the one the page shows. The collection adds the one gap the reader
- * cannot see, a window outside the read model, and keeps the refusal of a data set without a
- * membership read.
+ * cannot see, a window the read model covers only in part or not at all, and keeps the refusal of
+ * a data set without a membership read.
+ *
+ * A label is known to this read model only through its ties, so a label with no tie in the window
+ * has no row and is not listed; Dispatch, which reads the labels themselves, lists it with a null
+ * count. A stored label whose ID breaks LINUX-3995's rule names no experiment, so the reader leaves
+ * it out, and the list is complete without it.
  */
 export function readCollectionFromExperimentReader(
   model: ReadModel,
@@ -137,6 +142,17 @@ export function readCollectionFromExperimentReader(
           window: admitted,
         };
       }
+      // A window the model covers only in part may hold experiments the model does not: the total
+      // is not known, and the selection's own words name the span it read.
+      let totalUnknown: CollectionFacts["total_unknown"] = list.total_unknown;
+      if (
+        totalUnknown === null &&
+        (admitted.fromNs !== window.fromNs || admitted.toNs !== window.toNs)
+      ) {
+        const detail = read.receipt.coverage.find(({ source }) => source === "read model")?.detail;
+        if (detail == null) throw new Error("A clipped selection names no available window.");
+        totalUnknown = { reason: "window_not_covered", detail };
+      }
       // The reader names each row by the value that selects it again, which for a project is the
       // label's whole key; the collection sends that key's label and its experiment ID. Every
       // count and every reason comes through as the reader wrote it.
@@ -144,15 +160,12 @@ export function readCollectionFromExperimentReader(
       return {
         items: list.items.map(({ experiment, sessions, sessions_unknown }) => {
           const label = experiment.slice(prefix.length);
-          return {
-            label,
-            experiment: labelExperimentId(label) ?? experiment,
-            sessions,
-            sessions_unknown,
-          };
+          const id = labelExperimentId(label);
+          if (id === null) throw new Error(`The list reader gave ${experiment}, no experiment.`);
+          return { label, experiment: id, sessions, sessions_unknown };
         }),
-        total: list.total,
-        total_unknown: list.total_unknown,
+        total: totalUnknown === null ? list.total : null,
+        total_unknown: totalUnknown,
         limit: list.limit,
         offset: list.offset,
         window: admitted,
