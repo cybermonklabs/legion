@@ -2462,6 +2462,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		}
 		read, _ := roleframe.Read(msg.Data)
+		if strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+			read.Role = ""
+		}
 		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
 		if taken.handled {
 			if taken.ended {
