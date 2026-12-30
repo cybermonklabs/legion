@@ -1,8 +1,17 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import {
+  createScheduler,
+  currentProcess,
+  type ProcessFetch,
+  type ScheduledProcess,
+  type Scheduler,
+} from "@legion/envoy-client/test/harness-scheduler";
+import type { ListenerModel } from "@legion/envoy-client/test/listener-model";
+import { TEST_STREAM_ID } from "@legion/envoy-client/test/subscribe-answer";
 import { createInterestScope, type InterestScope } from "@legion/envoy-client/transport";
 import { ENVOY_PLUGIN_INTERFACE_KEY, envoyPluginInterface } from "@legion/pi-shared/interface";
 import type { PiApi } from "@legion/pi-shared/pi-types";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import type { EnvoyModule } from "./envoy-module";
@@ -16,7 +25,6 @@ import {
 } from "./extension-harness";
 import { responseWithRegistration, rowFetch, standInFetch } from "./listener-stand-in";
 import { createProcessNats, type ProcessNats } from "./process-nats";
-import { installProcessTimers, type TimerOwner } from "./process-timers";
 import type { SessionContext, TestPi, ToolResult } from "./stand-in-host";
 
 export type ProcessEntry = EnvoyModule &
@@ -35,30 +43,12 @@ type Stores = Map<symbol, unknown>;
 
 type GlobalStores = Record<symbol, unknown>;
 
-export type ProcessFetch = (...request: Parameters<typeof fetch>) => Promise<Response>;
-
-export interface ListenedCall {
-  readonly process: string;
-  readonly held: string | undefined;
-  readonly holdEnd: string | undefined;
-}
-
-export interface ProcessListener {
-  readonly fetchFor: (process: string) => ProcessFetch;
-  readonly kill: (process: string) => void;
-  readonly log: () => readonly ListenedCall[];
-}
-
-export interface SimProcess extends TimerOwner {
+export interface SimProcess extends ScheduledProcess {
   readonly scope: InterestScope;
-  readonly draw: (() => number) | undefined;
   readonly nats: ProcessNats;
-  readonly killed: Promise<void>;
-  readonly activity: () => number;
-  readonly inFlight: () => number;
 }
 
-export interface PiProcess {
+export interface PiHost {
   readonly process: SimProcess;
   readonly fixture: PiFixture;
   readonly pi: TestPi;
@@ -66,6 +56,9 @@ export interface PiProcess {
   readonly handle: (event: string, payload?: unknown) => Promise<unknown>;
   readonly tool: (name: string, params: Record<string, unknown>) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
+  readonly visit: (sessionID: string, reason: "new" | "resume") => Promise<unknown>;
+  readonly dispatchRemoval: (issue: string, topic: string) => void;
+  readonly reconnect: () => void;
   readonly shutdown: () => Promise<unknown>;
 }
 
@@ -74,70 +67,73 @@ export interface PiBoot {
   readonly entries: unknown[];
   readonly controller?: boolean;
   readonly branch?: readonly unknown[];
+  readonly sessionFile?: string;
 }
 
 export interface SimProcesses {
+  readonly scheduler: Scheduler;
   readonly start: (
     name: string,
-    options?: { readonly now?: () => number; readonly draw?: () => number }
+    options?: { readonly offset?: number; readonly draw?: () => number }
   ) => SimProcess;
-  readonly boot: (process: SimProcess, boot: PiBoot) => Promise<PiProcess>;
-  readonly quiet: (process: SimProcess) => Promise<void>;
-  readonly held: (process: SimProcess) => number;
-  readonly kill: (process: SimProcess) => Promise<void>;
+  readonly boot: (process: SimProcess, boot: PiBoot) => Promise<PiHost>;
+  readonly kill: (process: SimProcess) => void;
 }
 
-export const processScope = new AsyncLocalStorage<SimProcess>();
-
-function never<T>(): Promise<T> {
-  return new Promise<T>(() => undefined);
-}
-
-export function useSimProcesses(listener: ProcessListener, entry: ProcessEntry): SimProcesses {
+export function useSimProcesses(
+  listener: ListenerModel,
+  entry: ProcessEntry,
+  options: { readonly seed: number }
+): SimProcesses {
+  const scheduler = createScheduler({ seed: options.seed, listener });
   const globals = globalThis as unknown as GlobalStores;
   const outside: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
-  const storesOf = new Map<SimProcess, Stores>();
-  const stores = (): Stores => {
-    const running = processScope.getStore();
-    return running === undefined ? outside : (storesOf.get(running) ?? outside);
+  const simulated = new Map<
+    string,
+    {
+      readonly process: SimProcess;
+      readonly stores: Stores;
+      readonly fetch: ProcessFetch;
+      readonly draw: () => number;
+    }
+  >();
+  const running = () => {
+    const process = currentProcess();
+    return process === undefined ? undefined : simulated.get(process.name);
   };
   for (const key of ROUTED_STORES) {
     Object.defineProperty(globalThis, key, {
       configurable: true,
       enumerable: false,
-      get: () => stores().get(key),
+      get: () => (running()?.stores ?? outside).get(key),
       set: (value: unknown) => {
-        stores().set(key, value);
+        (running()?.stores ?? outside).set(key, value);
       },
     });
   }
   const outsideFetch = rowFetch();
-  const fetchOf = new Map<SimProcess, ProcessFetch>();
   globalThis.fetch = standInFetch((input, init) => {
-    const running = processScope.getStore();
-    const own = running === undefined ? undefined : fetchOf.get(running);
-    return own === undefined ? outsideFetch(input, init) : own(input, init);
+    const own = running();
+    return own === undefined ? outsideFetch(input, init) : own.fetch(input, init);
   });
-  setNatsConnectForTests(async (options) => {
-    const running = processScope.getStore();
-    if (running === undefined) throw new Error("a NATS dial outside every simulated process");
-    return running.nats.connect(options);
+  setNatsConnectForTests(async (dialing) => {
+    const own = running();
+    if (own === undefined) throw new Error("a NATS dial outside every simulated process");
+    return own.process.nats.connect(dialing);
   });
   entry.setTransportScopeForTests(() => {
-    const running = processScope.getStore();
-    return running === undefined
+    const own = running();
+    return own === undefined
       ? undefined
-      : { interestScope: running.scope, retryDraw: running.draw };
+      : { interestScope: own.process.scope, retryDraw: own.draw };
   });
-  const timers = installProcessTimers(() => processScope.getStore());
-  const freezers = new Map<SimProcess, () => void>();
 
   rowShutdown(() => {
-    timers.uninstall();
+    scheduler.uninstall();
     entry.resetTransportScopeForTests();
     for (const key of ROUTED_STORES) delete globals[key];
-    for (const own of storesOf.values()) {
-      for (const key of ROUTED_STORES) globals[key] = own.get(key);
+    for (const { stores } of simulated.values()) {
+      for (const key of ROUTED_STORES) globals[key] = stores.get(key);
       resetEnvoySessionsForTests();
     }
     for (const key of ROUTED_STORES) {
@@ -147,139 +143,138 @@ export function useSimProcesses(listener: ProcessListener, entry: ProcessEntry):
     }
   });
 
-  const start: SimProcesses["start"] = (name, options = {}) => {
-    let alive = true;
-    let activity = 0;
-    let inFlight = 0;
-    const killed = Promise.withResolvers<void>();
-    const touched = () => {
-      activity += 1;
-    };
+  const start: SimProcesses["start"] = (name, { offset, draw } = {}) => {
+    const scheduled = scheduler.start(name, offset === undefined ? {} : { offset });
     const process: SimProcess = {
-      name,
-      scope: createInterestScope(options.now),
-      draw: options.draw,
-      nats: createProcessNats(touched),
-      killed: killed.promise,
-      alive: () => alive,
-      run: (body) => {
-        if (!alive) throw new Error(`${name} was killed, so nothing of it runs`);
-        return processScope.run(process, body);
-      },
-      touched,
-      activity: () => activity,
-      inFlight: () => inFlight,
+      ...scheduled,
+      scope: createInterestScope(scheduled.now),
+      nats: createProcessNats(scheduled),
     };
-    const interests = listener.fetchFor(name);
-    fetchOf.set(process, async (input, init) => {
-      if (!alive) return never<Response>();
-      inFlight += 1;
-      touched();
-      try {
-        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-        const response = await (path.startsWith("/v1/interests/")
-          ? interests(input, init)
-          : responseWithRegistration(input, init, {}));
-        return alive ? response : never<Response>();
-      } finally {
-        inFlight -= 1;
-        touched();
-      }
-    });
-    storesOf.set(process, new Map());
-    freezers.set(process, () => {
-      alive = false;
-      killed.resolve();
-      timers.freeze(process);
-      process.nats.freeze();
-      listener.kill(name);
+    simulated.set(name, {
+      process,
+      stores: new Map(),
+      fetch: scheduler.fetchFor(scheduled, async (input, init) =>
+        responseWithRegistration(input, init, {})
+      ),
+      draw: draw ?? scheduled.random,
     });
     return process;
   };
 
-  const held: SimProcesses["held"] = (process) =>
-    listener
-      .log()
-      .filter((call) => call.process === process.name && call.held !== undefined)
-      .filter((call) => call.holdEnd === undefined).length;
-
-  const quiet: SimProcesses["quiet"] = async (process) => {
-    let seen = -1;
-    await turnsUntil(
-      `${process.name} running nothing but the calls the listener holds`,
-      () => {
-        const steady = process.activity() === seen && process.inFlight() === held(process);
-        seen = process.activity();
-        return steady;
-      },
-      {
-        state: () =>
-          `${process.inFlight()} calls in flight, ${held(process)} held, ${timers.pending(process)} timers armed`,
-      }
-    );
-  };
-
   const boot: SimProcesses["boot"] = async (
     process,
-    { sessionID, entries, controller, branch }
+    { sessionID, entries, controller, branch, sessionFile }
   ) => {
     const fixture = createPi();
+    const transcripts = new Map<string, unknown[]>([[sessionID, entries]]);
+    const contexts = new Map<string, SessionContext>();
+    let current = sessionID;
+    let relayed = 0;
     const pi: TestPi = {
       ...fixture.pi,
       appendEntry: (customType, data) => {
-        if (!process.alive()) return;
-        process.touched();
-        entries.push({ type: "custom", customType, data });
+        if (process.alive()) transcripts.get(current)?.push({ type: "custom", customType, data });
       },
     };
-    const base = sessionContext(sessionID);
-    const context: SessionContext = {
-      ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => branch ?? entries,
-        getEntries: () => entries,
-      },
-      setTimeout: (callback, delayMs) =>
-        base.setTimeout(
-          () =>
-            process.alive() ? Promise.race([process.run(callback), process.killed]) : undefined,
-          delayMs
-        ),
+    const contextOf = (session: string): SessionContext => {
+      const known = contexts.get(session);
+      if (known !== undefined) return known;
+      const own = transcripts.get(session) ?? [];
+      transcripts.set(session, own);
+      const base = sessionContext(session);
+      const made: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getSessionFile: () => (session === sessionID ? sessionFile : undefined),
+          getBranch: () => (session === sessionID ? branch : undefined) ?? own,
+          getEntries: () => own,
+        },
+        setTimeout: (callback, delayMs) => {
+          process.timer(
+            () => {
+              void callback();
+            },
+            delayMs,
+            { source: "context.setTimeout" }
+          );
+        },
+        setInterval: (callback, intervalMs) => {
+          process.timer(callback, intervalMs, { source: "context.setInterval", repeat: true });
+        },
+      };
+      contexts.set(session, made);
+      return made;
     };
-    await process.run(() => entry.default(pi as unknown as PiApi));
+    await scheduler.settled(
+      `${process.name}'s extension load`,
+      process.run(() => entry.default(pi as unknown as PiApi))
+    );
     if (controller === true) {
       process.run(() => {
         envoyPluginInterface().roleClaim.controllerProcess = true;
       });
     }
     const handle = (event: string, payload: unknown = {}) =>
-      process.run(async () => fixture.handlers.get(event)?.(payload, context));
+      process.run(async () => fixture.handlers.get(event)?.(payload, contextOf(current)));
     return {
       process,
       fixture,
       pi,
-      context,
+      context: contextOf(sessionID),
       handle,
       tool: (name, params) =>
         process.run(() => {
           const found = fixture.tools.find((tool) => tool.name === name);
           if (found === undefined) throw new Error(`${process.name} registered no tool ${name}`);
-          return found.execute("", params, undefined, undefined, context);
+          return found.execute("", params, undefined, undefined, contextOf(current));
         }),
-      followed: () => process.run(() => followedTopics(fixture.tools, context)),
+      followed: () => process.run(() => followedTopics(fixture.tools, contextOf(current))),
+      visit: (session, reason) => {
+        current = session;
+        return handle("session_switch", { reason });
+      },
+      dispatchRemoval: (issue, topic) => {
+        const subject = deliverSubject(current);
+        const subscription = process.nats.subscription(subject);
+        if (subscription === undefined) {
+          throw new Error(`${process.name} has no relay subscription on ${subject}`);
+        }
+        relayed += 1;
+        const by = { kind: "user", id: "alice" };
+        const agent = `notifications.agent.${current}`;
+        subscription.push(
+          JSON.stringify({
+            event_id: `dispatch-${issue}-${relayed}`,
+            source: "dispatch",
+            source_event_id: issue,
+            topic: agent,
+            dedupe_key: `dispatch-${issue}-${relayed}`,
+            issued_at: 1,
+            payload_summary: `unsubscribed from ${issue}`,
+            trace_id: `trace-dispatch-${issue}-${relayed}`,
+            payload: JSON.stringify({
+              issue_key: issue,
+              type: "subscription.removed",
+              actor: by,
+              notify: true,
+              payload: { session_id: current, by, topics: [topic] },
+            }),
+          }),
+          `_INBOX.${process.name}.relay.${relayed}`,
+          {
+            [RelayHeader.subject]: agent,
+            [RelayHeader.streamSeq]: String(relayed),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date(process.now()).toISOString(),
+          }
+        );
+      },
+      reconnect: () => process.nats.status("reconnect"),
       shutdown: () => (process.alive() ? handle("session_shutdown") : Promise.resolve()),
     };
   };
 
-  return {
-    start,
-    boot,
-    quiet,
-    held,
-    kill: async (process) => {
-      await quiet(process);
-      freezers.get(process)?.();
-    },
-  };
+  return { scheduler, start, boot, kill: (process) => scheduler.kill(process) };
 }

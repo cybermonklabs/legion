@@ -1,3 +1,4 @@
+import type { ScheduledProcess } from "@legion/envoy-client/test/harness-scheduler";
 import type { NatsConnection, Status } from "@nats-io/nats-core";
 
 type MessageHeaders = { readonly get: (name: string) => string };
@@ -16,23 +17,41 @@ export interface ProcessSubscription {
 export interface ProcessNats {
   readonly connect: (options: unknown) => Promise<NatsConnection>;
   readonly subscription: (subject: string) => ProcessSubscription | undefined;
+  readonly status: (type: "reconnect" | "disconnect") => void;
   readonly published: readonly { readonly subject: string; readonly data: string }[];
-  readonly freeze: () => void;
 }
 
 function never<T>(): Promise<T> {
-  return new Promise<T>(() => undefined);
+  return Promise.withResolvers<T>().promise;
 }
 
-export function createProcessNats(touched: () => void): ProcessNats {
+function waker() {
+  let wake: (() => void) | undefined;
+  return {
+    wait: (): Promise<void> => {
+      const woken = Promise.withResolvers<void>();
+      wake = woken.resolve;
+      return woken.promise;
+    },
+    wake: (): void => {
+      wake?.();
+      wake = undefined;
+    },
+  };
+}
+
+export function createProcessNats(process: ScheduledProcess): ProcessNats {
   let frozen = false;
+  process.onKill(() => {
+    frozen = true;
+  });
   const subscriptions = new Map<string, ProcessSubscription>();
+  const statusReaders = new Set<(status: Status) => void>();
   const published: { readonly subject: string; readonly data: string }[] = [];
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const connect = async (): Promise<NatsConnection> => {
     if (frozen) return never();
-    touched();
     let closed = false;
     const ended = Promise.withResolvers<Error | undefined>();
     const connection = {
@@ -49,51 +68,63 @@ export function createProcessNats(touched: () => void): ProcessNats {
         ended.resolve(undefined);
       },
       reconnect: async () => (frozen ? never<void>() : undefined),
-      status: () => ({
-        [Symbol.asyncIterator]: () => ({
-          next: async (): Promise<IteratorResult<Status>> => {
-            await ended.promise;
-            return { done: true, value: undefined };
-          },
-        }),
-      }),
+      status: () => {
+        const statuses: Status[] = [];
+        const wakes = waker();
+        const read = (status: Status) => {
+          statuses.push(status);
+          wakes.wake();
+        };
+        statusReaders.add(read);
+        void ended.promise.then(wakes.wake);
+        return {
+          [Symbol.asyncIterator]: () => ({
+            next: async (): Promise<IteratorResult<Status>> => {
+              for (;;) {
+                if (frozen) return never();
+                const status = statuses.shift();
+                if (status !== undefined) return { done: false, value: status };
+                if (closed) {
+                  statusReaders.delete(read);
+                  return { done: true, value: undefined };
+                }
+                await wakes.wait();
+              }
+            },
+          }),
+        };
+      },
       flush: async () => {
         if (frozen) return never<void>();
-        touched();
       },
       stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: published.length }),
       publish: (subject: string, data?: Uint8Array) => {
         if (frozen) return;
-        touched();
         published.push({ subject, data: data === undefined ? "" : decoder.decode(data) });
       },
       subscribe: (subject: string) => {
-        touched();
         let active = true;
         const queue: Message[] = [];
-        let wake: (() => void) | undefined;
-        const notify = () => {
-          wake?.();
-          wake = undefined;
-        };
+        const wakes = waker();
         subscriptions.set(subject, {
-          push: (data, reply = "", headers) => {
-            if (frozen || !active) return;
-            queue.push({
-              subject,
-              data: encoder.encode(data),
-              reply,
-              ...(headers === undefined
-                ? {}
-                : { headers: { get: (name: string) => headers[name] ?? "" } }),
-            });
-            notify();
-          },
+          push: (data, reply = "", headers) =>
+            process.frame(subject, `a frame on ${subject}`, () => {
+              if (frozen || !active) return;
+              queue.push({
+                subject,
+                data: encoder.encode(data),
+                reply,
+                ...(headers === undefined
+                  ? {}
+                  : { headers: { get: (name: string) => headers[name] ?? "" } }),
+              });
+              wakes.wake();
+            }),
         });
         return {
           unsubscribe: () => {
             active = false;
-            notify();
+            wakes.wake();
           },
           [Symbol.asyncIterator]: () => ({
             next: async (): Promise<IteratorResult<Message>> => {
@@ -101,13 +132,8 @@ export function createProcessNats(touched: () => void): ProcessNats {
                 if (frozen) return never();
                 if (!active || closed) return { done: true, value: undefined };
                 const item = queue.shift();
-                if (item !== undefined) {
-                  touched();
-                  return { done: false, value: item };
-                }
-                const pending = Promise.withResolvers<void>();
-                wake = pending.resolve;
-                await pending.promise;
+                if (item !== undefined) return { done: false, value: item };
+                await wakes.wait();
               }
             },
           }),
@@ -119,9 +145,11 @@ export function createProcessNats(touched: () => void): ProcessNats {
   return {
     connect,
     subscription: (subject) => subscriptions.get(subject),
+    status: (type) =>
+      process.frame("status", `a ${type} status`, () => {
+        if (frozen) return;
+        for (const read of statusReaders) read({ type, server: "process-nats" } as Status);
+      }),
     published,
-    freeze: () => {
-      frozen = true;
-    },
   };
 }

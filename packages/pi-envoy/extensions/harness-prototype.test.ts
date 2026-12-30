@@ -1,19 +1,34 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import * as promises from "node:fs/promises";
+import { join } from "node:path";
+import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
+import {
+  type Scheduler,
+  scheduledFileSystem,
+  VIRTUAL_EPOCH,
+} from "@legion/envoy-client/test/harness-scheduler";
 import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { newestReplayState } from "../src/missed-messages";
 import { useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
 import { standInFetch } from "../test/listener-stand-in";
-import { type PiProcess, type ProcessEntry, useSimProcesses } from "../test/process-scope";
+import { type PiHost, type ProcessEntry, useSimProcesses } from "../test/process-scope";
+
+const native = { ...promises };
+mock.module("node:fs/promises", () => scheduledFileSystem(native));
 
 useExtensionHarness();
 
+const scratch = temporaryDirectories("scheduler-pi-session");
+
 const loadEntry = async (label: string): Promise<ProcessEntry> =>
   (await import(`./envoy.ts?harness-prototype-${label}`)) as ProcessEntry;
+
+const order = (clockMs: number): number => (VIRTUAL_EPOCH + clockMs) * 1_000;
 
 const storedOrderOf = (body: unknown): unknown =>
   typeof body === "object" && body !== null && "stored_order" in body
@@ -32,9 +47,32 @@ const numbered = (log: readonly Arrival[]) =>
     storedOrderOf(body),
   ]);
 
+const refusal = (act: () => unknown): string => {
+  try {
+    act();
+    return "accepted";
+  } catch (error) {
+    return String(error);
+  }
+};
+
+async function takeDueTimers(scheduler: Scheduler, process: string): Promise<string[]> {
+  const fired: string[] = [];
+  for (;;) {
+    const due = scheduler
+      .choices()
+      .find((choice) => choice.kind === "timer" && choice.process === process);
+    if (due === undefined) return fired;
+    fired.push(due.what);
+    await scheduler.take(due.id);
+  }
+}
+
 describe("the process seam", () => {
   test("each simulated process keeps its own plugin interface, session records, stale asks and answered updates, apart from the others and from code outside every process", async () => {
-    const processes = useSimProcesses(createListenerModel(), await loadEntry("stores"));
+    const processes = useSimProcesses(createListenerModel(), await loadEntry("stores"), {
+      seed: 1,
+    });
     const one = processes.start("one");
     const two = processes.start("two");
     const globals = globalThis as unknown as Record<symbol, unknown>;
@@ -65,8 +103,13 @@ describe("the process seam", () => {
       answered: hasUpdateAnswered("ses_one"),
       staleAsks: globals[staleAsks] === marker,
     });
+    const { scheduler } = processes;
 
-    expect({ one: await one.run(read), two: await two.run(read), outside: await read() }).toEqual({
+    expect({
+      one: await scheduler.settled("one's reads", one.run(read)),
+      two: await scheduler.settled("two's reads", two.run(read)),
+      outside: await read(),
+    }).toEqual({
       one: {
         controller: true,
         child: "ses_one",
@@ -95,9 +138,9 @@ describe("the process seam", () => {
   });
 
   test("a killed process runs no timer, timeout, frame, entry write or listener answer it was waiting for, while another process runs on", async () => {
-    jest.useFakeTimers();
     const listener = createListenerModel();
-    const processes = useSimProcesses(listener, await loadEntry("kill"));
+    const processes = useSimProcesses(listener, await loadEntry("kill"), { seed: 2 });
+    const { scheduler } = processes;
     const doomed = processes.start("doomed");
     const living = processes.start("living");
     const subject = "notifications.envoy.deliver.ses_kill";
@@ -108,7 +151,10 @@ describe("the process seam", () => {
       await processes.boot(living, { sessionID: "ses_kill", entries }),
     ];
     for (const process of [doomed, living]) {
-      const connection = await process.run(() => process.nats.connect({}));
+      const connection = await scheduler.settled(
+        `${process.name}'s dial`,
+        process.run(() => process.nats.connect({}))
+      );
       process.run(() => {
         setTimeout(() => ran.push(`${process.name} timer`), 100);
         AbortSignal.timeout(100).addEventListener("abort", () =>
@@ -121,7 +167,7 @@ describe("the process seam", () => {
           .then(() => ran.push(`${process.name} frame`));
       });
     }
-    const held = listener.holdNext(({ process }) => process === "doomed", "before-apply");
+    scheduler.hold(({ process }) => process === "doomed", "before-apply");
     void doomed
       .run(() =>
         fetch("http://envoy.test/v1/interests/subscribe", {
@@ -130,14 +176,18 @@ describe("the process seam", () => {
         })
       )
       .then(() => ran.push("doomed answer"));
-    await turnsUntil("the doomed process's call held", () => processes.held(doomed) === 1);
+    await scheduler.settle();
 
-    await processes.kill(doomed);
-    held.release();
+    processes.kill(doomed);
+    await scheduler.take("call:doomed:0:release");
     for (const process of [doomed, living]) process.nats.subscription(subject)?.push("frame");
     for (const host of hosts) host.pi.appendEntry("written", host.process.name);
-    jest.advanceTimersByTime(100);
-    await turnsUntil("the living process's frame", () => ran.includes("living frame"));
+    await scheduler.advance(100);
+    for (;;) {
+      const next = scheduler.choices().find(({ kind }) => kind === "frame" || kind === "timer");
+      if (next === undefined) break;
+      await scheduler.take(next.id);
+    }
 
     expect({ ran: ran.toSorted(), entries, alive: [doomed.alive(), living.alive()] }).toEqual({
       ran: ["living frame", "living timeout", "living timer"],
@@ -146,7 +196,7 @@ describe("the process seam", () => {
     });
   });
 
-  test("a kill waits until the process runs nothing but the calls the listener holds", async () => {
+  test("a kill while the process still waits on a call the listener does not hold is refused, and is taken once the call has answered and the scheduler has settled", async () => {
     const listener = createListenerModel();
     const slow = Promise.withResolvers<void>();
     const processes = useSimProcesses(
@@ -158,24 +208,22 @@ describe("the process seam", () => {
             return listener.fetchFor(process)(input, init);
           }),
       },
-      await loadEntry("quiet")
+      await loadEntry("quiet"),
+      { seed: 3 }
     );
     const busy = processes.start("busy");
     const ran: string[] = [];
     void busy
       .run(() => fetch("http://envoy.test/v1/interests/ses_quiet"))
       .then(() => ran.push("answer"));
-    let killedYet = false;
-    const killing = processes.kill(busy).then(() => {
-      killedYet = true;
-    });
-    for (let step = 0; step < 5; step += 1) await turn();
-    const beforeTheAnswer = killedYet;
+    const whileWaiting = refusal(() => processes.kill(busy));
     slow.resolve();
-    await settled("the kill", killing);
+    await processes.scheduler.settle();
+    processes.kill(busy);
 
-    expect({ beforeTheAnswer, ran, alive: busy.alive() }).toEqual({
-      beforeTheAnswer: false,
+    expect({ whileWaiting, ran, alive: busy.alive() }).toEqual({
+      whileWaiting:
+        "Error: the scheduler refuses to kill busy: it is not quiescent, since busy ran after the last settle",
       ran: ["answer"],
       alive: false,
     });
@@ -185,9 +233,10 @@ describe("the process seam", () => {
 describe("a Pi instance in a simulated process", () => {
   useListenerRetryDelay(0);
 
-  test("draws the jitter of its listener retries from that process", async () => {
+  test("draws the jitter of its listener retries from that process, and waits out the retry on virtual time", async () => {
     const listener = createListenerModel();
-    const processes = useSimProcesses(listener, await loadEntry("draw"));
+    const processes = useSimProcesses(listener, await loadEntry("draw"), { seed: 4 });
+    const { scheduler } = processes;
     let draws = 0;
     const process = processes.start("drawing", {
       draw: () => {
@@ -195,23 +244,206 @@ describe("a Pi instance in a simulated process", () => {
         return 0.5;
       },
     });
-    const failing = listener.holdNext(({ op }) => op === "subscribe", "before-apply");
+    scheduler.hold(({ op }) => op === "subscribe", "before-apply");
     const pi = await processes.boot(process, { sessionID: "ses_draw", entries: [] });
     try {
-      const starting = pi.handle("session_start");
-      await settled("the first registration held", failing.reached);
-      failing.fail(503);
-      await settled("the session start", starting);
+      const { outcome: starting } = await scheduler.inject("drawing:session_start", () =>
+        pi.handle("session_start")
+      );
+      const failed = scheduler.choices().find(({ id }) => id.endsWith(":fail"));
+      await scheduler.take(failed?.id ?? "no held subscribe");
+      const retried = scheduler.choices().map(({ id }) => id);
+      await scheduler.drive(
+        "the session start",
+        starting,
+        ({ id, kind }) => kind === "timer" || kind === "advance" || id.endsWith(":release")
+      );
 
       expect({
         draws,
+        retried: retried.filter((id) => !id.startsWith("kill:")),
+        taken: scheduler
+          .schedule()
+          .taken.map((id) => id.replace(/^(call|timer):([^:]+):\d+/, "$1:$2:n")),
         subscribes: listener
           .log()
           .filter(({ op }) => op === "subscribe")
           .map(({ status }) => status),
-      }).toEqual({ draws: 1, subscribes: [503, 200] });
+      }).toEqual({
+        draws: 1,
+        retried: ["advance:1"],
+        taken: [
+          "drawing:session_start",
+          "call:drawing:n:fail",
+          "advance:1",
+          "timer:drawing:n",
+          "call:drawing:n:release",
+        ],
+        subscribes: [503, 200],
+      });
     } finally {
-      await pi.shutdown();
+      await scheduler.settled("the shutdown", pi.shutdown());
+    }
+  });
+
+  test("a heartbeat fires once virtual time passes the heartbeat interval, and not before", async () => {
+    const sessionID = "ses_beat";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, await loadEntry("beat"), { seed: 6 });
+    const { scheduler } = processes;
+    const process = processes.start("beat", { offset: 1_000 });
+    const pi = await processes.boot(process, { sessionID, entries: [] });
+    try {
+      const { outcome } = await scheduler.inject("beat:session_start", () =>
+        pi.handle("session_start")
+      );
+      await scheduler.settled("the session start", outcome);
+      const registered = listener.log().length;
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS - 1);
+      const beforeTheInterval = await takeDueTimers(scheduler, "beat");
+      const callsBefore = listener.log().slice(registered);
+      await scheduler.advance(1);
+      const atTheInterval = await takeDueTimers(scheduler, "beat");
+      const callsAfter = listener.log().slice(registered);
+
+      expect({
+        registration: numbered(listener.log().slice(0, registered)),
+        beforeTheInterval: beforeTheInterval.filter((what) =>
+          what.startsWith("context.setInterval")
+        ),
+        callsBefore,
+        atTheInterval: atTheInterval.filter((what) => what.startsWith("context.setInterval")),
+        callsAfter: numbered(callsAfter),
+      }).toEqual({
+        registration: [["beat", "subscribe", order(1_000), 200, undefined]],
+        beforeTheInterval: [],
+        callsBefore: [],
+        atTheInterval: [`context.setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
+        callsAfter: [["beat", "subscribe", order(1_000), 200, undefined]],
+      });
+    } finally {
+      await scheduler.settled("the shutdown", pi.shutdown());
+    }
+  });
+
+  test("Dispatch removal frames and reconnect statuses wait for their scheduler choices, a clock lag reaches the process clock, and a visit from A to B and back reaches the listener for B and then A", async () => {
+    const sessionID = "ses_events_a";
+    const topic = "notifications.dispatch.issue.INFRA-10.>";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, await loadEntry("events"), { seed: 9 });
+    const { scheduler } = processes;
+    const process = processes.start("events", { offset: 1_000 });
+    const entries: unknown[] = [];
+    const host = await processes.boot(process, { sessionID, entries });
+    try {
+      await scheduler.settled("the session start", host.handle("session_start"));
+      await scheduler.settled("the follow", host.tool("envoy_subscribe", { topics: [topic] }));
+      const followed = await scheduler.settled("the followed topics", host.followed());
+      const beforeFrame = listener.log().length;
+      await scheduler.inject("events:dispatch-removal", () =>
+        host.dispatchRemoval("INFRA-10", topic)
+      );
+      const queued = listener.log().length === beforeFrame;
+      const frame = scheduler.choices().find(({ kind }) => kind === "frame");
+      await scheduler.take(frame?.id ?? "no queued removal frame");
+      const removed = await scheduler.settled("the followed topics after removal", host.followed());
+      const beforeReconnect = listener.log().length;
+      await scheduler.inject("events:reconnect", host.reconnect);
+      const status = scheduler.choices().find(({ kind }) => kind === "frame");
+      await scheduler.take(status?.id ?? "no queued reconnect");
+      const reconnectWrites = interestWrites(listener.log().slice(beforeReconnect));
+      await scheduler.lag(process, 60_000);
+      const clock = process.run(() => Date.now());
+      const away = await scheduler.inject("events:visit-b", () =>
+        host.visit("ses_events_b", "new")
+      );
+      await scheduler.settled("the visit to B", away.outcome);
+      const back = await scheduler.inject("events:visit-a", () => host.visit(sessionID, "resume"));
+      await scheduler.settled("the return to A", back.outcome);
+
+      expect({
+        followed: followed.includes(topic),
+        queued,
+        removed: removed.includes(topic),
+        rowRemoved: listener.row(sessionID)?.topics.includes(topic),
+        reconnect: reconnectWrites.map(({ op, process }) => [process, op]),
+        clock,
+        visitedB: listener.log().some(({ session }) => session === "ses_events_b"),
+        returnedA: listener.log().at(-1)?.session,
+      }).toEqual({
+        followed: true,
+        queued: true,
+        removed: false,
+        rowRemoved: false,
+        reconnect: [["events", "subscribe"]],
+        clock: VIRTUAL_EPOCH + 60_000,
+        visitedB: true,
+        returnedA: sessionID,
+      });
+    } finally {
+      await scheduler.settled("the shutdown", host.shutdown());
+    }
+  });
+
+  test("a task subagent follows and unsubscribes through the parent's process scope, without registering its own session", async () => {
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, await loadEntry("subagent"), { seed: 10 });
+    const { scheduler } = processes;
+    const process = processes.start("parent");
+    const directory = scratch();
+    const parentFile = join(directory, "2026-09-23T00-00-00-000Z_ses_parent.jsonl");
+    const childDirectory = parentFile.slice(0, -".jsonl".length);
+    mkdirSync(childDirectory);
+    writeFileSync(parentFile, "");
+    const childFile = join(childDirectory, "Scout.jsonl");
+    writeFileSync(childFile, "");
+    const parent = await processes.boot(process, {
+      sessionID: "ses_parent",
+      sessionFile: parentFile,
+      entries: [],
+    });
+    const child = await processes.boot(process, {
+      sessionID: "ses_child",
+      sessionFile: childFile,
+      entries: [],
+    });
+    const topic = "notifications.team.scheduler-child";
+    try {
+      const onTheClock = ({ kind }: { readonly kind: string }) =>
+        kind === "timer" || kind === "advance";
+      await scheduler.drive("the parent start", parent.handle("session_start"), onTheClock);
+      const started = await scheduler.inject("parent:child-start", () =>
+        child.handle("session_start")
+      );
+      await scheduler.drive("the child start", started.outcome, onTheClock);
+      const following = await scheduler.inject("parent:child-follow", () =>
+        child.tool("envoy_subscribe", { topics: [topic] })
+      );
+      await scheduler.drive("the child's follow", following.outcome, onTheClock);
+      const registered = listener.row("ses_parent")?.topics.includes(topic);
+      const removing = await scheduler.inject("parent:child-unfollow", () =>
+        child.tool("envoy_unsubscribe", { topics: [topic] })
+      );
+      await scheduler.drive("the child's removal", removing.outcome, onTheClock);
+
+      expect({
+        registered,
+        removed: listener.row("ses_parent")?.topics.includes(topic),
+        childRegistered: listener.row("ses_child"),
+        sessions: [...new Set(interestWrites(listener.log()).map(({ session }) => session))],
+        numbered: interestWrites(listener.log()).every(
+          ({ process: name, order: number }) => name === "parent" && number >= order(0)
+        ),
+      }).toEqual({
+        registered: true,
+        removed: false,
+        childRegistered: undefined,
+        sessions: ["ses_parent"],
+        numbered: true,
+      });
+    } finally {
+      await scheduler.settled("the child shutdown", child.shutdown());
+      await scheduler.settled("the parent shutdown", parent.shutdown());
     }
   });
 });
@@ -222,11 +454,12 @@ describe("prototype rows on Pi", () => {
     const stale = "notifications.slack.T00000000.C00000000.mention";
     const listener = createListenerModel();
     listener.seedRow(sessionID, {
-      order: 2_000_000,
+      order: order(2_000),
       topics: [`notifications.agent.${sessionID}`, stale],
     });
-    const processes = useSimProcesses(listener, await loadEntry("p4"));
-    const process = processes.start("p4", { now: () => 1_000 });
+    const processes = useSimProcesses(listener, await loadEntry("p4"), { seed: 7 });
+    const { scheduler } = processes;
+    const process = processes.start("p4", { offset: 1_000 });
     const entries: unknown[] = [
       { type: "custom", customType: "envoy-replay-state", data: { topics: [] } },
     ];
@@ -237,22 +470,25 @@ describe("prototype rows on Pi", () => {
       branch: [{}],
     });
     try {
-      await pi.handle("session_start");
+      const { outcome } = await scheduler.inject("p4:session_start", () =>
+        pi.handle("session_start")
+      );
+      await scheduler.settled("p4's session start", outcome);
 
       expect({ calls: numbered(listener.log()), row: listener.row(sessionID) }).toEqual({
         calls: [
-          ["p4", "unsubscribe", 1_000_000, 409, 2_000_000],
-          ["p4", "subscribe", 2_000_001, 200, undefined],
+          ["p4", "unsubscribe", order(1_000), 409, order(2_000)],
+          ["p4", "subscribe", order(2_000) + 1, 200, undefined],
         ],
         row: {
-          order: 2_000_001,
+          order: order(2_000) + 1,
           topics: [`notifications.agent.${sessionID}`, stale],
           shortKeys: [],
           writes: 2,
         },
       });
     } finally {
-      await pi.shutdown();
+      await scheduler.settled("p4's shutdown", pi.shutdown());
     }
   });
 
@@ -260,42 +496,55 @@ describe("prototype rows on Pi", () => {
     const sessionID = "ses_p1";
     const topic = "notifications.team.p1-held-removal";
     const listener = createListenerModel();
-    const processes = useSimProcesses(listener, await loadEntry("p1"));
-    const first = processes.start("p1", { now: () => 1_000 });
-    const second = processes.start("p2", { now: () => 2_000 });
-    const third = processes.start("p3", { now: () => 3_000 });
+    const processes = useSimProcesses(listener, await loadEntry("p1"), { seed: 8 });
+    const { scheduler } = processes;
+    const first = processes.start("p1", { offset: 1_000 });
+    const second = processes.start("p2", { offset: 2_000 });
+    const third = processes.start("p3", { offset: 3_000 });
+    scheduler.hold(
+      ({ process, op, topics }) =>
+        process === "p1" && op === "unsubscribe" && topics.includes(topic),
+      "before-apply"
+    );
     const entries: unknown[] = [];
     const one = await processes.boot(first, { sessionID, entries });
-    let two: PiProcess | undefined;
-    let three: PiProcess | undefined;
+    let two: PiHost | undefined;
+    let three: PiHost | undefined;
     try {
-      await one.handle("session_start");
-      await one.tool("envoy_subscribe", { topics: [topic] });
-      const held = listener.holdNext(
-        ({ process, op, topics }) =>
-          process === "p1" && op === "unsubscribe" && topics.includes(topic),
-        "before-apply"
+      const started = await scheduler.inject("p1:session_start", () => one.handle("session_start"));
+      await scheduler.settled("p1's session start", started.outcome);
+      const followed = await scheduler.inject("p1:follow", () =>
+        one.tool("envoy_subscribe", { topics: [topic] })
       );
-      const removing = one.tool("envoy_unsubscribe", { topics: [topic] });
-      await settled("p1's removal held at the listener", held.reached);
-      await until(
-        "p1's owed removal saved in the shared transcript",
-        () => newestReplayState(entries)?.unfollowed?.includes(topic) === true
+      await scheduler.settled("p1's follow", followed.outcome);
+      const { outcome: removing } = await scheduler.inject("p1:unfollow", () =>
+        one.tool("envoy_unsubscribe", { topics: [topic] })
       );
+      const owedAtTheHold = newestReplayState(entries)?.unfollowed?.includes(topic) === true;
       const heldAt = listener.log().length;
       two = await processes.boot(second, { sessionID, entries });
-      await two.handle("session_start");
+      const host = two;
+      const secondStart = await scheduler.inject("p2:session_start", () =>
+        host.handle("session_start")
+      );
+      await scheduler.settled("p2's session start", secondStart.outcome);
       const releasedAt = listener.log().length;
-      held.release();
-      const removed = await settled("p1's removal", removing);
-      await processes.kill(first);
+      const held = scheduler.choices().find(({ id }) => /^call:p1:\d+:release$/.test(id));
+      await scheduler.take(held?.id ?? "no held removal");
+      const removed = await scheduler.settled("p1's removal", removing);
+      processes.kill(first);
       const killedAt = listener.log().length;
       const listenerHeldTopicAtKill = listener.row(sessionID)?.topics.includes(topic) ?? false;
       three = await processes.boot(third, { sessionID, entries });
-      await three.handle("session_start");
+      const restarted = three;
+      const thirdStart = await scheduler.inject("p3:session_start", () =>
+        restarted.handle("session_start")
+      );
+      await scheduler.settled("p3's session start", thirdStart.outcome);
       const log = listener.log();
 
       expect({
+        owedAtTheHold,
         calls: interestWrites(log).map(({ process, op, order, status, body, topics }) => [
           process,
           op,
@@ -312,23 +561,24 @@ describe("prototype rows on Pi", () => {
         refused: removed.details.refused,
         listenerHeldTopicAtKill,
       }).toEqual({
+        owedAtTheHold: true,
         calls: [
-          ["p1", "subscribe", 1_000_000, 200, undefined, false],
-          ["p1", "subscribe", 1_000_001, 200, undefined, true],
-          ["p1", "unsubscribe", 1_000_002, 409, 2_000_001, true],
-          ["p2", "unsubscribe", 2_000_000, 200, undefined, true],
-          ["p2", "subscribe", 2_000_001, 200, undefined, false],
-          ["p3", "subscribe", 3_000_000, 200, undefined, true],
+          ["p1", "subscribe", order(1_000), 200, undefined, false],
+          ["p1", "subscribe", order(1_000) + 1, 200, undefined, true],
+          ["p1", "unsubscribe", order(1_000) + 2, 409, order(2_000) + 1, true],
+          ["p2", "unsubscribe", order(2_000), 200, undefined, true],
+          ["p2", "subscribe", order(2_000) + 1, 200, undefined, false],
+          ["p3", "subscribe", order(3_000), 200, undefined, true],
         ],
-        held: [["p1", 1_000_002, "before-apply", "released"]],
+        held: [["p1", order(1_000) + 2, "before-apply", "released"]],
         whileHeld: ["p2"],
         afterKill: ["p3"],
         refused: [topic],
         listenerHeldTopicAtKill: false,
       });
     } finally {
-      await three?.shutdown();
-      await two?.shutdown();
+      if (three !== undefined) await scheduler.settled("p3's shutdown", three.shutdown());
+      if (two !== undefined) await scheduler.settled("p2's shutdown", two.shutdown());
     }
   });
 });

@@ -50,11 +50,24 @@ export interface ListenerHold {
   readonly drop: () => void;
 }
 
+export interface CaughtHold {
+  readonly arrival: Arrival;
+  readonly open: () => boolean;
+  readonly release: () => void;
+  readonly fail: (status: number) => void;
+  readonly drop: () => void;
+}
+
 export interface ListenerModel {
   readonly fetchFor: (process: string) => typeof fetch;
   readonly row: (sessionID: string) => ListenerRow | undefined;
   readonly log: () => readonly Arrival[];
   readonly holdNext: (match: (arrival: Arrival) => boolean, where: HoldPoint) => ListenerHold;
+  readonly holdEvery: (
+    match: (arrival: Arrival) => boolean,
+    where: HoldPoint,
+    caught: (hold: CaughtHold) => void
+  ) => () => void;
   readonly seedRow: (
     sessionID: string,
     row: { readonly order: number; readonly topics: readonly string[] }
@@ -246,6 +259,11 @@ export function createListenerModel(): ListenerModel {
   const rows = new Map<string, StoredRow>();
   const arrivals: Mutable<Arrival>[] = [];
   const holds: PendingHold[] = [];
+  const standing: {
+    readonly match: (arrival: Arrival) => boolean;
+    readonly where: HoldPoint;
+    readonly caught: (hold: CaughtHold) => void;
+  }[] = [];
   const killed = new Set<string>();
 
   const write = (session: string, next: RowWrite): StoredRow => {
@@ -340,18 +358,54 @@ export function createListenerModel(): ListenerModel {
     hold.ended.resolve(ending);
   };
 
+  const actionsOf = (hold: PendingHold): Omit<ListenerHold, "reached"> => {
+    const act = (ending: Ending) => {
+      if (hold.caught === undefined) {
+        throw new Error("this hold has caught no call yet: wait for its reached promise first");
+      }
+      endHold(hold, ending);
+    };
+    return {
+      release: () => act({ kind: "release" }),
+      fail: (status) => {
+        if (!Number.isInteger(status) || status < 400 || status > 599) {
+          throw new RangeError(`a hold fails its call with a 4xx or 5xx status, not ${status}`);
+        }
+        act({ kind: "fail", status });
+      },
+      drop: () => act({ kind: "drop" }),
+    };
+  };
+
   const catchHold = (
     arrival: Mutable<Arrival>,
     where: HoldPoint,
     released: () => void
   ): PendingHold | undefined => {
     const seen = structuredClone(arrival);
-    const hold = holds.find((pending) => pending.where === where && pending.match(seen));
-    if (hold === undefined) return undefined;
-    holds.splice(holds.indexOf(hold), 1);
+    const next = holds.find((pending) => pending.where === where && pending.match(seen));
+    const rule =
+      next === undefined
+        ? standing.find((each) => each.where === where && each.match(seen))
+        : undefined;
+    if (next === undefined && rule === undefined) return undefined;
+    if (next !== undefined) holds.splice(holds.indexOf(next), 1);
+    const hold: PendingHold = next ?? {
+      match: () => false,
+      where,
+      reached: Promise.withResolvers<Arrival>(),
+      ended: Promise.withResolvers<Ending>(),
+      caught: undefined,
+      done: false,
+    };
     hold.caught = { arrival, released };
     arrival.held = where;
     hold.reached.resolve(structuredClone(arrival));
+    rule?.caught({
+      arrival: structuredClone(arrival),
+      open: () => !hold.done,
+      ...actionsOf(hold),
+    });
     return hold;
   };
 
@@ -473,22 +527,13 @@ export function createListenerModel(): ListenerModel {
         done: false,
       };
       holds.push(hold);
-      const act = (ending: Ending) => {
-        if (hold.caught === undefined) {
-          throw new Error("this hold has caught no call yet: wait for its reached promise first");
-        }
-        endHold(hold, ending);
-      };
-      return {
-        reached: hold.reached.promise,
-        release: () => act({ kind: "release" }),
-        fail: (status) => {
-          if (!Number.isInteger(status) || status < 400 || status > 599) {
-            throw new RangeError(`a hold fails its call with a 4xx or 5xx status, not ${status}`);
-          }
-          act({ kind: "fail", status });
-        },
-        drop: () => act({ kind: "drop" }),
+      return { reached: hold.reached.promise, ...actionsOf(hold) };
+    },
+    holdEvery: (match, where, caught) => {
+      const rule = { match, where, caught };
+      standing.push(rule);
+      return () => {
+        if (standing.includes(rule)) standing.splice(standing.indexOf(rule), 1);
       };
     },
     seedRow: (sessionID, { order, topics }) => {

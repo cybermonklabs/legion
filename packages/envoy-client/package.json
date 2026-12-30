@@ -337,6 +337,10 @@
       "types": "./test/fake-dispatch.ts",
       "bun": "./test/fake-dispatch.ts"
     },
+    "./test/harness-scheduler": {
+      "types": "./test/harness-scheduler.ts",
+      "bun": "./test/harness-scheduler.ts"
+    },
     "./test/keyed-layer": {
       "types": "./test/keyed-layer.ts",
       "bun": "./test/keyed-layer.ts"
