@@ -404,21 +404,12 @@ func receiptPost(receipt string) string {
 // time is in the window; a comment or message's current body, with its edit time and deletion
 // mark. The answer is read in the statement rather than through the decoder every reader in Go
 // shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
-// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
+// `(a.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, of which
 // event_recipients holds a row that addresses the session. The asks row supplies the question,
 // owner and whether the session owns the ask. The read excludes agent and system posts. IDs are
 // compared as text through the asks_id_text, comments_id_text and messages_id_text indexes, so an
 // event with a non-UUID payload ID cannot fail the read.
-=======
-// `(a.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
-// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
-// published_destinations hold the session's topic. The asks row supplies the question, owner and
-// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
-// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
-// non-UUID payload ID cannot fail the read.
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 //
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
@@ -469,7 +460,6 @@ func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) strin
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
 }
 
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
 // cutQuery is query at the cut $3, of what the viewer $4 may read. The events shadow supplies the
 // upper created_at bound of S1's events, and a row of event_recipients counts as recipientsArm
 // counts it at a cut: a row the write wrote at the commit dates itself by its event, and every
@@ -477,51 +467,6 @@ func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) strin
 // the deliveries the listener took as their shadows give them. answer_events reads the answered
 // asks' events at the cut $3 (cutAnswerEvents), and the arms of the deliveries the listener took
 // build the attempts on the session's posts alone (cutSources).
-=======
-// A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
-// destination, it cannot say whether it reached that destination before it settled the event.
-// Keep the destination scan materialized so even when no row qualifies PostgreSQL uses the
-// destination index rather than walking the window by time and looking for an early match.
-var cutPublicationQuery = cutPublicationOf(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
-		` + destinationPredicate("$1", "$2"))
-
-var cutFormsPublicationQuery = cutPublicationOf(formsDestination("f.type, f.id, f.resolution, f.published_at", "$1", "$2", ""))
-
-func cutPublicationOf(destinationEvents string) string {
-	return `
-	with destination_events as materialized (
-		` + destinationEvents + `
-	)
-	select exists (
-		select 1 from destination_events x
-		where (type <> 'ask.resolved' or ` + declinedResolution + `)
-		  and (published_at <= $3::timestamptz) is not true
-		  and (` + access.ViewerFlag("$4", "all") + ` or case
-		    when x.type in ('ask.answered', 'ask.resolved') then exists (
-		      select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a` + postOwnerJoins("a", true) + `
-		      where a.id::text = x.id and ` + readablePost("$4", true) + `
-		    )
-		    when x.type = 'comment.created' then exists (
-		      select 1 from comments c` + postOwnerJoins("c", true) + `
-		      where c.id::text = x.id and ` + readablePost("$4", true) + `
-		    )
-		    when x.type in ('message.created', 'message.answered') then exists (
-		      select 1 from messages m` + issueOwnerJoin("m", true) + `
-		      where m.id::text = x.id and ` + readableMessage("$4", true) + `
-		    )
-		    else false end)
-	)`
-}
-
-// cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
-// false. The events shadow supplies the upper created_at bound, and an event of the destination
-// arm counts only where its published_at is at or before the cut. The outbox can record a
-// destination between the two statements. The one write that records it (outbox.recordBatch)
-// sets the event's published_at too, to its transaction's time where it settles the event and to
-// null where it does not, so this read counts such an event only where each later read at the
-// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
-// the delivery arms build the attempts on the session's posts alone (cutSources).
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 var cutQuery = queryAtCut(false)
 var commandCutQuery = queryAtCut(true)
 
@@ -831,8 +776,7 @@ func readableMessage(viewer string, atCut bool) string {
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
-// node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
+// node holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries. A message that only a failed
 // receipt names is listed where the session's accepted attempt of the command had failed with an
 // outcome or stopped: as of the position's event id bound where bound is not empty
@@ -844,11 +788,6 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	if bound != "" {
 		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
 	}
-=======
-// node holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries.
-func itemRows(viewer string, atCut bool) string {
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 	return `
 	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,

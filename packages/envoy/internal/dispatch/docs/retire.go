@@ -113,11 +113,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artif
 	if err != nil {
 		return Retirement{}, err
 	}
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
-	event, err := broker.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
-=======
-	event, err := retirementEvents.Append(ctx, tx, documentOwnerEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
+	event, err := broker.Append(ctx, tx, documentOwnerEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
 			SupersededApproval: superseded, VersionsThrough: versionsThrough,

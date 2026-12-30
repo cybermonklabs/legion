@@ -1174,14 +1174,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if attempt.SessionID != nil {
 		answered.session = *attempt.SessionID
 	}
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
 	var receipts []model.Event
-	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-=======
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := writes.Queue(func(b *store.WriteBatch) error {
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
 		if plan.stored.unprojected {
 			return nil
@@ -1200,7 +1196,9 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
+	}
+	if err := writes.Queue(func(b *store.WriteBatch) error {
+		following.QueueCaused(b, event.ID)
 		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
@@ -1212,12 +1210,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		receipt := commentDeliveryReceipt(comment, replyReceiptActor(requestedBy, comment.Author), sent)
 		return s.queueReplyReceipt(b, receipt, model.IntentPostComment, comment.ID, attempt.Target, attempt.Attempt,
 			func(written model.Event) { receipts = append(receipts, written) })
-=======
-	}
-	if err := writes.Queue(func(b *store.WriteBatch) error {
-		following.QueueCaused(b, event.ID)
-		return queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID)
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

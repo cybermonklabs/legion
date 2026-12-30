@@ -998,11 +998,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-<<<<<<< a627d55131bf7fa1b8083929a1aa5b18bd9ebb08
-		response, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, http.StatusCreated
-=======
-		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
->>>>>>> b02c4be7910f82981d9208896394830f842a35f3
+		response, status = replyRead{shapedMessage: newShapedMessage(reply, texttrees.Wanted(r))}, http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
