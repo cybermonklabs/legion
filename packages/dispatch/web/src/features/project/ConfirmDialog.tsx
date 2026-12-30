@@ -37,9 +37,14 @@ export function ConfirmDialog({
     onClose: onCancel,
     open: true,
   });
+  // Without `m-0` a parent's `space-y-*` ends the backdrop above the screen's lower edge.
   return (
     <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onCancel} />
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 z-40 m-0 ${backdrop50}`}
+        onClick={onCancel}
+      />
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
         <div
           aria-label={title}

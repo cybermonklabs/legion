@@ -151,17 +151,13 @@ function AgentStateMark({
       ? relativeTimeLabel(new Date(lastSeen), Date.now())
       : undefined;
   const reading = `${words.labels[state]}${seen === undefined ? "" : `${words.seen}${seen}`}${words.notes[state]}`;
-  // The word joiner after the dot, with no text for a screen reader, keeps the dot from the end of a
-  // line that breaks before the name.
   return (
-    <span className="after:content-['\2060'_/_'']">
-      <span
-        aria-label={tooltips ? words.labels[state] : reading}
-        className={(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}
-        role="img"
-        title={tooltips ? reading : undefined}
-      />
-    </span>
+    <span
+      aria-label={tooltips ? words.labels[state] : reading}
+      className={(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}
+      role="img"
+      title={tooltips ? reading : undefined}
+    />
   );
 }
 

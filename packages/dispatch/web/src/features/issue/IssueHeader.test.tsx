@@ -9,6 +9,7 @@ import {
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -23,6 +24,7 @@ import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-detai
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
@@ -216,6 +218,26 @@ async function expectNextKeyEditsNoTitle(
 }
 
 // they type goes into no title.
+test("an issue of a project that goes private says so beside the issue's key", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () =>
+      Response.json({
+        closing: { clicked_at: "2026-12-30T10:00:00Z", missing: [] },
+        owner: "ada@example.com",
+        project: "CORE",
+        visibility: "private",
+      })
+    )
+  );
+  const { unmount } = header();
+  try {
+    const badge = await screen.findByText("Going private");
+    expect(badge.parentElement).toHaveTextContent(/^CORE-1\s*Going private$/);
+  } finally {
+    unmount();
+  }
+});
+
 test("Enter in the title's editor saves it and closes it, and the next key edits no title", async () => {
   const { patches, unmount, user } = header();
   try {

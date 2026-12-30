@@ -155,6 +155,8 @@ function switchRefusal({ error, input }: RefusedChange): string | undefined {
 }
 
 const storeNames: ReadonlyMap<string, string> = new Map([
+  ["cipher", "Cipher"],
+  ["envoy-login", "Envoy's login"],
   ["session-databases", "Legion's session database"],
   ["sign-in", "the sign-in"],
 ]);

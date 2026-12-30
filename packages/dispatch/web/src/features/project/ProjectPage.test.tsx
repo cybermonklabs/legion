@@ -261,9 +261,14 @@ test.each([
     "Going private, waiting for Legion's session database, Envoy and Dispatch's own check",
   ],
   [
-    "waiting for a store with no name of its own",
-    goingPrivate("ledger"),
-    "Going private, waiting for ledger",
+    "waiting for the three services that sign agents in",
+    goingPrivate("sign-in", "envoy-login", "cipher"),
+    "Going private, waiting for the sign-in, Envoy's login and Cipher",
+  ],
+  [
+    "waiting for a store with no words of its own",
+    goingPrivate("session-databases", "archive-copies"),
+    "Going private, waiting for Legion's session database and archive-copies",
   ],
 ])("the line under the switch of a project %s", async (_name, record, line) => {
   answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(record)));

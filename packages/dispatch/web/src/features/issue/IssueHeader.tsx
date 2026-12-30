@@ -29,6 +29,7 @@ import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
+import { PrivacyBadge } from "../../components/PrivacyBadge";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -493,7 +494,7 @@ export function IssueHeader({
           className="flex min-w-0 grow basis-full flex-col gap-2 sm:flex-row sm:items-start 2xl:basis-auto"
           data-testid="issue-identity"
         >
-          <div className="flex shrink-0 items-center gap-1 self-start">
+          <div className="flex shrink-0 flex-wrap items-center gap-1 self-start">
             <code
               className={`rounded-md px-2.5 py-1.5 font-mono text-sm font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
             >
@@ -503,6 +504,7 @@ export function IssueHeader({
               primary={{ label: `issue key ${issue.key}`, value: issue.key }}
               route={{ key: issue.key, kind: "issue" }}
             />
+            <PrivacyBadge project={issue.project} />
           </div>
           <div className="flex min-w-0 flex-1 items-start gap-2">
             {editingTitle ? (

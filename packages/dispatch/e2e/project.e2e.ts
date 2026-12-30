@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
+import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import {
   detailRead,
@@ -596,10 +597,7 @@ test("the switch Private answers the keyboard, and an open page changes the word
   await keepsToTheScreen();
   const widthsOfALoneDot = await page
     .locator('[data-agent-name="ses-compare"]')
-    .evaluate((listed) => {
-      const line = document.body.appendChild(document.createElement("div"));
-      const name = line.appendChild(listed.cloneNode(true)) as HTMLElement;
-      name.classList.remove("flex");
+    .evaluate((name: HTMLElement) => {
       const dot = name.querySelector("[role=img]");
       const words = name.querySelector("a")?.firstChild;
       if (!dot || !words) return ["the agent's dot or its name is missing"];
@@ -608,17 +606,24 @@ test("the switch Private answers the keyboard, and an open page changes the word
       firstLetter.setEnd(words, 1);
       const alone: string[] = [];
       for (let width = 40; width <= 320; width += 1) {
-        line.style.width = `${width}px`;
+        name.style.width = `${width}px`;
         const { bottom } = dot.getBoundingClientRect();
         if (bottom < firstLetter.getBoundingClientRect().top) alone.push(`${width}px`);
       }
-      line.remove();
+      name.style.removeProperty("width");
       return alone;
     });
   expect(widthsOfALoneDot).toEqual([]);
 
+  const question = page.getByRole("dialog", { name: "Make Acme public?" });
   await page.keyboard.press("Space");
-  await expect(page.getByRole("dialog", { name: "Make Acme public?" })).toBeVisible();
+  await expect(question).toBeVisible();
+  const height = await page.evaluate(() => window.innerHeight);
+  await page.mouse.click(2, height - 2);
+  await expect(question).toHaveCount(0);
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  await expect(question).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(toggle).toBeFocused();
   await expect(toggle).toBeChecked();
@@ -629,12 +634,20 @@ test("the switch Private answers the keyboard, and an open page changes the word
   await expect(toggle).toHaveAccessibleDescription("");
 
   await page.goto(`/issues/${issue.key}`);
-  await expect(page.getByText("ACME", { exact: true }).locator("+ span")).toHaveText("Private");
+  await expect(
+    page.getByTestId("issue-identity").getByText("Private", { exact: true })
+  ).toBeVisible();
   await keepsToTheScreen();
   await page.goto(`/projects/ACME/documents/${artifact.slug}`);
   await expect(
     page.getByRole("link", { exact: true, name: "Project ACME" }).locator("+ span")
   ).toHaveText("Private");
+  await keepsToTheScreen();
+  await withIssuePage(page.context(), "alice");
+  await page.goto(`/issues/${issue.key}`);
+  await expect(
+    page.locator("[data-identity-block]").getByText("Private", { exact: true })
+  ).toBeVisible();
   await keepsToTheScreen();
 
   await page.goto("/projects/ACME/access");
