@@ -130,7 +130,7 @@ func (t *Threads) GiveReach(ctx context.Context, reach *displaymodel.AskReach) {
 // endedTransaction says that the look-up of the routes failed and ended the read's transaction with
 // it. All else was read by then, so the read stands although the transaction cannot commit.
 func (t *Threads) endedTransaction() bool {
-	return t != nil && t.routes != nil && t.routes.Failed()
+	return t != nil && t.routes != nil
 }
 
 // Routes knows who holds the roles that issues are routed to.
@@ -226,11 +226,11 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor
 	}
 	complete := func(refused error) error {
 		completing.Refused = refused
+		if refused != nil {
+			tx = nil
+		}
 		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
 		return err
-	}
-	if tx != nil {
-		return complete(show.Refused)
 	}
 	return againWithoutRefusedRoutes(complete)
 }
