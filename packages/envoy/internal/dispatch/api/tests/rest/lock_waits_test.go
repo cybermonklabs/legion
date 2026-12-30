@@ -32,8 +32,9 @@ import (
 // store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
 // store.LockOwnersAndRead): the write ahead holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
-// The row locks take the row of one direct post, the caller's Inbox rows of its conversation, and
-// an attempt and the mention of a post on a conversation's file, which the test writes first.
+// The row locks take the row of one direct post, the caller's Inbox rows of its conversation, an
+// attempt and the mention of a post on a conversation's file, that file's document and a request's
+// key, which the test writes first.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -77,6 +78,21 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		returning comment_id::text
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write a mention and its attempt: %v", err)
+	}
+	var document string
+	if err := database.Pool.QueryRow(ctx, `select artifact_id::text from comments where id = $1::uuid`, comment).Scan(&document); err != nil {
+		t.Fatalf("read the document of the mention: %v", err)
+	}
+	claim := core.RequestKeyClaim{Login: login, Key: "held-key", Attempt: 1}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into request_keys (login, idempotency_key, request_digest, method, path)
+		values ($1, $2, 'digest', 'POST', '/api/v1/broadcasts') returning created_at
+	`, claim.Login, claim.Key).Scan(&claim.CreatedAt); err != nil {
+		t.Fatalf("write a request's key: %v", err)
+	}
+	removed := func(ctx context.Context, tx pgx.Tx) error { return api.LockRemovedDocumentForTest(ctx, tx, document) }
+	requestKey := func(ctx context.Context, tx pgx.Tx) error {
+		return core.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
 	marks := func(mode core.PersonMarksLockForTest) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login, mode) }
@@ -126,6 +142,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	githubLink := func(ctx context.Context, tx pgx.Tx) error {
 		return core.LockGitHubIssueLinksForTest(ctx, tx, []string{"acme/widgets#1"})
 	}
+	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return core.LockGoingWrites(ctx, tx, "WAIT-PLAN") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
@@ -138,11 +155,14 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a stop's withdrawn posts (lockWithdrawnPosts)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a mention a Retry claims an attempt of (lockCommentMention)", Hold: mention, Wait: mention},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
+		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},
+		{Name: "a request's key (HoldRequestKeyUntilBound)", Hold: requestKey, Wait: requestKey},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
+		{Name: "a command run's plan writes (lockGoingWrites)", Hold: goingWrites, Wait: goingWrites},
 		{Name: "a GitHub reference during issue creation (lockExternalIssueCreation)", Hold: externalCreate, Wait: externalCreate},
 		{Name: "a project's proven-sessions setting, exclusive (lockProvenSessions)", Hold: provenSessions, Wait: provenSessions},
 		{Name: "a project's proven-sessions setting, shared behind its writer (lockProvenSessionsShared)", Hold: provenSessions, Wait: provenSessionsShared},

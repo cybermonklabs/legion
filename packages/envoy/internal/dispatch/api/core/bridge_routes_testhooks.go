@@ -218,8 +218,6 @@ const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
 var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
 var PreparedArtifactUploadForTest = preparedArtifactUpload

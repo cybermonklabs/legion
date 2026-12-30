@@ -133,6 +133,8 @@ var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockCommentMentionForTest = lockCommentMention
 
+var LockRemovedDocumentForTest = lockRemovedDocument
+
 var LockInboxAgentRootsForTest = lockInboxAgentRoots
 
 var LockInboxAgentThreadsForTest = lockInboxAgentThreads

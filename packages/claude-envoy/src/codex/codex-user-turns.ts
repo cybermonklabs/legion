@@ -1,33 +1,38 @@
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import { setTimeout as delay } from "node:timers/promises"
+import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { lostAnswers } from "@legion/envoy-client/lost-answer"
-import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
+import { attemptKey } from "@legion/envoy-client/host/identity"
+import type { ConfirmedOutcome, DeliveryWork } from "@legion/envoy-client/host/records"
+import {
+  acceptUserTurn,
+  isUserTurnCandidate,
+  type UserTurnAcceptance,
+} from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
+import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
+import { cameByMove } from "../came-by-move"
+import type { ClaudeRecordRuntime } from "../claude-record-delivery"
 import {
   acceptLanded,
-  answerBtw,
-  replyWarning,
-  routerWrites,
-  type TellSession,
+  answeredCommand,
+  type PreparedRecordedTurn,
   takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
-  withdrawnTurn,
 } from "../user-turn-router"
-import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
   readonly sessionId: () => string
-  readonly state: UserTurnState
+  readonly runningSession: () => string
+  readonly records: ClaudeRecordRuntime
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   readonly ask: (question: string) => Promise<string>
-  readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
-  readonly tell: TellSession
   readonly managedAcceptance?:
     | ((sessionId: string) =>
         | (UserTurnAcceptance & {
@@ -43,44 +48,119 @@ export interface CodexUserTurnOptions {
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 
+export const CODEX_BETWEEN_SESSIONS_REFUSAL =
+  "The message was not sent: this Codex is on its way from one session to another, and the move has not ended. Send it again later."
+
+const MOVE_POLL_MS = 100
+
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
-  const { state, warn } = options
-  const writes = routerWrites(options.taken, state, warn)
-  const lost = lostAnswers((notice, sessionId) => options.tell(notice, sessionId))
+  const { warn } = options
 
   return {
-    async prepare(rendered, checkRecipient, startHandoff, frame) {
+    async prepareRecorded({ rendered, identity, view, check, start, frame }) {
+      const runtime = options.records
       const acceptingSessionId = options.sessionId()
-      const btw = rendered.delivery
-      if (btw?.mode === "btw") {
-        return {
-          handoff: () => {
-            startHandoff()
-            answerBtw(
-              btw,
-              options.ask,
-              (target, result) =>
-                lost.watch(
-                  target,
-                  result,
-                  acceptingSessionId,
-                  options.reply(target, result, acceptingSessionId),
-                ),
-              warn,
-              writes,
-              acceptingSessionId,
-            )
-          },
+      const delivery = rendered.delivery
+      if (delivery === undefined) return undefined
+      const checked = (): void => {
+        check()
+        if (options.sessionId() !== acceptingSessionId) {
+          throw new Error("the original Dispatch recipient visit ended")
         }
       }
+      const answerOnce = (result: DeliveryReplyArgs): Promise<ConfirmedOutcome> =>
+        runtime.answerOnce(identity, delivery, result, (sent, client) =>
+          options.reply(delivery, sent, acceptingSessionId, client),
+        )
+      const work = (
+        effect: (admit: () => void) => Promise<ConfirmedOutcome>,
+      ): DeliveryWork<ConfirmedOutcome> => {
+        const admitted = Promise.withResolvers<void>()
+        const completion = effect(admitted.resolve)
+        completion.then(() => admitted.resolve(), admitted.reject)
+        return { admitted: admitted.promise, effect: completion }
+      }
+      if (delivery.mode === "btw") {
+        return {
+          kind: "side-question",
+          work: () =>
+            work(async (admit) => {
+              checked()
+              admit()
+              for (
+                let left = SESSION_START_HOOK_TIMEOUT_MS;
+                options.runningSession() !== acceptingSessionId;
+                left -= MOVE_POLL_MS
+              ) {
+                if (left <= 0) {
+                  start()
+                  return await answerOnce({ error: CODEX_BETWEEN_SESSIONS_REFUSAL })
+                }
+                await delay(MOVE_POLL_MS)
+                checked()
+              }
+              start()
+              const asking = options.ask(delivery.body)
+              return await answerOnce(
+                await asking.then(
+                  (body) => ({ body }),
+                  (error: unknown) => ({ error: messageFor(error) }),
+                ),
+              )
+            }),
+        }
+      }
+      if (!isUserTurnCandidate(rendered)) return undefined
+      const key = attemptKey(identity)
       const retained = options.managedAcceptance?.(acceptingSessionId)
+      const withdrawn: PreparedRecordedTurn = {
+        kind: "stopped",
+        work: () => work(async () => WITHDRAWN_AT_DISPATCH),
+      }
+      const refusedCommand = (command: string): PreparedRecordedTurn => ({
+        kind: "command",
+        work: () =>
+          work(async (admit) => {
+            checked()
+            start()
+            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
+            admit()
+            const body = typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
+            if (body === undefined) {
+              return { kind: "refused", shown: false, reason: CODEX_COMMAND_REFUSAL }
+            }
+            return await answerOnce({ body, command_outcome: "refused" })
+          }),
+      })
+      if (key !== undefined && view.attempts.has(key)) {
+        const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
+        checked()
+        if (shown?.delivery.withdrawn_at != null) {
+          await retained?.forget(delivery)
+          return withdrawn
+        }
+        if (shown?.delivery.accepted_at != null && shown.body.startsWith("/")) {
+          if (shown.delivery.reply_id == null) return refusedCommand(shown.body)
+          await retained?.forget(delivery)
+          const answered = answeredCommand(acceptingSessionId, delivery, runtime.now())
+          return { kind: "stopped", work: () => work(async () => answered) }
+        }
+        if (retained === undefined) return undefined
+      }
+      checked()
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
-        checkRecipient,
+        checkRecipient: checked,
         dispatch: options.dispatch,
         frame,
-        handle: state.handle,
-        handled: state.handled,
+        handled: () => key !== undefined && view.attempts.has(key),
+        handle: async () => {
+          checked()
+          await runtime.append([
+            runtime.record("acceptance-attempt", { identity, acceptedAt: runtime.now() }),
+          ])
+          checked()
+        },
         rendered,
         retained,
         warn: (refusal) => {
@@ -98,52 +178,43 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       })
       if (accepted === undefined) return undefined
-      if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
-      const { delivery, turn } = accepted
-      if (turn.body.startsWith("/")) {
-        return {
-          acceptedKind: "command",
-          handoff: () => {
-            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
-            const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
-            if (said !== undefined) {
-              const result = { body: said, command_outcome: "refused" } as const
-              writes
-                .answer(() => options.reply(delivery, result, acceptingSessionId), {
-                  sessionId: acceptingSessionId,
-                  messageId: delivery.id,
-                })
-                .catch((error: unknown) => {
-                  warn(replyWarning(delivery.id, error))
-                  lost.tell(delivery, result, acceptingSessionId, error)
-                })
-            }
-          },
-        }
-      }
-      const item = {
+      if (accepted === "withdrawn") return withdrawn
+      const { delivery: acceptedDelivery, turn } = accepted
+      if (turn.body.startsWith("/")) return refusedCommand(turn.body)
+      const item: CodexInboxItem & { readonly dispatchMessageId: string } = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
-        dispatchAttempt: delivery.attempt,
+        dispatchAttempt: acceptedDelivery.attempt,
+        identity,
         take: { sessionId: acceptingSessionId, messageId: turn.messageId },
         ...(rendered.envelope?.event_id === undefined
           ? {}
           : { eventId: rendered.envelope.event_id }),
+        ...(cameByMove(rendered, frame, identity.sessionId) ? { cameByMove: true } : {}),
       }
       return {
-        acceptedKind: "plain",
-        handoff: async (): Promise<void> => {
-          startHandoff()
-          if (retained !== undefined) {
-            await retained.handoff(delivery, item)
-            checkRecipient()
-          }
-          await options.deliver(item)
-        },
+        kind: "plain",
+        work: () =>
+          work(async (admit) => {
+            checked()
+            start()
+            if (retained !== undefined) {
+              await retained.handoff(acceptedDelivery, item)
+              checked()
+            }
+            const handed = options.deliver(item)
+            admit()
+            await handed
+            runtime.rowsChanged()
+            return {
+              kind: "conversation",
+              shown: true,
+              effect: await runtime.row(identity, checked),
+            }
+          }),
       }
     },
-    answersPosted: writes.answersPosted,
-    idle: writes.idle,
+    idle: () => Promise.resolve(),
     observe() {},
   }
 }

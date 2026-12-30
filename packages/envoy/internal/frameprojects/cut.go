@@ -16,11 +16,13 @@ import (
 
 // Reader is who a message is cut for.
 type Reader struct {
-	Session                        string
-	Sees                           func(project string) bool
-	SeesUnplaced, SeesUnknownQuote func() bool
-	SeesResult                     func(project string) bool
-	KeepsUnsourced                 bool
+	Session           string
+	Sees              func(project string) bool
+	SeesUnplaced      func() bool
+	SeesUnknownQuote  func() bool
+	SeesCutReferences func() bool
+	SeesResult        func(project string) bool
+	KeepsUnsourced    bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -83,7 +85,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	followerEvent := slices.Contains(followerEventTypes, kind)
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
-		reader.SeesUnknownQuote, reader.seesUnplaced)
+		reader.SeesUnknownQuote, reader.SeesCutReferences, reader.seesUnplaced)
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
