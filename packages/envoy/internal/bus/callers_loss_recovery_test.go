@@ -27,8 +27,12 @@ func runHeld(call func() error) <-chan error {
 }
 
 func heldNow(hold *testnats.ReplyHold, prefix string) <-chan *testnats.HeldReplies {
+	return heldReplies(hold.Hold(prefix))
+}
+
+func heldReplies(replies *testnats.HeldReplies) <-chan *testnats.HeldReplies {
 	held := make(chan *testnats.HeldReplies, 1)
-	held <- hold.Hold(prefix)
+	held <- replies
 	return held
 }
 
@@ -322,11 +326,12 @@ type cutAtSendAgain struct {
 }
 
 type sendAgainCut struct {
-	once    sync.Once
-	hold    *testnats.ReplyHold
-	conn    *nats.Conn
-	request string
-	refused atomic.Int32
+	once     sync.Once
+	hold     *testnats.ReplyHold
+	conn     *nats.Conn
+	withheld <-chan struct{}
+	request  string
+	refused  atomic.Int32
 }
 
 func (h cutAtSendAgain) Handle(ctx context.Context, record slog.Record) error {
@@ -334,6 +339,10 @@ func (h cutAtSendAgain) Handle(ctx context.Context, record slog.Record) error {
 		switch {
 		case strings.HasPrefix(record.Message, "envoy nats stream request unanswered; sending it again"):
 			cut.once.Do(func() {
+				select {
+				case <-cut.withheld:
+				case <-time.After(RequestTimeout):
+				}
 				reconnecting := cut.conn.StatusChanged(nats.RECONNECTING)
 				cut.hold.Cut()
 				<-reconnecting
@@ -417,7 +426,9 @@ const listenerCheckTimeout = 10 * time.Second
 // under the keeper's probe of the bucket (Client.keepBuckets), and a start's open of a bucket's
 // handle (wrapKeyValue). Each row reads with a first read limit of 50 ms (firstReadLimitKey) while
 // the hold withholds the first read's reply, so that limit ends with the connection up, and the
-// client's logger cuts the hold as the step logs its send again (cutAtSendAgain).
+// client's logger cuts the hold as the step logs its send again (cutAtSendAgain), once the hold has
+// withheld that reply: a cut before it would release the hold, and the row would wait for a reply
+// it no longer withholds.
 //
 // Each row records whether the connection was up as each of the step's sends began (stepSends),
 // and holds the outage until it has seen a send begin into it: a row that restored the link first
@@ -511,11 +522,11 @@ func TestAStepsReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 			}
 			sends := &stepSends{conn: conn}
 			step := row.start(t, client, sends)
-			armed.Store(&sendAgainCut{hold: hold, conn: conn})
+			replies := hold.Hold(row.prefix)
+			armed.Store(&sendAgainCut{hold: hold, conn: conn, withheld: replies.Withheld()})
 			ctx := context.WithValue(testwait.Context(t), firstReadLimitKey{}, 50*time.Millisecond)
-			held := heldNow(hold, row.prefix)
 			answers := runHeld(func() error { return step(ctx) })
-			awaitWithheld(t, "the step's first read", held, noFlush, answers)
+			awaitWithheld(t, "the step's first read", heldReplies(replies), noFlush, answers)
 			into := testwait.UntilBeforeAnswer(t, "a send of the step's read to begin into the outage", "the step", answers, func() ([]bool, bool) {
 				up := sends.read()
 				return up, slices.Contains(up, false)
@@ -549,7 +560,8 @@ func TestAStepsReadSentAgainIntoAnOutageWaitsForTheReconnect(t *testing.T) {
 // nats.go's refusal of a send, and then open the bucket. Each row runs EnsureKeyValue through a
 // hold that withholds the reply of the row's request, the lookup's with a first read limit of 50 ms
 // (firstReadLimitKey) and the create's at the client's request wait, and the client's logger cuts
-// the hold as the start logs that it sends that request again (cutAtSendAgain).
+// the hold as the start logs that it sends that request again (cutAtSendAgain), once the hold has
+// withheld that reply.
 //
 // A refusal before the send reaches no JetStream context a test can wrap, so each row counts the
 // start's WARN for each send of the request refused while NATS reconnects (sentAgain). It holds the
@@ -579,20 +591,20 @@ func TestAStartsBucketLookupAndCreateSentAgainIntoAnOutageWaitForTheReconnect(t 
 			if row.found {
 				heldBucket(t, client, bucket)
 			}
-			cut := &sendAgainCut{hold: hold, conn: client.Connection(), request: row.request}
+			replies := hold.Hold(row.prefix)
+			cut := &sendAgainCut{hold: hold, conn: client.Connection(), withheld: replies.Withheld(), request: row.request}
 			armed.Store(cut)
 			ctx := testwait.Context(t)
 			if row.readLimit != 0 {
 				ctx = context.WithValue(ctx, firstReadLimitKey{}, row.readLimit)
 			}
-			held := heldNow(hold, row.prefix)
 			var kv KeyValue
 			answers := runHeld(func() error {
 				var err error
 				kv, err = EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 				return err
 			})
-			awaitWithheld(t, "the start's "+row.request, held, noFlush, answers)
+			awaitWithheld(t, "the start's "+row.request, heldReplies(replies), noFlush, answers)
 			testwait.UntilBeforeAnswer(t, row.name+" sent again into the outage and refused", "the start", answers, func() (int32, bool) {
 				refused := cut.refused.Load()
 				return refused, refused > 0
