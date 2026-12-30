@@ -44,7 +44,8 @@ account. Use the existing federated Azure sign-in; the embedding key cannot auth
 reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server then reranks only
 a full search whose request asks for it ([Search](/legion/dispatch/server/search/#ranking-and-paging)),
 and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`, but never a search whose every word is
-a key such as `SAIL-1` of a project its caller can read. It can reorder the first 50 hits, but keeps
+a key such as `SAIL-1` of a project its caller can read, or a search of a bare run ID, one number of
+10 or more digits with no kind named. It can reorder the first 50 hits, but keeps
 the fused order if the reranker fails or misses the deadline. Each page makes its own reranker call,
 so when one call fails or orders the hits otherwise, an item can appear on two pages or on none.
 

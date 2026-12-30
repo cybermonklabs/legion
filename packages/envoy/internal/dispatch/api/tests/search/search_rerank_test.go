@@ -805,6 +805,8 @@ func TestAnIssueSearchForOneKeyIsNotReranked(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "PIER", "Paint the crane after "+named, "Paint the crane once "+named+" ends.")
 	requireExactOrdersKept(t, handler, database, served, []rerankedOrderRow{
 		{"one key among issues", issuesAlone(named), false},
+		{"one key without its hyphen among issues", issuesAlone(strings.Replace(named, "-", " ", 1)), false},
+		{"one key as one word among issues", issuesAlone(strings.ToLower(strings.ReplaceAll(named, "-", ""))), false},
 		{"the key and a word among issues", issuesAlone(named + " crane"), true},
 	})
 }
