@@ -1016,6 +1016,9 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
+	if stream, streamErr := c.js.Stream(ctx, notificationStream); streamErr == nil {
+		_, _ = stream.GetMsg(ctx, info.AckFloor.Stream+1)
+	}
 	oldest, err := progress.oldestWaiting(info)
 	if err != nil {
 		lag.Unavailable = err.Error()
