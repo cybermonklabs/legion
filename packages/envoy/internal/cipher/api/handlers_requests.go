@@ -402,7 +402,8 @@ type requestDecision struct {
 
 // requestStatusResponse is GET /v1/requests/{id}'s answer: state, grant_id, record_id, approver,
 // lifetime_seconds, decided_at, decision, detail, while it is pending approve_url, and who made the
-// request, for what and when: session_id, session_id_escaped, reason, secrets and created_at. The read
+// request, for what and when: session_id, session_id_escaped, request_session_id,
+// request_session_id_escaped, reason, secrets and created_at. The read
 // answers only a caller of the request's own owner that the request's private project does not
 // hide it from (readRequest), so who made it goes to nobody else.
 type requestStatusResponse struct {
@@ -443,6 +444,13 @@ type requestStatusResponse struct {
 	SessionID *string `json:"session_id"`
 	// True when session_id is a Go-quoted ASCII representation, not the stored ID itself.
 	SessionIDEscaped bool `json:"session_id_escaped,omitempty"`
+	// The request body's session id alone, null when it named none: under an enrollment that
+	// records a session of its own, as a helper's does, session_id names that session for every
+	// request, and this names the session that sent this one. The broker does not check that it
+	// is the caller's own session.
+	RequestSessionID *string `json:"request_session_id"`
+	// True when request_session_id is a Go-quoted ASCII representation, as session_id_escaped.
+	RequestSessionIDEscaped bool `json:"request_session_id_escaped,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
 	// Each name the request asked for, with how the policy decided it ("automatic", "approval"
@@ -580,10 +588,12 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 		return
 	}
 	sessionID, sessionIDEscaped := displayedSession(req.SessionID)
+	requestSessionID, requestSessionIDEscaped := displayedSession(req.RequestSessionID)
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
-		SessionID: sessionID, SessionIDEscaped: sessionIDEscaped, Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
+		SessionID: sessionID, SessionIDEscaped: sessionIDEscaped, RequestSessionID: requestSessionID, RequestSessionIDEscaped: requestSessionIDEscaped,
+		Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}

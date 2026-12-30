@@ -341,23 +341,26 @@ type requestDecision struct {
 // RequestStatus is GET /v1/requests/{id}'s exact response shape. ApproveURL is as RequestResult's,
 // and so is Detail: the broker's own sentence about the refusal, nil when it recorded none.
 // SessionID is the session that made the request, nil where neither the enrollment nor the body
-// named one. Reason, Secrets and CreatedAt say what it asked for, why and when.
+// named one; RequestSessionID is the session the body named, nil where it named none. Reason,
+// Secrets and CreatedAt say what it asked for, why and when.
 // Older brokers omit those fields.
 type RequestStatus struct {
-	State            string           `json:"state"`
-	GrantID          *string          `json:"grant_id"`
-	RecordID         *string          `json:"record_id"`
-	Approver         *string          `json:"approver"`
-	DecidedAt        *time.Time       `json:"decided_at"`
-	Decision         *requestDecision `json:"decision"`
-	Detail           *string          `json:"detail"`
-	ApproveURL       string           `json:"approve_url"`
-	JudgeDeciding    bool             `json:"judge_deciding"`
-	SessionID        *string          `json:"session_id"`
-	SessionIDEscaped bool             `json:"session_id_escaped"`
-	Reason           string           `json:"reason"`
-	Secrets          []SecretDecision `json:"secrets"`
-	CreatedAt        time.Time        `json:"created_at"`
+	State                   string           `json:"state"`
+	GrantID                 *string          `json:"grant_id"`
+	RecordID                *string          `json:"record_id"`
+	Approver                *string          `json:"approver"`
+	DecidedAt               *time.Time       `json:"decided_at"`
+	Decision                *requestDecision `json:"decision"`
+	Detail                  *string          `json:"detail"`
+	ApproveURL              string           `json:"approve_url"`
+	JudgeDeciding           bool             `json:"judge_deciding"`
+	SessionID               *string          `json:"session_id"`
+	SessionIDEscaped        bool             `json:"session_id_escaped"`
+	RequestSessionID        *string          `json:"request_session_id"`
+	RequestSessionIDEscaped bool             `json:"request_session_id_escaped"`
+	Reason                  string           `json:"reason"`
+	Secrets                 []SecretDecision `json:"secrets"`
+	CreatedAt               time.Time        `json:"created_at"`
 }
 
 type refusedBeforeCall struct{ text string }
@@ -524,18 +527,22 @@ func (c *client) RevokeGrant(ctx context.Context, signer Signer, grantID string)
 
 // Grant mirrors requests.Grant's wire shape.
 type Grant struct {
-	GrantID   string     `json:"grant_id"`
-	RequestID string     `json:"request_id"`
-	Approver  *string    `json:"approver"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	SessionID *string    `json:"session_id"`
-	Reason    string     `json:"reason"`
+	GrantID          string     `json:"grant_id"`
+	RequestID        string     `json:"request_id"`
+	Approver         *string    `json:"approver"`
+	ExpiresAt        *time.Time `json:"expires_at"`
+	SessionID        *string    `json:"session_id"`
+	RequestSessionID *string    `json:"request_session_id"`
+	Reason           string     `json:"reason"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 type SelfPendingRequest struct {
-	RequestID string  `json:"request_id"`
-	SessionID *string `json:"session_id"`
-	Reason    string  `json:"reason"`
+	RequestID        string    `json:"request_id"`
+	SessionID        *string   `json:"session_id"`
+	RequestSessionID *string   `json:"request_session_id"`
+	Reason           string    `json:"reason"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // SelfResult is GET /v1/enrollments/self's exact response shape.

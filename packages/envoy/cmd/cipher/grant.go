@@ -120,13 +120,14 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 	if err := c.RevokeOperatorGrant(ctx, signer, grantID); err != nil {
 		return operatorFail(stderr, form, c.source(ctx), signer.failure, err)
 	}
+	warnUnendedRecords(stderr, "agent-secrets "+form, grantID)
 	fmt.Fprintf(stdout, "revoked %s at %s\n", grantID, brokerSource(base))
 	return 0
 }
 
 func grantRevokeInSession(form, grantID string, stdout, stderr io.Writer) int {
 	prefix := "agent-secrets " + form
-	c, failed, err := revokeAsSession(grantID, stderr)
+	c, failed, err := revokeAsSession(prefix, grantID, stderr)
 	var broker *apiError
 	switch {
 	case failed != nil:

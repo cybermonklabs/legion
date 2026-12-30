@@ -1032,6 +1032,7 @@ func distinctVariables(variables []string) []string {
 type releasedEnv struct {
 	set          map[string]string
 	drop         map[string]bool
+	pairs        []releasedPair
 	bundleClash  error
 	gitPlan      gitPlan
 	inheritedGit inheritedGitConfig
@@ -1310,6 +1311,7 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	for _, n := range names {
 		for _, f := range n.fills {
 			released.set[f.variable] = f.holds
+			released.pairs = append(released.pairs, releasedPair{Name: n.Name, Variable: f.variable})
 			pointed := f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable) || tlsProxy != "" && slices.Contains(airlockTLSTrustVars, f.variable)
 			if release != nil && released.bundleClash == nil && pointed {
 				released.bundleClash = refuseRelease("%s would go in %s, which the run points at the trust bundle it writes", n.Name, variableWords(f.variable))

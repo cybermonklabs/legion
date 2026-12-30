@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -41,6 +42,9 @@ func grantedLifetime(ctx context.Context, c *client, signer Signer, result Reque
 	case result.GrantID != nil:
 		if err := c.RevokeGrant(ctx, signer, *result.GrantID); err != nil {
 			return fmt.Errorf("%s, and revoking its grant %s failed: %w", mismatch, words(*result.GrantID), err)
+		}
+		if err := endReleaseRecords(os.Environ(), *result.GrantID, time.Now()); err != nil {
+			return fmt.Errorf("%s, so its grant %s was ended and nothing was run, though its release records were not marked ended (%v): %s", mismatch, words(*result.GrantID), err, why)
 		}
 		return fmt.Errorf("%s, so its grant %s was ended and nothing was run: %s", mismatch, words(*result.GrantID), why)
 	case result.State == "pending":

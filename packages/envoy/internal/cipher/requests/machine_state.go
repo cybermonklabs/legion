@@ -272,11 +272,13 @@ type Request struct {
 	// may decide it until the judge has given it up.
 	JudgeDeciding bool `json:"-"`
 	// SessionID is the session of the enrollment holding the request, or its body's session id
-	// if the enrollment names none. Reason comes from the signed request; CreatedAt is when the
-	// broker wrote it. Get reads all three.
-	SessionID *string   `json:"-"`
-	Reason    string    `json:"-"`
-	CreatedAt time.Time `json:"-"`
+	// if the enrollment names none; RequestSessionID is its body's session id alone, nil when it
+	// named none. Reason comes from the signed request; CreatedAt is when the broker wrote it. Get
+	// reads all four.
+	SessionID        *string   `json:"-"`
+	RequestSessionID *string   `json:"-"`
+	Reason           string    `json:"-"`
+	CreatedAt        time.Time `json:"-"`
 }
 
 // Decision is ApplyPageDecision's and ApplyJudgeDecision's result: the request's new state and,

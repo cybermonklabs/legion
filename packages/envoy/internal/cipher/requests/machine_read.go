@@ -1579,7 +1579,7 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 // writes one, once, for the request it decides), so `limit 1` picks among at most that one.
 const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
 		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false),
-		coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), coalesce(r.reason, ''), r.created_at
+		coalesce(nullif(e.session_id, ''), nullif(r.session_id, '')), nullif(r.session_id, ''), coalesce(r.reason, ''), r.created_at
 		from requests r left join credential_requests cr on cr.id = r.record_id
 		left join enrollments e on e.id = r.enrollment_id where r.id=$1`
 
@@ -1587,13 +1587,13 @@ const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_secon
 // record, the column PendingForApprover lists the record by, so the request names exactly the
 // person whose list shows it; a request with no record has none. JudgeDeciding is whether the
 // judge holds it now: pending, with its judge_until ahead. Its GrantID is the request's unrevoked
-// grant, and its SessionID, Reason and CreatedAt say who made it, why and when.
+// grant, and its SessionID, RequestSessionID, Reason and CreatedAt say who made it, why and when.
 func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var enrollmentID string
 	err := m.Store.Pool.QueryRow(ctx, getRequestQuery, id).
 		Scan(&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID,
-			&r.Approver, &r.GrantID, &r.JudgeDeciding, &r.SessionID, &r.Reason, &r.CreatedAt)
+			&r.Approver, &r.GrantID, &r.JudgeDeciding, &r.SessionID, &r.RequestSessionID, &r.Reason, &r.CreatedAt)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1692,10 +1692,18 @@ type Grant struct {
 	Approver *string `json:"approver"`
 	// When it expires; null for a grant that lasts until its session ends.
 	ExpiresAt *time.Time `json:"expires_at"`
-	// The session that made the request, or null when it named none.
+	// The enrollment's session, or the session the request named where the enrollment records
+	// none; null when neither names one.
 	SessionID *string `json:"session_id"`
+	// The session the request itself named, null when it named none. An enrollment that records a
+	// session of its own, as a helper's does, puts that one session in session_id for every grant
+	// and pending request, and this tells one session's apart from another's. It is the name the
+	// request sent: the broker does not check that it is the caller's own session.
+	RequestSessionID *string `json:"request_session_id"`
 	// The reason for the request, empty if it gave none.
 	Reason string `json:"reason"`
+	// When the broker wrote the request.
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func requestSessionExpr(enrollment, request string) string {
@@ -1705,13 +1713,14 @@ func requestSessionExpr(enrollment, request string) string {
 var storedRequestSession = requestSessionExpr("e.session_id", "r.session_id")
 
 // The grant arm follows the grant's own enrollment_id, which adoption rewrites. Its expiry
-// check uses the row-time clock because a transaction can predate the listing's snapshot.
-var enrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_at, ` + storedRequestSession + `, r.reason, g.created_at
+// check uses the row-time clock because a transaction can predate the listing's snapshot. Each arm
+// sorts by its own created_at (the grant's, the pending request's) and answers the request's.
+var enrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_at, ` + storedRequestSession + `, nullif(r.session_id, ''), r.reason, r.created_at as request_created_at, g.created_at
 		from grants g join enrollments e on e.id=g.enrollment_id
 		join requests r on r.id=g.request_id
 		where g.enrollment_id=$1 and ` + grantAndEnrollmentLive("g", "e") + ` and (g.expires_at is null or g.expires_at > clock_timestamp())
 		union all
-		select null, r.id, null, null, ` + storedRequestSession + `, r.reason, r.created_at
+		select null, r.id, null, null, ` + storedRequestSession + `, nullif(r.session_id, ''), r.reason, r.created_at, r.created_at
 		from requests r join enrollments e on e.id=r.enrollment_id
 		where r.enrollment_id=$1 and r.state='pending' and r.pending_expires_at > clock_timestamp()
 		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
@@ -1721,10 +1730,15 @@ var enrollmentRequestsQuery = `select g.id, g.request_id, g.approver, g.expires_
 type PendingRequestSummary struct {
 	// The request's id, which status and cancel take.
 	RequestID string `json:"request_id"`
-	// The session that made the request, or null when it named none.
+	// The enrollment's session, or the session the request named where the enrollment records
+	// none; null when neither names one.
 	SessionID *string `json:"session_id"`
+	// The session the request itself named, null when it named none (Grant.RequestSessionID).
+	RequestSessionID *string `json:"request_session_id"`
 	// The reason for the request, empty if it gave none.
 	Reason string `json:"reason"`
+	// When the broker wrote the request.
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // EnrollmentRequests reads both lists in one snapshot. A request approved concurrently
@@ -1743,11 +1757,11 @@ func readEnrollmentRequests(ctx context.Context, q querier, enrollmentID string)
 	for rows.Next() {
 		var id *string
 		var g Grant
-		if err := rows.Scan(&id, &g.RequestID, &g.Approver, &g.ExpiresAt, &g.SessionID, &g.Reason, nil); err != nil {
+		if err := rows.Scan(&id, &g.RequestID, &g.Approver, &g.ExpiresAt, &g.SessionID, &g.RequestSessionID, &g.Reason, &g.CreatedAt, nil); err != nil {
 			return nil, nil, err
 		}
 		if id == nil {
-			pending = append(pending, PendingRequestSummary{RequestID: g.RequestID, SessionID: g.SessionID, Reason: g.Reason})
+			pending = append(pending, PendingRequestSummary{RequestID: g.RequestID, SessionID: g.SessionID, RequestSessionID: g.RequestSessionID, Reason: g.Reason, CreatedAt: g.CreatedAt})
 		} else {
 			g.ID = *id
 			grants = append(grants, g)

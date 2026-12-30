@@ -135,6 +135,11 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              a sign-in on this machine does not; falls back to ENVOY_SESSION_ID,
                              then CLAUDE_CODE_SESSION_ID, so a harness that sets one of those
                              instead still names its session
+  XDG_RUNTIME_DIR            where a use command records its release before its command runs:
+                             agent-secrets/releases/<pid>, owner-only, naming the grant, the
+                             request, the session, the process's start and each NAME with its
+                             VARIABLE, never a value; revoke and grant revoke mark the grant's
+                             records ended; unset, no record is written
   AGENT_SECRETS_PERSON       which person a session acts for, where more than one has signed in
                              on this machine with agent-secrets login; with one sign-in it is
                              that person, and with more and this unset every form that needs a
@@ -948,7 +953,7 @@ func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-secrets revoke: exactly one grant_id is required")
 		return exitUsageError
 	}
-	c, failed, err := revokeAsSession(positional[0], stderr)
+	c, failed, err := revokeAsSession("agent-secrets revoke", positional[0], stderr)
 	switch {
 	case failed != nil:
 		return sessionFailed(stderr, "agent-secrets revoke", failed)
@@ -960,13 +965,17 @@ func cmdRevoke(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func revokeAsSession(grantID string, stderr io.Writer) (c *client, failed, err error) {
+func revokeAsSession(prefix, grantID string, stderr io.Writer) (c *client, failed, err error) {
 	base, _, signer, failed := sessionContext(stderr)
 	if failed != nil {
 		return nil, failed, nil
 	}
 	c = newClient(base)
-	return c, nil, c.RevokeGrant(context.Background(), signer, grantID)
+	if err = c.RevokeGrant(context.Background(), signer, grantID); err != nil {
+		return c, nil, err
+	}
+	warnUnendedRecords(stderr, prefix, grantID)
+	return c, nil, nil
 }
 
 func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
@@ -1186,6 +1195,11 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	var session *string
+	if own := requestSessionID(); own != "" {
+		session = &own
+	}
+	recordRelease(environ, recordedRelease{GrantID: *grantID, RequestID: requestID, SessionID: session, ExpiresAt: values.ExpiresAt, Names: released.pairs}, stderr)
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
