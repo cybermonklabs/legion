@@ -8,7 +8,7 @@ import {
   dsGhostTriggerFace,
 } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { Timestamp } from "../../components/list/age";
+import { Timestamp, timeTitle } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
@@ -99,7 +99,7 @@ export function SnoozePick({
             <span aria-hidden="true" className="max-md:sr-only @max-[40rem]/askhead:sr-only">
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
+            <ChevronDownIcon className="max-md:hidden" />
           </span>
         ) : (
           <span
@@ -166,6 +166,12 @@ export function SnoozeControl({
       {going === undefined ? null : `${going} ${label}…`}
     </span>
   );
+  const snoozedWords =
+    snoozedUntil === null
+      ? ""
+      : isIndefinite(snoozedUntil)
+        ? ". Snoozed until you clear it"
+        : `. Snoozed until ${timeTitle(new Date(snoozedUntil))}`;
 
   const returnTime =
     snoozedUntil === null ? null : (
@@ -198,7 +204,7 @@ export function SnoozeControl({
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
           {...heldPress(held, () => write.submit(null))}
-          title={look === "design" && tooltips ? `Un-snooze ${label}` : undefined}
+          title={look === "design" && tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
           type="button"
         >
           {look === "design" ? (

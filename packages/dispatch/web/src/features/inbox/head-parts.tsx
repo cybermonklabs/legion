@@ -1,6 +1,6 @@
 import { useFittedTitle } from "@legion/design/compositions";
 import { KindGlyph } from "@legion/design/ui";
-import { type ReactNode, useContext } from "react";
+import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
@@ -18,7 +18,6 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import { HeadActsContext } from "./head-acts";
@@ -117,6 +116,12 @@ export interface HeadActions {
       };
 }
 
+export interface HeadSteps {
+  readonly list: { readonly hidden: boolean; readonly onToggle: () => void };
+  readonly next: (() => void) | undefined;
+  readonly previous: (() => void) | undefined;
+}
+
 export interface HeadPlaces {
   readonly actions: HeadActions;
   readonly flow: "line" | "wrap";
@@ -128,17 +133,48 @@ export interface HeadPlaces {
   readonly mark?: HeadMark;
   readonly replied?: string;
   readonly status?: HeadStatus;
+  readonly steps?: HeadSteps;
   readonly urgency: HeadUrgency;
 }
+
+export type MovedPart = "issue" | "mark";
 
 export interface DrawnHead {
   readonly compactKind: boolean;
   readonly controlsRef: (element: HTMLSpanElement | null) => void;
   readonly head: HeadPlaces;
+  readonly moved: RefObject<MovedPart | null>;
   readonly onRefusalHost: (host: HTMLSpanElement | null) => void;
   readonly phone: boolean;
   readonly refusalHost: HTMLSpanElement | null;
   readonly stacked: boolean;
+}
+
+const MOVED_CONTROL: Record<MovedPart, string> = {
+  issue: "a[href]:not([data-inbox-mark] *)",
+  mark: "[data-inbox-mark]",
+};
+
+function useFocusThatMoves(
+  box: RefObject<HTMLElement | null>,
+  moved: RefObject<MovedPart | null>
+): void {
+  useLayoutEffect(() => {
+    const own = box.current;
+    const part = moved.current;
+    const control = part === null ? null : own?.querySelector<HTMLElement>(MOVED_CONTROL[part]);
+    if (control != null) {
+      moved.current = null;
+      (control.querySelector<HTMLElement>("button, input") ?? control).focus({
+        preventScroll: true,
+      });
+    }
+    return () => {
+      const focused = document.activeElement;
+      if (own == null || focused === null || !own.contains(focused)) return;
+      moved.current = focused.closest("[data-inbox-mark]") === null ? "issue" : "mark";
+    };
+  }, [box, moved]);
 }
 
 const KIND_WORDS: Record<InboxThreadType, string> = {
@@ -155,7 +191,7 @@ const TIGHT_KIND = {
   thread: "@max-[30rem]/askhead:sr-only",
 } as const;
 
-const KIND_WORD_ROOM = "@max-[46rem]/askhead:sr-only";
+const KIND_WORD_ROOM = "@max-[51rem]/askhead:sr-only";
 
 function KindLabel({
   compact,
@@ -265,38 +301,49 @@ function DocumentLink({ document }: { document: NonNullable<HeadIssue["document"
   );
 }
 
-function Mark({ mark }: { mark: HeadMark }): ReactNode {
-  return mark.kind === "ask" ? (
-    <MarkCheckbox id={mark.id} marked={mark.marked} name={mark.name} onMark={mark.onMark} />
-  ) : (
-    <ThreadMarkCheckbox
-      marked={mark.marked}
-      onMark={mark.onMark}
-      row={mark.row}
-      thread={mark.thread}
-    />
+function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | null> }): ReactNode {
+  const box = useRef<HTMLSpanElement>(null);
+  useFocusThatMoves(box, moved);
+  return (
+    <span className="contents" ref={box}>
+      {mark.kind === "ask" ? (
+        <MarkCheckbox id={mark.id} marked={mark.marked} name={mark.name} onMark={mark.onMark} />
+      ) : (
+        <ThreadMarkCheckbox
+          marked={mark.marked}
+          onMark={mark.onMark}
+          row={mark.row}
+          thread={mark.thread}
+        />
+      )}
+    </span>
   );
 }
 
-const ASSIGN_ROOM = {
-  inHead: "md:not-empty:@min-[57rem]/askhead:flex",
-  inMenu: "md:@min-[57rem]/askhead:hidden",
+const GIVES_WAY = {
+  assign: {
+    inHead: "md:not-empty:@min-[64rem]/askhead:flex",
+    inMenu: "md:@min-[64rem]/askhead:hidden",
+  },
+  pin: {
+    inHead: "md:not-empty:@min-[28rem]/askhead:flex",
+    inMenu: "md:@min-[28rem]/askhead:hidden",
+  },
 } as const;
 
-function Assign({
-  className,
-  facts,
-  refusalHost,
+function GivesWay({
+  children,
+  place,
 }: {
-  className: string;
-  facts: AssignFacts;
-  refusalHost: HTMLSpanElement | null;
+  children: ReactNode;
+  place: keyof typeof GIVES_WAY;
 }): ReactNode {
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the place of the head's Assign to me: when a narrower window moves the focused button into More, More takes the focus; the button is its control
+    // biome-ignore lint/a11y/noStaticElementInteractions: the head's place of a control that gives way to More in a narrower head: when a narrower window moves the focused control into More, More takes the focus; the control inside is the interactive element
     <span
-      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${className}`}
-      data-head-assign=""
+      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place].inHead}`}
+      data-head-assign={place === "assign" ? "" : undefined}
+      data-head-pin={place === "pin" ? "" : undefined}
       onBlur={({ currentTarget, relatedTarget, target }) => {
         if (relatedTarget !== null || !target.isConnected || target.getClientRects().length > 0)
           return;
@@ -306,9 +353,7 @@ function Assign({
           ?.focus({ preventScroll: true });
       }}
     >
-      <RefusalHost.Provider value={refusalHost}>
-        <HeadAssign {...facts} />
-      </RefusalHost.Provider>
+      {children}
     </span>
   );
 }
@@ -387,13 +432,16 @@ export function HeadIssuePlace({
   inLine?: boolean;
 }): ReactNode {
   const { issue, mark } = drawn.head;
+  const box = useRef<HTMLSpanElement>(null);
+  useFocusThatMoves(box, drawn.moved);
   if (issue === undefined) return null;
   return (
     <span
       className={`flex min-w-0 items-center gap-2 ${inLine ? "flex-1" : ""}`}
       data-ask-head-issue=""
+      ref={box}
     >
-      {mark === undefined || inLine ? null : <Mark mark={mark} />}
+      {mark === undefined || inLine ? null : <Mark mark={mark} moved={drawn.moved} />}
       {issue.issue === undefined ? null : <IssueUnit {...issue.issue} />}
       {issue.document === undefined ? null : <DocumentLink document={issue.document} />}
       {issue.session === undefined ? null : (
@@ -424,9 +472,9 @@ export function HeadControlsPlace({
   const { assign, more, snooze } = actions;
   const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
   const headActs = useContext(HeadActsContext);
-  const actsInMenu = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
-  const pin = actsOf === undefined || actsInMenu ? null : headActs(actsOf);
+  const pin = actsOf === undefined || phone ? null : headActs(actsOf);
   const inLine = head.issue !== undefined && !stacked;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -444,9 +492,13 @@ export function HeadControlsPlace({
       data-ask-head-controls=""
       ref={controlsRef}
     >
-      {stacked || mark === undefined ? null : <Mark mark={mark} />}
+      {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
-        <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
+        <span
+          className="inline-flex shrink-0 md:-mx-2 md:@max-[26rem]/askhead:-mr-1"
+          data-ask-head-priority=""
+          data-ask-priority=""
+        >
           <RefusalHost.Provider value={refusalHost}>
             <PriorityControl
               chevron={urgency.priority.chevron}
@@ -480,7 +532,13 @@ export function HeadControlsPlace({
           data-inbox-reply-chip=""
           title={`${replied} replied`}
         >
-          {replied} replied
+          <span className="md:@max-[72rem]/askhead:sr-only">{replied} replied</span>
+          <span
+            aria-hidden="true"
+            className="hidden size-5 items-center justify-center md:@max-[72rem]/askhead:inline-flex"
+          >
+            <KindGlyph kind="agent" />
+          </span>
         </span>
       )}
       {inLine ? <HeadIssuePlace drawn={drawn} inLine /> : null}
@@ -492,20 +550,31 @@ export function HeadControlsPlace({
         }
       >
         {assign === undefined ? null : (
-          <Assign className={ASSIGN_ROOM.inHead} facts={assign} refusalHost={refusalHost} />
+          <GivesWay place="assign">
+            <RefusalHost.Provider value={refusalHost}>
+              <HeadAssign {...assign} />
+            </RefusalHost.Provider>
+          </GivesWay>
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
-        {pin}
+        {pin === null ? null : <GivesWay place="pin">{pin}</GivesWay>}
         <AskMoreMenu
           {...more}
-          actsOf={actsInMenu ? actsOf : undefined}
+          acts={
+            actsOf === undefined
+              ? undefined
+              : { className: phone ? "" : GIVES_WAY.pin.inMenu, of: actsOf }
+          }
           assign={
-            assign === undefined ? undefined : { className: ASSIGN_ROOM.inMenu, facts: assign }
+            assign === undefined ? undefined : { className: GIVES_WAY.assign.inMenu, facts: assign }
           }
           refusalIn={refusalHost}
         />
       </span>
+      {head.steps === undefined || stacked ? null : (
+        <span className="flex shrink-0 items-center gap-2" data-ask-head-steps="" />
+      )}
     </span>
   );
 }

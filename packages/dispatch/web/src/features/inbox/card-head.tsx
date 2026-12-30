@@ -10,6 +10,7 @@ import {
   HeadKindPlace,
   type HeadPlaces,
   HeadRefusalPlace,
+  type MovedPart,
 } from "./head-parts";
 import { useCompactKind } from "./kind-fit";
 import { PaneItemHead, usePaneItemHead } from "./pane-item-nav";
@@ -27,6 +28,7 @@ export function CardHead({
   const band = useRef<HTMLDivElement>(null);
   const [controls, setControls] = useState<HTMLSpanElement | null>(null);
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
+  const moved = useRef<MovedPart | null>(null);
   useHeadNote(band, refusalHost);
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const stacked = phone && head.issue !== undefined;
@@ -34,6 +36,7 @@ export function CardHead({
     compactKind: useCompactKind(band, phone ? controls : null, head),
     controlsRef: setControls,
     head,
+    moved,
     onRefusalHost: setRefusalHost,
     phone,
     refusalHost,

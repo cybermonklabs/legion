@@ -37,7 +37,7 @@ function answerControlNear(
 }
 
 export function AskMoreMenu({
-  actsOf,
+  acts,
   askId,
   assign,
   label,
@@ -51,7 +51,7 @@ export function AskMoreMenu({
   reviews,
   sessionAuthor,
 }: {
-  actsOf?: string;
+  acts?: { readonly className: string; readonly of: string } | undefined;
   askId?: string;
   assign?: { readonly className: string; readonly facts: AssignFacts } | undefined;
   label: string;
@@ -159,7 +159,11 @@ export function AskMoreMenu({
             </RefusalHost.Provider>
           </span>
         )}
-        {actsOf === undefined ? null : headActs(actsOf, () => shutAndHandOn(undefined))}
+        {acts === undefined ? null : (
+          <span className={`flex flex-col empty:hidden ${acts.className}`}>
+            {headActs(acts.of, () => shutAndHandOn(undefined))}
+          </span>
+        )}
         {onSkipToAnswer === undefined ? null : (
           // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button

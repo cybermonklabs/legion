@@ -261,7 +261,7 @@ function DesignPriorityFace({
       )}
       {chevron ? (
         <ChevronDownIcon
-          className={compact ? "max-md:hidden @max-[31rem]/askhead:hidden" : undefined}
+          className={compact ? "-mr-1 max-md:hidden @max-[33rem]/askhead:hidden" : undefined}
         />
       ) : null}
     </span>
