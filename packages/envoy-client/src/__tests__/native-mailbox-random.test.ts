@@ -1,18 +1,18 @@
-import { expect, test } from "bun:test";
-import { type Event, played, searchMailbox } from "../../test/native/mailbox-order-search";
+import { describe, expect, test } from "bun:test";
+import { CONTROLS } from "../../test/native/mailbox-order-broken";
+import type { Event } from "../../test/native/mailbox-order-events";
+import { HIDDEN_PLACE_CONTROLS } from "../../test/native/mailbox-order-hidden";
+import { KNOWN_ORDERS } from "../../test/native/mailbox-order-known";
+import { DECIDED_ORDERS, RUNS } from "../../test/native/mailbox-order-runs";
+import {
+  faultsOf,
+  played,
+  searchMailbox,
+  statementOf,
+} from "../../test/native/mailbox-order-search";
+import { STATEMENTS, type Statement } from "../../test/native/mailbox-order-statements";
 
-test.each([
-  { seed: 1, count: 250, steps: 12 },
-  { seed: 100_000, count: 120, steps: 24 },
-  { seed: 200_000, count: 40, steps: 60 },
-])(
-  "rules 1 to 5 and 9: mail, reads, receipts and gaps keep every statement in $count orders of $steps events",
-  (run) => {
-    expect([...searchMailbox(run)]).toEqual([]);
-  }
-);
-
-test.each<{ name: string; order: readonly Event[] }>([
+const FOUND_BEFORE: readonly { readonly name: string; readonly order: readonly Event[] }[] = [
   {
     name: "rule 1: a message that stays open over two moves is not given again",
     order: [
@@ -89,6 +89,57 @@ test.each<{ name: string; order: readonly Event[] }>([
       "the receipt is asked",
     ],
   },
-])("$name", ({ order }) => {
-  expect(played(order)).toEqual([]);
+];
+
+describe("random orders", () => {
+  test.each([
+    { seed: 1, count: 250, steps: 12 },
+    { seed: 100_000, count: 120, steps: 24 },
+    { seed: 200_000, count: 40, steps: 60 },
+  ])("rules 1 to 5, 9 and 11: every statement holds in $count orders of $steps events", (draw) => {
+    expect([...searchMailbox(draw)]).toEqual([]);
+  });
+});
+
+describe("known faults", () => {
+  test.each([...KNOWN_ORDERS])("$name", ({ order }) => {
+    expect(played(order)).toEqual([]);
+  });
+});
+
+describe("decided rules", () => {
+  test.each([...DECIDED_ORDERS])("$name", ({ order }) => {
+    expect(played(order)).toEqual([]);
+  });
+});
+
+describe("runs of the rules", () => {
+  test.each([...FOUND_BEFORE, ...RUNS])("$name", ({ order }) => {
+    expect(played(order)).toEqual([]);
+  });
+});
+
+describe("judge controls", () => {
+  test.each(Object.entries(CONTROLS))("%s: its broken client is found", (name, control) => {
+    const { order, ...trial } = control;
+    const codes = faultsOf(order, trial).map(statementOf);
+    expect(codes).toContain(statementOf(STATEMENTS[name as Statement]));
+  });
+});
+
+describe("control orders", () => {
+  test.each(Object.entries(CONTROLS))("%s: the library itself keeps to it", (_name, { order }) => {
+    expect(faultsOf(order)).toEqual([]);
+  });
+});
+
+describe("rule 4: a place on a finished copy that the page no longer shows", () => {
+  test.each([...HIDDEN_PLACE_CONTROLS])("$name: its broken client is found", (control) => {
+    const { name: _name, statement, order, ...trial } = control;
+    expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));
+  });
+
+  test.each([...HIDDEN_PLACE_CONTROLS])("$name: the library itself keeps to it", ({ order }) => {
+    expect(faultsOf(order)).toEqual([]);
+  });
 });
