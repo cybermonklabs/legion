@@ -140,7 +140,7 @@ func everyKind() Kinds {
 
 // Each step places every occupant where the reviewed list says once its kind has changed over, and
 // in $G before that, unless the list says it always sits there: a static user, the administrator's
-// users of the store accounts, the hold's census and the readers of the store accounts beside $G.
+// users of the store accounts and the hold's census.
 // A user no row names sits in $G, whatever has changed over.
 func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 	t.Parallel()
@@ -350,11 +350,12 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 	require.ElementsMatch(t, users, OperatorUsers())
 }
 
-// Each store account has a reader of its own in its reader account: the kind's service user for $G,
-// and jsread-<account word> for each other, which has no place on a hub without the step.
+// Each store account, $G among them, has a reader of its own, jsread-<account word>, which its kind's
+// changeover places in its reader account. The kind's service user is no reader of an account.
 func TestEveryStoreAccountHasItsReader(t *testing.T) {
 	t.Parallel()
-	require.ElementsMatch(t, []string{"service", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}, ReaderUsers())
+	require.ElementsMatch(t, []string{"jsread-notifications", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}, JSReadUsers())
+	require.False(t, IsReaderUser("service"))
 	l := declared(t, StepSession, Inputs{})
 	for _, a := range l.StoreAccounts() {
 		reader := Occupant{Kind: natsgrant.KindJSRead, User: ReaderUser(a.Name)}
