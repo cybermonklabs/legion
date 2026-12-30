@@ -55,11 +55,33 @@ ci_bazel_run() {
       done
       argv=("${argv[@]:0:i}" "${ci_bazel_remote[@]}" "${again[@]}" "${argv[@]:i}")
     fi
-    # Only timeout's own messages go through the pipe, so no text that Bazel prints can pass for one. They
+    # Only timeout's own messages go through ci_bazel_said, so no text that Bazel prints can pass for one. They
     # are read in the C locale, and Bazel keeps the job's.
-    { LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
-      bash -c 'exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
-      "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
+    # When a job is cancelled, the runner signals only the step's shell, and a shell runs a trap only after its
+    # foreground command ends. So timeout runs in the background, and the trap passes the interrupt to timeout,
+    # which passes it to Bazel's client. The client then cancels the server's command. Without that, the command
+    # runs on after the step, and "Stop isolated test Docker" waits its 30 seconds for it.
+    local said said_pid pid='' interrupted=''
+    trap 'interrupted=1; if [[ -n $pid ]]; then kill -INT "$pid" 2> /dev/null || :; fi' INT TERM
+    exec {said}> >(ci_bazel_said)
+    said_pid=$!
+    {
+      LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
+        bash -c 'exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
+        "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&"$said" >&4 4>&- {said}>&- &
+      pid=$!
+    } 4>&1 || :
+    exec {said}>&-
+    if [[ -n $pid ]]; then
+      if [[ -n $interrupted ]]; then kill -INT "$pid" 2> /dev/null || :; fi
+      wait "$pid" || :
+      while kill -0 "$pid" 2> /dev/null; do wait "$pid" || :; done
+      wait "$pid" || ended[0]=$?
+    else
+      ended[0]=1
+    fi
+    trap - INT TERM
+    wait "$said_pid" || ended[1]=$?
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
     if [[ -n ${ci_bazel_remote[*]-} ]] && ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then

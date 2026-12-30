@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -34,6 +35,11 @@ case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/c
 case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
+  stops-on-interrupt)
+    trap 'printf "%s\n" "$phase" >> "$RUNNER_TEMP/interrupted"; kill "$!"; exit 8' INT
+    sleep 30 > /dev/null 2>&1 &
+    : > "$RUNNER_TEMP/$phase.waiting"
+    wait; exit 1 ;;
 esac
 if [[ $status == 0 ]]; then
   printf '{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}\n' >> "$events"
@@ -136,7 +142,7 @@ class BuildAndTestStep(unittest.TestCase):
         )
 
     @classmethod
-    def bash(cls, script, runner, **given):
+    def bash(cls, script, runner, interrupt=None, **given):
         environment = dict(cls.environment, RUNNER_TEMP=str(runner), BEP_DIR=str(runner / "bazel-bep"), **given)
         stopped = []
 
@@ -157,6 +163,12 @@ class BuildAndTestStep(unittest.TestCase):
                               stderr=subprocess.PIPE, start_new_session=True) as process, \
                 concurrent.futures.ThreadPoolExecutor(2) as pool:
             streams = [pool.submit(read, stream) for stream in (process.stdout, process.stderr)]
+            started = time.monotonic()
+            if interrupt:
+                while not (runner / interrupt).exists() and process.poll() is None and time.monotonic() < started + STEP_SECONDS:
+                    time.sleep(0.05)
+                started = time.monotonic()
+                os.kill(process.pid, signal.SIGINT)
             try:
                 process.wait(STEP_SECONDS)
             except subprocess.TimeoutExpired:
@@ -164,16 +176,18 @@ class BuildAndTestStep(unittest.TestCase):
             stdout, stderr = (stream.result() for stream in streams)
         if stopped:
             raise AssertionError(f"the step was stopped after {stopped[0]}; its stderr began {stderr[:300]!r}")
-        return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+        ran = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+        ran.seconds = time.monotonic() - started
+        return ran
 
     @classmethod
-    def step(cls, name, runner, *edits, **given):
+    def step(cls, name, runner, *edits, interrupt=None, **given):
         script = STEPS[name]
         for old, new in edits:
             if script.count(old) != 1:
                 raise AssertionError(f"{name} holds {script.count(old)} of {old!r}")
             script = script.replace(old, new)
-        return cls.bash(script, runner, **given)
+        return cls.bash(script, runner, interrupt, **given)
 
 
 class PackagePartsStepTest(BuildAndTestStep):
@@ -419,7 +433,7 @@ class PackagePartsStepTest(BuildAndTestStep):
 
 class LocalBuildStep(BuildAndTestStep):
     @classmethod
-    def build_and_test(cls, name, before="", deadline=3590, full=(), labels="//:small\n", **given):
+    def build_and_test(cls, name, before="", deadline=3590, full=(), labels="//:small\n", interrupt=None, **given):
         runner = cls.temp / name
         state = runner / "ci-build-and-test"
         state.mkdir(parents=True)
@@ -427,7 +441,7 @@ class LocalBuildStep(BuildAndTestStep):
             (state / path).symlink_to("/dev/full")
         (runner / "affected-targets.txt").write_text(labels)
         return runner, cls.step("Build and test", runner, ("ci_bazel_prepare 3590", f"ci_bazel_prepare {deadline}"),
-                                unwritten_files_left_empty(before), **given)
+                                unwritten_files_left_empty(before), interrupt=interrupt, **given)
 
 
 class PackageResultsTest(LocalBuildStep):
@@ -854,6 +868,28 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), want)
                 self.assertEqual(sorted(path.name for path in (runner / "bazel-bep").glob("*.json") if "failed" not in path.name),
                                  event_files)
+
+
+class CancelledStepTest(LocalBuildStep):
+    """A separate Bazel target, so that its wait for the interrupt does not count against RecorderTest's time limit."""
+
+    def test_a_cancelled_step_passes_the_interrupt_to_bazel_and_starts_no_other_command(self):
+        """The runner cancels a step by sending SIGINT to its shell alone, and sends SIGTERM 7.5 seconds later.
+
+        Bazel's client must get the interrupt, so that it cancels the server's command, which would otherwise
+        run on after the step and hold `bazel shutdown` in "Stop isolated test Docker". A shell cannot trap a
+        signal that it starts with ignored, as a background job does, so the step starts with SIGINT live.
+        """
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        runner, ran = self.build_and_test("cancelled", interrupt="test-build.waiting", BAZEL_EXIT_test_build="stops-on-interrupt")
+        self.assertEqual((runner / "interrupted").read_text(), "test-build\n", ran.stderr)
+        self.assertLess(ran.seconds, 7.5, ran.stderr)
+        self.assertEqual(ran.returncode, 8, ran.stderr)
+        self.assertEqual(sorted(path.name for path in runner.glob("*.args")), ["test-build.args"])
+        for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
+            self.assertEqual(self.step(name, runner).returncode, 0)
+        self.assertEqual(written(runner)["ci-failed-targets-test-build"], ("build", "interrupted", 8, "incomplete", [], None))
+
 
 
 if __name__ == "__main__":
