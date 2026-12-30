@@ -229,10 +229,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 		config.ConnConfig.RuntimeParams["application_name"] = application
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, observer)
 	})
-	options.Store, options.DocumentTestHooks = pooled, true
-	if options.DocumentClock == nil {
-		options.Settle = time.Hour
-	}
+	options.Store, options.Settle, options.TestHooks, options.DocumentTestHooks = pooled, time.Hour, true, true
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
