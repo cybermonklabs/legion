@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -718,6 +719,57 @@ func TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken(t *testing
 			}
 			if tc.fails {
 				waited(t, r, 6)
+			}
+		})
+	}
+}
+
+func TestAStopNoticeToADoneIssueRaisesAKnownHoldThatCommitsBeforeItDecides(t *testing.T) {
+	parent := writeRoot
+	done := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+		Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B", LastDispatchSeq: 3,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	for _, tc := range []struct {
+		name   string
+		holder string
+	}{
+		{name: "its own park at 2", holder: writeChild},
+		{name: "the stop of CAPTURE-850 at 2", holder: "CAPTURE-850"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
+				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofNotice(6, 9),
+				listedProofMove(7, listedProofPerson, "todo", false, "title"),
+			}, done)
+			hold := sync.OnceFunc(func() {
+				if err := store.TransactScoped(t.Context(), r.w.pool, "hold "+writeChild+" at 2", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+					if err := store.LockAdmission(ctx, tx); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `update issues set stopped_by = $2, stop_seq = 2 where key = $1`, writeChild, tc.holder)
+					return err
+				}); err != nil {
+					t.Errorf("hold %s by %s at 2: %v", writeChild, tc.holder, err)
+				}
+			})
+			var transacted atomic.Bool
+			t.Cleanup(intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(_ context.Context, source, id string, _ intake.Fact) error {
+				if source == "dispatch" && id == intake.DispatchEventID(1006) {
+					transacted.Store(true)
+					hold()
+				}
+				return nil
+			}}))
+			r.notice(6)
+			hold()
+			r.listing(5, false)
+			if got := r.child(); got.StoppedBy != tc.holder || got.StopSeq != 6 || got.Generation != done.Generation || !r.taken(6) || r.starts() != 0 {
+				t.Fatalf("%s after a hold by %s at 2 that committed after its notice at 6 read its history (before the notice's apply transaction: %t), then the todo at 5 = stopped by %q at %d, generation %d, notice at 6 taken %t, %d start rows; "+
+					"want the hold raised to the notice at 6, so the todo at 5 leaves it at generation %d, with no start",
+					writeChild, tc.holder, transacted.Load(), got.StoppedBy, got.StopSeq, got.Generation, r.taken(6), r.starts(), done.Generation)
 			}
 		})
 	}
