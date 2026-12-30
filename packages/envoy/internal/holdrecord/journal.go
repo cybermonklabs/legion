@@ -57,6 +57,7 @@ type Request struct {
 var (
 	ErrUnknown     = errors.New("holdrecord: unknown")
 	ErrNotHeld     = errors.New("holdrecord: the row is not held with this hold id")
+	ErrTakenOver   = errors.New("holdrecord: another run moved this hold's row")
 	ErrNotAdmitted = errors.New("holdrecord: the workflow does not admit this command")
 	ErrOutOfOrder  = errors.New("holdrecord: a required command has no done entry")
 	ErrAlreadyDone = errors.New("holdrecord: the command is already done")

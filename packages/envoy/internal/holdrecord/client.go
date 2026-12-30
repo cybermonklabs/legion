@@ -35,6 +35,8 @@ type Client struct {
 	cfg     Config
 	seenMu  sync.Mutex
 	seenGen uint64
+	bound   Row
+	sent    Row
 }
 
 type Row struct {
@@ -143,6 +145,46 @@ func (c *Client) Row(ctx context.Context) (Row, error) {
 	return c.verifyRow(answer)
 }
 
+func (r Row) same(other Row) bool {
+	return r.Gen == other.Gen && r.Phase == other.Phase && r.HoldID == other.HoldID && r.SignedAt.Equal(other.SignedAt)
+}
+
+func (c *Client) bindRow(row Row) error {
+	c.seenMu.Lock()
+	defer c.seenMu.Unlock()
+	names := func(of Row) bool { return of.Gen != 0 && of.HoldID == row.HoldID }
+	switch {
+	case row.same(c.sent), !names(c.bound) && (!names(c.sent) || row.Gen < c.sent.Gen):
+		c.bound = row
+	case !names(c.bound) || row.Gen != c.bound.Gen:
+		return wrap(ErrTakenOver, fmt.Sprintf("hold %s's row is at gen %d, which this run neither wrote nor began at", row.HoldID, row.Gen))
+	}
+	return nil
+}
+
+func (c *Client) recordHoldGen(ctx context.Context, holdID string) (uint64, error) {
+	c.seenMu.Lock()
+	bound, sent := c.bound, c.sent
+	c.seenMu.Unlock()
+	if bound.Gen != 0 && bound.HoldID == holdID && sent.Gen <= bound.Gen {
+		return bound.Gen, nil
+	}
+	row, err := c.Row(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if row.HoldID == holdID {
+		err = c.bindRow(row)
+	}
+	return row.Gen, err
+}
+
+// MoveRow moves the hold row from expectedGen to phase, one gen above it. From held to held it takes
+// the hold over: the broker then refuses every record write of a run that was at expectedGen.
+//
+// c writes a hold's records at the gen of the row that c itself last wrote for that hold, or, before
+// it wrote one, at the gen it first reads for a write. It never follows another run's move: each
+// later write in that hold is refused with ErrTakenOver.
 func (c *Client) MoveRow(ctx context.Context, expectedGen uint64, phase natsgrant.OperatorPhase, holdID, reason string) (Row, error) {
 	if err := rowPhase(phase); err != nil {
 		return Row{}, err
@@ -270,7 +312,12 @@ func (c *Client) PutRecord(ctx context.Context, holdID, kind, key string, expect
 	if err != nil {
 		return Record{}, fmt.Errorf("holdrecord: sign the %s record %s of hold %s: %w", kind, key, holdID, err)
 	}
-	body := map[string]any{"hold_id": holdID, "kind": kind, "key": key, "value": value, "expected_gen": expectedGen, "sig": sig}
+	holdGen, err := c.recordHoldGen(ctx, holdID)
+	if err != nil {
+		return Record{}, err
+	}
+	body := map[string]any{"hold_id": holdID, "kind": kind, "key": key, "value": value, "expected_gen": expectedGen,
+		"expected_hold_gen": holdGen, "sig": sig}
 	var answer recordWire
 	if err := c.call(ctx, http.MethodPut, recordsPath, nil, body, &answer); err != nil {
 		return Record{}, err
@@ -333,6 +380,11 @@ func (c *Client) PutCutover(ctx context.Context, family, state, holdID string) (
 	if err != nil {
 		return CutoverRow{}, err
 	}
+	if current.HoldID == holdID {
+		if err := c.bindRow(current); err != nil {
+			return CutoverRow{}, err
+		}
+	}
 	sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.Cutover(family, state, holdID, current.Gen))
 	if err != nil {
 		return CutoverRow{}, fmt.Errorf("holdrecord: sign the %s cutover row: %w", family, err)
@@ -361,21 +413,22 @@ const (
 )
 
 const (
-	holdPath         = "/v1/nats-hold"
-	restorePath      = "/v1/nats-hold/restore"
-	recordsPath      = "/v1/nats-hold/records"
-	cutoverPath      = "/v1/nats-hold/cutover"
-	journalKey       = "hold"
-	codeGenMismatch  = "gen_mismatch"
-	codeBelowFloor   = "below_floor"
-	maxJournalWrites = 16
-	maxAnswer        = 16 << 20
+	holdPath            = "/v1/nats-hold"
+	restorePath         = "/v1/nats-hold/restore"
+	recordsPath         = "/v1/nats-hold/records"
+	cutoverPath         = "/v1/nats-hold/cutover"
+	journalKey          = "hold"
+	codeGenMismatch     = "gen_mismatch"
+	codeHoldGenMismatch = "hold_gen_mismatch"
+	codeBelowFloor      = "below_floor"
+	maxJournalWrites    = 16
+	maxAnswer           = 16 << 20
 )
 
 var routeCodes = struct{ hold, broker map[string]bool }{
 	hold: map[string]bool{"bad_request": true, "too_large": true, "bad_signature": true, "bad_transition": true,
-		"not_operator": true, "service_ended": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, "row_exists": true, codeBelowFloor: true,
-		"clock_skew": true, "issuer_unavailable": true},
+		"not_operator": true, "service_ended": true, "no_row": true, codeGenMismatch: true, codeHoldGenMismatch: true, "hold_mismatch": true,
+		"row_exists": true, codeBelowFloor: true, "clock_skew": true, "issuer_unavailable": true},
 	broker: map[string]bool{"DATABASE_UNAVAILABLE": true, "INTERNAL": true},
 }
 
@@ -398,6 +451,9 @@ func (c *Client) signRow(gen uint64, phase natsgrant.OperatorPhase, holdID strin
 	if err != nil {
 		return time.Time{}, "", fmt.Errorf("holdrecord: sign the hold row at gen %d: %w", gen, err)
 	}
+	c.seenMu.Lock()
+	defer c.seenMu.Unlock()
+	c.sent = Row{Gen: gen, Phase: phase, HoldID: holdID, SignedAt: signedAt}
 	return signedAt, sig, nil
 }
 
@@ -432,9 +488,12 @@ func (c *Client) writtenRow(wire rowWire, want Row) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	if got.Gen != want.Gen || got.Phase != want.Phase || got.HoldID != want.HoldID || !got.SignedAt.Equal(want.SignedAt) {
+	if !got.same(want) {
 		return Row{}, wrap(ErrUnknown, fmt.Sprintf("the answer to the write of %+v is %+v", want, got))
 	}
+	c.seenMu.Lock()
+	c.bound = got
+	c.seenMu.Unlock()
 	return got, nil
 }
 
@@ -590,6 +649,9 @@ func (c *Client) refusal(method, path string, status int, header http.Header, da
 	}
 	if code == codeBelowFloor {
 		return fmt.Errorf("%w: %w", ErrUnknown, refusal)
+	}
+	if code == codeHoldGenMismatch {
+		return fmt.Errorf("%w: %w", ErrTakenOver, refusal)
 	}
 	return refusal
 }

@@ -11,8 +11,11 @@ cases each part's run must pass: its top-level tests, or its test and subtest, w
 (writerhold_parts_check) requires, so a test or subtest a part names that the binary no longer
 runs fails that part. writerhold_test itself runs the rest by SKIP, its -test.skip argument, which
 takes the tests of PARTS whole and of each test of SUBTESTS the listed subtests alone, so a
-subtest added to such a test runs in writerhold_test until a part names it. Both checks,
-writerhold_parts_check and writerhold_test's writerhold_rest_check, fail a run that skips any case.
+subtest added to such a test runs in writerhold_test until a part names it. SKIP takes the tests of
+LISTENER_TESTS too: writerhold_listener_test runs them, with the listener's binary, and they are not
+in RUNS, since race2153's runs carry no listener. Each check, writerhold_parts_check,
+writerhold_listener_check and writerhold_test's writerhold_rest_check, fails a run that skips any
+case.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -318,6 +321,8 @@ SUBTESTS = [
 
 PART_TESTS = [name for cases in PARTS for name in cases]
 
+LISTENER_TESTS = ["TestHoldStopsAListenersLeaseAndOneListenerDeliversAfterTheRelease"]
+
 _METACHARACTERS = "\\.+*?()|[]{}^$"
 
 def _literal(name):
@@ -341,7 +346,7 @@ def _subtest_pattern(test, subtest):
     Bazel expands make variables in a test's args."""
     return "/".join(["^%s$$" % _literal(level) for level in [test] + subtest.split("/")])
 
-SKIP = shell.quote("|".join([anchored(PART_TESTS)] + [
+SKIP = shell.quote("|".join([anchored(PART_TESTS + LISTENER_TESTS)] + [
     _subtest_pattern(test, subtest)
     for test, _, subtests in SUBTESTS
     for subtest in subtests
@@ -367,7 +372,8 @@ REQUIRED = {name: cases for name, (_, cases) in _SELECTIONS.items()}
 
 def writerhold_test_parts():
     """Declare each part of RUNS as a shared part of writerhold_test, written before it in the
-    package, with the check that it passes the cases REQUIRED names, and writerhold_test's check."""
+    package, with the check that it passes the cases REQUIRED names, the part that runs
+    LISTENER_TESTS with its check, and writerhold_test's check."""
     selected_cases_check(
         name = "writerhold_parts_check",
         cases = REQUIRED,
@@ -386,3 +392,30 @@ def writerhold_test_parts():
             check = ":writerhold_parts_check",
             shared = True,
         )
+    selected_cases_check(
+        name = "writerhold_listener_check",
+        cases = {"writerhold_listener_test": LISTENER_TESTS},
+        refuse_skips = True,
+    )
+    go_test_part(
+        name = "writerhold_listener_test",
+        of = "writerhold_test",
+        args = ["-test.run", anchored(LISTENER_TESTS)],
+        check = ":writerhold_listener_check",
+        data = ["//packages/envoy/cmd/listener"],
+        env = {"ENVOY_TEST_BINARIES": json.encode([{
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }])},
+        shared = True,
+        # writerhold_test's own tags, with a processor for the two listener processes.
+        tags = [
+            "cpu:2",
+            "external",
+            "no-sandbox",
+            "requires-network",
+        ],
+    )

@@ -56,6 +56,7 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 		restoredReleased(t, r, holdID)
+		c = r.client(t)
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandAbort), nil); err != nil {
 			t.Errorf("Admit(hold abort) on the released row answered %v, want admitted", err)
 		}
@@ -211,6 +212,7 @@ func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 		if _, err := operator.RestoreRow(ctx, mismatch.RestoreGen, natsgrant.OperatorPhaseReleased, holdA, "released under hold A"); err != nil {
 			t.Fatalf("RestoreRow of released with hold A's id answered %v, want it stored", err)
 		}
+		c = r.client(t)
 		if _, err := c.Admit(ctx, holdA, cmd(holdrecord.CommandAbort), nil); err != nil {
 			t.Fatalf("Admit(hold abort) on hold A's released row answered %v", err)
 		}

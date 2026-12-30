@@ -958,8 +958,9 @@ func routes() []apiRoute {
 		{http.MethodGet, "/v1/nats-hold", holdReadAuth((*server).readNATSHold)},
 		// Move the writer hold's row, in one statement with its log row, from the gen the body
 		// names to one above it: released to prepare with a new hold id, never empty and never one
-		// an earlier hold held; prepare to held with the same hold id; prepare or held to released
-		// with the same hold id, which the row keeps. The body is signed by a key of
+		// an earlier hold held; prepare or held to held with the same hold id; prepare or held to
+		// released with the same hold id, which the row keeps. A held-to-held takeover raises the
+		// generation without starting a new hold. The body is signed by a key of
 		// BROKER_NATS_HOLD_SIGNING_KEYS over the gen it will store (400 bad_signature otherwise).
 		// A move from an older row put back is 409 gen_mismatch with no row, and one from another
 		// row at the gen the floor took (a fork), or whose gen the log already holds (a row put back
@@ -994,11 +995,13 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/nats-hold/restore", operatorAuth((*server).restoreNATSHold)},
 		// Write one record of the hold the row names, whatever its phase: its cohort, its
 		// conversion's saved set, its journal or its selection-recovery inputs, signed over the
-		// gen it will store. expected_gen 0 inserts a record that is not there, and any other gen
-		// updates the record that holds it, one above; a record moved since is 409 gen_mismatch,
-		// and so is a write storing a gen at or below the record's floor (recordFloors), an insert
-		// of a key the routes deleted while its signed delete verifies, and a hold id other than
-		// the row's 409 hold_mismatch.
+		// gen it will store. expected_hold_gen must name the hold row's generation, checked under
+		// the row lock in the write's transaction (409 hold_gen_mismatch otherwise, storing
+		// nothing). expected_gen 0 inserts a record that is not there, and any other gen updates
+		// the record that holds it, one above; a record moved since is 409 gen_mismatch, and so is
+		// a write storing a gen at or below the record's floor (recordFloors), an insert of a key
+		// the routes deleted while its signed delete verifies, and a hold id other than the row's
+		// 409 hold_mismatch.
 		{http.MethodPut, "/v1/nats-hold/records", operatorAuth((*server).putNATSHoldRecord)},
 		// List one hold's records of one kind (?hold_id= and ?kind=), each with its gen, when it
 		// was stored and its signature; a record below its floor, or one the floor has seen that

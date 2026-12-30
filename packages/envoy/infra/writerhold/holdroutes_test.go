@@ -106,7 +106,7 @@ func newHoldBodies(t *testing.T, sign func([]string) string, gen uint64, holdID,
 	return holdBodies{
 		move: map[string]any{"expected_gen": gen, "phase": "released", "hold_id": holdID, "reason": "the row's test", "signed_at": at.Format(time.RFC3339Nano),
 			"sig": sign(signedrecord.HoldRow(gen+1, "released", holdID, at))},
-		record: map[string]any{"hold_id": holdID, "kind": "cohort", "key": key, "value": value, "expected_gen": 0,
+		record: map[string]any{"hold_id": holdID, "kind": "cohort", "key": key, "value": value, "expected_gen": 0, "expected_hold_gen": gen,
 			"sig": sign(signedrecord.Record(holdID, "cohort", key, 1, value))},
 		cutover: map[string]any{"family": family, "state": "done", "hold_id": holdID, "sig": sign(signedrecord.Cutover(family, "done", holdID, gen))},
 		restore: map[string]any{"gen": restoreGen, "phase": "released", "hold_id": "", "reason": "the row's test", "signed_at": at.Format(time.RFC3339Nano),

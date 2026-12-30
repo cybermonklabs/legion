@@ -216,7 +216,8 @@ func (r *holdRig) restoreBody(gen uint64, phase, holdID string) map[string]any {
 func (r *holdRig) recordBody(holdID, kind, key string, expected uint64, value string) map[string]any {
 	return map[string]any{
 		"hold_id": holdID, "kind": kind, "key": key, "value": json.RawMessage(value), "expected_gen": expected,
-		"sig": r.sign(signedrecord.Record(holdID, kind, key, expected+1, []byte(value))),
+		"expected_hold_gen": r.count(`select coalesce(max(gen), 0) from nats_hold`),
+		"sig":               r.sign(signedrecord.Record(holdID, kind, key, expected+1, []byte(value))),
 	}
 }
 

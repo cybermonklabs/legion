@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	ErrNoRow         = errors.New("natshold: there is no hold row; the operator restores it")
-	ErrGenMismatch   = errors.New("natshold: the gen named is not the one stored")
-	ErrHoldMismatch  = errors.New("natshold: the hold id named is not the current hold row's")
-	ErrBadTransition = errors.New("natshold: the hold row may not move to that phase with that hold id")
-	ErrRowExists     = errors.New("natshold: the hold row exists, so there is nothing to restore")
-	ErrGenLogged     = errors.New("natshold: the log already holds the gen the write would store")
+	ErrNoRow           = errors.New("natshold: there is no hold row; the operator restores it")
+	ErrGenMismatch     = errors.New("natshold: the gen named is not the one stored")
+	ErrHoldGenMismatch = errors.New("natshold: the hold row is not at the gen that the writing run named")
+	ErrHoldMismatch    = errors.New("natshold: the hold id named is not the current hold row's")
+	ErrBadTransition   = errors.New("natshold: the hold row may not move to that phase with that hold id")
+	ErrRowExists       = errors.New("natshold: the hold row exists, so there is nothing to restore")
+	ErrGenLogged       = errors.New("natshold: the log already holds the gen the write would store")
 )
 
 type Conflict struct {
@@ -176,7 +177,7 @@ func moveRefusal(phase, currentHoldID, nextPhase, holdID string, used bool) erro
 			return fmt.Errorf("%w: a hold begins with a new hold id, never empty and never one an earlier hold held", ErrBadTransition)
 		}
 		return nil
-	case phase == prepare && nextPhase == held, (phase == prepare || phase == held) && nextPhase == released:
+	case (phase == prepare || phase == held) && (nextPhase == held || nextPhase == released):
 		if holdID != currentHoldID {
 			return ErrHoldMismatch
 		}
@@ -412,12 +413,15 @@ func scanRecord(row pgx.Row, holdID, kind string) (Record, error) {
 	return out, nil
 }
 
-func (s Store) PutRecord(ctx context.Context, rec Record, expectedGen uint64, deleted func(Deletion) bool) (Record, error) {
+func (s Store) PutRecord(ctx context.Context, rec Record, expectedGen, expectedHoldGen uint64, deleted func(Deletion) bool) (Record, error) {
 	var stored Record
 	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
 		current, err := s.heldBy(ctx, tx, rec.HoldID, "")
 		if err != nil {
 			return err
+		}
+		if current.Gen != expectedHoldGen {
+			return &Conflict{Err: ErrHoldGenMismatch, Current: &current}
 		}
 		if expectedGen == 0 {
 			d := Deletion{HoldID: rec.HoldID, Kind: rec.Kind, Key: rec.Key}

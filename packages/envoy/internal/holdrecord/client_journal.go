@@ -47,6 +47,9 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 		if row.HoldID != holdID || !held {
 			return "", wrap(ErrNotHeld, fmt.Sprintf("the row is %s with hold id %s, and %s asks for hold %s", row.Phase, row.HoldID, req.Command, holdID))
 		}
+		if err := c.bindRow(row); err != nil {
+			return "", err
+		}
 		d, gen, err := c.Journal(ctx, holdID)
 		if err != nil {
 			return "", err
@@ -149,6 +152,11 @@ func (c *Client) appendEntry(ctx context.Context, holdID, command string, change
 		row, err := c.Row(ctx)
 		if err != nil {
 			return err
+		}
+		if row.HoldID == holdID {
+			if err := c.bindRow(row); err != nil {
+				return err
+			}
 		}
 		if err := change(&d, row); err != nil {
 			return err

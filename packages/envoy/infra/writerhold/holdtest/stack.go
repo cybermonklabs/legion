@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
@@ -183,6 +184,9 @@ type Options struct {
 	// stream creates and updates included, as a hub does before every program reads its streams
 	// made, so a listener's own grant can change a protected bucket's stream before a hold.
 	StreamsNotOperatorMade bool
+	// Introspect answers the auth service's read of a session's token, as the broker's
+	// introspection does. A test that connects a session sets it.
+	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
 }
 
 // Start runs the stack, stopped when t ends.
@@ -238,7 +242,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	if !opts.NoHoldRead {
 		hold = deps.HoldView(false)
 	}
-	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Hold: hold, StreamsOperatorMade: !opts.StreamsNotOperatorMade})
+	s.Auth = s.startAuth(t, "the auth service", natscallout.Deps{ServiceToken: tokens.verify, Introspect: opts.Introspect, Hold: hold, StreamsOperatorMade: !opts.StreamsNotOperatorMade})
 
 	s.Records = deps.Client(t)
 	if err := s.Records.Bootstrap(context.Background()); err != nil {

@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/streamset",

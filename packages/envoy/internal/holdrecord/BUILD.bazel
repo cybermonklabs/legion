@@ -31,6 +31,7 @@ go_test(
         "journal_clock_test.go",
         "journal_ended_test.go",
         "journal_fork_test.go",
+        "journal_generation_test.go",
         "journal_history_test.go",
         "journal_keyid_test.go",
         "journal_keys_test.go",

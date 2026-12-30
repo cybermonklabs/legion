@@ -264,7 +264,7 @@ func holdWritesRefuseTheReader(t *testing.T, broker *liveBroker, reader string, 
 	refusedThenAccepted(http.MethodPut, "/v1/nats-hold", move(1, "prepare", "hold-w"), http.StatusOK)
 	const cohort = `{"threshold":3}`
 	refusedThenAccepted(http.MethodPut, "/v1/nats-hold/records", map[string]any{
-		"hold_id": "hold-w", "kind": "cohort", "key": "cohort", "value": json.RawMessage(cohort), "expected_gen": 0,
+		"hold_id": "hold-w", "kind": "cohort", "key": "cohort", "value": json.RawMessage(cohort), "expected_gen": 0, "expected_hold_gen": 2,
 		"sig": sign(signedrecord.Record("hold-w", "cohort", "cohort", 1, []byte(cohort))),
 	}, http.StatusOK)
 	deletion := url.Values{"hold_id": {"hold-w"}, "kind": {"cohort"}, "key": {"cohort"}, "gen": {"1"},

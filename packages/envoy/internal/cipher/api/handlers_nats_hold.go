@@ -145,8 +145,8 @@ func holdRowAnswer(row natshold.Row) holdRow {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// service_ended, no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew,
-	// kubernetes_account, cut_off or issuer_unavailable.
+	// service_ended, no_row, gen_mismatch, hold_gen_mismatch, hold_mismatch, row_exists, below_floor,
+	// clock_skew, kubernetes_account, cut_off or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -450,6 +450,9 @@ type holdRecordBody struct {
 	// The gen the record holds, which the write stores one above; 0 inserts a record that is not
 	// there.
 	ExpectedGen int64 `json:"expected_gen"`
+	// The gen of the hold row that the writing run is at. A run that another run took the hold over
+	// from names an earlier one.
+	ExpectedHoldGen int64 `json:"expected_hold_gen"`
 	// The operator's signature over the record's lines at expected_gen + 1 (signedrecord.Record).
 	Sig string `json:"sig"`
 }
@@ -481,8 +484,8 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 	if !readHoldBody(w, r, &body) {
 		return
 	}
-	if !natshold.RecordKind(body.Kind) || body.Key == "" || len(body.Value) == 0 || body.ExpectedGen < 0 {
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "a record names its hold, its kind (cohort, convert, done or selection), its key and its value, at an expected_gen of at least 0", nil)
+	if !natshold.RecordKind(body.Kind) || body.Key == "" || len(body.Value) == 0 || body.ExpectedGen < 0 || body.ExpectedHoldGen < 1 {
+		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "a record names its hold, its kind (cohort, convert, done or selection), its key and its value, at an expected_gen of at least 0 and an expected_hold_gen of at least 1", nil)
 		return
 	}
 	gen := uint64(body.ExpectedGen) + 1
@@ -500,7 +503,7 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 	}
 	stored, err := s.holdStore().PutRecord(r.Context(), natshold.Record{
 		HoldID: body.HoldID, Kind: body.Kind, Key: body.Key, Value: body.Value, Sig: body.Sig,
-	}, uint64(body.ExpectedGen), deletedByRoutes)
+	}, uint64(body.ExpectedGen), uint64(body.ExpectedHoldGen), deletedByRoutes)
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
@@ -509,6 +512,9 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 		return
 	case errors.Is(err, natshold.ErrHoldMismatch):
 		s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict)
+		return
+	case errors.Is(err, natshold.ErrHoldGenMismatch):
+		s.writeHoldConflict(w, http.StatusConflict, "hold_gen_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
 		s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict)

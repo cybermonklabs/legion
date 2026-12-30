@@ -324,6 +324,16 @@ a released row admits `hold abort` only while the journal shows prepare
 (TestHoldEveryExitAfterAnIntentWritesItsStop,
 TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun).
 
+### A run whose hold another run moved writes no record
+
+Each write of a hold's records names the gen of the hold row that its run is at, and the broker
+compares that gen with the stored row in the write's own transaction. After another run moves that
+hold's row, the broker refuses each later write of the earlier run (409 `hold_gen_mismatch`) and
+stores nothing, and the earlier run's command ends with that refusal. The route also moves a `held`
+row to `held` for the same hold id, one gen up, which is how a run takes a hold over from a run
+whose process may still be alive. No `envoy-infra` command makes that move: `hold set`'s rerun on a
+`held` row leaves the gen as it is, so between two such runs the pending intent decides.
+
 ### The probe's refusal
 
 Each dial of the probe, at `hold set`'s step 2 and at the proof of each restarted server in

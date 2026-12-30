@@ -834,6 +834,7 @@
       "403 service_ended",
       "409 below_floor",
       "409 gen_mismatch",
+      "409 hold_gen_mismatch",
       "409 hold_mismatch",
       "413 too_large",
       "429 RATE_LIMITED",
@@ -952,6 +953,13 @@
       "restore_gen"
     ],
     "gen_mismatch": [
+      "current",
+      "error",
+      "hold_id",
+      "message",
+      "restore_gen"
+    ],
+    "hold_gen_mismatch": [
       "current",
       "error",
       "hold_id",
