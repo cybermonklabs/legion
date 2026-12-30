@@ -375,6 +375,35 @@ def test_a_program_that_lists_a_directory_above_the_project(
     assert stage["files"] == [] and _stage._ABOVE not in stage["missed"]
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os; os.listdir('..')",
+        "import os; list(os.scandir('..'))",
+        "import glob; glob.glob('../*')",
+        "import os; next(os.walk('..'))",
+    ],
+    ids=["listdir", "scandir", "glob", "walk"],
+)
+def test_a_started_python_whose_own_code_lists_a_directory_above_the_project(
+    root: pathlib.Path, stages: Stages, code: str
+) -> None:
+    """A Python that the stage starts asks for that listing as deliberately as the stage's own
+    Python does, so the listing is compared, above the project too; a program that walks up and
+    lists each directory on its way (`ls ..`, as bun does) stays named, with its four names. What
+    such a Python lists as it starts (`site`, its imports) still adds nothing."""
+    nothing, started, walks_up = stages(
+        "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)",
+        f"import subprocess, sys; subprocess.run([sys.executable, '-c', {code!r}], check=True)",
+        "import subprocess; subprocess.run(['ls', '..'], check=True)",
+    )
+    assert started["dirs"] == [str(root.parent)]
+    assert started["files"] == [] and _stage._ABOVE not in started["missed"]
+    assert walks_up["dirs"] == []
+    assert _stage._ABOVE in walks_up["missed"]
+    assert (nothing["dirs"], nothing["files"], nothing["missed"]) == ([], [], [])
+
+
 def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:
     (one,) = stages(
         "import os; os.system('cat words.txt; echo new >> words.txt; echo x > made.txt; cat made.txt')"
