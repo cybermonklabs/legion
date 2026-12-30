@@ -126,13 +126,17 @@ func checkReadsOfPublicRowsAlone(t *testing.T, store *telemetrytest.Store, publi
 				" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
 				shown := "SELECT count() FROM events." + public + read.parameters
 				query := fmt.Sprintf("%s WHERE throwIf(%s) = 0%s%s", shown, read.fails, read.and, settings)
-				if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+				login := telemetrytest.ReaderPlans
+				if settings == "" {
+					login = telemetrytest.Reader
+				}
+				if _, err := store.Client(login).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
 					failed = append(failed, query)
 					if firstOnly {
 						return failed
 					}
 				} else if err != nil {
-					if _, refused := store.Client(telemetrytest.Reader).Query(ctx, shown+settings); refused == nil || settings == "" {
+					if _, refused := store.Client(login).Query(ctx, shown+settings); refused == nil || settings == "" {
 						t.Fatalf("%s: %v", query, err)
 					}
 				}
@@ -154,7 +158,7 @@ const derivedViewNoLimit = "\nLIMIT 18446744073709551615"
 
 // Migration 20261229030000_public_views_derived gives each view here and in the next test a form that
 // answers a read from its public rows alone. Each condition fails on rows that the view leaves out and on
-// no other. The reads run with the planner settings that a login may send; the old planner refuses some of
+// no other. The reads run as Reader, and as ReaderPlans with planner settings; the old planner refuses some of
 // the views. Control: the view made again in its form before the migration fails at least one of the reads.
 func TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone(t *testing.T) {
 	const (
