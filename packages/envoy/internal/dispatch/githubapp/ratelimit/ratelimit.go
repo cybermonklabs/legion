@@ -46,28 +46,16 @@ import (
 // after rate-limited answers in a row (CauseOwnBackoff).
 type Cause = githubrate.Cause
 
-// Store reads and writes github_rate_limits on a pool.
+// Store reads and writes github_rate_limits on a pool. SetBy is the process each row it writes names
+// as the one that set its hold (set_by), githubrate.ProcessName from New.
 type Store struct {
-	pool *store.Pool
-	// setBy is the process each row this Store writes names as the one that set its hold.
-	setBy string
+	SetBy string
+	pool  *store.Pool
 }
 
-// Option configures a Store New builds.
-type Option func(*Store)
-
-// SetBy names the process a Store's writes record as the one that set each hold (set_by), in
-// place of githubrate.ProcessName, for a test that runs two Dispatch processes in one binary.
-func SetBy(name string) Option { return func(s *Store) { s.setBy = name } }
-
-// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it
-// writes unless SetBy names another.
-func New(pool *store.Pool, options ...Option) *Store {
-	s := &Store{pool: pool, setBy: githubrate.ProcessName()}
-	for _, option := range options {
-		option(s)
-	}
-	return s
+// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it writes.
+func New(pool *store.Pool) *Store {
+	return &Store{SetBy: githubrate.ProcessName(), pool: pool}
 }
 
 // Held is where a hold on one scope goes in the github_rate messages, and what it stops: the
@@ -339,7 +327,7 @@ func (s *Store) record(ctx context.Context, scope string, wait time.Duration, ca
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.setBy))
+	limit, err := scan(tx.QueryRow(ctx, statement, scope, wait.Seconds(), cause, s.SetBy))
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -410,7 +398,7 @@ const strikeEnd = `now() + greatest(make_interval(secs => $2),
 // keeps failing on a secondary limit. It returns the row it wrote, with the end that holds every
 // transport, whose hold its caller reports (HoldOf, with the row's Strikes).
 func (s *Store) Strike(ctx context.Context, scope string, wait time.Duration, cause Cause) (Limit, error) {
-	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy))
+	limit, err := scan(s.pool.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy))
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
@@ -425,7 +413,7 @@ func (s *Store) PreviewStrike(ctx context.Context, scope string, wait time.Durat
 		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	limit, err := scan(tx.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.setBy))
+	limit, err := scan(tx.QueryRow(ctx, strike, scope, wait.Seconds(), StrikeReset.Seconds(), cause, s.SetBy))
 	if err != nil {
 		return Limit{}, fmt.Errorf("preview the GitHub rate limit of %s: %w", scope, err)
 	}
