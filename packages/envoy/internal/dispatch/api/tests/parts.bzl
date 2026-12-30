@@ -153,6 +153,21 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "capability_checks_test": _part(
+        ["capability_checks"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "capability_matrix_issues_test": _part(
+        ["capability_matrix_issues"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "capability_matrix_posts_test": _part(
+        ["capability_matrix_posts"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
