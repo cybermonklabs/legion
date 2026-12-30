@@ -319,6 +319,16 @@ def xml_skip_cases(root):
     ]
 
 
+def suite_cases(root):
+    cases = [
+        case for node in root.iter()
+        if node.tag in {"testsuite", "testsuites"} for case in node if case.tag == "testcase"
+    ]
+    if len(cases) != len(list(root.iter("testcase"))):
+        raise ValueError("test.xml has a test case outside a suite")
+    return cases
+
+
 def skipped_cases(root):
     cases = [case for case in root.iter("testcase") if case.find("skipped") is not None]
     if sum(len(case.findall("skipped")) for case in cases) != len(list(root.iter("skipped"))):
@@ -329,7 +339,7 @@ def skipped_cases(root):
 def validate_report(root):
     if root.tag not in {"testsuites", "testsuite"}:
         raise ValueError("test.xml has no JUnit test suite")
-    cases = list(root.iter("testcase"))
+    cases = suite_cases(root)
     if not cases:
         raise ValueError("test.xml has no test cases")
     skipped = skipped_cases(root)

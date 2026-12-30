@@ -411,6 +411,23 @@ esac
             '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
         )
         outside_a_case = '<testsuite tests="1" skipped="1"><testcase name="TestRan"/><skipped/></testsuite>'
+        inside_a_skip = (
+            '<testsuite tests="2" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped><testcase name="TestGhost"/></skipped>'
+            '</testcase></testsuite>'
+        )
+        declared_error = (
+            '<testsuite tests="2" skipped="1" errors="1"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        reported_error = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestRan"><error/></testcase>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        declared_disabled = (
+            '<testsuite tests="2" skipped="1" disabled="1"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
         for case, xml, ran, failure in (
             ("a case the test declares as skipped", declared, 1, None),
             ("every case skipped", every_case, None, "test.xml reports only skipped cases"),
@@ -419,6 +436,10 @@ esac
             ("a reported failure beside a skip", reported_failure, None, "test.xml contains a failure case"),
             ("a skip no suite counts", uncounted, None, "skip count does not match"),
             ("a skip outside a case", outside_a_case, None, "declares a skip outside a test case"),
+            ("a case inside a skip", inside_a_skip, None, "test.xml has a test case outside a suite"),
+            ("a declared error beside a skip", declared_error, None, "test.xml reports errors cases"),
+            ("a reported error beside a skip", reported_error, None, "test.xml contains a error case"),
+            ("a disabled count beside a skip", declared_disabled, None, "test.xml reports disabled cases"),
         ):
             with self.subTest(case):
                 self.root = fixtures / case
@@ -945,13 +966,13 @@ esac
         fixtures = self.root
         package = "example.com/proof"
 
-        def report(skips):
+        def report(skips, cases=("TestRan", "TestAlso", "TestOptIn")):
             suites = "".join(
                 f'<testsuite name="{package}.{case}" tests="1" skipped="{int(case in skips)}">'
                 f'<testcase classname="proof" name="{case}">'
                 + ('<skipped message="no fixture"/>' if case in skips else "")
                 + "</testcase></testsuite>"
-                for case in ("TestRan", "TestAlso", "TestOptIn")
+                for case in cases
             )
             return f"<testsuites>{suites}</testsuites>"
 
@@ -964,16 +985,22 @@ esac
             {"Action": "skip", "Package": package, "Test": "TestOptIn", "Elapsed": 0},
             {"Action": "pass", "Package": package, "Elapsed": 0.1},
         ]
-        for case, skips, failure in (
-            ("the skip the events declare", {"TestOptIn"}, None),
-            ("a skip of a case that ran", {"TestRan", "TestOptIn"}, "native XML skips do not match the Go events"),
-            ("no skip where the events show one", set(), "native XML skips do not match the Go events"),
+        for case, xml, failure in (
+            ("the skip the events declare", report({"TestOptIn"}), None),
+            ("a skip of a case that ran", report({"TestRan", "TestOptIn"}),
+             "native XML skips do not match the Go events"),
+            ("no skip where the events show one", report(set()),
+             "native XML skips do not match the Go events"),
+            ("a skip named in place of the one the events show", report({"TestRan"}),
+             "native XML skips do not match the Go events"),
+            ("a passing case the report leaves out", report({"TestOptIn"}, ("TestRan", "TestOptIn")),
+             "native XML cases do not match the Go events"),
         ):
             with self.subTest(case):
                 self.root = fixtures / case
                 self.output = self.root / "evidence"
                 self.prepare(evidence="go-cases")
-                self.write_test_result(xml=report(skips))
+                self.write_test_result(xml=xml)
                 bep = self.output / "bep.json"
                 lines = [json.loads(line) for line in bep.read_text().splitlines()]
                 target = {"label": LABEL, "configuration": {"id": "fixture"}}
