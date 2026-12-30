@@ -267,6 +267,7 @@ type sendOptions struct {
 	anonymous   bool
 	credential  *callerCredential
 	trees       bool
+	asks        bool
 	form        *encodedForm
 }
 
@@ -339,7 +340,10 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
 	if opts.trees {
-		req.Header.Set("Dispatch-Trees", "1")
+		req.Header.Set(dispatchTreesHeader, "1")
+	}
+	if opts.asks {
+		req.Header.Set(contracts.DispatchAsksHeader, "1")
 	}
 	client := a.client
 	if opts.form != nil {

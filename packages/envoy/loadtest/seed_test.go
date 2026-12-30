@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"maps"
@@ -29,6 +30,19 @@ import (
 const keptMixRoutesFile = "testdata/mix/mix-2026-11-30-routes.json"
 
 func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
+	t.Helper()
+	return seedAndCopy(t, 0)
+}
+
+// seedWithItsCopysRecord ends the copy at its first step, the census. So the database stays as the
+// seed left it, and a test that needs only the copy's record saves the time of the scrub.
+func seedWithItsCopysRecord(t *testing.T) (*store.Store, copyRecord) {
+	t.Helper()
+	database, _, rec := seedAndCopy(t, 1)
+	return database, rec
+}
+
+func seedAndCopy(t *testing.T, stopAfter int) (*store.Store, http.Handler, copyRecord) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -61,8 +75,12 @@ func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
 	if err := finisher.settle(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true,
-		RecoveryPoint: start, WriteTargetsFrom: time.Unix(0, 0).UTC(), WriteTargetsTo: end.Add(time.Second)})
+	const copyID = "seed-copy"
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{CopyID: copyID, Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true,
+		StopAfterSteps: stopAfter, RecoveryPoint: start, WriteTargetsFrom: time.Unix(0, 0).UTC(), WriteTargetsTo: end.Add(time.Second)})
+	if stopAfter > 0 && errors.Is(err, errCopyStopped) {
+		rec, err = copyProgress{pool: database.Pool, copyID: copyID}.savedRecord(ctx)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +92,15 @@ func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
 
 func prepareKeptDay(t *testing.T, database *store.Store, rec copyRecord) (*mixSetup, error) {
 	t.Helper()
+	s, _, err := prepareMixDay(t, database, rec, keptMixRoutesFile)
+	return s, err
+}
+
+func prepareMixDay(t *testing.T, database *store.Store, rec copyRecord, mixPath string) (s *mixSetup, minted string, err error) {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	minted := filepath.Join(dir, "credentials")
+	minted = filepath.Join(dir, "credentials")
 	if err := mintMixCredentials(ctx, newStoreTestCopyTarget(t, database), rec, minted, time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -86,20 +110,20 @@ func prepareKeptDay(t *testing.T, database *store.Store, rec copyRecord) (*mixSe
 	}
 	copyPath := filepath.Join(dir, "copy.json")
 	writeTestFile(t, copyPath, b)
-	o := mixReplayOptions{mixPath: keptMixRoutesFile, copyPath: copyPath, rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 7,
+	o := mixReplayOptions{mixPath: mixPath, copyPath: copyPath, rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 7,
 		credentialFiles: map[string]string{accesslog.KindToken: filepath.Join(minted, "personal-token"),
 			accesslog.KindBrokerToken: filepath.Join(minted, "broker-token")},
 		brokerKeyFile: filepath.Join(minted, "broker-key.pem"), daemonBrokerTokensFile: filepath.Join(minted, "daemon-broker-tokens.json")}
 	first, err := newMixSetup(o, mixPools{})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return st.mix.setup, nil
+	return st.mix.setup, minted, nil
 }
 
 func closedSpecs(t *testing.T, database *store.Store, handler http.Handler) []string {
