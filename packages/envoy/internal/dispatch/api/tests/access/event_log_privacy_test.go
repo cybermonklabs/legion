@@ -1,0 +1,269 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	after := apitest.EventHead(t, rig.Database)
+	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible log history", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden log history", nil)
+	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "Hidden document history", "Private document words.")
+	tx, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	records := []model.Event{
+		{
+			Type: model.PlanRecordedEventType, Actor: model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(hidden)},
+			Payload: model.PlanRecordedEventPayload{
+				PlanRecord: model.PlanRecord{ID: "840ac691-2a06-4a34-8b1f-c855040fd621", Issue: hidden, Generation: 1, Source: "default", ArtifactID: &document.ID},
+				Changed:    []string{"issue", "generation", "source"},
+			},
+		},
+		{
+			Type: model.StepRecordedEventType, Actor: model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(hidden)},
+			Payload: model.StepRecordedEventPayload{
+				StepRecord: model.StepRecord{
+					ID: "ecc45d22-b37c-442f-88dd-dd6755108788", Issue: hidden, Task: "default", Step: 1, Kind: "step", Role: "implementer",
+					Session: core.LegionDaemonSessionOfForTest(hidden), RatingReason: new("Keep this unrelated record detail."),
+				},
+				Changed: []string{"issue", "role"},
+			},
+		},
+	}
+	for i := range records {
+		records[i], err = rig.Deps.Events.Append(t.Context(), tx, records[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	type recordRow struct {
+		ID      int64           `json:"id"`
+		Actor   model.Actor     `json:"actor"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	storedRecords := func() []recordRow {
+		t.Helper()
+		stored := make([]recordRow, len(records))
+		for i, record := range records {
+			var actor []byte
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select id, actor, payload::text from events where id = $1`,
+				record.ID).Scan(&stored[i].ID, &actor, &stored[i].Payload); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(actor, &stored[i].Actor); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return stored
+	}
+	before := storedRecords()
+	child := rig.Issue(t, apitest.PrivateTestProject, "Hidden child history", nil)
+	apitest.RequireTaken(t, "link the private child to the visible parent",
+		rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": visible}), http.StatusOK)
+	marker := rig.Issue(t, apitest.BrokerTestProject, "Visible log horizon", nil)
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "restricted-event-reader@example.com", "restricted", apitest.BrokerTestProject)
+	testserver.SettleServed(t, rig.Served)
+	cut := apitest.DatabaseCut(t, rig.Database)
+	rig.MakePrivate(t)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	later := rig.Issue(t, apitest.BrokerTestProject, "Visible history after the cut", nil)
+	testserver.SettleServed(t, rig.Served)
+	readers := []struct {
+		name   string
+		get    func(string) *httptest.ResponseRecorder
+		inside bool
+	}{
+		{"project owner", func(path string) *httptest.ResponseRecorder {
+			return rig.AsPerson(t, http.MethodGet, path, nil)
+		}, true},
+		{"full outsider", func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "bob")
+		}, false},
+		{"project credential", func(path string) *httptest.ResponseRecorder {
+			return rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
+		}, false},
+		{"restricted member", func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "restricted-event-reader@example.com")
+		}, false},
+	}
+	for _, route := range []struct {
+		path string
+		past bool
+	}{{"/api/v1/events/log", false}, {"/api/v2/events", false}, {"/api/v1/events/log", true}} {
+		for _, reader := range readers {
+			name := fmt.Sprintf("%s past=%t %s", route.path, route.past, reader.name)
+			t.Run(name, func(t *testing.T) {
+				path := fmt.Sprintf("%s?after=%d&limit=1000", route.path, after)
+				if route.past {
+					path = testserver.WithAsOf(t, path, cut)
+				}
+				response := reader.get(path)
+				apitest.RequireTaken(t, "read the protected event log", response, http.StatusOK)
+				var events []apitest.EventLogRow
+				if route.path == "/api/v2/events" {
+					events = apitest.DecodeBody[struct {
+						Items []apitest.EventLogRow `json:"items"`
+					}](t, response).Items
+				} else {
+					events = apitest.DecodeBody[[]apitest.EventLogRow](t, response)
+				}
+				issues := map[string]bool{}
+				sawDocument, sawChild := false, false
+				for _, event := range events {
+					if event.IssueKey != nil {
+						issues[*event.IssueKey] = true
+					}
+					sawDocument = sawDocument || event.ArtifactID != nil && *event.ArtifactID == document.ID
+					if event.Type == "child.added" {
+						sawChild = true
+						if event.IssueKey == nil || *event.IssueKey != visible || event.Project != apitest.BrokerTestProject {
+							t.Fatalf("child event lost its visible parent owner: %+v", event)
+						}
+					}
+				}
+				if !issues[visible] || !issues[marker] || issues[later] == route.past {
+					t.Fatalf("visible events or cut differ: issues=%v past=%t body=%s", issues, route.past, response.Body)
+				}
+				if issues[hidden] != reader.inside || issues[child] != reader.inside || sawDocument != reader.inside || sawChild != reader.inside {
+					t.Fatalf("project visibility differs: private issue=%t child=%t document=%t child event=%t inside=%t body=%s",
+						issues[hidden], issues[child], sawDocument, sawChild, reader.inside, response.Body)
+				}
+				var recordRows []recordRow
+				if route.path == "/api/v2/events" {
+					recordRows = apitest.DecodeBody[struct {
+						Items []recordRow `json:"items"`
+					}](t, response).Items
+				} else {
+					recordRows = apitest.DecodeBody[[]recordRow](t, response)
+				}
+				for _, record := range before {
+					found := false
+					for _, event := range recordRows {
+						if event.ID != record.ID {
+							continue
+						}
+						found = true
+						var fields, original map[string]any
+						if err := json.Unmarshal(event.Payload, &fields); err != nil {
+							t.Fatalf("decode projected record %d payload %s: %v", event.ID, event.Payload, err)
+						}
+						if err := json.Unmarshal(record.Payload, &original); err != nil {
+							t.Fatal(err)
+						}
+						if reader.inside {
+							if !event.Actor.SameAs(record.Actor) || !reflect.DeepEqual(fields, original) {
+								t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
+							}
+						}
+					}
+					if found != reader.inside {
+						t.Fatalf("private issue record %d visible=%t, want %t: %s", record.ID, found, reader.inside, response.Body)
+					}
+				}
+				if !reader.inside {
+					for _, secret := range []string{hidden, child, document.ID, "Hidden document history", "Private document words."} {
+						if strings.Contains(response.Body.String(), secret) {
+							t.Fatalf("event page disclosed %q: %s", secret, response.Body)
+						}
+					}
+				}
+				if route.past && response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+					t.Fatalf("historical event page has no cut header: %v", response.Header())
+				}
+			})
+		}
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, reader := range readers {
+			t.Run(version+" document "+reader.name, func(t *testing.T) {
+				path := "/api/" + version + "/artifacts/" + document.ID + "/events"
+				response := reader.get(path)
+				if reader.inside {
+					apitest.RequireTaken(t, "read the private document's event history", response, http.StatusOK)
+					if !strings.Contains(response.Body.String(), "artifact.created") {
+						t.Fatalf("document history lost its creation event: %s", response.Body)
+					}
+					return
+				}
+				missing := reader.get("/api/" + version + "/artifacts/00000000-0000-4000-8000-0000000000ff/events")
+				if response.Code != http.StatusNotFound || missing.Code != response.Code ||
+					apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != apitest.DecodeBody[core.ErrorBodyForTest](t, missing).Code {
+					t.Fatalf("hidden document differs from missing: hidden=%d %s missing=%d %s",
+						response.Code, response.Body, missing.Code, missing.Body)
+				}
+			})
+		}
+	}
+	for i, record := range storedRecords() {
+		if !record.Actor.SameAs(before[i].Actor) || string(record.Payload) != string(before[i].Payload) {
+			t.Fatalf("event projection rewrote stored history: %+v payload=%s before=%s", record.Actor, record.Payload, before[i].Payload)
+		}
+	}
+}
+
+func TestEventLogUsesPersonPartiesNotTheAddressedSession(t *testing.T) {
+	t.Parallel()
+	listener := apitest.NewRoleRouteListener(t)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	const recipient = "event-party-recipient"
+	const words = "An unplaced conversation's party-owned words."
+	apitest.SeedExec(t, rig.Database, "an unplaced shared recipient", `insert into agent_sessions (id, person) values ($1, null)`, recipient)
+	id := testserver.CreatedID(t, rig.AsPerson(t, http.MethodPost, "/api/v1/agents/"+recipient+"/messages", map[string]any{
+		"body": words, "delivery": "btw",
+	}))
+	testserver.SeedMember(t, rig.Database, rig.Deps, "alice", "restricted", apitest.BrokerTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "restricted", apitest.BrokerTestProject)
+	testserver.SettleServed(t, rig.Served)
+	for _, person := range []string{"alice", "bob", ""} {
+		ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: []string{apitest.BrokerTestProject}})
+		var role string
+		var count int
+		err := rig.Served.Deps.Store.Pool.QueryRow(ctx, `
+			select current_user::text, count(*) from events
+			where type = 'message.created' and payload ->> 'id' = $1
+		`, id).Scan(&role, &count)
+		want := 0
+		if person == "alice" {
+			want = 1
+		}
+		if err != nil || role != store.RequestRole || count != want {
+			t.Fatalf("raw event party %q: role=%q count=%d error=%v, want %s and %d", person, role, count, err, store.RequestRole, want)
+		}
+	}
+	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		for _, person := range []string{"alice", "bob"} {
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, person)
+			apitest.RequireTaken(t, "read the party-owned event log", response, http.StatusOK)
+			if visible := strings.Contains(response.Body.String(), words); visible != (person == "alice") {
+				t.Fatalf("%s as %s: party event visible=%t: %s", path, person, visible, response.Body)
+			}
+			if person == "bob" && strings.Contains(response.Body.String(), id) {
+				t.Fatalf("nonparty event log disclosed the message id: %s", response.Body)
+			}
+		}
+	}
+}

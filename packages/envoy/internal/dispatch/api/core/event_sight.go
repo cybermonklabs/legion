@@ -21,10 +21,10 @@ import (
 )
 
 var projectOwnEvents = map[string]bool{
-	"project.created":        true,
-	"project.updated":        true,
-	"project.access_changed": true,
-	projectControllerChanged: true,
+	"project.created":             true,
+	"project.updated":             true,
+	"project.access_changed":      true,
+	ProjectControllerChangedEvent: true,
 }
 
 var followerEvents = map[string]bool{
@@ -129,7 +129,7 @@ func (s *Server) ReadEventSight(ctx context.Context, viewer model.Viewer, events
 
 func (sight *EventSight) readFollows(ctx context.Context, q store.Queryer, names *eventNames) error {
 	var err error
-	if sight.seesEveryWriter, err = seesEveryWriter(ctx, q); err != nil || sight.seesEveryWriter {
+	if sight.seesEveryWriter, err = SeesEveryWriter(ctx, q); err != nil || sight.seesEveryWriter {
 		return err
 	}
 	if sight.follows, err = asks.FollowEntries(ctx, q, names.asks); err != nil {
@@ -138,7 +138,7 @@ func (sight *EventSight) readFollows(ctx context.Context, q store.Queryer, names
 	for _, bySession := range sight.follows {
 		for session, entries := range bySession {
 			for _, entry := range entries {
-				if agentsOwn(entry.By, session) {
+				if AgentsOwn(entry.By, session) {
 					names.agents = append(names.agents, workflowActor(entry.By))
 				}
 			}
@@ -223,11 +223,11 @@ func eventHolders(kind string, payload json.RawMessage) ([]string, error) {
 	var named struct {
 		Session         *string                 `json:"session"`
 		PreviousSession *string                 `json:"previous_session"`
-		Holders         []issueRoleHolderRecord `json:"holders"`
-		PreviousHolders []issueRoleHolderRecord `json:"previous_holders"`
+		Holders         []IssueRoleHolderRecord `json:"holders"`
+		PreviousHolders []IssueRoleHolderRecord `json:"previous_holders"`
 	}
 	switch kind {
-	case projectControllerChanged, roleHoldersChangedEvent, model.StepRecordedEventType:
+	case ProjectControllerChangedEvent, RoleHoldersChangedEvent, model.StepRecordedEventType:
 	default:
 		return nil, nil
 	}
@@ -450,7 +450,7 @@ func (sight EventSight) findsFollower(event int64, ask, session string) bool {
 		return true
 	}
 	return slices.ContainsFunc(asks.NamedAt(sight.follows[ask][session], event), func(entry asks.FollowEntry) bool {
-		return !agentsOwn(entry.By, session) || !sight.agents.hides(workflowActor(entry.By))
+		return !AgentsOwn(entry.By, session) || !sight.agents.hides(workflowActor(entry.By))
 	})
 }
 
@@ -487,14 +487,14 @@ func (sight EventSight) hideHolders(event model.Event, _ json.RawMessage, fields
 	switch event.Type {
 	case model.StepRecordedEventType:
 		return sight.hideHolder(fields, "session", `""`)
-	case projectControllerChanged:
+	case ProjectControllerChangedEvent:
 		present, err := sight.hideHolder(fields, "session", `null`)
 		if err != nil {
 			return false, err
 		}
 		previous, err := sight.hideHolder(fields, "previous_session", `null`)
 		return present || previous, err
-	case roleHoldersChangedEvent:
+	case RoleHoldersChangedEvent:
 		present, err := sight.hideRoleHolders(fields, "holders")
 		if err != nil {
 			return false, err
@@ -526,11 +526,11 @@ func (sight EventSight) hideRoleHolders(fields map[string]json.RawMessage, field
 	if !present {
 		return false, nil
 	}
-	var holders []issueRoleHolderRecord
+	var holders []IssueRoleHolderRecord
 	if err := json.Unmarshal(raw, &holders); err != nil {
 		return false, err
 	}
-	seen := seenRoleHolders(holders, sight.seesAgent)
+	seen := SeenRoleHolders(holders, sight.seesAgent)
 	if len(seen) == len(holders) {
 		return false, nil
 	}

@@ -247,7 +247,7 @@ func ownAgentMarkVisibleSQL(viewer model.Viewer, caller model.Actor, arguments *
 	}
 	*arguments = append(*arguments, access.VisibilityArgument(viewer))
 	param := "$" + strconv.Itoa(len(*arguments))
-	return `(e.type <> '` + agentMarkEvent + `' or e.payload->>'login' is distinct from (` + access.ViewerPerson(param) + `)
+	return `(e.type <> '` + core.AgentMarkEvent + `' or e.payload->>'login' is distinct from (` + access.ViewerPerson(param) + `)
 		or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, true
 }
 
