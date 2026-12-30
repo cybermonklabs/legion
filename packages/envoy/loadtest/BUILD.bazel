@@ -1291,6 +1291,29 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_target_replicas_test.go
+# keep
+go_test(
+    name = "loadtest_copy_target_replicas_test",
+    size = "small",
+    srcs = [
+        "copy_fill_fixture_test.go",
+        "copy_target_replicas_test.go",
+        "testmain_test.go",
+    ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude copy_event_ids_test.go
 # gazelle:exclude copy_event_payloads_test.go
 # gazelle:exclude copy_payload_keys_test.go
