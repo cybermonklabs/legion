@@ -411,7 +411,7 @@ func TestEachRecordKindTakesItsLimitAndRefusesOneMoreByte(t *testing.T) {
 		fields: func(value Look) Fields { return value.Fields },
 	}.check(t)
 	limitedCodec[Duty]{
-		kind: "duty", name: "backlog", limit: 4_096, body: `{"v":1,"holder":"11111111111111111111111111111111","since":7}`,
+		kind: "duty", name: "backlog", limit: 24_576, body: `{"v":1,"holder":"11111111111111111111111111111111","since":7}`,
 		decode: DecodeDuty, encode: EncodeDuty, write: (*Store).WriteDuty,
 		fields: func(value Duty) Fields { return value.Fields },
 	}.check(t)

@@ -1,0 +1,13 @@
+# nats-calls-list-before-its-rights: the list goes into the log before the record names its rights.
+# package: ./internal/catchup/calls/
+# must fail: TestASignInWritesItsPresenceOnlyBeforeItsList
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -200,7 +200,6 @@
+ // note writes in one write what has to stand in the record before the list does.
+ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (lists.State, error) {
+ 	edit := func(record *stores.Session) error {
+-		record.ContextID = c.caller.ContextID
+ 		if came.SetPlace {
+ 			record.Place.Seq, record.Place.LogSeq, record.Place.LogID = came.Place.Seq, came.Place.LogSeq, ""
+ 			if came.Place.Seq != 0 && came.Place.LogID != at.Log.Name {

@@ -1,0 +1,13 @@
+# nats-calls-closed-topic-ends-the-mark: a list that the service made counts as the whole one that is wanted.
+# package: ./internal/catchup/calls/
+# must fail: TestAClosedTopicIsTakenOffBeforeTheAnswer
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -73,6 +73,7 @@
+ 		}
+ 		restsOn := mailrules.HeartbeatListSequence(&next)
+ 		next.WriteID, next.FirstWrite = "", ""
++		at.Copy.WholeWanted = nil
+ 		at, err = c.settings.Keeper.Write(ctx, store, at, lists.Next{
+ 			List: forms.Body(&list, next, forms.Author{Scope: list.Scope, Owner: list.Owner, RestsOn: restsOn}), Kind: kindList, Why: lists.Closed,
+ 		})

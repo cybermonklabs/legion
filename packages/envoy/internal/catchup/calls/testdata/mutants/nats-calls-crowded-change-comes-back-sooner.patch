@@ -1,0 +1,14 @@
+# nats-calls-crowded-change-comes-back-sooner: a change that found no place gets the short wait of a sign-in.
+# package: ./internal/catchup/calls/
+# must fail: TestASignInThatWaitedBehindOthersComesBackSooner
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -48,7 +48,7 @@
+ 		if overtaken(err) {
+ 			continue
+ 		}
+-		if !request.Start {
++		if request.End != "" {
+ 			err = notCrowded(err)
+ 		}
+ 		return result, err

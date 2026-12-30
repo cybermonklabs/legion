@@ -1,0 +1,14 @@
+# nats-lists-answers-from-an-unfinished-entry: a call goes on by the old list while a change is being written
+# package: ./internal/catchup/lists/
+# must fail: TestAWritingIsFinishedByWhoeverMeetsIt
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -359,7 +359,7 @@
+ 		since = max(since, *w.TakenUp)
+ 	}
+ 	if c.now-since < writerHas.Milliseconds() {
+-		if Why(w.Why) == Renewal && !c.ask.AllSlices {
++		if Why(w.Why) != Lost {
+ 			return true, nil
+ 		}
+ 		return false, &TryAgain{Why: "the list is being written"}

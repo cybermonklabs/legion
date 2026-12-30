@@ -1,0 +1,14 @@
+# nats-calls-names-stated-by-any-sign-in: a sign-in that names nobody ends the wish for the names.
+# package: ./internal/catchup/calls/
+# must fail: TestARestoreWantsTheNamesAgain
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -209,7 +209,7 @@
+ 			record.PlaceSetFor = came.move
+ 		}
+ 		record.FirstListOpen = came.First
+-		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
++		if c.request.Start {
+ 			record.StatedRecordsID = at.RecordAt.StoreID
+ 		}
+ 		for _, name := range c.request.Replaces {

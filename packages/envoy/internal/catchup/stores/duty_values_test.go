@@ -2,6 +2,7 @@ package stores
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -29,6 +30,34 @@ func TestADutySaysForWhichStoresTheListsWereCompared(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `{"log_id":"l","records_id":"r"}`, string(duty.DoneFor))
 	require.Equal(t, `{"future":{ "x": 1 },"log_id":"l2","log_last":12,"records_id":"r"}`, string(duty.FirstSeen))
+}
+
+func TestADutyNamesTheSessionsThatAreOpen(t *testing.T) {
+	const lease = `{"v":1,"holder":"11111111111111111111111111111111","since":1`
+	duty, err := DecodeDuty([]byte(lease + `,"open":["ses_b"],"future":{ "x": 1 }}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"ses_b"}, duty.Open)
+
+	duty.Open = make([]string, 100)
+	for n := range duty.Open {
+		duty.Open[n] = fmt.Sprintf("ses_%0196d", n)
+	}
+	named := duty.Open
+	body, err := EncodeDuty(duty)
+	require.NoError(t, err, "a hundred of the longest names have to fit")
+	duty, err = DecodeDuty(body)
+	require.NoError(t, err)
+	require.Equal(t, named, duty.Open)
+	duty.Open = append(duty.Open, "ses_b")
+	_, err = EncodeDuty(duty)
+	require.Error(t, err)
+
+	duty.Open = nil
+	body, err = EncodeDuty(duty)
+	require.NoError(t, err)
+	require.JSONEq(t, lease+`,"future":{"x":1}}`, string(body))
+	_, err = DecodeDuty([]byte(lease + `,"open":["ses b"]}`))
+	require.Error(t, err)
 }
 
 func TestMalformedComparedStoresAreRefused(t *testing.T) {
