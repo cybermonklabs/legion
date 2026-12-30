@@ -647,6 +647,14 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOwed,
 		Why:   "the texts and ask scopes owed a re-index under the reference grammar, which every write of a text owes through the triggers and the block index reconciliation drains" + copyOwedWhy,
 	},
+	"request_invocation_steps": {
+		Table: copyRuleOmit,
+		Why:   "request keys: which key of request_keys each step of an invocation holds; it references that table and request_invocations, so one truncate empties all three (truncateNonKeptTables)",
+	},
+	"request_invocations": {
+		Table: copyRuleOmit,
+		Why:   "request keys: the id, digest and generation of a caller's invocation, which group its keys in request_keys, and the copy keeps none of those",
+	},
 	"request_key_steps": {
 		Table: copyRuleOmit,
 		Why:   "request keys: the idempotency step log",
