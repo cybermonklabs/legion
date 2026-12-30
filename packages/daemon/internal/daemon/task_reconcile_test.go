@@ -108,7 +108,11 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 			return true
 		}
 		return queue.offer(ctx, hint, done)
-	})
+	}, expectTaskQueueHint(t,
+		intake.IssueHint{Issue: a, Event: a1.ID, Revision: a1.Seq, Kind: a1.Type},
+		intake.IssueHint{Issue: a, Event: a2.ID, Revision: a2.Seq, Kind: a2.Type},
+		intake.IssueHint{Issue: b, Event: b1.ID, Revision: b1.Seq, Kind: b1.Type},
+	))
 	defer consumers.Close()
 	r.publish(a1)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "A1's in-flight snapshot", "hold A until the probe exercises A2 and B", aEntered)
@@ -234,7 +238,11 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 			lastOffered <- accepted
 		}
 		return accepted
-	})
+	}, expectTaskQueueHint(t,
+		intake.IssueHint{Issue: issue, Event: first.ID, Revision: first.Seq, Kind: first.Type},
+		intake.IssueHint{Issue: issue, Event: second.ID, Revision: second.Seq, Kind: second.Type, Reload: true},
+		intake.IssueHint{Issue: issue, Event: last.ID, Revision: last.Seq, Kind: last.Type, Reload: true},
+	))
 	defer consumers.Close()
 	r.publish(first)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the first issue read to enter application", "hold it before offering the next two changes", firstEntered)
@@ -707,13 +715,13 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 	r.handled(through)
 }
 
-func expectTaskQueueHint(t *testing.T, want intake.IssueHint) func(*intake.ConsumerSpec) {
+func expectTaskQueueHint(t *testing.T, want ...intake.IssueHint) func(*intake.ConsumerSpec) {
 	t.Helper()
 	return func(spec *intake.ConsumerSpec) {
 		handoff := spec.HandoffIssue
 		spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
-			if hint != want {
-				t.Errorf("intake handed the queue %+v, want %+v", hint, want)
+			if !slices.Contains(want, hint) {
+				t.Errorf("intake handed the queue %+v, want one of %+v", hint, want)
 			}
 			return handoff(ctx, hint, complete)
 		}
