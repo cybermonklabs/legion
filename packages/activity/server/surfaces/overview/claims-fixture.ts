@@ -81,14 +81,23 @@ const sources: Sources = {
   async *intervals() {},
   async *markers() {},
   async coverage() {
-    return ["alpha", "beta"].map((host) => ({
-      source: "transcripts",
-      host,
-      through: to,
-      completeThrough: to,
-      state: "complete" as const,
-      detail: null,
-    }));
+    return [
+      ...["issue links", "memberships"].map((source) => ({
+        source,
+        host: null,
+        through: to,
+        state: "complete" as const,
+        detail: null,
+      })),
+      ...["alpha", "beta"].map((host) => ({
+        source: "transcripts",
+        host,
+        through: to,
+        completeThrough: to,
+        state: "complete" as const,
+        detail: null,
+      })),
+    ];
   },
   async transcript() {
     return [];

@@ -1,7 +1,7 @@
 import type { Checkin } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Overview } from "../../../../server/surfaces/overview/contract";
 import type { Coverage, Selection } from "../../../../shared/contract";
-import { CoverageNotice, LoadError } from "../../receipt";
+import { CoverageNotice, LoadError, sessionMembershipGapReason } from "../../receipt";
 import {
   CheckinColumns,
   DoneFigure,
@@ -76,6 +76,12 @@ export function OverviewPage({
 }) {
   const { activity, work, claims, receipt } = overview;
   const scope = receipt.scope;
+  const membershipReason =
+    activity.linkedSessions === 0 ? sessionMembershipGapReason(receipt) : undefined;
+  const sessionCount = membershipReason ? null : activity.linkedSessions;
+  const sessionClaim: Coverage = membershipReason
+    ? { ...claims.sessions, state: "unknown", detail: membershipReason }
+    : claims.sessions;
   const lists = { checkin, receipt, selection, since, observedAt, reload };
   // The one line of gaps, and with it the sentences the production card must not repeat.
   const shown = shownClaims(overview, checkin);
@@ -85,14 +91,14 @@ export function OverviewPage({
       className="overview"
       data-overview-ready=""
       data-issue-count={activity.issues}
-      data-session-count={activity.linkedSessions ?? "unknown"}
+      data-session-count={sessionCount ?? "unknown"}
     >
       <div className="overview-intro">
         <div>
           <p className="overview-muted">
             {scope.kind === "experiments" ? (
               <>
-                <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>
+                <Claimed figure="sessions" claim={sessionClaim} value={sessionCount}>
                   {(sessions) => (
                     <>
                       {formatCount(sessions)} sessions in the selected experiments,{" "}

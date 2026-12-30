@@ -3,18 +3,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createHandler } from "../../../../server/http";
 import { openModel } from "../../../../server/model";
 import { createSources } from "../../../../server/sources";
-import type { Sources } from "../../../../server/sources/types";
-import { migrations, routes } from "../../../../server/surfaces/timeline";
+import type { CoverageRecord, Sources } from "../../../../server/sources/types";
+import { migrations, refresh, routes } from "../../../../server/surfaces/timeline";
 import type { Scope, Selection } from "../../../../shared/contract";
-import { type Timeline, type TimelinePage, timelineSchema } from "../../../../shared/timeline";
+import {
+  rolesSchema,
+  type Timeline,
+  type TimelinePage,
+  timelineSchema,
+  workTimeClassification,
+} from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 
 const { act, fireEvent, render, within } = await registerDom("http://activity.test/timeline");
-const { default: timeline } = await import("./index");
+const { default: timeline, minimapChunk } = await import("./index");
 
 const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
 const nextScope: Scope = { kind: "roots", roots: ["SAMPLE-2"] };
 const window = { from: "2025-04-06T00:00:00.000Z", to: "2025-04-06T00:00:30.000Z" };
+const issueHoursEnd = new Date(Date.parse(window.from) + 2 * 3_600_000).toISOString();
 const generation = "fixture-generation";
 const emptyRoot = "SAMPLE-4";
 const emptyScope: Scope = { kind: "roots", roots: [emptyRoot] };
@@ -85,8 +92,11 @@ function mockTimelineFetch(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input), location.href);
         url.searchParams.sort();
-        const reply =
-          url.pathname === "/api/timeline" ? replies[url.searchParams.toString()] : undefined;
+        const key =
+          url.pathname === "/api/timeline"
+            ? url.searchParams.toString()
+            : `${url.pathname}?${url.searchParams}`;
+        const reply = replies[key];
         return reply
           ? reply(init?.signal)
           : Response.json(
@@ -99,14 +109,24 @@ function mockTimelineFetch(
   );
 }
 
-async function scopePage(
+async function scopeFixture(
   query: string,
   {
     missingParent = false,
     linksComplete = false,
     membershipsComplete = false,
-  }: { missingParent?: boolean; linksComplete?: boolean; membershipsComplete?: boolean } = {}
+    membershipsPartial = false,
+    recordedWork,
+  }: {
+    missingParent?: boolean;
+    linksComplete?: boolean;
+    membershipsComplete?: boolean;
+    membershipsPartial?: boolean;
+    recordedWork?: "own" | "subagent";
+  } = {}
 ) {
+  const from = Date.parse(window.from);
+  const to = Date.parse(recordedWork ? issueHoursEnd : window.to);
   const source = createSources({}, async function* () {});
   const sources: Sources = {
     async *issues() {
@@ -118,40 +138,114 @@ async function scopePage(
         ancestors: missingParent ? null : [],
       };
     },
-    async *memberships() {},
+    async *memberships() {
+      if (!recordedWork) return;
+      yield {
+        issueKey: recordedIssue,
+        host: "fixture-host",
+        sessionId: "fixture-worker",
+        title: null,
+        role: "worker",
+        startedAt: from,
+        endedAt: to,
+        evidence: recordedWork === "own" ? ["title"] : ["parent"],
+      };
+    },
     experimentHosts: { modern: "fixture-host", legacy: null },
     async *experiments() {},
     async *markers() {},
-    async *activity() {},
-    async *intervals() {},
+    async *activity() {
+      if (recordedWork)
+        yield { host: "fixture-host", sessionId: "fixture-worker", at: from, count: 1 };
+    },
+    async *transcriptSpans() {
+      if (recordedWork) yield { host: "fixture-host", sessionId: "fixture-worker", from, to };
+    },
+    async *intervalRevisions() {
+      if (recordedWork)
+        yield { host: "fixture-host", sessionId: "fixture-worker", revision: "1", certified: true };
+    },
+    async *intervals() {
+      if (!recordedWork) return;
+      yield {
+        host: "fixture-host",
+        sessionId: "fixture-worker",
+        classified: { from, to },
+        intervals: [
+          {
+            from,
+            to,
+            state: "model",
+            classifier: workTimeClassification.classifierVersion,
+            revision: "1",
+          },
+        ],
+      };
+    },
     async transcript() {
       return [];
     },
     async coverage(cut, signal, links) {
-      return (await source.coverage(cut, signal, links)).map((item) =>
-        (linksComplete && item.source === "issue links") ||
-        (membershipsComplete && item.source === "memberships")
-          ? { ...item, state: "complete", through: cut.to, detail: null }
-          : item
-      );
+      const rows = (await source.coverage(cut, signal, links)).map<CoverageRecord>((item) => {
+        if (item.source === "memberships" && membershipsPartial)
+          return {
+            ...item,
+            state: "partial",
+            detail: "Some session memberships could not be read.",
+          };
+        if (
+          (linksComplete && item.source === "issue links") ||
+          (membershipsComplete && item.source === "memberships")
+        )
+          return { ...item, state: "complete", through: cut.to, detail: null };
+        return item;
+      });
+      if (recordedWork)
+        rows.push({
+          source: "transcripts",
+          host: "fixture-host",
+          through: to,
+          state: "complete",
+          detail: null,
+        });
+      return rows;
     },
   };
-  const from = Date.parse(window.from);
-  const to = Date.parse(window.to);
   const model = openModel(":memory:", migrations);
   try {
-    await model.refresh(sources, { from, to, observedAt: to }, new AbortController().signal);
-    const handle = createHandler(routes({ model, sources }));
-    const response = await handle(
-      new Request(`http://activity.test/api/timeline?${query}`, {
-        headers: { "Tailscale-User-Login": "operator@example.test" },
-      })
+    await model.refresh(
+      sources,
+      { from, to, observedAt: to },
+      new AbortController().signal,
+      recordedWork ? refresh() : []
     );
-    expect(response.status).toBe(200);
-    return timelineSchema.parse(await response.json());
+    const handle = createHandler(routes({ model, sources }));
+    const get = async (path: string, query: string) => {
+      const response = await handle(
+        new Request(`http://activity.test${path}?${query}`, {
+          headers: { "Tailscale-User-Login": "operator@example.test" },
+        })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const page = timelineSchema.parse(await get("/api/timeline", query));
+    if (!recordedWork) return { page, issueRoles: null };
+    const params = new URLSearchParams(query);
+    params.delete("compactions");
+    params.set("issue", recordedIssue);
+    params.set("generation", page.receipt.generation);
+    params.sort();
+    const rolesQuery = params.toString();
+    const issueRoles = rolesSchema.parse(await get("/api/timeline/roles", rolesQuery));
+    return { page, issueRoles: { query: rolesQuery, response: issueRoles } };
   } finally {
     model.close();
   }
+}
+
+async function scopePage(query: string, options?: Parameters<typeof scopeFixture>[1]) {
+  return (await scopeFixture(query, options)).page;
 }
 
 test.each([
@@ -388,6 +482,118 @@ test("explains unknown parents beside the issue tree count only", async () => {
     ).toBeNull();
   } finally {
     client.clear();
+    fetchMock.mockRestore();
+  }
+});
+
+test.each([
+  { name: "complete", linksComplete: true, membershipsComplete: true, source: null },
+  {
+    name: "partial memberships",
+    linksComplete: true,
+    membershipsPartial: true,
+    source: "memberships",
+  },
+  {
+    name: "unknown issue links",
+    membershipsComplete: true,
+    source: "issue links",
+  },
+])("labels an issue's empty session count with $name coverage", async (fixture) => {
+  const scope: Scope = { kind: "roots", roots: [recordedIssue] };
+  const query = timelineQuery(recordedIssue);
+  const result = await scopePage(query, fixture);
+  expect(result.issues.rows).toMatchObject([{ key: recordedIssue, sessions: 0 }]);
+  const gap = result.receipt.coverage.find(({ source }) => source === fixture.source);
+  if (fixture.source) {
+    expect(gap?.state).toBe(fixture.membershipsPartial ? "partial" : "unknown");
+    expect(gap?.detail).toBeTruthy();
+  }
+  const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container } = render(view(client, scope));
+    const screen = within(container);
+    const inspect = await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
+    const row = inspect.closest(".activity-lane")?.querySelector(".row-effort")?.lastElementChild;
+    fireEvent.click(inspect);
+    const inspector = (await screen.findByText("Linked sessions")).closest("div");
+    expect(row).toBeDefined();
+    expect(inspector).not.toBeNull();
+    const counts = [
+      row?.textContent ?? "",
+      [...(inspector?.querySelectorAll("dd") ?? [])].map((fact) => fact.textContent).join(" "),
+    ];
+    if (gap) {
+      const detail = gap.detail ?? "";
+      expect(
+        counts.map((text) => ({
+          unknown: /\bunknown\b/i.test(text),
+          reason: text.includes(detail),
+          zero: /\b0 sessions\b/i.test(text),
+        }))
+      ).toEqual([
+        { unknown: true, reason: true, zero: false },
+        { unknown: true, reason: true, zero: false },
+      ]);
+    } else {
+      for (const text of counts) expect(text).toMatch(/\b0 sessions\b/i);
+    }
+  } finally {
+    client.clear();
+    fetchMock.mockRestore();
+  }
+});
+
+test.each([
+  { name: "complete memberships", recordedWork: "own", membershipsPartial: false },
+  {
+    name: "partial memberships with recorded own work",
+    recordedWork: "own",
+    membershipsPartial: true,
+  },
+  {
+    name: "partial memberships with recorded subagent work",
+    recordedWork: "subagent",
+    membershipsPartial: true,
+  },
+] as const)("expanded issue hours qualify empty cohorts for $name", async (fixture) => {
+  const query = timelineQuery(recordedIssue, { to: issueHoursEnd });
+  const { page, issueRoles } = await scopeFixture(query, {
+    ...fixture,
+    linksComplete: true,
+    membershipsComplete: !fixture.membershipsPartial,
+  });
+  if (!issueRoles) throw new Error("The fixture has no issue roles.");
+  const emptyCohort = fixture.recordedWork === "own" ? "subagents" : "own";
+  expect(issueRoles.response.issueHours?.[emptyCohort]).toEqual({ activeMs: 0, sessions: 0 });
+  const fetchMock = mockTimelineFetch({
+    [query]: () => Response.json(page),
+    [`/api/timeline/roles?${issueRoles.query}`]: () => Response.json(issueRoles.response),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+    new Error("No canvas in this DOM test.")
+  );
+  try {
+    const { container } = render(view(client, page.receipt.scope, page.receipt.window));
+    const screen = within(container);
+    fireEvent.click(await screen.findByRole("button", { name: `Expand ${recordedIssue}` }));
+    const hours = (await screen.findByRole("region", { name: "Issue hours" })).textContent ?? "";
+    if (fixture.membershipsPartial) {
+      const gap = issueRoles.response.receipt.coverage.find(
+        ({ source }) => source === "memberships"
+      );
+      expect(gap?.state).toBe("partial");
+      expect(hours).not.toMatch(/\b0 sessions\b/);
+      expect(hours).toMatch(/\bunknown\b/i);
+      expect(hours).toContain(gap?.detail ?? expect.unreachable());
+    } else {
+      expect(hours).toMatch(/\b0 sessions\b/);
+    }
+  } finally {
+    client.clear();
+    chart.mockRestore();
     fetchMock.mockRestore();
   }
 });
