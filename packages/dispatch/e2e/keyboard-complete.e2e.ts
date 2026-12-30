@@ -15,7 +15,7 @@ import {
 } from "./api";
 import { selectEditorText } from "./editor";
 import { barAction } from "./filters";
-import { tabTo } from "./focus";
+import { describeFocus, tabTo } from "./focus";
 import { inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
@@ -718,6 +718,40 @@ async function seedLinkCopy(origin: string) {
   return { askId: ask.id, commentId: comment.id, hostKey: host.key, reference };
 }
 
+// PROBE (planted fault, never for merge): hold the matching reads, then report what the pause did.
+async function holdReads(
+  page: Page,
+  patterns: readonly string[]
+): Promise<{ served: () => number; held: () => string }> {
+  let served = 0;
+  const held: string[] = [];
+  for (const pattern of patterns) {
+    await page.route(pattern, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      served = Date.now();
+      held.push(new URL(route.request().url()).pathname);
+      await route.continue();
+    });
+  }
+  return { held: () => held.join(", ") || "none", served: () => served };
+}
+
+async function pauseAfterReach(
+  page: Page,
+  link: Locator,
+  held: { served: () => number; held: () => string },
+  step: string
+): Promise<void> {
+  const reachedAt = Date.now();
+  const reached = await link.elementHandle();
+  await page.waitForTimeout(6_000);
+  const served = held.served();
+  const line = `PROBE ${step}: held read let go ${served === 0 ? "never" : `${served - reachedAt} ms after the reach`} (held: ${held.held()}); reached link still in the page: ${await reached?.evaluate((node) => node.isConnected)}; focus on ${await describeFocus(page)}`;
+  console.log(line);
+  test.info().annotations.push({ description: line, type: "probe" });
+  expect(served, `PROBE ${step}: the held read was let go`).toBeGreaterThan(0);
+}
+
 async function expectCopiedLink(page: Page, link: Locator, expected: string): Promise<void> {
   await expect(link).toBeFocused();
   await page.evaluate(() => navigator.clipboard.writeText("clipboard control"));
@@ -769,10 +803,12 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/agents");
   const seed = await seedLinkCopy(new URL(page.url()).origin);
+  const convHeld = await holdReads(page, [`**/api/v1/issues/${seed.reference.replace("dispatch://", "")}/summary`, "**/api/v1/reference-reads**"]);
   await page.goto(`/issues/${seed.hostKey}/conversation`);
   const turn = page.locator(`[data-turn="comment:${seed.commentId}"]`);
   const link = turn.getByRole("link", { exact: true, name: "a page elsewhere" });
   await link.focus();
+  await pauseAfterReach(page, link, convHeld, "Conversation tab");
   await expectCopiedLink(page, link, AWAY);
 
   await page.goto(`/issues/${seed.hostKey}/artifact/spec?v=1`);
