@@ -124,7 +124,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
 		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
 		Recorder: model.SpecCheckRecorder{
-			Session: credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
+			Session: actor.Credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	}
 	tx, err := s.Begin(ctx)
