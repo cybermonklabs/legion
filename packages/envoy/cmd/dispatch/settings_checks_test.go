@@ -1,0 +1,43 @@
+package main
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
+		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
+			t.Errorf("unset: VerdictAppID = %q, want empty, which trusts no tester or architect run", boot.VerdictAppID)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
+			t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 05341240 "}); boot.VerdictAppID != "5341240" {
+			t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
+		}
+		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
+			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
+	},
+	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
+		logged := &logtest.Recorder{}
+		logtest.SetDefault(t, logged)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243"}); boot.VerdictAppID != "" {
+			t.Errorf("DISPATCH_REVIEWER_APP_ID alone: VerdictAppID = %q, want empty", boot.VerdictAppID)
+		}
+		warned := 0
+		for _, record := range logged.Records() {
+			if record.Level == slog.LevelWarn && strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID is no longer read") {
+				warned++
+			}
+		}
+		if warned != 1 {
+			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
+		}
+	},
+})
