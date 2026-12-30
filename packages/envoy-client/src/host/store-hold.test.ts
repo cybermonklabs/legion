@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, setSystemTime, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { createStoreHold } from "./record-delivery";
+import { createStoreHold, isStartLate } from "./record-delivery";
 
 const down = { kind: "unavailable", reason: "the store is down" } as const;
 const up = { kind: "written" } as const;
@@ -85,9 +85,9 @@ test.each(["never answers", "refuses after four seconds"] as const)(
     const origins: number[] = [];
     const hold = createStoreHold({
       awaitRetry: () => Promise.reject(new Error("the call is still open")),
-      refused: ({ reason }, askedAt) => {
+      refused: ({ reason }, silentFrom) => {
         told.push(reason);
-        origins.push(askedAt);
+        origins.push(silentFrom);
       },
       answered: () => told.push("answered"),
     });
@@ -119,11 +119,81 @@ test.each(["never answers", "refuses after four seconds"] as const)(
     expect(told).toHaveLength(12);
     expect(told.at(-1)).toBe("the store has not answered for 60 seconds");
     expect(origins).toEqual(Array.from({ length: 12 }, () => began));
+    expect(hold.silentMs(began + 10_000)).toBe(50_000);
 
     save.resolve(up);
     expect(await Promise.all([first, second])).toEqual([up, up]);
     expect(told.slice(12)).toEqual(["answered"]);
     expect(hold.waiting()).toBe(false);
+  }
+);
+
+function clockedHold() {
+  const clock = { at: 0 };
+  const starts: number[] = [];
+  const hold = createStoreHold({
+    awaitRetry: async () => undefined,
+    refused: (_, silentFrom) => starts.push(silentFrom),
+    now: () => clock.at,
+  });
+  const answersAt = (until: number) => {
+    clock.at = until;
+    return up;
+  };
+  return {
+    clock,
+    starts,
+    hold,
+    answersAt,
+    async silence(from: number, until: number) {
+      let isAsked = false;
+      clock.at = from;
+      await hold.ask(async () => {
+        if (isAsked) return answersAt(until);
+        isAsked = true;
+        return down;
+      }, whole);
+    },
+  };
+}
+
+test("the silence since a time holds only what lies after that time", async () => {
+  const { hold, silence } = clockedHold();
+  await silence(1_000, 4_000);
+  await silence(6_000, 7_000);
+  expect([0, 2_000, 6_500, 8_000].map(hold.silentMs)).toEqual([4_000, 3_000, 500, 0]);
+});
+
+test("a question that is refused late counts the time that it shares with an earlier silence once", async () => {
+  const { clock, starts, hold, answersAt, silence } = clockedHold();
+  const late = Promise.withResolvers<typeof down>();
+  let isAsked = false;
+  clock.at = 1_000;
+  const first = hold.ask(async () => {
+    if (isAsked) return answersAt(6_000);
+    isAsked = true;
+    return late.promise;
+  }, whole);
+  await silence(2_000, 3_000);
+  clock.at = 5_000;
+  late.resolve(down);
+  await first;
+  expect(starts).toEqual([2_000, 1_000]);
+  expect(hold.silentMs(0)).toBe(5_000);
+});
+
+test.each([
+  [0, 59_999, false],
+  [0, 60_000, true],
+  [30_000, 29_999, false],
+  [30_000, 30_000, true],
+] as const)(
+  "a command that waited %d ms before, and %d ms for a silent store, is late: %p",
+  async (waitedMs, silentMs, isLate) => {
+    const { hold, silence } = clockedHold();
+    await silence(1_000, 1_000 + silentMs);
+    expect(isStartLate(hold, { since: 1_000, waitedMs })).toBe(isLate);
+    expect(isStartLate(hold, { since: 1_000 + silentMs, waitedMs })).toBe(false);
   }
 );
 
