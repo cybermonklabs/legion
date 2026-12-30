@@ -4,6 +4,7 @@
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, drive};
 use incremental::engine::{Engine, Ready};
+use incremental::memory;
 use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
@@ -23,6 +24,7 @@ use std::time::Instant;
 const USAGE: &str = "\
 usage: leanplug run --store <dir> [--root <dir>] [--cache <dir>] [--jobs <n>] [--check] [--from-runs]
                     [--taken <dir>] [<module>...]
+       leanplug version     prints the commit from which this program was built, with +dirty where its tree differed
 
 Builds these modules of the Lake project in the root, or those of its default targets, with all that they import, and says of
 each what became of it.
@@ -148,9 +150,6 @@ fn run(options: Options) -> Result<u8> {
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    profile::note("tools_looked_at", leanplug::native::looks_at_tools());
-    profile::note("tools_found_again", leanplug::native::tools_found_again());
-    profile::note("steps_asked_for_scripts", leanplug::native::steps_asked());
     let modules = before.map(|before| Modules::of(&engine, &ends, &before));
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
@@ -194,9 +193,14 @@ fn run(options: Options) -> Result<u8> {
 
 fn main() -> ExitCode {
     let began = Instant::now();
+    memory::in_large_pages();
     profile::begin();
     // Nobody else has a file open in this process.
     apart::set(Opens::Here);
+    if std::env::args().nth(1).as_deref() == Some("version") {
+        println!("leanplug {}", incremental::COMMIT);
+        return ExitCode::SUCCESS;
+    }
     let done = options(std::env::args().skip(1)).and_then(run);
     if profile::is_on() {
         profile::write(began);

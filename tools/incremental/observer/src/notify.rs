@@ -2,7 +2,7 @@
 //! tells the kernel to go on. Nothing traces the work for that, so the work can trace.
 
 use crate::child::{self, Keeper};
-use crate::guard::{ERESTARTNOINTR, Guard, Told, wake};
+use crate::guard::{self, ERESTARTNOINTR, Guard, Told, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
@@ -81,8 +81,6 @@ struct Shared {
     done: AtomicBool,
 }
 
-extern "C" fn nothing(_: c_int) {}
-
 /// Whether a stopped thread gives its processor to the one that serves it, and gets it back (Linux 6.6; an older kernel
 /// refuses that, and the stops only cost more). Where the work asks one call at a time, such a stop costs little more than half.
 /// Where several threads ask at once, the one that serves takes the next call instead of a pause, and the one that it let go
@@ -136,11 +134,7 @@ impl HandOver {
 /// Serves the stops of a filter.
 pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
     let listener = keeper.listener.as_raw_fd();
-    unsafe {
-        let mut action: sigaction = std::mem::zeroed();
-        action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
-        sigaction(wake(), &raw const action, std::ptr::null_mut());
-    }
+    guard::can_wake();
     let done = AtomicBool::new(false);
     let shared = Arc::new(Shared {
         listener,
@@ -162,10 +156,11 @@ pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
     Watching { keeper, shared, threads }
 }
 
-/// Whether no thread has the filter any more, or none has it within this time.
+/// Whether no thread has the filter any more, or none has it within this time. It answers at once when the last one lets go.
 fn is_over(listener: i32, within: Duration) -> bool {
     let mut poll = pollfd { fd: listener, events: 0, revents: 0 };
-    unsafe { libc::poll(&raw mut poll, 1, within.as_millis() as c_int) == 1 && poll.revents & POLLHUP != 0 }
+    let within = timespec { tv_sec: within.as_secs().cast_signed(), tv_nsec: within.subsec_nanos().into() };
+    unsafe { ppoll(&raw mut poll, 1, &raw const within, std::ptr::null()) == 1 && poll.revents & POLLHUP != 0 }
 }
 
 impl Shared {
@@ -194,18 +189,17 @@ impl Shared {
             }
         }
         // Before the answer, so that the thread stops behind its call and before its program goes on.
-        let is_awaited = self.world.awaits(tid, call.nr);
-        let told = self.world.guard.get().filter(|_| is_awaited).and_then(|guard| guard.tells(tid, call.nr, call.ip));
+        let asks = self.world.awaits(tid, call.nr);
+        let guard = self.world.guard.get().filter(|_| asks.is_some());
+        let told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
         if told.is_some() && self.is_hasty {
             self.hold_fast(call.id);
         }
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
-        match is_awaited {
-            true if is_made => self.world.ended(tid, told.as_ref().and_then(Told::gave)),
-            true => self.world.never_made(tid),
-            false => {}
+        if let Some(asks) = asks.filter(|_| is_made) {
+            self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }
     }
 
@@ -254,18 +248,20 @@ impl Watching {
     /// Waits for the first process. Gives how it ended, and whether another one lives on.
     pub fn wait(&mut self, pid: i32) -> (i32, bool) {
         let ended = child::wait(pid);
+        // Nothing is started from the keeper any more. Without it only processes of the work hold the filter: on Linux 6.6
+        // also one that has ended and that nobody buried, on 6.18 not. Those that were given to this process are buried
+        // before each look, also where the filter is let go at once: else they stay here.
+        self.keeper.end();
         let by = Instant::now() + LINGER;
         let mut pause = Duration::from_micros(50);
+        // The kernel lets go of the filter a moment after a thread has ended.
         loop {
             mem::bury();
-            if !mem::is_work_left() || Instant::now() > by {
+            if is_over(self.shared.listener, pause) || Instant::now() > by {
                 break;
             }
-            std::thread::sleep(pause);
             pause = (pause * 2).min(Duration::from_millis(5));
         }
-        self.keeper.end();
-        // The kernel lets go of the filter a moment after a thread has ended.
         let lives_on = !is_over(self.shared.listener, Duration::from_millis(100));
         (ended, lives_on)
     }

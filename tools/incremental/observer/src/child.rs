@@ -36,12 +36,16 @@ pub struct Child {
     pub pipes: Option<(File, File)>,
     go: OwnedFd,
     said: File,
+    /// Whether somebody waited for it. Its number can be another process's from then on.
+    waited: bool,
 }
 
 /// All that the child needs. After the fork it may take no memory and no lock.
 struct Plan {
     arguments: Vec<CString>,
     given: Vec<CString>,
+    /// Where it tries to start the program, in order ([`places`]).
+    places: Vec<CString>,
     dir: OwnedFd,
     /// The filter, where the child has to install it itself.
     filter: Option<Filter>,
@@ -52,6 +56,8 @@ struct Plan {
     go: i32,
     /// Its input and its output.
     ends: Option<(OwnedFd, OwnedFd)>,
+    /// Whether its standard error goes into its output as well.
+    errors: bool,
     /// The signals that are blocked in the thread that asked for the start.
     mask: sigset_t,
 }
@@ -83,7 +89,8 @@ fn all_signals() -> sigset_t {
 }
 
 /// Starts `command` in `dir` with exactly this environment. It waits until [`Child::go`]. `piped` gives it an input and an
-/// output of its own, and beside them only the standard error of this process; else it has all that this process has open.
+/// output of its own, and beside them only the standard error of this process, or with `errors` its own output there too;
+/// else it has all that this process has open.
 ///
 /// With a keeper it is a fork of that thread, has its filter, and ends with it. Else it ends with the thread that calls
 /// this, and installs `filter` itself.
@@ -94,6 +101,7 @@ pub fn start(
     keeper: Option<&Keeper>,
     filter: Option<Filter>,
     piped: bool,
+    errors: bool,
 ) -> Result<Child> {
     let text = |bytes: Vec<u8>| CString::new(bytes).map_err(|_| Error::from_raw_os_error(EINVAL));
     let arguments = command.iter().map(|word| text(word.as_bytes().to_vec())).collect::<Result<Vec<_>>>()?;
@@ -102,6 +110,7 @@ pub fn start(
     if arguments.is_empty() {
         return Err(Error::from_raw_os_error(EINVAL));
     }
+    let places = places(arguments[0].as_bytes(), env)?;
     let dir = text(dir.as_os_str().to_owned().into_vec())?;
     let dir = match unsafe { open(dir.as_ptr(), O_PATH | O_DIRECTORY | O_CLOEXEC) } {
         fd if fd < 0 => return Err(Error::last_os_error()),
@@ -116,7 +125,7 @@ pub fn start(
         (None, None)
     };
     let mask = block(&all_signals());
-    let plan = Plan { arguments, given, dir, filter, say, hold, go: go.as_raw_fd(), ends, mask };
+    let plan = Plan { arguments, given, places, dir, filter, say, hold, go: go.as_raw_fd(), ends, errors, mask };
     // The plan goes away with the call, and with it this process's copies of the child's ends.
     let pid = crate::mem::own(|| match keeper {
         Some(keeper) => keeper.fork(plan),
@@ -129,22 +138,48 @@ pub fn start(
         wait(pid);
         return Err(error);
     }
-    Ok(Child { pid, pipes, go, said })
+    Ok(Child { pid, pipes, go, said, waited: false })
+}
+
+/// The paths at which the child tries to start `program`, in order, as `execvp` does in a process that has exactly the
+/// environment `env`: the path itself where it has a slash, else the program in each directory of `PATH` there
+/// (`/bin:/usr/bin` where it has none, as glibc takes), an empty one being this directory. `execvpe` of glibc would look
+/// in the `PATH` of this process instead, and Lake looks in that of the step.
+fn places(program: &[u8], env: &[(String, OsString)]) -> Result<Vec<CString>> {
+    let text = |bytes: Vec<u8>| CString::new(bytes).map_err(|_| Error::from_raw_os_error(EINVAL));
+    if program.is_empty() {
+        return Err(Error::from_raw_os_error(ENOENT));
+    }
+    if program.contains(&b'/') {
+        return Ok(vec![text(program.to_vec())?]);
+    }
+    let path = env.iter().find(|(name, _)| name == "PATH").map_or(&b"/bin:/usr/bin"[..], |(_, value)| value.as_bytes());
+    let dirs = path.split(|byte| *byte == b':').map(|dir| if dir.is_empty() { &b"."[..] } else { dir });
+    dirs.map(|dir| text([dir, b"/", program].concat())).collect()
 }
 
 /// Forks this thread, in which all signals have to be blocked. Gives the number of the child.
 fn fork(plan: Plan) -> Result<i32> {
-    let (arguments, given) = (pointers(&plan.arguments), pointers(&plan.given));
+    let (arguments, given, places) = (pointers(&plan.arguments), pointers(&plan.given), pointers(&plan.places));
+    // The words for `sh` where a program has no `#!`: its path comes in place of the second.
+    let mut script = vec![c"/bin/sh".as_ptr(), std::ptr::null()];
+    script.extend_from_slice(&arguments[1..]);
     // SAFETY: the child calls nothing that takes a lock or memory until its exec.
     match unsafe { syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0) } as i32 {
-        0 => unsafe { be_the_child(&plan, &arguments, &given) },
+        0 => unsafe { be_the_child(&plan, &arguments, &given, &places[..places.len() - 1], &mut script) },
         pid if pid < 0 => Err(Error::last_os_error()),
         pid => Ok(pid),
     }
 }
 
 /// What the child does until its program starts.
-unsafe fn be_the_child(plan: &Plan, arguments: &[*const c_char], given: &[*const c_char]) -> ! {
+unsafe fn be_the_child(
+    plan: &Plan,
+    arguments: &[*const c_char],
+    given: &[*const c_char],
+    places: &[*const c_char],
+    script: &mut [*const c_char],
+) -> ! {
     unsafe {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         // Else the wait below never ends where the recorder ended before the last line.
@@ -167,16 +202,33 @@ unsafe fn be_the_child(plan: &Plan, arguments: &[*const c_char], given: &[*const
             say(-errno());
         }
         let has_ends = plan.ends.as_ref().is_none_or(|(input, output)| {
-            dup2(input.as_raw_fd(), 0) >= 0 && dup2(output.as_raw_fd(), 1) >= 0 && close_the_rest()
+            dup2(input.as_raw_fd(), 0) >= 0
+                && dup2(output.as_raw_fd(), 1) >= 0
+                && (!plan.errors || dup2(output.as_raw_fd(), 2) >= 0)
+                && close_the_rest()
         });
         say(if has_ends { 0 } else { -errno() });
         // By a call that hardly any program makes, so that hiding a common one does not hide this.
         syscall(SYS_faccessat, AT_FDCWD, CANARY.as_ptr(), F_OK);
         block(&plan.mask);
-        // Until its program starts it has the handlers of the recorder's own program, and one of them can end this
-        // call.
-        while execvpe(arguments[0], arguments.as_ptr(), given.as_ptr()) != 0 && errno() == EINTR {}
-        _exit(127);
+        // Until its program starts it has the handlers of the recorder's own program, and one of them can end a call. As
+        // `execvp` does: on to the next place where nothing is there or it may not run, and a program without `#!`
+        // runs with `sh`.
+        let mut denied = false;
+        for place in places {
+            while execve(*place, arguments.as_ptr(), given.as_ptr()) != 0 && errno() == EINTR {}
+            match errno() {
+                EACCES => denied = true,
+                ENOEXEC => {
+                    script[1] = *place;
+                    while execve(c"/bin/sh".as_ptr(), script.as_ptr(), given.as_ptr()) != 0 && errno() == EINTR {}
+                    break;
+                }
+                ENOENT | ENOTDIR | ESTALE | ENODEV | ETIMEDOUT => {}
+                _ => break,
+            }
+        }
+        _exit(if denied { 126 } else { 127 });
     }
 }
 
@@ -300,9 +352,15 @@ impl Child {
         hear(&mut self.said, self.pid)
     }
 
-    /// Ends the process and all that is below it.
+    /// The process has ended, and somebody waited for it. Its number can be another process's from now on, and what it
+    /// started went to this process when it ended. So nothing is ended or waited for by that number any more.
+    pub fn waited(&mut self) {
+        self.waited = true;
+    }
+
+    /// Ends the process and all that is below it, unless somebody waited for it already.
     pub fn kill(&mut self) {
-        if self.pid > 0 {
+        if self.pid > 0 && !self.waited {
             // First each is stopped, so that none starts another one while this looks for them.
             let mut all = Vec::new();
             for _ in 0..100 {
@@ -366,4 +424,24 @@ pub fn wait(pid: i32) -> i32 {
 /// How a process ended, as a shell says it.
 pub fn code(status: i32) -> i32 {
     if WIFEXITED(status) { WEXITSTATUS(status) } else { 128 + WTERMSIG(status) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After the wait, the number of the process can be another process's. Nothing of that one is stopped, ended or
+    /// waited for.
+    #[test]
+    fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
+        let mut child = Child { pid: other.id().cast_signed(), pipes: None, go: go.into(), said, waited: false };
+        child.waited();
+        child.kill();
+        drop(child);
+        assert_eq!(other.try_wait().unwrap(), None, "the other process at that number runs on");
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
 }

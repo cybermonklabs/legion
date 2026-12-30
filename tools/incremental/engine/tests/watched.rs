@@ -55,18 +55,24 @@ impl Project {
     }
 
     fn run(&self) -> BTreeMap<String, String> {
+        self.said().0
+    }
+
+    /// What [`Project::run`] gives, and what the engine wrote to standard error.
+    fn said(&self) -> (BTreeMap<String, String>, String) {
         let mut engine = self.engine("run");
         engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
         engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
         let ran = engine.output().unwrap();
-        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(ran.status.success(), "{errors}");
         let lines = String::from_utf8(ran.stdout).unwrap();
         let line = |line: &str| {
             let (word, rest) = line.split_once(' ')?;
             let (unit, why) = rest.trim_start().split_once(": ")?;
             Some((unit.to_owned(), format!("{word}: {why}")))
         };
-        lines.lines().map(|one| line(one).unwrap()).collect()
+        (lines.lines().map(|one| line(one).unwrap()).collect(), errors)
     }
 
     /// The units that ran.
@@ -416,6 +422,24 @@ fn a_fact_of_the_machine_that_is_accepted_is_named_and_not_compared() {
     let record = project.records("name")[0].to_string();
     assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
     assert_eq!(project.ran(), NONE);
+}
+
+/// Only the very text of a fact counts, or a beginning that ends with `*`. An accept that took nothing while a text began with
+/// it is named at the end of the run: else a line that took a beginning before would stop working in silence.
+#[test]
+fn an_accept_that_took_nothing_while_a_text_began_with_it_is_named() {
+    let mut project = Project::new(&["name=shell:uname"], &["--watch", "--accept", "host: unam"]);
+    let (_, errors) = project.said();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"host":"uname"}"#) && !record.contains("host: unam"), "{record}");
+    let line = r#"--accept "host: unam" took nothing in this run, and "host: uname" begins with it"#;
+    assert!(errors.contains(line), "{errors}");
+    project.options = vec!["--watch", "--accept", "host: unam*"];
+    let project = Project { scratch: Scratch::new(), ..project };
+    let (_, errors) = project.said();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
+    assert!(!errors.contains("took nothing"), "{errors}");
 }
 
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
@@ -1089,4 +1113,241 @@ kill $!
     assert_eq!(project.run()["one"], "ran: it has no record");
     assert_eq!(project.records("one")[0]["complete"], json!(true));
     assert_eq!(project.ran(), NONE);
+}
+
+/// A unit reads a file twice through links, and nobody declared it. Somebody turns one of the links after the first time and turns it
+/// back after the second. The recorder looks at the file once for the unit, and all is at the end as it was at that look. So only the
+/// time of the link says that the unit can have read something else. The same without a turn, and turned and turned back between two
+/// runs, keeps the unit.
+#[test]
+fn an_undeclared_file_behind_a_link_that_was_turned_and_turned_back_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    for (path, link, [there, elsewhere]) in [
+        ("l/in", "l", ["v1", "v2"]),
+        ("l/s/in", "l", ["v1", "v2"]),
+        ("ll/in", "ll", ["l", "v2"]),
+        ("ll/in", "l", ["v1", "v2"]),
+    ] {
+        let line = format!(
+            "cat {path}; : > memory/first; {}; cat {path}; : > memory/second; {}",
+            waits("turned"),
+            waits("back")
+        );
+        let line: &'static str = format!("twice=shell:{line}").leak();
+        let mut project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        for (dir, text) in [("v1", "1"), ("v2", "2")] {
+            project.scratch.write(&format!("{dir}/in"), text);
+            project.scratch.write(&format!("{dir}/s/in"), text);
+        }
+        for (to, at) in [("v1", "l"), ("l", "ll")] {
+            std::os::unix::fs::symlink(to, project.scratch.path(at)).unwrap();
+        }
+        let turn = |to: &str| {
+            std::os::unix::fs::symlink(to, project.scratch.path("next")).unwrap();
+            fs::rename(project.scratch.path("next"), project.scratch.path(link)).unwrap();
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |turns: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, to) in [("first", "turned", elsewhere), ("second", "back", there)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if turns {
+                            turn(to);
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                (!ran.is_empty()).then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        let case = format!("{path} by {link}");
+        assert!(read(run(true), "12"), "{case}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "11"), "{case}: it read something else in between");
+        assert_eq!(run(false), None, "{case}: nothing changed");
+        turn(elsewhere);
+        turn(there);
+        assert_eq!(run(false), None, "{case}: it leads there again");
+        turn(elsewhere);
+        assert!(read(run(false), "22"), "{case}: it leads elsewhere");
+    }
+}
+
+/// The same for a file, which somebody writes, or puts another one in its place, and undoes that. The unit before this one read the file too,
+/// so what it holds is known in this run, and at the end only its time says that it was another one for a while.
+#[test]
+fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    // The others said before that they need the file, and write it anew with the text that was there at first. For the file of the last
+    // one the plug-in answers, so the recorder says nothing of it.
+    let units =
+        [("in", "shell:", ""), ("in", "needs:in:", "; echo 1 > in"), ("gone", "needs:gone:", "; echo 1 > gone")];
+    let strangers = [
+        ("written", "echo 2 > in", "echo 1 > in"),
+        ("with its old time", "touch -r in old; echo 2 > in; touch -r old in", "echo 1 > in; touch -r old in"),
+        ("another one in its place", "mv in old; echo 2 > in", "mv old in"),
+        ("written, and only the unit writes it back", "echo 2 > in", ":"),
+    ];
+    let cases = units.iter().flat_map(|unit| strangers.iter().map(move |stranger| (unit, stranger)));
+    for ((path, kind, writes), (how, does, undoes)) in cases {
+        if writes.is_empty() && *undoes == ":" {
+            continue; // nobody writes it back
+        }
+        let [does, undoes] = [does, undoes].map(|line| line.replace(" in", &format!(" {path}")));
+        let (changed, back) = (waits("changed"), waits("back"));
+        let line = format!("cat {path}; : > memory/first; {changed}; cat {path}; : > memory/second; {back}{writes}");
+        let line: &'static str = format!("twice={kind}{line}").leak();
+        let how = format!("{kind}, {how}");
+        let mut project =
+            Project::new(&["before=shell:cat in", line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        ["in", path].iter().for_each(|path| project.scratch.write(path, "1\n"));
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |changes: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, line) in [("first", "changed", &does), ("second", "back", &undoes)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if changes {
+                            let mut sh = Command::new("/bin/sh");
+                            assert!(
+                                sh.args(["-c", line]).current_dir(project.scratch.path("")).status().unwrap().success()
+                            );
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                let has_run = ran.iter().any(|unit| unit == "twice");
+                has_run.then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        assert!(read(run(true), "1\\n2\\n"), "{how}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "1\\n1\\n"), "{how}: it read something else in between");
+        // Where only the plug-in answers for the file, nobody saw what the unit read of it.
+        assert_eq!(run(false).is_none(), *path == "in", "{how}: nothing changed");
+    }
+}
+
+/// A unit can give a file that it reads another name, or another time, and what the file holds stays. So the unit comes to rest, and other
+/// content still runs it.
+#[test]
+fn a_unit_that_gives_its_file_another_stamp_itself_comes_to_rest() {
+    for own in ["ln in k; rm k", "ln in k; mv k j; rm j", "touch in", "chmod 644 in"] {
+        let line: &'static str = format!("own=shell:cat in; {own}; cat in; {own}").leak();
+        let project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        for text in ["1", "2"] {
+            project.scratch.write("in", text);
+            assert_eq!(project.ran(), ["own"], "{own}: the file holds {text}");
+            assert_eq!(project.ran(), Vec::<String>::new(), "{own}: nothing else changed");
+        }
+    }
+}
+
+/// A tool can set its link anew in each run, or change its time or its owner. The link leads where it led, so the unit comes to rest, and
+/// a link that leads elsewhere still runs it.
+#[test]
+fn a_unit_that_changes_a_link_on_its_way_itself_comes_to_rest() {
+    for own in [
+        "rm l; ln -s v1 l",
+        "ln -s v1 next; mv -T next l",
+        "touch -h l",
+        "chown -h $(id -u) l",
+        "ln -P l other; rm other",
+    ] {
+        let line: &'static str = format!("own=shell:cat l/in; {own}; cat l/in; {own}").leak();
+        let project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        for (dir, text) in [("v1", "1"), ("v2", "2")] {
+            project.scratch.write(&format!("{dir}/in"), text);
+        }
+        let turn = |to: &str| {
+            let _ = fs::remove_file(project.scratch.path("l"));
+            std::os::unix::fs::symlink(to, project.scratch.path("l")).unwrap();
+        };
+        turn("v1");
+        assert_eq!(project.ran(), ["own"], "{own}");
+        assert_eq!(project.ran(), Vec::<String>::new(), "{own}: nothing else changed");
+        turn("v1");
+        assert_eq!(project.ran(), Vec::<String>::new(), "{own}: a new link that leads there too");
+        turn("v2");
+        assert_eq!(project.ran(), ["own"], "{own}: it leads elsewhere");
+    }
+}
+
+/// A formatter writes its own input anew, mostly with the text that was there. What the unit read is what the file holds, so it comes to
+/// rest, whether it said before that it needs the file or not.
+#[test]
+fn a_unit_that_writes_what_it_read_anew_with_the_same_text_comes_to_rest() {
+    let mut wrong = Vec::new();
+    for how in ["shell:", "needs:in:"] {
+        for line in [
+            "cat in; echo 1 > in",
+            "cat in; echo 1 > in; cat in",
+            "echo 1 > in",
+            "cat in; echo 1 > next; mv next in",
+            "cat in; touch in",
+        ] {
+            let unit: &'static str = format!("own={how}{line}").leak();
+            let mut project = Project::new(&[unit], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+            project.hands_out = true;
+            project.scratch.write("in", "1\n");
+            std::thread::sleep(Duration::from_millis(60));
+            let runs: Vec<String> = (0..3).map(|_| project.run()["own"].clone()).collect();
+            project.scratch.write("in", "2\n");
+            let changed = project.run()["own"].clone();
+            println!("{how}{line}: {runs:?}, then {changed}");
+            if !runs[0].starts_with("ran") || !runs[1].starts_with("kept") || !runs[2].starts_with("kept") {
+                wrong.push(format!("{how}{line}: {runs:?}"));
+            }
+            if !changed.starts_with("ran") && line != "echo 1 > in" {
+                wrong.push(format!("{how}{line}: it holds something else: {changed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A unit that said that it needs a file, and left something else in it than what it read, runs again also where somebody puts back
+/// what it read: what it wrote is gone then.
+#[test]
+fn a_unit_that_wrote_something_else_over_what_it_read_runs_again_where_that_is_put_back() {
+    for line in ["cat in; echo 2 > in", "cat in; echo 2 > next; mv next in"] {
+        let unit: &'static str = format!("own=needs:in:{line}").leak();
+        let mut project = Project::new(&[unit], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(project.run()["own"].starts_with("ran"), "{line}: it has no record");
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        let back = project.run()["own"].clone();
+        println!("{line}, and 1 is back: {back}");
+        assert!(back.starts_with("ran"), "{line}: {back}");
+    }
 }

@@ -89,6 +89,17 @@ def link(path, to):
     return step
 
 
+def hard_link(there, new):
+    """Another name of the file that is there, where that name is not there yet."""
+
+    def step(one):
+        if (one.tree / there).exists() and not (one.tree / new).exists():
+            (one.tree / new).parent.mkdir(parents=True, exist_ok=True)
+            os.link(one.tree / there, one.tree / new)
+
+    return step
+
+
 def also(*steps):
     return lambda one: [step(one) for step in steps]
 
@@ -322,6 +333,20 @@ TOOLED = TOML + '\n[[require]]\nname = "tools"\npath = "tools"\n'
 MORE = '\n[[lean_lib]]\nname = "Tools"\nroots = ["Tools.More"]\n'
 SHARES = "import Tools.Hammer\n\ndef Garden.a : Nat := hammer\n"
 HAMMER = "import Tools\n\ndef Garden.a : Nat := hammer\n#eval Garden.a\n"
+# A package whose build directory is a link to that of the project, so that one directory is a place of each package, and the module
+# `Spade` that goes from the project to the package. Its `.ilean` is the same in both, and its other files are not.
+LINKED = 'name = "tools"\nbuildDir = "blink"\n\n[[lean_lib]]\nname = "Tools"\n'
+SPADE = "def spade : Nat := 3\n"
+OF_SPADE = '\n[[lean_lib]]\nname = "Spade"\n'
+SPADED = files() | {"lakefile.toml": TOOLED + LIB + OF_SPADE, "Garden.lean": "import Garden.B\nimport Spade\n", "Spade.lean": SPADE, "tools/lakefile.toml": LINKED, "tools/Tools.lean": TOOLS["Tools.lean"]}
+
+
+def spade_moves(to_tools):
+    """`Spade` goes to the package, or back to the project."""
+    there, here = ("tools/Spade.lean", "Spade.lean") if to_tools else ("Spade.lean", "tools/Spade.lean")
+    return also(write("lakefile.toml", TOOLED + LIB + ("" if to_tools else OF_SPADE)), write("tools/lakefile.toml", LINKED + (OF_SPADE if to_tools else "")), remove(here), write(there, SPADE))
+
+
 # Compile-time code that looks for a module in one directory after another. An earlier one counts, also when it has only a directory of
 # the first part of the name.
 SEARCH = 'let path : Lean.SearchPath := ["first", "second"]\n  ' + SAY('(← path.findModuleWithExt "olean" `Seed).getD "nowhere"')
@@ -444,6 +469,7 @@ MOVES = '  discard <| (IO.FS.rename "box/old" "box/new").toBaseIO\n'
 WAITS = "nothing starts twice in one run for that: the next run starts it"
 AFTER = " changed after it had run, and nothing starts twice"
 MEANWHILE = " changed while it ran: the next run starts it"
+APART = "UNKNOWN: the two did not compile at the same time"
 RAN_TWICE = "it ran twice in this run, and the second time what it wrote the first time was there"
 SECOND = "; it had run in this run already, and this was its second start"
 # This reads an output of `Late`, which imports it and so always compiles after it, and says whether that is the one of an older source
@@ -481,7 +507,7 @@ def peeks(what, steps, acts, **settings):
     return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, **{"found_by": ("files",)} | settings)
 
 
-def changes_meanwhile(what, look, was, change, place, because, faults=("during",), named=None, reader=None, text="new", is_of_ours=False, **more):
+def changes_meanwhile(what, look, was, change, place, because, faults=("during",), named=None, reader=None, text="new", is_of_ours=False, first=(), **more):
     """A case in which compile-time code of `Reader` looks at something, opens `box/now` and does not end for 10 s, and that of
     `Writer`, once somebody has `box/now` open, renames a file to `place`, which no record tells. So that changes while `Reader`
     compiles, whichever of the two is faster. `Reader` writes nothing and looks once only, so that its record holds all that it did,
@@ -519,9 +545,162 @@ def changes_meanwhile(what, look, was, change, place, because, faults=("during",
         because={"nothing changes after it": {"Garden.Reader": because}},
         kept={"nor now": ("Garden.A", "Garden.B", "Garden.Reader", "Garden.Writer")},
         meanwhile={"it changes meanwhile": (("Garden.Reader", named or place),)},
+        first=list(first),
         # as in `written-beside`
         lake=False,
         found_by=(*faults, "meanwhile"),
+    )
+
+
+# How two modules that compile at the same time name one file: the name that `Writer` uses, the one that `Reader` uses, and what makes the
+# second one of the first.
+NAMES = {
+    "one-name": ("one/note", "one/note", nothing),
+    "hard-link": ("one/note", "two/note", hard_link("one/note", "two/note")),
+    "linked-directory": ("one/note", "two/note", link("two", "one")),
+}
+LOOKS = """private def look : IO String := do
+  match ← (IO.FS.readFile "{}").toBaseIO with
+  | .ok text => return text
+  | .error _ => return "nothing"
+""".format
+# `Writer` waits for the moment in which `Reader` has `box/now` open.
+MEETS = f"""let mut is_so := false
+    for _ in [0:600] do
+      if is_so then
+        break
+      is_so ← isOpen "box/now"
+      if !is_so then
+        IO.sleep 100
+    unless is_so do
+      throwError "{APART}"
+    """
+
+
+def at_once(name):
+    """The two names of the file, what makes the second one, and the sources of `Reader` and `Writer` that do this. Each has a function
+    `look` for the file by its own name."""
+    first, second, both = NAMES[name]
+    reader = lambda act: f"import Lean.Elab.Command\n\n{LOOKS(second)}\nrun_cmd do\n{act}"
+    writer = lambda act: f"import Lean.Elab.Command\n\n{IS_OPEN}\n{LOOKS(first)}\nrun_cmd do\n{act}"
+    return first, second, both, reader, writer
+
+
+def places(name):
+    """The directories of the two names, each with a file that nobody asks for."""
+    return {"one/other": ""} | ({"two/other": ""} if name == "hard-link" else {})
+
+
+def sees_once(name, what, was):
+    """`Reader` looks at the file once and compiles for 8 s more, and in that time `Writer` changes it. Both do so only once, so that the
+    next record of each says nothing of anything else. Later `Writer` changes the file again, in a build in which `Reader` was kept until
+    then. At the end all that is in the first build of all: no earlier record says there what the file was before `Reader` began, so only
+    the time of the change shows it."""
+    first, second, both, reader, writer = at_once(name)
+    links = f'\n    IO.FS.hardLink "{first}" "{second}"' if name == "hard-link" and was == "nothing" else ""
+    is_now = f'if (← look) == "{was}" && (← System.FilePath.pathExists "box/now") then\n    '
+    now = lambda text: lambda one: also(write(first, text), both)(one) if one.name == "nothing" else None
+    again = f'  unless (← look) == "newer" do\n    IO.FS.writeFile "{first}" "newer"\n'
+    sources = {
+        "Garden/Reader.lean": reader(f'  let was ← look\n  Lean.logInfo was\n  {is_now.replace("(← look)", "was")}let hand ← IO.FS.Handle.mk "box/now" .read\n    IO.sleep 8000\n    discard <| hand.getLine\n'),
+        "Garden/Writer.lean": writer(f'  {is_now}{MEETS}IO.FS.writeFile "{first}" "new"{links}\n'),
+    }
+    every = ("Garden.A", "Garden.B", "Garden.Reader", "Garden.Writer")
+    as_it_was = also(remove(first), remove(second)) if was == "nothing" else also(write(first, was), both)
+    return Case(
+        f"{what}, {SPELLED[name]}",
+        files(**sources) | places(name) | ({} if was == "nothing" else {first: was}),
+        [
+            ("they compile at the same time", write("box/now", "")),
+            ("nothing changes after it", now("new")),
+            ("nor now", nothing),
+            ("the file changes again", also(write("Garden/Writer.lean", writer(again)), now("newer"))),
+            ("nothing changes after that", nothing),
+            ("nor then", nothing),
+            ("they do so in the first build of all", also(as_it_was, write("Garden/Writer.lean", sources["Garden/Writer.lean"]), forget)),
+            ("nothing changes after the first build", now("new")),
+        ],
+        first=[both],
+        because=dict.fromkeys(("nothing changes after it", "the file changes again", "nothing changes after the first build"), {"Garden.Reader": ""}),
+        kept={"nor now": every, "nothing changes after that": ("Garden.A", "Garden.B", "Garden.Reader"), "nor then": every},
+        meanwhile=dict.fromkeys(("they compile at the same time", "they do so in the first build of all"), (("Garden.Reader", second),)),
+        # as in `written-beside`
+        lake=False,
+        found_by=("late", "meanwhile") if was == "nothing" else ("during", "meanwhile") if name == "one-name" else ("during", "by-name", "meanwhile"),
+    )
+
+
+def meets(name, what, reads, act, acts_later, is_there=False, found_by=()):
+    """`Reader` and `Writer` do their part in each build, and in each at the same time: `reads` is what `Reader` does around the moment in
+    which it has `box/now` open, and `act` what `Writer` does then, and `acts_later` in the last two builds. Nobody can tell for either of
+    them whether the next compile finds the same."""
+    first, second, both, reader, writer = at_once(name)
+    does = lambda act: writer(f'  if ← System.FilePath.pathExists "box/now" then\n    {MEETS}{act}\n')
+    back = also(both, hard_link(second, first)) if name == "hard-link" else both
+    return Case(
+        f"{what}, {SPELLED[name]}",
+        files(**{"Garden/Reader.lean": reader('  if ← System.FilePath.pathExists "box/now" then\n    ' + reads), "Garden/Writer.lean": does(act)}) | places(name) | ({first: "old"} if is_there else {}),
+        [
+            ("they compile at the same time", also(back, write("box/now", ""))),
+            ("they do it again", back),
+            ("the other one does something else", also(back, write("Garden/Writer.lean", does(acts_later)))),
+            ("they do that again", back),
+        ],
+        first=[both],
+        never=("Garden.Reader", "Garden.Writer"),
+        # as in `written-beside`
+        lake=False,
+        found_by=found_by,
+    )
+
+
+SPELLED = {"one-name": "both by one name", "hard-link": "one of them by a hard link", "linked-directory": "one of them by a link of the directory"}
+HOLDS = 'let hand ← IO.FS.Handle.mk "box/now" .read\n    IO.sleep 5000\n    '
+ENDS = "\n    discard <| hand.getLine\n"
+
+
+def writes_first(name):
+    first, second, _ = NAMES[name]
+    says = f'let now ← look\n    if now == "mine" then\n      throwError "{APART}"\n    Lean.logInfo now'
+    act = lambda text: f'IO.FS.writeFile "{first}" "{text}"'
+    return meets(
+        name,
+        "a module writes a file, another one writes over it, and the first one reads it again",
+        f'IO.FS.writeFile "{second}" "mine"\n    {HOLDS}{says}{ENDS}',
+        act("theirs"),
+        act("another one of theirs"),
+        is_there=True,
+        found_by=("own-writes",),
+    )
+
+
+def loses(name):
+    first, second, _ = NAMES[name]
+    # Where another name of the file is gone, its own one is still there.
+    is_apart = f'now == "mine" && (← System.FilePath.pathExists "{first}")' if name == "hard-link" else 'now == "mine"'
+    return meets(
+        name,
+        "a module makes a file, another one removes it, and the first one looks for it",
+        f'IO.FS.writeFile "{second}" "mine"\n    {HOLDS}let now ← look\n    if {is_apart} then\n      throwError "{APART}"\n    Lean.logInfo now{ENDS}',
+        f'IO.FS.removeFile "{first}"',
+        f'IO.FS.writeFile "{first}" "theirs"',
+        is_there=name == "hard-link",
+        found_by=("own-writes",),
+    )
+
+
+def finds(name):
+    first, second, _ = NAMES[name]
+    is_hard = name == "hard-link"
+    makes = lambda text: f'IO.FS.writeFile "{first}" "{text}"' + (f'\n    IO.FS.hardLink "{first}" "{second}"' if is_hard else "")
+    takes = f'\n    IO.sleep 7500\n    IO.FS.removeFile "{first}"' + (f'\n    IO.FS.removeFile "{second}"' if is_hard else "") + f'\n    unless ← isOpen "box/now" do\n      throwError "{APART}"'
+    return meets(
+        name,
+        "a module finds no file, another one makes it, the first one finds it, and the other one takes it away again",
+        f'let was ← look\n    {HOLDS}let now ← look\n    if now == was then\n      throwError "{APART}"\n    Lean.logInfo m!"{{was}}, then {{now}}"\n    IO.sleep 6000{ENDS}',
+        makes("new") + takes,
+        makes("another") + takes,
+        found_by=("late",),
     )
 
 
@@ -839,6 +1018,16 @@ CASES = {
         # Lake keeps `Garden.List` on the listing from before: it compares what a module read before anything of this build ran.
         lake=False,
     ),
+    "written-beside-by-a-link": Case(
+        "compile-time code writes in a directory that compile-time code of another module lists by a link",
+        files(**{"Garden/Give.lean": WRITES(""), "Garden/List.lean": LISTS.replace('"shared"', '"other"')}) | {"shared/kept": ""},
+        [("nothing changes", nothing), ("one more entry is written", write("Garden/Give.lean", WRITES('  IO.FS.writeFile "shared/two" "two"\n')))],
+        first=[link("other", "shared")],
+        unordered=("Garden.List",),
+        # as in `written-beside`
+        lake=False,
+        found_by=("listings",),
+    ),
     "written-by-rename": unsaid("compile-time code renames a file into a directory that compile-time code of another module lists", "\n" + BY_RENAME),
     "written-by-program": unsaid("a program that compile-time code starts writes in a directory that compile-time code of another module lists", "\n" + BY_PROGRAM),
     "written-by-native-code": unsaid(
@@ -974,6 +1163,46 @@ CASES = {
         # Lean's record says that nothing was there, so only what does not ask for it before the end misses the change.
         faults=("late",),
     ),
+    "read-while-renamed-by-a-link": changes_meanwhile(
+        "a file changes under another name than the one by which a module has read it that still compiles, and nobody says so",
+        'IO.FS.readFile "two/note"',
+        "old",
+        write("one/note", "new"),
+        "one/note",
+        'two/note"} changed while it ran',
+        named="two/note",
+        first=[link("two", "one")],
+        **{"one/note": "old"},
+    ),
+    "listed-while-renamed-by-a-link": changes_meanwhile(
+        "a file comes into a directory under another name than the one by which a module has listed it that still compiles, and nobody says so",
+        'return toString (← System.FilePath.readDir "two").size',
+        "1",
+        write("one/note", "new"),
+        "one/note",
+        'two"} changed while it ran',
+        named="two",
+        first=[link("two", "one")],
+        **{"one/other": ""},
+    ),
+    "missed-while-renamed-by-a-link": changes_meanwhile(
+        "a file comes under another name than the one by which a module has not found it that still compiles, and nobody says so",
+        'return toString (← System.FilePath.pathExists "two/late")',
+        "false",
+        write("one/late", "new"),
+        "one/late",
+        "",
+        # as in `missed-while-renamed`
+        faults=("late",),
+        named="two/late",
+        first=[link("two", "one")],
+        **{"one/other": ""},
+    ),
+    **{f"reads-at-once-{name}": sees_once(name, "a file changes while a module still compiles that has read it", "old") for name in NAMES},
+    **{f"misses-at-once-{name}": sees_once(name, "a file comes while a module still compiles that has not found it", "nothing") for name in NAMES},
+    **{f"writes-at-once-{name}": writes_first(name) for name in NAMES},
+    **{f"loses-at-once-{name}": loses(name) for name in NAMES},
+    **{f"finds-at-once-{name}": finds(name) for name in NAMES},
     "source-while-renamed": changes_meanwhile(
         "the source of a module changes while it compiles",
         'return toString ((← IO.FS.readFile "Garden/Reader.lean").splitOn "another").length',
@@ -1174,6 +1403,21 @@ CASES = {
             ("its module changes", write("shed/Garden/A.lean", "def Garden.a : Nat := 6\n")),
             ("it goes", write("lakefile.toml", TOML + LIB)),
         ],
+    ),
+    "package-by-a-link": Case(
+        "a module goes to a package whose build directory is a link to that of the project, and its .olean is taken away",
+        SPADED,
+        [("it goes to the package", spade_moves(True)), (".olean of Spade", in_build("gone", ".olean", module="Spade")), ("nothing changes", nothing)],
+        first=[link("tools/blink", "../.lake/build")],
+        packages=("tools",),
+        lake=False,
+    ),
+    "package-by-a-link-and-back": Case(
+        "a module goes to a package whose build directory is a link to that of the project, and back",
+        SPADED,
+        [("it goes to the package", spade_moves(True)), ("and back", spade_moves(False)), ("nothing changes", nothing), ("it goes again", spade_moves(True)), ("nor now", nothing)],
+        first=[link("tools/blink", "../.lake/build")],
+        packages=("tools",),
     ),
     "two-libraries": Case(
         "two libraries that have a module, with other settings",
@@ -1604,6 +1848,9 @@ class World:
         gives, says = right.given(), f": {complaint(ours.said)}"
         if ours.exit < 0:
             return "WRONG", f"it ended by the signal {-ours.exit}{says}", ours.ran
+        # Where only one of the two compiled, the other one was kept, and that is judged below.
+        if APART in right.said or APART in ours.said and "Garden.Reader" in ours.ran:
+            return "NOT JUDGED", APART, ours.ran
         # Lake does not say what it has, and leaves the older files of what failed
         has = ours.has if ours.has is not None else ours.given() & gives if ours.exit and right.exit else ours.given()
         told = bool(case.says) and case.says in ours.said

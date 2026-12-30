@@ -4,6 +4,7 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry. The content of a symbolic link is
 //! `link …`, with where it leads: an output that is a link is kept as that link, and not as what it leads to.
 
+use crate::accept;
 use crate::apart::apart;
 use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
@@ -11,7 +12,7 @@ use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places, lexical};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, may, variables};
+use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, read_link, variables};
 use crate::stays::Stays;
 use crate::{Error, On, Result};
 use memchr::memmem;
@@ -253,6 +254,13 @@ pub struct Way {
     end: PathBuf,
 }
 
+impl Way {
+    /// Where the path ends, without a link and without `..`.
+    pub fn end(&self) -> &Path {
+        &self.end
+    }
+}
+
 /// The path of a question, or of an output, with all that says what is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct At {
@@ -322,6 +330,15 @@ impl<'w> Ways<'w> {
         // A right is one of the path itself, however much is written below it.
         let has_below = !matches!(question, Question::File(_) | Question::Link(_) | Question::May(..));
         Some(At { path, has_below, way })
+    }
+
+    /// How the directory with this path leads elsewhere, which is as [`Path::components`] gives it. An output in it that is
+    /// there by its name lies where this ends ([`Ways::of_output`]).
+    pub fn of_dir(&mut self, dir: &Path) -> Option<Rc<Way>> {
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths + 1, dirs));
+        self.left = LINKS;
+        self.dir(dir)
     }
 
     /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which
@@ -574,9 +591,9 @@ impl Stamp {
         crate::clock::is_since(self.changed, time)
     }
 
-    /// Whether what has this stamp can change again and keep it, where `looked` is from before the look that found it.
-    fn is_young(&self, looked: SystemTime) -> bool {
-        crate::clock::is_young(self.changed, looked)
+    /// Reads something of what has this stamp, and says whether that may be kept for it ([`crate::clock::read_for`]).
+    fn read_for<T>(&self, path: &Path, read: impl FnOnce() -> T) -> (T, bool) {
+        crate::clock::read_for(path, self.changed, read)
     }
 
     /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
@@ -1166,9 +1183,9 @@ impl World {
             if !is_fresh {
                 return kept.clone();
             }
-            return fs::read_link(path).ok();
+            return read_link(path).ok();
         }
-        let found = fs::read_link(path).ok();
+        let found = read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.links.insert(bytes(path).to_vec(), found.clone());
             if let Some(by_path) = &mut looks.by_path {
@@ -1320,7 +1337,12 @@ impl World {
     /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
         let mut seen = self.seen.borrow_mut();
-        seen.files.extend(stamps.files);
+        // A store knows many files, and to put each into another map takes longer than to read them.
+        if seen.files.is_empty() {
+            seen.files = stamps.files;
+        } else {
+            seen.files.extend(stamps.files);
+        }
         if !stamps.whose.is_empty() {
             seen.whose = stamps.whose;
         }
@@ -1457,7 +1479,7 @@ impl World {
                 self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
                 return Some(now);
             }
-            Question::Accepted(what) if accepts(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
+            Question::Accepted(what) if accept::takes(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
@@ -1967,6 +1989,17 @@ impl World {
         walk.is
     }
 
+    /// Whether what is at this very place is another one than at this moment, or something below it where `has_below` says so.
+    /// How a path leads there does not count.
+    pub(crate) fn is_new(&self, at: &Path, has_below: bool, moment: Moment) -> bool {
+        let mut walk = Walk { world: self, moment, is_known: false, links: LINKS, is: Since::Same, puts: false };
+        if has_below {
+            walk.all(at);
+            return walk.is == Since::Changed;
+        }
+        self.there(at, false).is_ok_and(|there| walk.changed(&there))
+    }
+
     /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
     /// put into a directory, or taken out, changes no answer that only says that the directory is there.
     pub fn came_since(&self, question: &Question, moment: Moment) -> bool {
@@ -2116,10 +2149,10 @@ impl World {
             }
             may = known.may;
         }
-        let content = read()?;
-        // The stamp and the content are of the same look, and the time that counts is that look's: a file that changed
-        // within a tick of it can change again and keep its stamp.
-        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.is_young(looked) && !is_made_up() {
+        let is_unsure = may_be_in_a_write(path, there, looked);
+        let (content, tells) = stamp.read_for(path, read);
+        let content = content?;
+        if stamp == Stamp::of(&fs::metadata(path)?) && tells && !is_unsure && !is_made_up() {
             let known = Known { may, ..Known::content(stamp, content.clone()) };
             self.seen.borrow_mut().files.insert(path.to_owned(), known);
             self.learned.set(true);
@@ -2130,19 +2163,23 @@ impl World {
     /// Whether this user may do this with what is at a path. Only the kernel says it, and [`World::is_remembered`] says how
     /// long a "yes" of it holds.
     fn right(&self, path: &Path, what: &str) -> Answer {
+        self.right_by(path, what, || may(path, what))
+    }
+
+    /// The same, where `may` asks the kernel.
+    fn right_by(&self, path: &Path, what: &str, may: impl FnOnce() -> Answer) -> Answer {
         if self.is_remembered(path, what) {
             return Answer::Found("yes".to_owned());
         }
-        let answer = may(path, what);
-        let (true, Some(bit), Ok((there, looked))) =
+        let (true, Some(bit), Ok((there, _))) =
             (self.rights_hold() && !is_made_up(path), right_bit(what), self.looked(path, true))
         else {
-            return answer;
+            return may();
         };
-        // As for the content, the stamp and the answer are of one look, and no later change can keep that stamp.
         let stamp = Stamp::of(&there);
-        let is_steady = || !stamp.is_young(looked) && fs::metadata(path).is_ok_and(|it| Stamp::of(&it) == stamp);
-        if matches!(&answer, Answer::Found(text) if text == "yes") && is_steady() {
+        let (answer, tells) = stamp.read_for(path, may);
+        let is_same = || fs::metadata(path).is_ok_and(|there| Stamp::of(&there) == stamp);
+        if matches!(&answer, Answer::Found(text) if text == "yes") && tells && is_same() {
             let mut seen = self.seen.borrow_mut();
             let fresh = Known { stamp, content: None, may: 0 };
             let known = seen.files.entry(path.to_owned()).or_insert_with(|| fresh.clone());
@@ -2416,6 +2453,15 @@ fn open(path: &Path) -> io::Result<(File, bool)> {
     Ok((file, true))
 }
 
+/// Whether somebody can be in the middle of the `write` that gave a file its time, so that it holds other bytes later under
+/// the same stamp. `looked` is from before the look that found it `there`. Whoever keeps what it reads for the stamp asks
+/// this before it reads. Where nobody can tell who has the file open, one that has just changed counts as written to.
+pub fn may_be_in_a_write(path: &Path, there: &Metadata, looked: SystemTime) -> bool {
+    let is_held = || File::open(path).map(|file| is_open_for_writing(&file).unwrap_or(true));
+    crate::clock::can_go_on((there.ctime(), there.ctime_nsec()), there.size(), looked)
+        && (is_never_opened(path) || apart(path, is_held).unwrap_or(true))
+}
+
 /// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open
 /// ([`never_open`]).
 fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
@@ -2680,7 +2726,7 @@ fn link(path: &Path) -> io::Result<String> {
     if !there.is_symlink() {
         return Ok(kind(there).to_owned());
     }
-    Ok(link_content(fs::read_link(path)?.as_os_str().as_bytes()))
+    Ok(link_content(read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn kind(there: FileType) -> &'static str {
@@ -2718,6 +2764,51 @@ fn whose_rights() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apart::{Opens, set};
+    use crate::start::tests::NOBODY_TELLS;
+    use std::os::fd::AsRawFd as _;
+
+    /// A write can go on behind the time that the file got when it began. The kernel tells who writes only to the owner of a
+    /// file, so what is read of a file of somebody else that has just changed is no digest for its stamp.
+    ///
+    /// The kernel can write the page out to the disk at any moment, and the next letter moves the time then. That shows nothing, so
+    /// the scene starts over.
+    #[test]
+    fn a_file_that_has_just_changed_is_read_again_where_nobody_tells_who_writes_to_it() {
+        let shown = (0..10).any(|_| a_file_changes_behind_its_time_where_nobody_tells());
+        assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
+    }
+
+    fn a_file_changes_behind_its_time_where_nobody_tells() -> bool {
+        let root = std::env::temp_dir().join(format!("incremental-untold-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("file"), "a").unwrap();
+        let file = File::options().read(true).write(true).open(root.join("file")).unwrap();
+        let (rights, how) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        let map = unsafe { libc::mmap(std::ptr::null_mut(), 1, rights, how, file.as_raw_fd(), 0) };
+        assert_ne!(map, libc::MAP_FAILED);
+        // After the first letter the page can be written to, and no later one moves the time.
+        let put = |letter: u8| unsafe { map.cast::<u8>().write_volatile(letter) };
+        put(b'b');
+        std::thread::sleep(6 * TICK);
+        set(Opens::Here);
+        NOBODY_TELLS.set(true);
+        let world = World::new(&root);
+        let is = |letter: u8| Some(Answer::Found(digest(&[letter])));
+        let answer = || world.answer(&Question::File("file".to_owned()));
+        let before = Stamp::of(&file.metadata().unwrap());
+        assert_eq!(answer(), is(b'b'));
+        put(b'c');
+        let is_shown = Stamp::of(&file.metadata().unwrap()) == before;
+        if is_shown {
+            assert_eq!(answer(), is(b'c'), "what the file held before");
+        }
+        NOBODY_TELLS.set(false);
+        set(Opens::Apart);
+        assert_eq!(unsafe { libc::munmap(map, 1) }, 0);
+        fs::remove_dir_all(&root).unwrap();
+        is_shown
+    }
 
     /// Whatever kind of look it was, and whether looks were kept then or not, what is another thing now is found: a run in
     /// which a unit wrote where it does not say so rests on that.
@@ -3111,6 +3202,24 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// What an engine learns while it runs comes to what the store knew, and goes before it where both know a file.
+    #[test]
+    fn what_is_learned_is_beside_what_the_store_knew() {
+        let world = World::new("nowhere");
+        let stamp = Stamp::of(&fs::metadata("/").unwrap());
+        let files = |all: &[(&str, u8)]| {
+            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
+            all.iter().map(known).collect()
+        };
+        world.remember(Stamps { files: files(&[("old", 1), ("both", 1)]), whose: "mine".to_owned() });
+        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), whose: String::new() });
+        let seen = world.seen();
+        let mut all: Vec<(&Path, u8)> = seen.files.iter().map(|(path, known)| (path.as_path(), known.may)).collect();
+        all.sort_unstable();
+        assert_eq!(all, [("both", 2), ("new", 2), ("old", 1)].map(|(path, may)| (Path::new(path), may)));
+        assert_eq!(seen.whose, "mine");
+    }
+
     /// To follow a path, it is looked at as itself, and where that finds no link the same look serves the answer about it. It
     /// serves no longer than any other look: not after something was written there, and not whoever needs a later one.
     #[test]
@@ -3218,17 +3327,18 @@ mod tests {
         fs::write(root.join("in"), "1").unwrap();
         fs::write(root.join("late"), "1").unwrap();
         std::thread::sleep(2 * TICK);
-        let tried = (0..50).find_map(|_| {
-            let begun = std::time::Instant::now();
-            fs::write(root.join("late"), "2").unwrap();
+        let late = root.join("late");
+        let tried = (0..1000).find_map(|_| {
+            fs::write(&late, "2").unwrap();
+            let changed = Stamp::of(&fs::metadata(&late).unwrap());
             let world = World::new(&root);
             world.share_looks();
             world.begin_looks(Moment::now(SystemTime::now()));
             let ask = |path: &str, what: &str| world.answer(&Question::May(path.to_owned(), what.to_owned()));
             let yes = Some(Answer::Found("yes".to_owned()));
             assert_eq!([ask("late", "write"), ask("in", "write"), ask(".", "write")], [yes.clone(), yes.clone(), yes]);
-            // Where the machine is busy, the look can come so late that the file did not change just now.
-            let is_soon = begun.elapsed() < TICK;
+            // The look can come so late that the next change has another time. Only where that is not so even now, it was not.
+            let is_soon = !changed.read_for(&late, || ()).1;
             assert_eq!(ask("in", "run"), Some(Answer::Found("no".to_owned())));
             assert_eq!(ask("none", "write"), Some(Answer::Absent));
             let may = |path: &str| world.seen().files.get(&root.join(path)).map(|known| known.may);
@@ -3236,5 +3346,32 @@ mod tests {
         });
         assert_eq!(tried, Some([Some(2), None, None]), "what changed just now can change again");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Who may write to a file can change right after the kernel said yes. A look after that finds the new stamp, and the yes is not
+    /// of it, however old it is by then.
+    #[test]
+    fn a_yes_of_the_kernel_is_not_kept_for_what_the_file_was_after_it() {
+        let root = std::env::temp_dir().join(format!("incremental-yes-then-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let at = root.join("in");
+        fs::write(&at, "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        let world = World::new(&root);
+        world.share_looks();
+        world.begin_looks(Moment::now(SystemTime::now()));
+        let yes = Answer::Found("yes".to_owned());
+        // A look is taken anew here, so none is kept from before the question.
+        let is_kept = world.anew_since(Some(SystemTime::now() + 20 * TICK), || {
+            let said = world.right_by(&at, "write", || {
+                fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).unwrap();
+                std::thread::sleep(2 * TICK);
+                yes.clone()
+            });
+            assert_eq!(said, yes);
+            world.is_remembered(&at, "write")
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!is_kept, "the file may not be written to any more");
     }
 }
