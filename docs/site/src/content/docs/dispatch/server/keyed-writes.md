@@ -68,6 +68,11 @@ Results-token keys belong to the CI job rather than the person its result entry 
 
 A keyed `/api/v2` refusal is stored as its `code`, its `error` and its other members under `application/json`, with no `type`, `title`, `status` or `detail`, because an earlier build replays the stored columns verbatim.
 A replay through this build rebuilds the problem through the one writer, so, where visibility and recipients are unchanged, it answers the first problem's bytes; the 1 MiB limit and whether the answer is kept still judge the live bytes.
+Beside the plain refusal, the key keeps a private header with the problem's code name and title.
+That header holds no text of an error, and no answer carries it to a client.
+A stored refusal whose private header or plain body is malformed is a fault of the store: its repeat answers `500 INTERNAL`, never a guess at the problem.
+A refusal stored as a whole problem under `application/problem+json`, with no private header, stays readable: its repeat answers that problem as it was stored.
+A plain refusal with no private header, as an earlier build stored it, is repeated on `/api/v2` as a problem.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
