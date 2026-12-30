@@ -942,7 +942,7 @@ func TestAPassThatWritesLittleOutsideTheLockReadsUnderItMoreOften(t *testing.T) 
 			passing.reads = newDocumentReads(0)
 			loads.document = d.id
 			edits, underLock := 0, 0
-			// An edit of every paragraph leaves a read of the version before it nothing to write.
+			// Every paragraph is in the index already, so a read that an edit overtakes adds none.
 			rewordAll := func() {
 				edits++
 				d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -952,6 +952,10 @@ func TestAPassThatWritesLittleOutsideTheLockReadsUnderItMoreOften(t *testing.T) 
 					return tree
 				})
 			}
+			if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+				t.Fatalf("the first pass answered indexed=%t (%v)", indexed, err)
+			}
+			rewordAll()
 			for index, read := range reads {
 				loaded := false
 				loads.after = func() {
