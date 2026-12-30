@@ -487,12 +487,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			// (spec R36).
 			return nil
 		}
-		if found && launch.EndedAt != nil && c.ProjectReleased() && c.Pending != nil && c.Pending.TaskLaunch == nil {
-			if err := m.DropReleasedImportedTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof, launch.Session, launch.ProcessGeneration); err != nil {
-				return err
-			}
-			c = m.View().Claim
-		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
 			if p.TaskLaunch.Issue != snapshot.Issue {
 				return nil
