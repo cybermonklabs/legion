@@ -51,6 +51,22 @@ func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
 	})
 }
 
+func TestAnAcceptedParagraphBreakLeavesTheCommentOnTheWordsBeforeIt(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nA mid B\n\nTail.\n", "A mid B", onePlaceComments...)
+	comments := d.anchors
+	twoParagraphs := onePlaceReplace
+	twoParagraphs.with = "one\n\ntwo"
+	d.anchors = nil
+	d.anchorOn(t, "mid", twoParagraphs)
+	if err := d.accept(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+		t.Fatalf("accept the replace: %v", err)
+	}
+	d.anchors = comments
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | [A ] | one | two |  B | Tail.", quote: "A"})
+}
+
 func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)

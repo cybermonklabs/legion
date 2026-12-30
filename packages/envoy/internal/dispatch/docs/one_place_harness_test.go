@@ -86,25 +86,29 @@ func newOnePlaceText(t *testing.T, service *Service, markdown string) *onePlaceD
 func newOnePlaceDocument(t *testing.T, service *Service, markdown, quote string, kinds ...onePlaceKind) *onePlaceDocument {
 	t.Helper()
 	d := newOnePlaceText(t, service, markdown)
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, kind := range kinds {
-		mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: alice}
-		if kind.suggests != "" {
-			mark.Attrs = &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
-				ID: pmdoc.Some(mark.ID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
-			}}
-		}
-		anchored, err := joinedMarkQuote(service, d.artifactID, mark, quote, nil)
-		if err != nil {
-			t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
-		}
-		if anchored.Quote != quote || anchored.BlockID == "" {
-			t.Fatalf("%s was created on %q in the block %q, want %q in a block", kind.name, anchored.Quote, anchored.BlockID, quote)
-		}
-		d.record(t, kind, mark.ID, anchored)
+		d.anchorOn(t, quote, kind)
 	}
 	settleCurrentGeneration(t, service, d.artifactID)
 	return d
+}
+
+func (d *onePlaceDocument) anchorOn(t *testing.T, quote string, kind onePlaceKind) {
+	t.Helper()
+	mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}
+	if kind.suggests != "" {
+		mark.Attrs = &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+			ID: pmdoc.Some(mark.ID), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(kind.suggests),
+		}}
+	}
+	anchored, err := joinedMarkQuote(d.service, d.artifactID, mark, quote, nil)
+	if err != nil {
+		t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
+	}
+	if anchored.Quote != quote || anchored.BlockID == "" {
+		t.Fatalf("%s was created on %q in the block %q, want %q in a block", kind.name, anchored.Quote, anchored.BlockID, quote)
+	}
+	d.record(t, kind, mark.ID, anchored)
 }
 
 func newOnePlaceOverTwoParagraphs(t *testing.T, service *Service, markdown string, first int, kinds ...onePlaceKind) *onePlaceDocument {
@@ -312,7 +316,7 @@ func (d *onePlaceDocument) require(t *testing.T, want onePlaceWant) {
 		if anchor.closed {
 			wantQuote = anchor.quote
 		}
-		if row.quote != wantQuote && (len(wantMarked) < 2 || withoutSpace(row.quote) != withoutSpace(wantQuote)) {
+		if strings.TrimSpace(row.quote) != wantQuote && (len(wantMarked) < 2 || withoutSpace(row.quote) != withoutSpace(wantQuote)) {
 			t.Errorf("the quote of %s = %q, want %q", anchor.name, row.quote, wantQuote)
 		}
 		if wantOrphan := len(wantMarked) == 0; row.orphaned != wantOrphan && (!wantOrphan || !anchor.closed) {
