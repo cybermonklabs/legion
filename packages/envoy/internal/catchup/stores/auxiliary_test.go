@@ -140,6 +140,16 @@ func TestPrivateProjectsWithoutSyncedNeverCountAsWhole(t *testing.T) {
 	require.Equal(t, PrivateProjects{}, got)
 }
 
+func TestAPrivateProjectPurgedDuringTheReadingLeavesNoShortList(t *testing.T) {
+	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	info := string(snapshotInfo("private-a", 9))
+	store := recordStore(t, info, privateProjectsIndex(9), missing, info,
+		privateProjectsMessage(t, "synced", 8, "", "NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: 0\r\n\r\n"), info)
+	got, err := store.ReadPrivateProjects(t.Context())
+	require.ErrorContains(t, err, "$KV.envoy_private_projects.PRJ")
+	require.Equal(t, PrivateProjects{}, got)
+}
+
 func TestPrivateProjectsNeverUseAnAnswerFromAFollower(t *testing.T) {
 	const info = `{"config":{"name":"KV_envoy_private_projects","metadata":{"envoy_stream_id":"private-a"}},"state":{"first_seq":1,"last_seq":3},"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}}`
 	const index = `{"config":{"metadata":{"envoy_stream_id":"private-a"}},"state":{"subjects":{"$KV.envoy_private_projects.synced":1},"first_seq":1,"last_seq":3},"total":1,"cluster":{"leader":"n1"}}`

@@ -5,7 +5,12 @@
 # must fail: TestRecordKeysValidateTheIndexIdentityAndEnd/other_store
 --- a/packages/envoy/internal/catchup/stores/reads.go
 +++ b/packages/envoy/internal/catchup/stores/reads.go
-@@ -39,2 +39,2 @@
+@@ -39,7 +39,7 @@
+ 	if err := sameStore(before, after); err != nil {
+ 		return zero, after, err
+ 	}
 -	if got.index.ID != "" {
 +	if false {
- 		if err := errors.Join(sameStore(before, got.index), sameStore(got.index, after)); err != nil {
+ 		if err := indexBetween(before, got.index, after); err != nil {
+ 			return zero, after, err
+ 		}

@@ -67,8 +67,7 @@ func TestMissingOrUnmatchedRecoveryLossIsRetryable(t *testing.T) {
 				var s *Store
 				if row.absent {
 					const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-					const empty = `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`
-					s = recordStore(t, fanoutInfo, missing, empty, fanoutInfo)
+					s = recordStore(t, fanoutInfo, missing, fanoutInfo, fanoutInfo)
 				} else {
 					s, _ = fanoutStore(t, "loss."+store, row.value)
 				}
@@ -260,7 +259,7 @@ func recoveryLossExchanges(t *testing.T, store, loss string) []fanoutExchange {
 		final := exchanges[2]
 		exchanges[1].answer = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 		exchanges = append(exchanges[:2], fanoutExchange{
-			subject: stream, body: `{"subjects_filter":"$KV.envoy_fanout.loss.` + store + `"}`, answer: `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`,
+			subject: stream, body: `{"subjects_filter":"$KV.envoy_fanout.loss.` + store + `"}`, answer: fanoutInfo,
 		}, final)
 	}
 	return exchanges
@@ -334,7 +333,7 @@ func TestPendingRecoveryHidesAnIdentityChangeAndMissingNumber(t *testing.T) {
 	} {
 		before := string(snapshotInfo("previous", 9))
 		after := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
-		replies := []string{before, message, after, fanoutInfo, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`, fanoutInfo}
+		replies := []string{before, message, after, fanoutInfo, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, fanoutInfo, fanoutInfo}
 		s := recordStore(t, replies...)
 		got, err := s.ReadMailbox(t.Context(), 7)
 		require.ErrorIs(t, err, ErrRecoveryNotSettled)
@@ -348,7 +347,7 @@ func TestPendingRecoveryHidesAnUnreadableList(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 	const listed = `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
 	info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
-	s := recordStore(t, info, missing, listed, missing, listed, missing, info, fanoutInfo, missing, `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`, fanoutInfo)
+	s := recordStore(t, info, missing, listed, missing, listed, missing, info, fanoutInfo, missing, fanoutInfo, fanoutInfo)
 	got, err := s.ReadList(t.Context(), "ses_a")
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)
 	require.NotErrorIs(t, err, bus.ErrUnreadableSubject)
@@ -474,7 +473,7 @@ func TestRecoveryMetadataOutlivesTheActiveRun(t *testing.T) {
 			before := recoveryInfo(t, "current", row.metadata)
 			replies := []string{before, string(snapshotValue("mailbox.ses_a", 7)), before}
 			if row.pending {
-				replies = append(replies, fanoutInfo, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`, fanoutInfo)
+				replies = append(replies, fanoutInfo, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, fanoutInfo, fanoutInfo)
 			}
 			s := recordStore(t, replies...)
 			got, err := s.ReadMailbox(t.Context(), 7)
@@ -515,7 +514,7 @@ func TestAFirstListWriteHidesAnUnreadableSubjectDuringRecovery(t *testing.T) {
 	const listed = `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
 	info := string(snapshotInfo("current", 9))
 	recovered := recoveryInfo(t, "restored", map[string]string{"envoy_recovery.before": "current", "envoy_recovery.through": "6"})
-	s := recordStore(t, info, listed, missing, listed, missing, recovered, fanoutInfo, missing, `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`, fanoutInfo)
+	s := recordStore(t, info, listed, missing, listed, missing, recovered, fanoutInfo, missing, fanoutInfo, fanoutInfo)
 	got, err := s.WriteList(t.Context(), 0, "ses_a", "current", 0, recoveryListEntry(t), false)
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)
 	require.NotErrorIs(t, err, bus.ErrUnreadableSubject)

@@ -109,3 +109,41 @@ func TestAChangingSubjectIndexNeverCountsAsWhole(t *testing.T) {
 		require.Empty(t, subjects)
 	}
 }
+
+func TestAnIndexedAnswerNamesTheStoreOfEachIndexItRestsOn(t *testing.T) {
+	const (
+		missing  = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+		value    = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+		listed   = `{"config":{"metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9,"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		empty    = `{"config":{"metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":3},"cluster":{"leader":"n1"}}`
+		unnamed  = `{"state":{"last_seq":4},"cluster":{"leader":"n1"}}`
+		follower = `{"config":{"metadata":{"envoy_stream_id":"store-c"}},"state":{"last_seq":2},"cluster":{"leader":"n1","replicas":[{"name":"n1"}]}}`
+	)
+	type index struct {
+		id   string
+		last uint64
+	}
+	for name, row := range map[string]struct {
+		replies []string
+		seq     uint64
+		indexes []index
+	}{
+		"a value found at once":        {[]string{value}, 7, nil},
+		"nothing there":                {[]string{missing, empty}, 0, []index{{"store-b", 3}}},
+		"a store without an identity":  {[]string{missing, unnamed}, 0, []index{{"", 4}}},
+		"a value listed and found":     {[]string{missing, listed, value}, 7, []index{{"store-a", 9}}},
+		"a value listed and then gone": {[]string{missing, listed, missing, empty}, 0, []index{{"store-a", 9}, {"store-b", 3}}},
+		"a follower's index":           {[]string{missing, follower, empty}, 0, []index{{"store-b", 3}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var indexes []index
+			api := bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: row.replies}, Indexed: func(info bus.StreamInfo) {
+				indexes = append(indexes, index{info.ID, info.State.LastSeq})
+			}}
+			got, err := bus.LastValue(t.Context(), api, "S", "s.a", "test")
+			require.NoError(t, err)
+			require.Equal(t, row.seq, got.Seq)
+			require.Equal(t, row.indexes, indexes)
+		})
+	}
+}

@@ -23,7 +23,7 @@ func TestRecordsWithUnsafeSettingsAreNeitherReadNorWritten(t *testing.T) {
 			s := recordStore(t, string(body), string(body))
 			_, err = s.ReadRecord(t.Context(), "session.ses_a")
 			require.ErrorIs(t, err, ErrRecordsSettings)
-			s = recordStore(t, string(body))
+			s = recordStore(t, string(body), string(body))
 			called := false
 			_, err = s.changeRecord(t.Context(), time.Millisecond, Record{Key: "session.ses_a", StoreID: "records-a"}, []byte("{}"), false, false, func(context.Context, uint64) (uint64, error) {
 				called = true

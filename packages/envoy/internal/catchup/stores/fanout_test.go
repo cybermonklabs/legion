@@ -151,7 +151,7 @@ func TestFanoutReadersRefuseMalformedValuesAndInvalidKeys(t *testing.T) {
 func TestAnIndexedMissingFanoutRowIsNotAnEmptyRow(t *testing.T) {
 	for _, listed := range []bool{false, true} {
 		t.Run(fmt.Sprint(listed), func(t *testing.T) {
-			index := `{"state":{"subjects":{}},"cluster":{"leader":"n1"}}`
+			index := fanoutInfo
 			if listed {
 				index = `{"state":{"subjects":{"$KV.envoy_fanout.newest.4.a":1}},"cluster":{"leader":"n1"}}`
 			}

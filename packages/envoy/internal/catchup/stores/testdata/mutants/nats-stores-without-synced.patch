@@ -3,8 +3,12 @@
 # must fail: TestPrivateProjectsWithoutSyncedNeverCountAsWhole
 --- a/packages/envoy/internal/catchup/stores/auxiliary.go
 +++ b/packages/envoy/internal/catchup/stores/auxiliary.go
-@@ -155,3 +155,3 @@
+@@ -140,7 +140,7 @@
+ 			}
+ 			facts.value.Projects = append(facts.value.Projects, key)
+ 		}
 -		if facts.value.Synced.Seq == 0 {
 +		if false {
  			return readFacts[PrivateProjects]{}, errors.New("stores: private projects have no synced key")
  		}
+ 		facts.value.Info = indexed

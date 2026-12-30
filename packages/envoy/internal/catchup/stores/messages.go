@@ -40,8 +40,8 @@ func (s *Store) readExact(ctx context.Context, stream string, seq uint64) (bus.E
 	if seq == 0 {
 		return bus.ExactReading{}, errors.New("stores: an exact read needs a sequence above zero")
 	}
-	got, after, err := settledRead(ctx, s, stream, func(bus.StreamInfo) (readFacts[bus.ExactReading], error) {
-		got, err := bus.ReadExactValue(ctx, s.api, stream, seq)
+	got, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.ExactReading], error) {
+		got, err := bus.ReadExactValue(ctx, api, stream, seq)
 		return readFacts[bus.ExactReading]{value: got, last: max(got.Value.Seq, got.ReturnedSequence)}, err
 	})
 	got.Info = after
@@ -62,8 +62,8 @@ func (s *Store) ReadList(ctx context.Context, session string) (MessageReading, e
 }
 
 func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
-	value, after, err := settledRead(ctx, s, stream, func(bus.StreamInfo) (readFacts[bus.StreamValue], error) {
-		value, err := bus.LastValue(ctx, s.api, stream, subject, "catchup")
+	value, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		value, err := bus.LastValue(ctx, api, stream, subject, "catchup")
 		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
 	})
 	if err != nil {
