@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  `src/dispatch-api-fence.ts` (re-exported by `src/dispatch-api.ts` and generated into Go in
+  `packages/envoy/internal/contracts/generated.go`) adds `LEGION_EPOCH_HEADER` (`Legion-Epoch`),
+  `STALE_EPOCH_CODE` (`STALE_EPOCH`), `EPOCH_NOT_RAISED_CODE` (`EPOCH_NOT_RAISED`),
+  `FENCE_BUSY_CODE` (`FENCE_BUSY`), `FENCE_NOT_CHECKED_CODE` (`FENCE_NOT_CHECKED`) and
+  `ROLE_HOLDERS_CHANGED_CODE` (`ROLE_HOLDERS_CHANGED`).
+
+  Both OpenAPI documents add the Legion fence's `GET` and `PUT`, `schemas/dispatch-openapi.json`
+  at `/api/v1/projects/{key}/legion/fence` and `schemas/dispatch-openapi-v2.json` at
+  `/api/v2/projects/{key}/legion/fence`, with `LegionFenceAnswer` (`project`, `epoch`,
+  `raised_at`, `raised_by`) and `PutLegionFenceInput` (`epoch`), and add required `revision` to
+  `IssueRoleHolders` and optional nullable `expected_revision` to `IssueRoleHoldersInput`. Only the
+  `/api/v2` document lists refusal codes (`x-refusal-codes`): there `EPOCH_INPUT`,
+  `EPOCH_NOT_RAISED` and `STALE_EPOCH` are among the codes of every write operation that lists
+  refusal codes, but the fence's `PUT`, which lists `FENCE_WRITER`, `FENCE_INPUT`, `FENCE_BUSY` and
+  `FENCE_NOT_CHECKED` instead, and `ROLE_HOLDERS_CHANGED` is among the role-holder-set `PUT`'s. The
+  `/api/v1` document names these codes only in the descriptions of the fence's `GET` and `PUT` and
+  of the role-holder `PUT`.
+time: 2026-12-03T02:02:28Z
+custom:
+  Issue: pr6854
