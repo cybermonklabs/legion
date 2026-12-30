@@ -339,7 +339,7 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 	for more := true; more; {
 		more = false
 		waiting = slices.DeleteFunc(waiting, func(other *waitingMessage) bool {
-			if len(refusedSuffixesIn(from, other.ranges)) == 0 {
+			if !anyRefused(from, other.ranges) {
 				return false
 			}
 			if ids := idsForRanges(other.ranges); !other.unfinished() && slices.ContainsFunc(items, ids.HasID) {
@@ -367,7 +367,11 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 		}
 	}
 	decision.stored, decision.waits = make(map[crdt.ID]int64), make(map[crdt.ID][]guardedRange)
+	from := refusedClocks(decision.items)
 	for _, message := range judge.messages.waiting {
+		if !anyRefused(from, message.ranges) {
+			continue
+		}
 		ids, version, holds := idsForRanges(message.ranges), message.record.version.Load(), false
 		for _, item := range decision.items {
 			if !ids.HasID(item) {
@@ -381,7 +385,7 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 			}
 		}
 		if holds && decision.alone && !slices.Contains(messages, message) {
-			message.record.standBeside(refusedRanges(refusedClocks(decision.items)))
+			message.record.standBeside(refusedRanges(from))
 		}
 	}
 	judge.messages.mu.Unlock()

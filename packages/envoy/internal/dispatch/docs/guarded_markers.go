@@ -195,7 +195,7 @@ func (m *messageRecord) refusedWhole(from map[crdt.ClientID]uint64, ranges []gua
 	if beside := m.beside.Load(); beside != nil {
 		ranges = withoutRanges(ranges, *beside)
 	}
-	return len(refusedSuffixesIn(from, ranges)) > 0
+	return anyRefused(from, ranges)
 }
 
 func storedRecord(message waitingMessage) *messageRecord {
@@ -1046,7 +1046,7 @@ func (d refusalDecision) refused(messages []waitingMessage, landed crdt.StateVec
 		messages = slices.DeleteFunc(messages, func(message waitingMessage) bool {
 			left := rangesFrom(message.ranges, d.applied)
 			if !slices.Contains(d.versions, message.version) {
-				if len(refusedSuffixesIn(from, left)) == 0 {
+				if !anyRefused(from, left) {
 					return false
 				}
 				if ids := idsForRanges(message.ranges); d.alone && !message.unfinished() && slices.ContainsFunc(d.items, ids.HasID) {

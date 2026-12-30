@@ -131,6 +131,78 @@ func TestAPartThatLandsBesideAnotherMessageKeepsItsOwnGrowth(t *testing.T) {
 	}
 }
 
+// A page that lost one frame goes on sending, so very many messages can wait for that frame. One
+// message's landing or refusal holds the document's lock, and must not cost more for the others.
+func TestALandingAndARefusalCostTheSameBesideManyWaitingMessages(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun counts what the whole process allocates (runtime.MemStats),
+	// and a count is the same on a slow machine.
+	const few, many = 100, 1000
+	state := stateOfText(t, textOfBytes(strings.Repeat("a", 1_000_000)+"\n\n", pmdoc.MaxDocumentBytes-few/2))
+	first := copyPageDocument(t, state, 1130)
+	predecessor := docspeer.Transact(first, typeParagraph(first, "First."))
+	after := crdt.EncodeStateAsUpdateV1(first, nil)
+	origin := lastTextID(xmlTextWithPrefix(t, first.GetXmlFragment(fragmentName), "First."))
+	for _, row := range []struct {
+		name   string
+		update func(writer *crdt.Doc, at int) []byte
+		lands  bool
+	}{
+		{"typed characters land", func(writer *crdt.Doc, at int) []byte {
+			run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "First.")
+			return docspeer.Transact(writer, func(tx *crdt.Transaction) { run.Insert(tx, len("First.")+at, "x", nil) })
+		}, true},
+		{"pastes are refused", func(_ *crdt.Doc, at int) []byte {
+			const stringContent = 4
+			return craftedItemAfter(uint64(2000+at), 0, origin, stringContent, func(e *encoding.Encoder) {
+				e.WriteVarString(strings.Repeat("p", maxTypedInsertBytes+1))
+			})
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			perMessage := func(n int) float64 {
+				writer := copyPageDocument(t, after, 1131)
+				updates := make([][]byte, n)
+				for at := range updates {
+					updates[at] = row.update(writer, at)
+				}
+				var waits []*crdt.Doc
+				for range 2 {
+					live, judge := liveSizeJudge(t, state)
+					live.SetGuardedParking(true)
+					live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, _ error) {
+						judge.refusedBy(items, nil)
+						judge.dropRefused(items)
+					})
+					for _, update := range updates {
+						arriveWaiting(t, live, judge, update)
+					}
+					waits = append(waits, live)
+				}
+				size := len(markdownOf(first))
+				if row.lands {
+					size += n
+				}
+				allocs := testing.AllocsPerRun(1, func() {
+					live := waits[0]
+					waits = waits[1:]
+					if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
+						t.Fatal(err)
+					}
+					if waiting, got := live.PendingStats().Guarded, len(markdownOf(live)); waiting != 0 || got != size {
+						t.Fatalf("%d parts still wait and the text is %d bytes, want none and %d", waiting, got, size)
+					}
+				})
+				return allocs / float64(n)
+			}
+			beside, besideMany := perMessage(few), perMessage(many)
+			t.Logf("allocations for each message: %.0f of %d, %.0f of %d", beside, few, besideMany, many)
+			if besideMany > 1.5*beside {
+				t.Fatalf("each of %d messages allocated %.0f times, and each of %d allocated %.0f times", few, beside, many, besideMany)
+			}
+		})
+	}
+}
+
 func TestSendingPartOfAWaitingMessageAgainDoesNotSplitItsLimit(t *testing.T) {
 	t.Parallel()
 	state := stateOfText(t, "Earlier.\n")
@@ -142,8 +214,10 @@ func TestSendingPartOfAWaitingMessageAgainDoesNotSplitItsLimit(t *testing.T) {
 	live, judge := liveSizeJudge(t, state)
 	live.SetGuardedParking(true)
 	arriveWaiting(t, live, judge, message)
-	if err := crdt.ApplyUpdateV1(live, mergedEdits(t, predecessor, firstMark), "page"); err != nil && textLimitRefusalIn(err) == nil {
-		t.Fatal(err)
+	err := crdt.ApplyUpdateV1(live, mergedEdits(t, predecessor, firstMark), "page")
+	var partial *crdt.PartialApplyError
+	if !errors.As(err, &partial) || len(partial.Rest[1131]) == 0 {
+		t.Fatalf("the frame that repeats half of the refused message returned %v, want an error that names what is not kept of it", err)
 	}
 	if got, whole := live.StateVector()[1131], writer.StateVector()[1131]; got == whole {
 		t.Fatalf("a message with 1,200,000 hidden bytes was saved whole through clock %d after its page sent half of it again", got)

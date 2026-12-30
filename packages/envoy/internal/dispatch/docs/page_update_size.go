@@ -126,15 +126,14 @@ func (r *roomRendering) settleArrival(note *commitNote, ranges, deletes []guarde
 }
 
 func (r *roomRendering) dropRefused(items []crdt.ID) {
-	refused := crdt.NewIDSet()
-	for client, clock := range refusedClocks(items) {
-		refused.Add(client, clock, yjsClockEnd-clock)
-	}
-	gone := guardedRangesOf(refused)
+	from := refusedClocks(items)
+	gone := refusedRanges(from)
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
 	r.messages.waiting = slices.DeleteFunc(r.messages.waiting, func(message *waitingMessage) bool {
-		message.ranges = withoutRanges(message.ranges, gone)
+		if anyRefused(from, message.ranges) {
+			message.ranges = withoutRanges(message.ranges, gone)
+		}
 		return len(message.ranges) == 0
 	})
 }
@@ -172,10 +171,11 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	deletes := r.arrivingDeletes(view, content, rest, committedDeletionIDs(view))
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
+	var knownRanges, knownDeletes []guardedRange
 	for _, known := range r.messages.waiting {
-		ranges = withoutRanges(ranges, known.ranges)
-		deletes = crdt.ExcludeIDSet(deletes, idsForRanges(known.deletes))
+		knownRanges, knownDeletes = append(knownRanges, known.ranges...), append(knownDeletes, known.deletes...)
 	}
+	ranges, deletes = withoutRanges(ranges, knownRanges), crdt.ExcludeIDSet(deletes, idsForRanges(knownDeletes))
 	if len(ranges) == 0 {
 		return
 	}
@@ -187,6 +187,10 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 		frame.message = note.arrival
 		resyncs.mu.Unlock()
 	}
+}
+
+func anyArrived(view *crdt.ApplyView, ranges []guardedRange) bool {
+	return slices.ContainsFunc(ranges, func(span guardedRange) bool { return view.Clock(span.client) > span.clock })
 }
 
 func waitingRanges(view *crdt.ApplyView, ranges []guardedRange) []guardedRange {
@@ -435,12 +439,12 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 	ids := insertedIDsOf(view)
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
-	waiting := r.waitingInOrder()
 	if landing, _ := r.messages.origin.(*crdt.GuardedLanding); landing != nil && landing.Message != nil {
 		if message, ok := landing.Message.ID.(*waitingMessage); ok {
 			return r.judgeMessage(view, ids, []*waitingMessage{message})
 		}
 	}
+	waiting := r.waitingInOrder()
 	var messages []*waitingMessage
 	partial, rest := false, ids
 	for _, message := range waiting {
@@ -498,10 +502,14 @@ func (r *roomRendering) measureLanding(view *crdt.ApplyView, messages []*waiting
 		pending.Add(id.Client, id.Clock, length)
 		return true
 	})
-	for _, waiting := range r.messages.waiting {
-		if !slices.Contains(messages, waiting) {
-			pending = crdt.ExcludeIDSet(pending, idsForRanges(waiting.deletes))
+	if !pending.IsEmpty() {
+		var others []guardedRange
+		for _, waiting := range r.messages.waiting {
+			if len(waiting.deletes) > 0 && !slices.Contains(messages, waiting) {
+				others = append(others, waiting.deletes...)
+			}
 		}
+		pending = crdt.ExcludeIDSet(pending, idsForRanges(others))
 	}
 	return r.measureInsertedWithout(view, pending)
 }
@@ -532,15 +540,18 @@ func (r *roomRendering) deleteOwners(origin any) []crdt.DeleteOwner {
 	}
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
-	waiting := slices.Clone(r.messages.waiting)
-	slices.SortStableFunc(waiting, func(a, b *waitingMessage) int {
+	var deleting []*waitingMessage
+	for _, message := range r.messages.waiting {
+		if len(message.deletes) > 0 {
+			deleting = append(deleting, message)
+		}
+	}
+	slices.SortStableFunc(deleting, func(a, b *waitingMessage) int {
 		return compareArrival(a.record.version.Load(), b.record.version.Load())
 	})
 	var owners []crdt.DeleteOwner
-	for _, message := range waiting {
-		if len(message.deletes) > 0 {
-			owners = append(owners, crdt.DeleteOwner{ID: message, Ranges: rangesForIDs(idsForRanges(message.deletes))})
-		}
+	for _, message := range deleting {
+		owners = append(owners, crdt.DeleteOwner{ID: message, Ranges: rangesForIDs(idsForRanges(message.deletes))})
 	}
 	if r.messages.pageApplies != nil {
 		if raw, listed := r.messages.pageApplies.Load(origin); listed {
@@ -811,6 +822,11 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 		rest = view.FrameRest()
 	}
 	for _, message := range r.messages.waiting {
+		// Each of very many messages can land in a commit of its own, so the ones that this commit does
+		// not reach must cost next to nothing.
+		if message != continued && !anyArrived(view, message.ranges) && !anyArrived(view, message.deletes) {
+			continue
+		}
 		ranges := waitingRanges(view, message.ranges)
 		deletes := guardedRangesOf(crdt.ExcludeIDSet(idsForRanges(message.deletes), deleted))
 		targetArrived := len(withoutRanges(message.deletes, waitingRanges(view, message.deletes))) > 0

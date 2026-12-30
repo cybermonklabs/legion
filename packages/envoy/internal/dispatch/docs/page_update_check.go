@@ -543,6 +543,13 @@ func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint
 	return refusedSuffixesIn(instance.refused, ranges)
 }
 
+func anyRefused(from map[crdt.ClientID]uint64, ranges []guardedRange) bool {
+	return slices.ContainsFunc(ranges, func(span guardedRange) bool {
+		clock, refused := from[span.client]
+		return refused && span.clock+span.length > clock
+	})
+}
+
 func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
 	if len(refused) == 0 {
 		return nil
