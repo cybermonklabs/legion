@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -247,7 +249,10 @@ func TestTheFirstLineAsksTheDecisionModelWithThePageTheBarSends(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 			t.Errorf("decode the decision request: %v", err)
 		}
-		states <- asked.State
+		select {
+		case states <- asked.State:
+		default:
+		}
 		_ = json.NewEncoder(rw).Encode(map[string]any{"model": "jev-test", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
 			"answers": map[string]agentloop.Decision{question.WritesID: {Type: "choice", Choice: question.WritesNothing, Confidence: 1},
 				question.InstructsID: {Type: "noul"}, question.AsksID: {Type: "noul"}}})
@@ -294,6 +299,122 @@ func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testi
 	requireCommandStatus(t, "read the first line", res, http.StatusOK)
 	if got, took := decodeBody[goingLine](t, res), time.Since(started); got.Line != question.LineAsk || got.Decided || took < 500*time.Millisecond || took > 2*time.Second {
 		t.Fatalf("a decision model that never answers gives %+v after %s, want ask, not decided, once 500 ms are over and well within 2s", got, took)
+	}
+}
+
+func lineAndChoice(t *testing.T, w commandWitness, answer func(questions map[string]agentloop.Question) map[string]agentloop.Decision, hold func(map[string]agentloop.Question) bool) {
+	t.Helper()
+	ended := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			Questions map[string]agentloop.Question `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			t.Errorf("decode the decision request: %v", err)
+		}
+		if hold != nil && hold(asked.Questions) {
+			select {
+			case <-r.Context().Done():
+			case <-ended:
+			}
+			return
+		}
+		_ = json.NewEncoder(rw).Encode(map[string]any{"model": "jev-test", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
+			"answers": answer(asked.Questions)})
+	}))
+	testcleanup.Add(t, func() {
+		close(ended)
+		provider.Close()
+	})
+	w.server.deps.Decider = &Decider{timeout: time.Minute, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}}
+}
+
+func lineAnswers(writes string) map[string]agentloop.Decision {
+	return map[string]agentloop.Decision{question.WritesID: {Type: "choice", Choice: writes, Confidence: 1},
+		question.InstructsID: {Type: "noul", Noul: 1, Confidence: 1}, question.AsksID: {Type: "noul", Confidence: 1}}
+}
+
+func threeWritesChosenTwo(questions map[string]agentloop.Question) map[string]agentloop.Decision {
+	pick := func(choice string) agentloop.Decision {
+		return agentloop.Decision{Type: "choice", Choice: choice, Confidence: 1, Probabilities: map[string]float64{choice: 0.9}}
+	}
+	yes, no := agentloop.Decision{Type: "noul", Noul: 1, Confidence: 1}, agentloop.Decision{Type: "noul", Confidence: 1}
+	switch {
+	case questions[question.WritesID].Type != "":
+		return lineAnswers(question.WritesOther)
+	case questions["group"].Type != "":
+		answers := map[string]agentloop.Decision{}
+		for id := range questions {
+			answers[id] = no
+		}
+		answers["group"], answers["instructs"], answers["several"], answers["count"] = pick("issues"), yes, yes, pick("3")
+		return answers
+	case questions["next"].Type != "":
+		return map[string]agentloop.Decision{"route": pick("PATCH /api/v2/issues/{key}"), "next": pick("asks")}
+	case questions["more"].Type != "":
+		return map[string]agentloop.Decision{"more": pick("none")}
+	}
+	return map[string]agentloop.Decision{"route": pick("PUT /api/v2/asks/{id}/state state=resolved")}
+}
+
+func TestADoLineNamesEveryWriteChosenInTheOrderChosen(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	lineAndChoice(t, w, threeWritesChosenTwo, nil)
+	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "set FERRY-1 to P1, resolve its ask and claim it",
+		Context: &goingContextInput{Project: commandWitnessProject, Issue: "FERRY-1", Path: "/issues/FERRY-1"}}, "")
+	requireCommandStatus(t, "read the first line", res, http.StatusOK)
+	got := decodeBody[goingLine](t, res)
+	want := []goingLineChange{{Operation: "PATCH /api/v2/issues/{key}", Says: "Change an issue"},
+		{Operation: "PUT /api/v2/asks/{id}/state state=resolved", Says: "Move an ask to a state, state resolved"}}
+	if got.Line != question.LineDo || !got.Decided || !slices.Equal(got.Changes, want) || !got.Planner {
+		t.Fatalf("three writes of which two were chosen give %+v; want a do line that names the two, in the order chosen, and goes to the planner", got)
+	}
+	if body := res.Body.String(); !strings.Contains(body, `"changes":[{"operation":"PATCH /api/v2/issues/{key}","says":"Change an issue"}`) || !strings.Contains(body, `"planner":true`) {
+		t.Errorf("the body is %s; want changes and planner as the page reads them", body)
+	}
+}
+
+func TestALineThatNamesNoChangeDoesNotWaitForTheChoice(t *testing.T) {
+	t.Parallel()
+	choosing := func(questions map[string]agentloop.Question) bool { return questions[question.WritesID].Type == "" }
+	for _, row := range []struct {
+		writes, line string
+		waits        bool
+	}{{question.WritesNothing, question.LineSearch, false}, {question.WritesOther, question.LineDo, true}} {
+		w := newCommandWitness(t)
+		lineAndChoice(t, w, func(map[string]agentloop.Question) map[string]agentloop.Decision { return lineAnswers(row.writes) }, choosing)
+		started := time.Now()
+		res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "close FERRY-1"}, "")
+		took := time.Since(started)
+		requireCommandStatus(t, "read the first line", res, http.StatusOK)
+		got := decodeBody[goingLine](t, res)
+		if got.Line != row.line || len(got.Changes) != 0 || got.Planner {
+			t.Errorf("a choice that never comes gives %+v; want the line %s with no change named", got, row.line)
+		}
+		if row.waits && (took < goingChangesTime || took > goingLineTime+time.Second) || !row.waits && took >= goingChangesTime {
+			t.Errorf("the %s line answered after %s; want it after the choice's 450 ms only for a do line", row.line, took)
+		}
+	}
+}
+
+func TestOperationSaysTheFirstClauseOfItsDescriptionAndItsArm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		operation goingapi.Operation
+		says      string
+	}{
+		{goingapi.Operation{Description: "Change an issue, a bearer naming its session in actor: title."}, "Change an issue"},
+		{goingapi.Operation{Description: "Release the issue's claim (the caller's own). It answers 204."}, "Release the issue's claim"},
+		{goingapi.Operation{Description: "Move an ask to a state; its body by state.", Picks: map[string]any{"state": "resolved"}}, "Move an ask to a state, state resolved"},
+		{goingapi.Operation{Description: "Sync v1.2 of a project: now"}, "Sync v1.2 of a project"},
+	} {
+		if got := operationSays(row.operation); got != row.says {
+			t.Errorf("operationSays(%q) = %q; want %q", row.operation.Description, got, row.says)
+		}
 	}
 }
 
@@ -389,9 +510,8 @@ func TestTheFirstLineIsAskWhenTheReadingOfTheWordsPanicsOrFails(t *testing.T) {
 				question.InstructsID: {Type: "noul", Noul: 1}, question.AsksID: {Type: "noul"}}, errors.New("the decision model is down")
 		},
 	} {
-		line, decided := question.FirstLine((&server{}).readLine(t.Context(), decide, "is the gate shut", going.Page{}))
-		if got, want := (goingLine{Line: line, Decided: decided}), (goingLine{Line: question.LineAsk}); got != want {
-			t.Errorf("when the reading of the words %s the first line is %+v, want %+v", name, got, want)
+		if line, decided := question.FirstLine((&server{}).readLine(t.Context(), decide, "is the gate shut", going.Page{})); line != question.LineAsk || decided {
+			t.Errorf("when the reading of the words %s the first line is %s, decided %t; want ask, not decided", name, line, decided)
 		}
 	}
 }

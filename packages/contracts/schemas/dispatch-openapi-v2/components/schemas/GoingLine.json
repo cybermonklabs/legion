@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "changes": {
+      "items": {
+        "$ref": "#/components/schemas/GoingLineChange"
+      },
+      "type": "array"
+    },
     "decided": {
       "type": "boolean"
     },
@@ -12,6 +18,9 @@
         "file"
       ],
       "type": "string"
+    },
+    "planner": {
+      "type": "boolean"
     }
   },
   "required": [

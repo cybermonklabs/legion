@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -80,8 +81,17 @@ var postRules = []postRule{
 			"issue; only a project's own documents take comments of their own. "},
 }
 
-// ChooseOperations is the names of the catalogue's write operations that request asks for, in the
-// order chosen, and none when it asks for no write. Chained typed judgments choose them from the
+// Choice is what ChooseOperations chose: the names of the catalogue's write operations, in the order
+// chosen, and Planner, true when at least one write was chosen and the words ask for more. The bar
+// then hands the words to the planner's full run, which plans every row and shows them, and offers
+// no shorter list, so that no write the words ask for is lost unseen.
+type Choice struct {
+	Operations []string
+	Planner    bool
+}
+
+// ChooseOperations chooses the catalogue's write operations that request asks for, in the order
+// chosen, and none when it asks for no write (Choice). Chained typed judgments choose them from the
 // catalogue's own words, against the request and the page it was typed on. The first call asks
 // together which group of records the first write falls in, with an explicit answer that the words
 // ask for no write; whether they tell the assistant to do something; whether they ask for more than
@@ -96,8 +106,9 @@ var postRules = []postRule{
 // or until no other write is chosen. A message to an agent session that works on a named issue is
 // never offered the message to the session itself. Words that tell the assistant nothing choose no
 // operation, and so does a route chosen with a probability under 0.4 where the words ask for one
-// write.
-func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
+// write. Where the first call says that the words ask for more writes than the ones chosen, the
+// choice goes to the planner.
+func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) (Choice, error) {
 	writes := map[string][]goingapi.Operation{}
 	for _, operation := range catalogue.Operations() {
 		if operation.Writes() {
@@ -105,13 +116,13 @@ func ChooseOperations(ctx context.Context, source Source, request Request, catal
 		}
 	}
 	if len(writes) == 0 {
-		return nil, nil
+		return Choice{}, nil
 	}
 	words, _, _ := request.whole()
 	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words()})
 	if err != nil {
-		return nil, err
+		return Choice{}, err
 	}
 	c := chooser{ctx: ctx, source: source, state: state, writes: writes}
 	return c.choose()
@@ -124,7 +135,7 @@ type chooser struct {
 	writes map[string][]goingapi.Operation
 }
 
-func (c chooser) choose() ([]string, error) {
+func (c chooser) choose() (Choice, error) {
 	first := map[string]agentloop.Question{
 		"group":            choice(c.groupOptions(true), "%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the group of the first.", askedOn),
 		"instructs":        noul("%s", instructsQuestion),
@@ -137,11 +148,15 @@ func (c chooser) choose() ([]string, error) {
 	}
 	found, err := c.decide(first)
 	if err != nil {
-		return nil, err
+		return Choice{}, err
+	}
+	asked, _ := strconv.Atoi(found.pick("count"))
+	choose := func(chosen ...goingapi.Operation) (Choice, error) {
+		return Choice{Operations: names(chosen), Planner: len(chosen) > 0 && len(chosen) < asked}, nil
 	}
 	group := found.pick("group")
 	if group == noWrite || !found.yes("instructs") {
-		return nil, nil
+		return choose()
 	}
 	var rules strings.Builder
 	weighed := c.weighed(found["group"])
@@ -183,16 +198,16 @@ func (c chooser) choose() ([]string, error) {
 	}
 	routed, err := c.decide(second)
 	if err != nil {
-		return nil, err
+		return Choice{}, err
 	}
 	route := routed.pick("route")
 	if route == noRoute || !several && chosenLikelihood(routed["route"]) < routeFloor {
-		return nil, nil
+		return choose()
 	}
 	chosen := []goingapi.Operation{offered[slices.IndexFunc(offered, func(operation goingapi.Operation) bool { return operation.Name == route })]}
 	next := routed.pick("next")
 	if !several || next == noRoute {
-		return names(chosen), nil
+		return choose(chosen...)
 	}
 	if next != group && chosen[0].Group == next {
 		next = group
@@ -208,7 +223,7 @@ func (c chooser) choose() ([]string, error) {
 				askedOn, rules.String(), beside(chosen)),
 		})
 		if err != nil {
-			return nil, err
+			return Choice{}, err
 		}
 		also := routed.pick("route")
 		if also == noRoute {
@@ -223,19 +238,19 @@ func (c chooser) choose() ([]string, error) {
 			"more": choice(c.groupOptions(false), "%sBeside %s which other write in Dispatch does `request` also ask the assistant to make?", askedOn, beside(chosen)),
 		})
 		if err != nil {
-			return nil, err
+			return Choice{}, err
 		}
 		if next = routed.pick("more"); next == noRoute {
 			break
 		}
 	}
-	return names(chosen), nil
+	return choose(chosen...)
 }
 
 func names(operations []goingapi.Operation) []string {
-	named := make([]string, len(operations))
-	for at, operation := range operations {
-		named[at] = operation.Name
+	var named []string
+	for _, operation := range operations {
+		named = append(named, operation.Name)
 	}
 	return named
 }

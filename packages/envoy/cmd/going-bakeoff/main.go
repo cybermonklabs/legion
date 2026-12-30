@@ -3,17 +3,22 @@
 //
 // The right line is the right kind of write (none, new issues, or a change, from the case's
 // action) and the right line on top (R2), with 95% of the answers in under 500 ms. It reads each
-// case through the server's own function, api.ReadFirstLine with the case's page as the bar sends
+// case through the server's own function, api.ReadGoingLine with the case's page as the bar sends
 // it, and names the line with question.FirstLine, one case at a time, so each time is one case's
-// own. An answer the server would give with decided false, because no decision came back in its
-// 500 ms, counts as unanswered, which is a wrong line. One read of other words, which is not
-// scored, opens the connection first, as a running server's connection is already open.
+// own, and a do line's time holds its wait for the changes it names. An answer the server would
+// give with decided false, because no decision came back in its 500 ms, counts as unanswered,
+// which is a wrong line. One read of other words, which is not scored, opens the connection first,
+// as a running server's connection is already open.
 //
 // The right action is the write operations of the server's catalogue (api.BuildGoingAPI) that
 // changeplan.ChooseOperations chooses for the same words and page, with the same decision model:
 // one operation of each change the case asks for and no other, and nothing for a case whose action
-// is none. No plan is built and nothing is written. An action whose choice failed is unanswered,
-// which is a wrong action.
+// is none. A choice that goes to the planner's full run, as the words ask for more writes than it
+// chose, is right only when the case asks for more changes than were chosen and every chosen write
+// is one of them (bakeoff.Case.RightHandoff). No plan is built and nothing is written. An action
+// whose choice failed is unanswered, which is a wrong action. Beside the floors, the report gives
+// the do lines that name their changes, and the answers to cases of three or more changes that
+// chose every one of them.
 //
 // Usage:
 //
@@ -145,7 +150,7 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 		return savedRun{}, err
 	}
 	choices := decisions{decider: decider}
-	api.ReadFirstLine(ctx, decider, warmUp, nil)
+	api.ReadGoingLine(ctx, decider, catalogue, warmUp, nil)
 	saved := savedRun{Model: model, Endpoint: endpoint, Started: time.Now().UTC(), Repeats: repeats}
 	for repeat := 1; repeat <= repeats; repeat++ {
 		for i, c := range cases {
@@ -154,10 +159,13 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 			}
 			page := &goingrun.Context{Path: c.Context.Path, Project: c.Context.Project, Issue: c.Context.Issue, Block: c.Context.Block}
 			started := time.Now()
-			reading := api.ReadFirstLine(ctx, decider, c.Words, page)
+			reading, named := api.ReadGoingLine(ctx, decider, catalogue, c.Words, page)
 			answer := bakeoff.Answer{Case: i, Repeat: repeat, Words: c.Words, Millis: float64(time.Since(started).Microseconds()) / 1000}
 			answer.Line, answer.Decided = question.FirstLine(reading)
 			answer.Asks = reading.Asks
+			if named != nil {
+				answer.Named, answer.NamedPlanner = named.Operations, named.Planner
+			}
 			switch {
 			case !answer.Decided:
 				answer.Error, answer.Line = "no decision came back in the server's 500 ms", ""
@@ -169,8 +177,9 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 				answer.Writes = bakeoff.WritesNone
 			}
 			started = time.Now()
-			answer.Operations, err = choices.choose(ctx, c, catalogue)
+			chosen, err := choices.choose(ctx, c, catalogue)
 			answer.ActionMillis = float64(time.Since(started).Microseconds()) / 1000
+			answer.Operations, answer.Planner = chosen.Operations, chosen.Planner
 			answer.Chose = err == nil
 			if err != nil {
 				answer.ActionError = err.Error()
@@ -193,7 +202,15 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 	fmt.Fprintf(w, "right line in under 500 ms: %s, floor %.0f%%; p50 %.0f ms, p95 %.0f ms\n", share(r.InTime), 100*bakeoff.InTimeFloor, r.P50, r.P95)
 	fmt.Fprintf(w, "right line unanswered: %d, each a wrong line\n", r.Unanswered)
 	fmt.Fprintf(w, "right action: %s, floor %.0f%%\n", share(r.RightAction), 100*bakeoff.RightFloor)
+	fmt.Fprintf(w, "right action handed to the planner: %d of %d handed, each right only with more changes asked than chosen and every chosen write right\n", r.RightPlanner, r.Planner)
 	fmt.Fprintf(w, "right action unanswered: %d, each a wrong action; p50 %.0f ms, p95 %.0f ms, no time floor\n", r.ActionUnanswered, r.ActionP50, r.ActionP95)
+	fmt.Fprintf(w, "do lines that name their changes: %d of %d, %d of them the action's own writes in its order\n", r.NamedLines, r.DoLines, r.NamedLines)
+	if r.Many == 0 {
+		fmt.Fprintf(w, "right action, %d or more changes: no such case, so not measured\n", bakeoff.ManyChanges)
+	} else {
+		fmt.Fprintf(w, "right action, %d or more changes: every one chosen %d of %d (%.1f%%), beside the floor of %.0f%%; %d handed rightly to the planner; writes chosen %d of %d\n",
+			bakeoff.ManyChanges, r.RightMany, r.Many, 100*float64(r.RightMany)/float64(r.Many), 100*bakeoff.RightFloor, r.HandedMany, r.ManyWritesMade, r.ManyWrites)
+	}
 	for _, each := range r.Repeats {
 		fmt.Fprintf(w, "repeat %d: right line %d and right action %d of %d, in under 500 ms %d, unanswered %d and %d, p95 %.0f ms, meets %t\n",
 			each.Repeat, each.RightLine, each.RightAction, each.Answers, each.InTime, each.Unanswered, each.ActionUnanswered, each.P95, each.Meets())
@@ -208,6 +225,9 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 		}
 		if !m.RightAction {
 			got := "[" + strings.Join(m.GotOperations, "; ") + "]"
+			if m.GotPlanner {
+				got += " and the planner"
+			}
 			if m.ActionError != "" {
 				got = m.ActionError
 			}
@@ -245,7 +265,7 @@ func (d decisions) Decide(ctx context.Context, state json.RawMessage, questions 
 	return result.Answers, nil
 }
 
-func (d decisions) choose(ctx context.Context, c bakeoff.Case, catalogue goingapi.Catalogue) ([]string, error) {
+func (d decisions) choose(ctx context.Context, c bakeoff.Case, catalogue goingapi.Catalogue) (changeplan.Choice, error) {
 	return changeplan.ChooseOperations(ctx, d, changeplan.Request{Words: c.Words, Issue: c.Context.Issue, Project: c.Context.Project,
 		Path: c.Context.Path, Block: c.Context.Block}, catalogue)
 }

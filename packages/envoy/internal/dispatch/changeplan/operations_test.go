@@ -83,6 +83,12 @@ func same(got []string, want ...string) bool {
 
 func choose(t *testing.T, answer func(call int, id string) agentloop.Decision, request Request) ([]string, []asked, error) {
 	t.Helper()
+	chosen, calls, err := chooseWhole(t, answer, request)
+	return chosen.Operations, calls, err
+}
+
+func chooseWhole(t *testing.T, answer func(call int, id string) agentloop.Decision, request Request) (Choice, []asked, error) {
+	t.Helper()
 	var calls []asked
 	chosen, err := ChooseOperations(t.Context(), judged{answer: answer, asked: &calls}, request, testCatalogue(t))
 	return chosen, calls, err
@@ -445,6 +451,54 @@ func TestWordsOfThreeWritesAskTheNextGroupAndItsRouteOnceMore(t *testing.T) {
 	}
 }
 
+func TestWordsOfMoreWritesThanWereChosenGoToThePlannerWhenAWriteWasChosen(t *testing.T) {
+	t.Parallel()
+	answer := func(count, group string, several bool, route agentloop.Decision, later ...agentloop.Decision) func(int, string) agentloop.Decision {
+		return func(call int, id string) agentloop.Decision {
+			switch {
+			case call == 1 && id == "count":
+				return picked(count, 0.8)
+			case call == 1 && id == "several":
+				if several {
+					return yes()
+				}
+				return no()
+			case call == 2 && id == "next":
+				return picked("asks", 0.8)
+			case call > 2 && call-3 < len(later):
+				return later[call-3]
+			case call > 2:
+				return picked(noRoute, 0.8)
+			}
+			return firstThen(group, route)(call, id)
+		}
+	}
+	for name, row := range map[string]struct {
+		answer  func(int, string) agentloop.Decision
+		chosen  []string
+		planner bool
+	}{
+		"three writes and two chosen":          {answer("3", "issues", true, picked(changeIssue, 0.8), picked(resolveAsk, 0.7), picked(noRoute, 0.8)), []string{changeIssue, resolveAsk}, true},
+		"three writes and three chosen":        {answer("3", "issues", true, picked(changeIssue, 0.8), picked(resolveAsk, 0.7), picked("agents", 0.8), picked(messageAgent, 0.7)), []string{changeIssue, resolveAsk, messageAgent}, false},
+		"two writes and two chosen":            {answer("2", "issues", true, picked(changeIssue, 0.8), picked(resolveAsk, 0.7)), []string{changeIssue, resolveAsk}, false},
+		"two writes and one chosen":            {answer("2", "issues", true, picked(changeIssue, 0.8)), []string{changeIssue}, true},
+		"one write and two chosen":             {answer("1", "issues", true, picked(changeIssue, 0.8), picked(resolveAsk, 0.7)), []string{changeIssue, resolveAsk}, false},
+		"one write and its route none":         {answer("1", "issues", false, picked(noRoute, 0.8)), nil, false},
+		"one write and its route under 0.4":    {answer("1", "issues", false, picked(changeIssue, 0.3)), nil, false},
+		"one write and the group no write":     {answer("1", noWrite, false, picked(changeIssue, 0.8)), nil, false},
+		"three writes and their route none":    {answer("3", "issues", true, picked(noRoute, 0.8)), nil, false},
+		"no write":                             {answer("0", noWrite, false, picked(changeIssue, 0.8)), nil, false},
+		"no write and a route chosen":          {answer("0", "issues", false, picked(changeIssue, 0.8)), []string{changeIssue}, false},
+		"four or more writes and three chosen": {answer("4", "issues", true, picked(changeIssue, 0.8), picked(resolveAsk, 0.7), picked("agents", 0.8), picked(messageAgent, 0.7), picked(noRoute, 0.8)), []string{changeIssue, resolveAsk, messageAgent}, true},
+		"four or more writes and four chosen":  {answer("4", "issues", true, picked(changeIssue, 0.8), picked(resolveAsk, 0.7), picked("agents", 0.8), picked(messageAgent, 0.7), picked("issues", 0.8), picked(createIssue, 0.7), picked(noRoute, 0.8)), []string{changeIssue, resolveAsk, messageAgent, createIssue}, false},
+	} {
+		chosen, _, err := chooseWhole(t, row.answer, Request{Words: "close DEMO-1, resolve its ask and message session ses_1"})
+		if err != nil || !slices.Equal(chosen.Operations, row.chosen) || chosen.Planner != row.planner {
+			t.Errorf("%s: chose %v, planner %t, %v; want %v, planner %t", name, chosen.Operations, chosen.Planner, err, row.chosen, row.planner)
+		}
+	}
+}
+
 func TestTheGroupsTheFirstAnswerWeighsJoinTheRouteChoice(t *testing.T) {
 	t.Parallel()
 	answer := func(call int, id string) agentloop.Decision {
@@ -521,7 +575,7 @@ func TestACatalogueWithNoWriteChoosesNothingWithoutAsking(t *testing.T) {
 	}
 	var calls []asked
 	chosen, err := ChooseOperations(t.Context(), judged{answer: firstThen("issues", picked(readIssue, 0.9)), asked: &calls}, Request{Words: "close DEMO-1"}, catalogue)
-	if err != nil || len(chosen) != 0 || len(calls) != 0 {
+	if err != nil || len(chosen.Operations) != 0 || chosen.Planner || len(calls) != 0 {
 		t.Fatalf("chosen = %v, %v after %d calls; want nothing and no call", chosen, err, len(calls))
 	}
 }
