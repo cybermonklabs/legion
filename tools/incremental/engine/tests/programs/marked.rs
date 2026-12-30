@@ -25,8 +25,6 @@
 //! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
 //! names these programs too. `me` is this one. A unit `unless:` is as `by:`, and its part has no file where it looked at `store/last`.
 //!
-//! With `HAND_OUT`, units `beside:<line>` run at the same time, each in a process of its own that gives the line to a shell.
-//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 
 use serde_json::{Value, json};
@@ -78,12 +76,8 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "beside" | "by" | "unless" => {
-            let line = if ["by", "unless"].contains(&how) {
-                what.split_once(':').expect("programs and a line").1
-            } else {
-                what
-            };
+        "shell" | "by" | "unless" => {
+            let line = if how != "shell" { what.split_once(':').expect("programs and a line").1 } else { what };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
@@ -259,8 +253,7 @@ fn main() {
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
     // unit then works while the first has not ended.
-    let beside = units.iter().filter(|unit| unit.contains("=beside:")).count();
-    let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { beside.max(1) };
+    let takes = if units.iter().any(|unit| unit.contains("=peek:")) { 2 } else { 1 };
     let mut hello = json!({"speaks": 3, "name": "marked", "version": "1", "takes": takes, "places": places});
     // Else as a plug-in that knows nothing of it.
     if !hears.is_empty() {
@@ -271,7 +264,6 @@ fn main() {
     }
     say(&json!({"plugin": hello}));
     let mut late = Vec::new();
-    let mut at_work = Vec::new();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -289,26 +281,6 @@ fn main() {
                 _ => json!("yes"),
             };
             say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
-            continue;
-        }
-        if beside > 0 {
-            let id = request["run"]["id"].clone();
-            let all = request["run"]["units"].as_array().into_iter().flatten();
-            let whole = |unit: &Value| {
-                let name = unit["unit"].as_str().expect("its name");
-                (name.to_owned(), format!("{name}={}", how_of(name)))
-            };
-            let all: Vec<(String, String)> = all.map(whole).collect();
-            at_work.push(std::thread::spawn(move || {
-                for (name, whole) in all {
-                    let this = std::env::current_exe().expect("this");
-                    let done = std::process::Command::new(this).args(["work", &whole]).output().expect("a worker");
-                    let outputs: Value = serde_json::from_slice(&done.stdout).expect("what it made");
-                    let parts = json!([{"files": ["memory"], "asked": []}]);
-                    say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}}));
-                }
-                say(&json!({"done": id}));
-            }));
             continue;
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
@@ -423,5 +395,4 @@ fn main() {
             say(&done);
         }
     }
-    at_work.into_iter().for_each(|one| one.join().expect("a worker"));
 }

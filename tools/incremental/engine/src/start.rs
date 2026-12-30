@@ -99,8 +99,6 @@ pub struct Seen {
     pub names: Vec<String>,
     /// What the unit used and the recorder could not see, or `None` where it saw all.
     pub missing: Option<String>,
-    /// The first place where another unit that ran beside it changed what it looked at, and that unit, for each such unit.
-    pub raced: Vec<(String, String)>,
     /// Whether something at a path that it used was another thing before it ended, so that nobody knows which it saw.
     pub moved: bool,
     /// The digests of the files that it had to read since the last unit.
@@ -420,7 +418,6 @@ mod watched {
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
             let missing = seen.missing();
-            let raced = seen.raced.iter().map(|one| (one.path.clone(), one.unit.clone())).collect();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -435,13 +432,12 @@ mod watched {
                 (one.path, Known::content(stamp, one.content))
             });
             let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
-            Some(Seen { own, lists, names: seen.names, missing, raced, moved, stamps })
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.whole(parts);
             let missing = seen.missing();
-            let raced = seen.raced.iter().map(|one| (one.path.clone(), one.unit.clone())).collect();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -449,7 +445,7 @@ mod watched {
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
-            Some(Seen { own, lists, names: seen.names, missing, raced, moved, stamps: Stamps::default() })
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: Stamps::default() })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

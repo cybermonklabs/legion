@@ -996,48 +996,6 @@ fn the_engine_takes_the_digests_that_the_recorder_made() {
     assert!(String::from_utf8_lossy(&stamps).contains(&digest));
 }
 
-/// The recorder sees that `two` changed what `one` looks at while both ran. So the record of `one` is not used, and nothing runs beside
-/// it the next time: `other` waits, which has nothing to do with it. What `two` writes is what was there, so `two` rests.
-#[test]
-fn a_unit_that_raced_by_what_the_recorder_saw_runs_alone_in_the_next_run() {
-    // With `memory/meet` the units `one` and `other` wait for each other, some seconds at most. Without it each takes a while, so that
-    // it shows whether the other one runs beside it.
-    let units = [
-        "one=beside:echo begin >> memory/when; until [ -e memory/wrote ]; do sleep 0.01; done; cat shared; \
-         : > memory/looked; . ./meet.sh; echo end >> memory/when",
-        "two=beside:echo same > shared; : > memory/wrote; until [ -e memory/looked ]; do sleep 0.01; done",
-        "other=beside:echo begin >> memory/when; cat other.txt; . ./meet.sh; echo end >> memory/when",
-    ];
-    let mut project = Project::new(&units, &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
-    project.hands_out = true;
-    project.scratch.write("other.txt", "one");
-    let meet = "n=0; while [ -e memory/meet ] && [ $(grep -c begin memory/when) -lt 2 ] && [ $n -lt 1000 ]; do \
-                sleep 0.01; n=$((n+1)); done; sleep 0.2";
-    project.scratch.write("meet.sh", meet);
-    project.scratch.write("shared", "same\n");
-    assert_eq!(project.ran(), ["one", "other", "two"]);
-    // Which of them ran in the next run, and why `one` did, and whether one of the two began before the other one ended.
-    let next = |change: &str, to: &str| {
-        project.scratch.write(change, to);
-        project.scratch.write("memory/when", "");
-        let said = project.run();
-        let ran: Vec<String> =
-            said.iter().filter(|(_, how)| how.starts_with("ran")).map(|(unit, _)| unit.clone()).collect();
-        let log = project.scratch.read("memory/when");
-        (ran, format!("{said:?}"), log.lines().collect::<Vec<_>>().join(" "))
-    };
-    let (ran, why, log) = next("other.txt", "two");
-    assert_eq!(ran, ["one", "other"], "{why}");
-    assert!(why.contains("raced: shared: two changed it beside this one"), "{why}");
-    assert_eq!(log, "begin end begin end");
-    assert_eq!(project.ran(), NONE, "it ran alone, so its record holds");
-    // The control: one that did not race when it ran last has the other one beside it.
-    project.scratch.write("shared", "another\n");
-    project.scratch.write("memory/meet", "");
-    let (ran, why, log) = next("other.txt", "three");
-    assert_eq!((ran.len(), &*log), (3, "begin begin end end"), "{why}");
-}
-
 #[test]
 fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
     let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];

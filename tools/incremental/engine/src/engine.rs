@@ -3613,14 +3613,6 @@ impl<'a> Engine<'a> {
         {
             wrote.entry(unit.clone()).or_insert(first);
         }
-        // The recorder names those of this run. The names from the runs before stay with them.
-        if let Complete::No(missing) = &mut ran.complete
-            && let Gap::Raced { unit: first, others, .. } = &mut *missing.gap
-        {
-            let all = self.raced.entry(unit.clone()).or_default();
-            all.extend(others.drain(..).chain([first.clone()]));
-            *others = all.iter().filter(|one| *one != first).cloned().collect();
-        }
         let own = ran.own.take().map_or_else(Own::default, |own| *own);
         let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
             self.races.did_not_run(&unit);
