@@ -29,7 +29,6 @@ import (
 const (
 	bob   = "bob@example.com"
 	carol = "carol@example.com"
-	dave  = "dave@example.com"
 )
 
 // feedPage follows the events feed as the web app does: it keeps the id of the last event that it got, and subscribes
@@ -125,7 +124,7 @@ type lostProjectRig struct {
 func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 	t.Helper()
 	database := storetest.Open(t)
-	apitest.SeedPeople(t, database, "alice", bob, carol, dave)
+	apitest.SeedPeople(t, database, "alice", bob, carol)
 	fake := clocktest.New(time.Now())
 	options := testserver.TestServerOptions{
 		Store: database, Clock: fake, LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
@@ -209,6 +208,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		lost     func(*testing.T, *lostProjectRig)
 		group    bool
 		everyone bool
+		limited  bool
 		names    bool
 	}{
 		{name: "a person taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, listed(access.PrincipalPerson, bob)},
@@ -231,14 +231,13 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
 				return err
 			})
-		}},
+		}, limited: true},
 	} {
 		prepared := func(t *testing.T, noticeLost bool) *lostProjectRig {
 			t.Helper()
 			rig := newLostProjectRig(t, noticeLost)
 			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), bob, "full", "OPEN")
-			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), carol, "restricted", "OPEN")
-			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), dave, "full", "OPEN")
+			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), carol, "full", "OPEN")
 			for _, prepare := range tc.seen {
 				prepare(t, rig)
 			}
@@ -259,13 +258,13 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 					}
 					return nil
 				}
-				reader, outsider := rig.open(t, bob), rig.open(t, carol)
+				reader, other := rig.open(t, bob), rig.open(t, carol)
 				first := apitest.EventHead(t, rig.Database)
-				for _, page := range []*feedPage{reader, outsider} {
+				for _, page := range []*feedPage{reader, other} {
 					page.subscribe(t, nil)
 				}
 				before := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
-				for _, page := range []*feedPage{reader, outsider} {
+				for _, page := range []*feedPage{reader, other} {
 					if got := page.through(t, before); !slices.Equal(got, []int64{before}) {
 						t.Fatalf("a page got the events %v after %d, want %d", got, first, before)
 					}
@@ -284,14 +283,13 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				resume()
 				last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 				reader.through(t, last)
-				outsider.through(t, last)
-				if reader.ends != 1 || reader.rereads != 1 {
-					t.Errorf("bob's subscription ended %d times and told the page %d times to read again, want once each", reader.ends, reader.rereads)
-				}
-				if outsider.ends != 0 || len(outsider.frames) != len(outsider.events) {
-					t.Errorf("the subscription of carol, who never saw VAULT, ended %d times, want it kept", outsider.ends)
-				}
-				for login, page := range map[string]*feedPage{bob: reader, carol: outsider} {
+				other.through(t, last)
+				lost := map[bool]int{true: 1}
+				for login, page := range map[string]*feedPage{bob: reader, carol: other} {
+					if want := lost[login == bob || tc.everyone]; page.ends != want || page.rereads != want {
+						t.Errorf("%s's subscription ended %d times and told the page %d times to read again, want %d of each",
+							login, page.ends, page.rereads, want)
+					}
 					if page.names("VAULT") {
 						t.Errorf("a frame that %s got after the loss names VAULT: %s", login, page.frames)
 					}
@@ -300,12 +298,23 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		}
 		t.Run(tc.name+"/while the page is away", func(t *testing.T) {
 			t.Parallel()
-			rig := prepared(t, false)
+			rig := prepared(t, tc.limited)
 			since := apitest.EventHead(t, rig.Database)
+			pages := map[string]*feedPage{}
+			// A limited member opens no new live socket, so only one from before the limit resumes.
+			if tc.limited {
+				pages[bob] = rig.open(t, bob)
+			}
 			tc.lost(t, rig)
+			if tc.limited {
+				rig.passAccessRefresh(t)
+			}
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
-			for login, readsAgain := range map[string]bool{bob: true, carol: true, dave: tc.group || tc.everyone, "alice": tc.group} {
-				page := rig.open(t, login)
+			for login, readsAgain := range map[string]bool{bob: true, carol: tc.group || tc.everyone, "alice": tc.group} {
+				page := pages[login]
+				if page == nil {
+					page = rig.open(t, login)
+				}
 				page.subscribe(t, &since)
 				page.through(t, last)
 				if page.ends != 0 || page.rereads != map[bool]int{true: 1}[readsAgain] {
