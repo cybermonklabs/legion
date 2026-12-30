@@ -162,10 +162,10 @@ probes() { local x src prof bad=0
   local x; x=$(copy_of restored-mailbox-id-kept batch two) || return 1; sed "s#./way_a#${x%.qnt}#" $d/probe40b.qnt > "$work/p40b.qnt"
   echo "## control on its fault"; one "$work/p40b.qnt" caseProbes '^c[34]' | cut -c1-300 | head -60; return $bad; }
 # One rule alone from one profile, by several seeds: how soon it breaks, and the shortest trace of each seed.
-alone_one() { local src main init inv seed out steps; IFS=: read -r src main init inv seed <<< "$1"; out="$work/alone.$src.$seed"
-  timeout -k 10 "$LIMIT" "$q" run "$d/$src.qnt" --main "$main" --init "$init" --invariants "$inv" --max-steps 40 --max-samples 10000 --seed "$seed" --witnesses presenceSeen --verbosity 1 > "$out" 2>&1; local e=$?
-  echo "ALONE $src $main $init $inv seed=$seed steps=40 exit=$e $(grep -oE 'out of [0-9]+ explored' "$out" | head -1)"
-  [ "$src" = way_a ] || return 0
+alone_one() { local src main init inv seed out steps; IFS=: read -r src main init inv seed <<< "$1"; out="$work/alone.$src.$main.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$d/$src.qnt" --main "$main" --init "$init" --invariants "$inv" --max-steps 40 --max-samples 10000 --seed "$seed" --witnesses lostEndSignSeen --verbosity 1 > "$out" 2>&1; local e=$?
+  echo "ALONE $src $main $init $inv seed=$seed steps=40 exit=$e $(grep -oE 'out of [0-9]+ explored' "$out" | head -1) signs: $(grep -oE 'lostEndSignSeen.*' "$out" | head -1 | cut -c1-120)"
+  [ "$src" != v43 ] || return 0
   for steps in 7 9 11 13 16 20 25; do
     timeout -k 10 "$LIMIT" "$q" run "$d/$src.qnt" --main "$main" --init "$init" --invariants "$inv" --max-steps "$steps" --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 1 > "$out.short" 2>&1 && continue
     echo "SHORT $src $inv seed=$seed breaks within $steps steps"; { echo "##### seed=$seed steps=$steps"; node $d/itf.cjs "$out.itf.json" 200 | grep -vE 'log\.ents\[[0-9]+\]\.(before|built|count|ended|firstWrite|fw|gen|ofSeq|ofWrite|ro|sees|since|stay|topics|write):'; } > "$out.brief"; return 0; done
@@ -173,6 +173,15 @@ alone_one() { local src main init inv seed out steps; IFS=: read -r src main ini
 export -f alone_one
 alone() { local s src; for src in way_a v43; do for s in 0xa1 0xa2 0xa3 0xa4 0xa5 0xa6; do echo "$src:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; done; done |
   xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort; cat "$work"/alone.*.brief 2>/dev/null | head -700; }
+# The switch LOOK_AT_LAST_READ: its two runs with it on and off, then AtLeastOnce alone by a search. "off" shows whether
+# such a search reaches the hole at all.
+lastread() { local s
+  variant lastread 's/^  pure val LOOK_AT_LAST_READ = false$/  pure val LOOK_AT_LAST_READ = true/' "$m" && cp "$work/v/lastread/way_a.qnt" $d/lastread.qnt || return 1
+  echo "## on"; one $d/lastread.qnt wayAReadService '^rsLastReadLook(List|Cut)SwitchTest$' | cut -c1-300 | head -40
+  echo "## off"; one "$m" wayAReadService '^rsLastReadLook(List|Cut)SwitchTest$' | cut -c1-300 | head -40
+  for s in 0xa1 0xa2 0xa3 0xa4; do echo "lastread:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; echo "lastread:wayASim:initProfile(\"cutCases\"):AtLeastOnce:$s"
+    echo "way_a:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; done | xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort
+  cat "$work"/alone.*.brief 2>/dev/null | head -900; return 0; }
 # The text of the failed runs of one fault's copy: FAULT FILE MODULE NAME MODE.
 fault_why() { local x; x=$(m="$2" copy_of "$1" "$5" two) || return 1; echo "## $1 $2 $4 $5"; one "$x" "$3" "^$4\$" | cut -c1-300 | head -40; }
 whys() { fault_why restored-mailbox-id-kept $d/way_a.qnt wayAReadService rsOldMailboxIdKeptFaultControl batch
@@ -199,7 +208,7 @@ forms() { local src s; for src in way_a base working; do for s in 0x51a7 0xb1 0x
   cat "$work"/form/*.brief 2>/dev/null | head -1200; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(PlaceShowsLoss|LookFindsLoss|NoPlaceBeforeLook|LossDealtToldOnce|NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
+new='^rs(LookAfterBatch|PlaceShowsLoss|LookFindsLoss|NoPlaceBeforeLook|LossDealtToldOnce|NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
@@ -220,6 +229,7 @@ for want in "$@"; do
     three) step three three || rc=1 ;;
     probes) step probes probes || rc=1 ;;
     alone) step alone alone || rc=1 ;;
+    lastread) step lastread lastread || rc=1 ;;
     whys) step whys whys || rc=1 ;;
     forms) step forms forms || rc=1 ;;
     help) step help "$q" test --help ;;

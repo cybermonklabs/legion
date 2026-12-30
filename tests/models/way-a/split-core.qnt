@@ -71,6 +71,10 @@ module wayA {
 
   pure val MODE = "batch"
 
+
+
+  pure val LOOK_AT_LAST_READ = false
+
   pure val BUDGET_KEYS = Set(
     "publish", "follow", "rewrite", "rights", "lose", "close", "pause", "takeover", "lost", "noquorum", "noend",
     "qstart", "logRestore", "backup", "mboxRestore", "damage", "noindex", "expire", "age", "full", "lag", "unreadable",
@@ -1104,7 +1108,7 @@ module wayA {
     log' = { ...log, last: k, ents: log.ents.keys().filter(q => q <= k).mapBy(q => log.ents.get(q)) },
     ghost' = {
       ...ghost, cut: ghost.cut.union((k + 1).to(log.last).map(q => ent(q).uid)), cutLogs: ghost.cutLogs.union(Set(log.id)),
-      placeShown: rsDuty and bkt.plog == log.id and bkt.pseq > k,
+      placeShown: rsLooks and bkt.plog == log.id and bkt.pseq > k,
     },
     env' = spend("cut"),
     mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire,
@@ -1470,7 +1474,7 @@ module wayA {
       pend: SESSIONS.mapBy(s => IDLE),
       dirty: SESSIONS.filter(s => ks.get(s).num != bkt.keys.get(s).num),
       rowNum: SESSIONS.mapBy(s => bkt.keys.get(s).num), mine: SESSIONS.mapBy(s => NOROW),
-      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: start, read: rsReadTo(start), looked: false,
+      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: start, read: rsReadAtStart(start), looked: false,
       mseen: max2(bkt.m, if (FAULT == "no-tail-read") bkt.m else mbox.last),
       fpos: mbox.last,
       funtil: if (follow) env.now + FOLLOW else -1,
@@ -1840,16 +1844,21 @@ module wayA {
   }
 
   def rsReadTo(n: int): int -> int =
-    if (rsDuty) log.first.to(min2(n, log.last)).mapBy(q => ent(q).uid) else Map()
+    if (rsLooks) log.first.to(min2(n, log.last)).mapBy(q => ent(q).uid) else Map()
+
+  def rsReadAtStart(n: int): int -> int =
+    val stands = rsReadTo(n)
+    if (bkt.plog != log.id or bkt.owner == "" or not(nodes.get(bkt.owner).read.keys().contains(n))) stands
+    else stands.put(n, nodes.get(bkt.owner).read.get(n))
   def rsReadNext(me: Rep, p: int): Rep =
-    if (not(rsDuty) or p < log.first or p > log.last) me
+    if (not(rsLooks) or p < log.first or p > log.last) me
     else { ...me, looked: false, read: if (me.read.keys().contains(p)) me.read else me.read.put(p, ent(p).uid) }
 
 
   def rsReadOther(me: Rep, n: int): bool =
     me.read.keys().contains(n) and n >= log.first and (n > log.last or ent(n).uid != me.read.get(n))
   def rsPlaceTaken: bool =
-    rsDuty and bkt.plog == log.id and bkt.owner != "" and rsReadOther(nodes.get(bkt.owner), bkt.pseq)
+    rsLooks and bkt.plog == log.id and bkt.owner != "" and rsReadOther(nodes.get(bkt.owner), bkt.pseq)
 
 
 
@@ -1859,13 +1868,13 @@ module wayA {
     val lost = bkt.plog == log.id and rsReadOther(me, bkt.pseq)
     val found = lost and FAULT != "place-without-look"
     all {
-      rsDuty, active(me), me.role == "owner", lost or not(me.looked),
+      rsLooks, active(me), me.role == "owner", lost or not(me.looked),
       bkt' = if (found) { ...bkt, sign: true } else bkt,
       ghost' = if (found) { ...ghost, signLog: log.id, signPlace: bkt.pseq } else ghost,
       nodes' = nodes.set(r, { ...me, looked: true }),
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
     }
-  def rsMayPlace(me: Rep): bool = not(rsDuty) or me.looked or FAULT == "place-before-look"
+  def rsMayPlace(me: Rep): bool = not(rsLooks) or me.looked or FAULT == "place-before-look"
   action handle(r: str, s: str, batch: bool): bool =
     val p = nodes.get(r).sc.get(s)
     val me = rsReadNext(nodes.get(r), p)
@@ -1878,7 +1887,9 @@ module wayA {
     val owed = not(below) and p <= me.gto.get(s)
     val gapTo = if (look) max2(log.first - 1, rule._2) else if (below) log.first - 1 else me.gto.get(s)
     val found = look and rule._1 != NOLIST and FAULT != "gap-known-only"
-    val placeSign = timed and below and placeYoung and FAULT != "first-number-decides"
+    val before = nodes.get(r).read
+    val lastLost = LOOK_AT_LAST_READ and me.read != before and rsReadOther(nodes.get(r), maxOf(before.keys()))
+    val placeSign = lastLost or (timed and below and placeYoung and FAULT != "first-number-decides")
     val gap = ((timed and below and (known or found)) or owed)
       and (FAULT == "gap-all-again" or not(k0.mlog == log.id and k0.mseq >= gapTo))
     val named = FAULT == "gap-names-message"
@@ -1905,7 +1916,7 @@ module wayA {
       below or owed or env.bad.contains(p) or e.kind != "msg" or skipped(me, s, p)
         or not(follows(me.lst.get(s)).contains(e.topic)) or judgeable(me, e.topic),
       if (placeSign) all {
-        bkt' = { ...bkt, sign: true }, ghost' = { ...ghost, signLog: log.id },
+        bkt' = { ...bkt, sign: true }, ghost' = { ...ghost, signLog: log.id, signPlace: bkt.pseq },
         env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, keepRest,
       }
       else if (gap) all {
@@ -1926,7 +1937,7 @@ module wayA {
         setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
       else if (not(visibleTo(e.topic, me.lst.get(s).sees, me.lpriv))) setNode(r, { ...me, sc: me.sc.set(s, p + 1) })
       else all {
-        nodes' = nodes.set(r, { ...me, pend: me.pend.set(s, pd) }),
+        nodes' = nodes.set(r, { ...(if (two) rsReadNext(me, p + 1) else me), pend: me.pend.set(s, pd) }),
         wire' = wire.union(Set(w)),
         env' = { ...env, wid: env.wid + 1 },
         log' = log, mbox' = mbox, bkt' = bkt, ghost' = ghost, keepRest,
@@ -2160,7 +2171,7 @@ module wayA {
           ...bkt, plog: log.id, pseq: pos, pw: placeWord(pos), pat: placeTime(env.now), logAt: placeLogAt(pos),
           mid: placeNames(me.knownMbox), lists: rowsAt(pos), began: beganAt(pos),
         },
-        nodes' = if (not(rsDuty)) nodes else nodes.set(r, {
+        nodes' = if (not(rsDuty)) nodes.set(r, { ...me, looked: false }) else nodes.set(r, {
           ...me, placed: pos, looked: false,
           mine: SESSIONS.mapBy(s =>
             if (rowsAt(pos).get(s) != bkt.lists.get(s)) rowsAt(pos).get(s) else me.mine.get(s)),
@@ -2810,6 +2821,8 @@ module wayA {
 
 
   def rsDuty: bool = RSLISTPROFILES.contains(env.profile)
+
+  def rsLooks: bool = rsDuty or (LOOK_AT_LAST_READ and env.profile == "cutCases")
   pure def rsCount(c: RSListCopy): int = if (c.newest.seq > 0) c.newest.entry.count else c.lastCount
   pure def rsNamed(l: int, x: RSListed): RSListId =
     val e = x.entry
@@ -5223,12 +5236,12 @@ module wayA {
 
 
 
-  def rsLossShown(q: int): bool = rsDuty and rs.cutTo >= 0 and q > rs.cutTo and (rsPlaceTaken or bkt.sign)
+  def rsLossShown(q: int): bool = rsLooks and rs.cutTo >= 0 and q > rs.cutTo and (rsPlaceTaken or bkt.sign)
 
 
 
 
-  def rsLossHidden(q: int): bool = rsDuty and rs.cutTo >= 0 and q > rs.cutTo and not(ghost.placeShown)
+  def rsLossHidden(q: int): bool = rsLooks and rs.cutTo >= 0 and q > rs.cutTo and not(ghost.placeShown)
   val AtLeastOnce: bool = bkt.plog != log.id or 1.to(bkt.pseq).forall(q => rsLossShown(q) or heldOrTold(q))
   val AtLeastOnceButHidden: bool =
     bkt.plog != log.id or 1.to(bkt.pseq).forall(q => rsLossShown(q) or rsLossHidden(q) or heldOrTold(q))
@@ -5508,7 +5521,7 @@ module wayA {
 
   val RSOneDraw: bool = rs.mailboxRecovery.draws <= 1 and rs.logRecovery.draws <= 1
 
-  val RSSignHoldsPlace: bool = not(rsDuty and bkt.sign and ghost.signPlace >= 0) or bkt.pseq == ghost.signPlace
+  val RSSignHoldsPlace: bool = not(rsLooks and bkt.sign and ghost.signPlace >= 0) or bkt.pseq == ghost.signPlace
 
   val RSLookToldOnce: bool = not(rsg.lookUntold)
   val rsListChecks: bool = RSSignHoldsPlace and RSLookToldOnce and RSOneDraw and RSLostStart and RSGivenMovesOn
@@ -5826,7 +5839,7 @@ module wayARuns {
   action rsLookOr(r: str): bool =
     if (owns(r) and (rsPlaceTaken or not(nodes.get(r).looked))) rsLookAgain(r) else unchangedAll
   action wk(r: str): bool =
-    if (not(rsDuty)) writesAll(r) else rsLookOr(r).then(if (bkt.sign) unchangedAll else writesAll(r))
+    if (not(rsLooks)) writesAll(r) else rsLookOr(r).then(if (bkt.sign) unchangedAll else writesAll(r))
 
   pure def deliverable(x: Text): bool = x.stage == "queue"
   action deliverAny = if (rs.outbox.exists(x => x.stage == "sent")) all {

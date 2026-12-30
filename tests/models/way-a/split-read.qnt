@@ -2342,6 +2342,22 @@ module wayAReadService {
   action rsLossInRound: bool =
     rsListsPassed("listLoss").then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(rsNextForBoth("B"))
       .then(wk("r1")).then(rsLookAgain("r1"))
+
+  action rsReadAfterLoss(profile: str): bool =
+    rsListsPassed(profile).then(rsNextForBoth("B")).then(logCut(2)).then(publish("A")).then(publish("B"))
+      .then(rsPass("s1"))
+  run rsLastReadLookListSwitchTest =
+    rsReadAfterLoss("listLoss").expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 2)
+  run rsLastReadLookCutSwitchTest =
+    rsReadAfterLoss("cutCases").expect(AtLeastOnce and SignOnlyAfterLoss and bkt.sign and bkt.pseq == 2)
+
+  action rsBatchThenLoss: bool =
+    rsListsPassed("listLoss").then(publish("B")).then(publish("B"))
+      .then(handle("r1", "s1", true)).then(pushAny).then(storeAny).then(handle("r1", "s2", true)).then(pushAny)
+      .then(storeAny).then(wk("r1")).then(logCut(3)).then(publish("A")).then(publish("B"))
+  run rsLookAfterBatchCaseTest =
+    rsBatchThenLoss.then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
+      .expect(AtLeastOnce and bkt.sign and bkt.pseq == 4)
   run rsLossHiddenInRoundCounterexample =
     rsLossInRound.expect(not(AtLeastOnce) and AtLeastOnceButHidden and not(bkt.sign) and bkt.pseq == 4
       and ent(3).kind == "msg" and SESSIONS.forall(s => toGet(s, ent(3).uid) and not(held(s, ent(3).uid))))

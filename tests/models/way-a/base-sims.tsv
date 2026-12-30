@@ -47,3 +47,6 @@ word-own-only	wayAWayAllSim	init	single-own	two	stranded
 word-copies-at-signin	wayAWayAllSim	init	single-own	two	stranded
 none	wayAPmSim	init	single-own	two	variant
 done-anybody	wayAPmSim	init	single-own	two	variant
+none	wayASim	initBehindList	single-own	two	core
+list-not-kept	wayASim	initBehindList	single-own	two	core
+handover-only	wayAOpenBothSim	init	single-own	two	stranded
