@@ -332,6 +332,7 @@
 ["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt"]	120
+["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
 ["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
