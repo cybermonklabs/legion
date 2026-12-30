@@ -19,6 +19,7 @@ import (
 type claimedQuestion struct {
 	question.Run
 	run agentwire.ClaimedRun
+	a   *AgentListener
 }
 
 func (w commandWitness) claimed(t *testing.T, as http.Handler, words string) claimedQuestion {
@@ -29,7 +30,7 @@ func (w commandWitness) claimed(t *testing.T, as http.Handler, words string) cla
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	return claimedQuestion{Run: goingagent.NewWork(agent, *claim.Run).Question(), run: *claim.Run}
+	return claimedQuestion{Run: goingagent.NewWork(agent, *claim.Run).Question(), run: *claim.Run, a: listener}
 }
 
 func TestAQuestionReadsThroughAnyHandlerOfTheReads(t *testing.T) {

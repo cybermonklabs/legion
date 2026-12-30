@@ -113,7 +113,7 @@ func scriptDecisions(t *testing.T, served *server, first *scriptedDecisions) *at
 				t.Errorf("read the options of %s: %v", id, err)
 			}
 			answer.Choice = script.picks[id]
-			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open"} {
+			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open", "same"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
 				}

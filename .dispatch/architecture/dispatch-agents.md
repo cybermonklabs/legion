@@ -2,12 +2,17 @@
 title: Dispatch agents
 parent: dispatch-server
 depends_on:
+  contracts: build
   dispatch-asks: build
   dispatch-identity: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
   dispatch-posts: build
   dispatch-projects: build
+  dispatch-store: build
+  envoy: build
+  envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/sessionanswers
   - packages/envoy/internal/dispatch/agentstream

@@ -39,9 +39,14 @@ async function shots(page: Page, info: TestInfo, name: string): Promise<string[]
   return taken;
 }
 
-async function askForP1(page: Page, key: string): Promise<void> {
+async function askForP1(page: Page, key: string, turn: "first" | "follow-up"): Promise<void> {
   await setDecisions({ picks: { [`priority:${key}`]: "1" }, yes: ["op:priority"] });
   await box(page).fill(`set ${key} to P1`);
+  if (turn === "first") {
+    await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(
+      "search-option-do"
+    );
+  }
   await page.keyboard.press("Enter");
   const plan = bar(page).getByRole("region", { name: "Plan" }).last();
   await expect(plan.getByRole("checkbox")).toHaveCount(1);
@@ -70,8 +75,8 @@ test("the command bar's History lists the conversation, reopens both turns and u
   );
   await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
   await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
-  await askForP1(page, hull);
-  await askForP1(page, sextant);
+  await askForP1(page, hull, "first");
+  await askForP1(page, sextant, "follow-up");
   expect(await priorityOf(hull), "the first turn's issue").toBe(1);
   expect(await priorityOf(sextant), "the follow-up's issue").toBe(1);
 
@@ -130,6 +135,9 @@ test("a plan left waiting is in the Inbox, where it is opened and approved @phon
   await expect(page.getByRole("heading", { name: "Rigging inspection" })).toBeVisible();
   await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
   await box(page).fill(`set ${rigging} to P1`);
+  await expect(bar(page).getByRole("option").first(), "the Do row for a change").toHaveId(
+    "search-option-do"
+  );
   await page.keyboard.press("Enter");
   await expect(bar(page).getByRole("region", { name: "Plan" }).getByRole("checkbox")).toHaveCount(
     1

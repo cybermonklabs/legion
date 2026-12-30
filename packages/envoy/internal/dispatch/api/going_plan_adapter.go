@@ -213,7 +213,7 @@ func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
 		return nil
 	}
 	without := *plan
-	without.Titles = nil
+	without.Summary, without.Titles = goingPlanSummaryWords, nil
 	without.Rows = slices.Clone(plan.Rows)
 	for at := range without.Rows {
 		row := &without.Rows[at]

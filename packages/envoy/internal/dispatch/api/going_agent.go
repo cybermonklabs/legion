@@ -537,6 +537,8 @@ func goingBoundCode(code string) bool {
 	return code == agentwire.CodeCallBudget || code == goingOutputTokens
 }
 
+const goingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
+
 var goingEndWords = map[string]string{
 	agentwire.CodeCallFailed:       "the agent could not finish this run",
 	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
@@ -615,7 +617,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	}
 	reason, known := goingEndReason(req.Reason, level)
 	if !known {
-		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a reason Dispatch writes, or none")
+		reason = goingEndUnknown
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
 		State: req.State, Reason: reason, Offers: offers,

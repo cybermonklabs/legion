@@ -4,6 +4,7 @@ import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 
 function needsStandIns(): void {
@@ -150,17 +151,23 @@ test("the hits show while the server names the line, and the line follows when i
 }) => {
   needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Hull plating survey" });
+  const hull = await createIssue({ project: "CORE", title: "Hull plating survey" });
+  await searchable("hull survey", "issue", hull.key);
   await setDecisions({ picks: {}, yes: ["asks"] });
   await page.goto("/projects/CORE/issues");
   await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
+  let asked = false;
   const held = Promise.withResolvers<void>();
   await page.route(`**${LINES}`, async (route) => {
+    asked = true;
     await held.promise;
     await route.continue();
   });
   await openBar(page);
   await box(page).fill("hull survey");
+  await expect
+    .poll(() => asked, { message: "the page asks the server to name the line for the words" })
+    .toBe(true);
   await expect(
     bar(page).getByRole("option", { name: /Hull plating survey/u }),
     "the hit, drawn while the server is still naming the line"
