@@ -165,7 +165,7 @@ func TestTheMeaningInputsRefuseWhatDispatchRefusesAtBoot(t *testing.T) {
 			func(a *gcp.DispatchArgs) { a.MeaningPrewarmSessions = pulumi.IntRef(0) }},
 		{"one meaning slot", "meaningSlots", "meaningSlots 1 must be at least 2",
 			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(1) }},
-		{"more meaning slots than the default pool serves", "meaningSlots", "meaningSlots 11 is too many for the 51 connections of pool shared",
+		{"more meaning slots than the default pool serves", "meaningSlots", "meaningSlots 11 is too many for the 48 connections of pool shared",
 			func(a *gcp.DispatchArgs) { a.MeaningSlots = pulumi.IntRef(11) }},
 		{"more meaning slots than the pool where api runs serves", "meaningSlots", "meaningSlots 4 is too many for the 19 connections of pool shared",
 			func(a *gcp.DispatchArgs) {
