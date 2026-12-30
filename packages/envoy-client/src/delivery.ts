@@ -29,6 +29,8 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  PRIVATE_PREFIX,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -48,6 +50,11 @@ import { pictureAddresses } from "./dispatch-pictures";
 import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
+import {
+  isTaskDependencyWake,
+  recordOrPrivateEventParts,
+  TASK_DEPENDENCY_CHANGED,
+} from "./private-dispatch";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
@@ -964,6 +971,73 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
   }
 }
 
+function privateRecordMatches(
+  subject: string,
+  envelope: InboundEnvelope,
+  frame: DispatchFrame
+): boolean {
+  const owner = recordOrPrivateEventParts(subject);
+  return (
+    owner !== undefined &&
+    envelope.source === "dispatch" &&
+    (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
+    "event" in frame &&
+    frame.delivery === undefined &&
+    frame.event.project === owner.project &&
+    frame.event.issue_key === (owner.issue ?? null) &&
+    frame.event.type === owner.type &&
+    (owner.issue !== undefined ||
+      Boolean(frame.event.artifact_id) === (owner.document !== undefined)) &&
+    (owner.type !== TASK_DEPENDENCY_CHANGED || isTaskDependencyWake(owner, envelope))
+  );
+}
+
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    recordOrPrivateEventParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.event_id === undefined ||
+    envelope.dedupe_key !== `envoy.too_large.${envelope.event_id}`
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
+}
+
+function privateMessageMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (envelope.payload === undefined) return false;
+  try {
+    return (
+      tooLargeRecordNoticeMatches(subject, envelope) ||
+      privateRecordMatches(subject, envelope, parseDispatchFrame(envelope.payload))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function inboundInterestSubject(raw: string, subject: string): string | undefined {
+  if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
+  try {
+    const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
+    return envelope.success && privateMessageMatches(subject, envelope.data)
+      ? publicForm(subject)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function privateRecordRefused(envelope: InboundEnvelope, subject: string | undefined): boolean {
+  const topic = subject ?? envelope.topic;
+  return topic?.startsWith(PRIVATE_PREFIX) === true && !privateMessageMatches(topic, envelope);
+}
+
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
 
 function encodeWithin(value: unknown, maxBytes: number): string | undefined {
@@ -1080,6 +1154,7 @@ export function renderInbound(
     const data = tolerant.data as Partial<InboundEnvelope>;
     envelope = { ...data, source: data.source ?? "unknown" };
   }
+  if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
   let dispatchEvent: DispatchCardEvent | undefined;
   let dispatchActor: DispatchEvent["actor"] | undefined;
   let dispatchIssue: string | undefined;
@@ -1099,7 +1174,8 @@ export function renderInbound(
     topicForms(envelope.topic).includes(legacyAgentSubject(sessionID));
   const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
   if (envelope.source === "dispatch") {
-    const topic = subject ?? envelope.topic;
+    const arrived = subject ?? envelope.topic;
+    const topic = arrived === undefined ? undefined : publicForm(arrived);
     if (envelope.payload === undefined) {
       dispatchIssue = "payload";
     } else {

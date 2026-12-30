@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A session or task subagent that follows the public topic of an issue, a project, a document or a Legion record also gets that topic's events of a private project, which arrive under `private.<PROJECT>.`.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-subjects

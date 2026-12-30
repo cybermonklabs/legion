@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An event of a private project that arrives under `private.<PROJECT>.` and its public subject reaches a session that follows the public topic, once, under its public name.
+  A frame whose private subject and payload name different owners is acknowledged and not shown.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-subjects

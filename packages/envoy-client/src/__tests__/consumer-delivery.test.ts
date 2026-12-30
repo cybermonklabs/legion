@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { decode } from "@toon-format/toon";
 import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
+import tooLargeNotices from "../../../contracts/fixtures/relay-too-large-notice.json";
 import {
   type ConsumerDeliveryOptions,
   type ConsumerDeliverySnapshot,
@@ -18,6 +19,14 @@ import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
 import { objectChainPastTheEncoder } from "./deep-json";
+import {
+  DOCUMENT_EVENT,
+  dispatchFrame,
+  ISSUE_EVENT,
+  PRIVATE_EVENTS,
+  PROJECT_EVENT,
+  privately,
+} from "./private-events";
 
 const ISSUE_TOPIC = "notifications.dispatch.issue.INFRA-1.>";
 const ISSUE = "notifications.dispatch.issue.INFRA-1.comment";
@@ -1624,6 +1633,144 @@ describe("follow filter", () => {
     restarted.delivery.setFollowed([ISSUE_TOPIC]);
     restarted.delivery.receive(relay({ seq: 6, subject: ISSUE, storedAt: T0 + 6 * MINUTE }));
     expect(seqs(restarted.handed)).toEqual([5]);
+  });
+});
+
+describe("private subjects", () => {
+  const noticesOn = (subject: string) =>
+    tooLargeNotices.cases.map(({ notice, subject: named }) => notice.replaceAll(named, subject));
+
+  test.each(PRIVATE_EVENTS)(
+    "a private $family event reaches a session that follows its public topic, and reads as the public one",
+    ({ topic, follows, event }) => {
+      for (const followed of follows) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed([followed]);
+        const subject = privately(topic);
+        delivery.receive(relay({ seq: 1, subject, payload: dispatchFrame(subject, event) }));
+
+        expect(seqs(handed), followed).toEqual([1]);
+        const card = (data: string, at: string) =>
+          renderInbound(data, SESSION, at, undefined, { skipNothing: true }).content;
+        expect(handed.map((frame) => card(frame.data, frame.subject))).toEqual([
+          card(dispatchFrame(topic, event), topic),
+        ]);
+      }
+    }
+  );
+
+  const issue = privately(ISSUE_EVENT.topic);
+  const project = privately(PROJECT_EVENT.topic);
+  const document = privately(DOCUMENT_EVENT.topic);
+  const otherWrapper = `private.AA.${ISSUE_EVENT.topic}`;
+  const withoutProject = privately("notifications.dispatch.issue.BB-1.comment.created");
+  const agent = privately(AGENT);
+  test.each([
+    ["another project's wrapper", otherWrapper, dispatchFrame(otherWrapper, ISSUE_EVENT.event)],
+    [
+      "another project's event",
+      issue,
+      dispatchFrame(issue, { ...ISSUE_EVENT.event, project: "AA" }),
+    ],
+    [
+      "another issue's event",
+      issue,
+      dispatchFrame(issue, { ...ISSUE_EVENT.event, issue_key: "BB-2" }),
+    ],
+    [
+      "an event of another type",
+      issue,
+      dispatchFrame(issue, { ...ISSUE_EVENT.event, type: "comment.edited" }),
+    ],
+    ["another subject in the envelope", issue, dispatchFrame(document, ISSUE_EVENT.event)],
+    [
+      "a document's event on the project",
+      project,
+      dispatchFrame(project, { ...PROJECT_EVENT.event, artifact_id: "artifact-1" }),
+    ],
+    [
+      "a project's event on a document",
+      document,
+      dispatchFrame(document, { ...DOCUMENT_EVENT.event, artifact_id: null }),
+    ],
+    [
+      "an issue without its project",
+      withoutProject,
+      dispatchFrame(withoutProject, ISSUE_EVENT.event),
+    ],
+    ["the session's own subject", agent, dispatchFrame(agent, ISSUE_EVENT.event)],
+    ["a notice of another event", issue, noticesOn(document)[0] ?? ""],
+    ["no envelope", issue, "The plan of the private project"],
+  ])("a private frame of %s is acknowledged, not shown or logged", (_what, subject, payload) => {
+    const { delivery, handed, replies, logs } = setup();
+    delivery.setFollowed(["notifications.dispatch.>"]);
+    delivery.receive(
+      relay({ seq: 1, subject: issue, payload: dispatchFrame(issue, ISSUE_EVENT.event) })
+    );
+    delivery.receive(relay({ seq: 2, subject, payload, reply: "_INBOX.2" }));
+
+    expect(seqs(handed)).toEqual([1]);
+    expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "done"]);
+    expect(logs).toEqual([]);
+  });
+
+  test("a private event that nobody follows is acknowledged and not shown", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed(["notifications.dispatch.issue.BB.BB-2.>"]);
+    const followed = issue.replace("BB-1", "BB-2");
+    const event = { ...ISSUE_EVENT.event, issue_key: "BB-2" };
+    delivery.receive(relay({ seq: 1, subject: followed, payload: dispatchFrame(followed, event) }));
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: issue,
+        payload: dispatchFrame(issue, ISSUE_EVENT.event),
+        reply: "_INBOX.2",
+      })
+    );
+
+    expect(seqs(handed)).toEqual([1]);
+    expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "done"]);
+  });
+
+  test.each(PRIVATE_EVENTS)(
+    "the ledger shows a $family event stored on both its subjects once, in either order",
+    ({ topic, event }) => {
+      for (const subjects of [
+        [topic, privately(topic)],
+        [privately(topic), topic],
+      ]) {
+        const shown = (ledger?: DeliveryLedger) => {
+          const { delivery, handed, state } = setup({ ledger });
+          state.deliver = (frame) => {
+            void ledger?.recordDelivered(JSON.parse(frame.data));
+            frame.done();
+          };
+          delivery.setFollowed(["notifications.dispatch.>"]);
+          for (const [index, subject] of subjects.entries()) {
+            delivery.receive(
+              relay({ seq: index + 1, subject, payload: dispatchFrame(subject, event) })
+            );
+          }
+          return handed.map((frame) => frame.subject);
+        };
+
+        expect(shown()).toEqual(subjects);
+        expect(shown(deliveryLedger({ now: T0 }))).toEqual(subjects.slice(0, 1));
+      }
+    }
+  );
+
+  test("the listener's notice of a private event too large to relay follows that event's topic", () => {
+    const notices = noticesOn(issue);
+    expect(notices).toHaveLength(2);
+    for (const payload of notices) {
+      const { delivery, handed } = setup();
+      delivery.setFollowed(["notifications.dispatch.issue.BB.BB-1.>"]);
+      delivery.receive(relay({ seq: 1, subject: issue, payload }));
+
+      expect(seqs(handed), payload).toEqual([1]);
+    }
   });
 });
 
