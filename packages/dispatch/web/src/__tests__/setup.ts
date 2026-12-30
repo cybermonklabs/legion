@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { configure, getConfig } from "@testing-library/react";
+import { configure, getConfig, queries, screen } from "@testing-library/react";
+import { innermostModal } from "@legion/design/ui";
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
@@ -184,3 +185,32 @@ function runChecks(where: string): void {
 }
 afterEach(() => runChecks("in or before this row"));
 afterAll(() => runChecks("in or after this file's last row"));
+
+const emptyReads: string[] = [];
+function noteEmpty(scope: Element, role: unknown, options: { hidden?: boolean; name?: unknown } | undefined, found: unknown): void {
+  const modal = innermostModal();
+  if (
+    (found === null || (Array.isArray(found) && found.length === 0)) &&
+    options?.hidden === undefined &&
+    modal !== null &&
+    !modal.className.includes("--layer-modal") &&
+    !modal.contains(scope)
+  ) {
+    const at = new Error().stack?.split("\n").find((line) => line.includes(".test.ts")) ?? "?";
+    emptyReads.push(`${scope === document.body ? "screen" : "within"} ${String(role)} ${String(options?.name)} ${at.trim()}`);
+  }
+}
+for (const name of ["queryByRole", "queryAllByRole"] as const) {
+  const read = queries[name] as unknown as (scope: Element, ...args: unknown[]) => unknown;
+  const watched = (scope: Element) => (...args: unknown[]) => {
+    const found = read(scope, ...args);
+    noteEmpty(scope, args[0], args[1] as { hidden?: boolean; name?: unknown } | undefined, found);
+    return found;
+  };
+  Object.defineProperty(read, "bind", { value: (_: unknown, scope: Element) => watched(scope) });
+  (screen as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => watched(document.body)(...args);
+}
+afterEach(() => {
+  const all = [...new Set(emptyReads.splice(0))];
+  if (all.length > 0) throw new Error(`EMPTY READ ${all.join(" || ")}`);
+});
