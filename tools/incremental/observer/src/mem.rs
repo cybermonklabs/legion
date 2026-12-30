@@ -875,11 +875,17 @@ pub fn below(first: i32) -> Vec<i32> {
 
 /// How long ago this time of a file was at least. One without nanoseconds is of a file system that keeps whole seconds, or steps of
 /// two: what has that time can have come at any moment in them.
-pub fn age_ms(t: (i64, i64)) -> i64 {
+fn age_ms(t: (i64, i64)) -> i64 {
     let mut now: timespec = unsafe { std::mem::zeroed() };
     unsafe { clock_gettime(CLOCK_REALTIME, &mut now) };
     let step = if t.1 == 0 { 2000 } else { 0 };
     (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000 - step
+}
+
+/// Whether whatever changes from now on gets a later time than this one of a file. The kernel gives files the time of its last
+/// tick, and no tick is that long.
+pub fn tells(t: (i64, i64)) -> bool {
+    age_ms(t) >= 20
 }
 
 #[cfg(test)]

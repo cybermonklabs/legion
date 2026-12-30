@@ -574,9 +574,9 @@ impl Stamp {
         crate::clock::is_since(self.changed, time)
     }
 
-    /// Whether what has this stamp can change again and keep it, where `looked` is from before the look that found it.
-    fn is_young(&self, looked: SystemTime) -> bool {
-        crate::clock::is_young(self.changed, looked)
+    /// Reads something of what has this stamp, and says whether that may be kept for it ([`crate::clock::read_for`]).
+    fn read_for<T>(&self, looked: SystemTime, read: impl FnOnce() -> T) -> (T, bool) {
+        crate::clock::read_for(self.changed, looked, read)
     }
 
     /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
@@ -2116,10 +2116,9 @@ impl World {
             }
             may = known.may;
         }
-        let content = read()?;
-        // The stamp and the content are of the same look, and the time that counts is that look's: a file that changed
-        // within a tick of it can change again and keep its stamp.
-        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.is_young(looked) && !is_made_up() {
+        let (content, tells) = stamp.read_for(looked, read);
+        let content = content?;
+        if stamp == Stamp::of(&fs::metadata(path)?) && tells && !is_made_up() {
             let known = Known { may, ..Known::content(stamp, content.clone()) };
             self.seen.borrow_mut().files.insert(path.to_owned(), known);
             self.learned.set(true);
@@ -2130,19 +2129,23 @@ impl World {
     /// Whether this user may do this with what is at a path. Only the kernel says it, and [`World::is_remembered`] says how
     /// long a "yes" of it holds.
     fn right(&self, path: &Path, what: &str) -> Answer {
+        self.right_by(path, what, || may(path, what))
+    }
+
+    /// The same, where `may` asks the kernel.
+    fn right_by(&self, path: &Path, what: &str, may: impl FnOnce() -> Answer) -> Answer {
         if self.is_remembered(path, what) {
             return Answer::Found("yes".to_owned());
         }
-        let answer = may(path, what);
         let (true, Some(bit), Ok((there, looked))) =
             (self.rights_hold() && !is_made_up(path), right_bit(what), self.looked(path, true))
         else {
-            return answer;
+            return may();
         };
-        // As for the content, the stamp and the answer are of one look, and no later change can keep that stamp.
         let stamp = Stamp::of(&there);
-        let is_steady = || !stamp.is_young(looked) && fs::metadata(path).is_ok_and(|it| Stamp::of(&it) == stamp);
-        if matches!(&answer, Answer::Found(text) if text == "yes") && is_steady() {
+        let (answer, tells) = stamp.read_for(looked, may);
+        let is_same = || fs::metadata(path).is_ok_and(|there| Stamp::of(&there) == stamp);
+        if matches!(&answer, Answer::Found(text) if text == "yes") && tells && is_same() {
             let mut seen = self.seen.borrow_mut();
             let fresh = Known { stamp, content: None, may: 0 };
             let known = seen.files.entry(path.to_owned()).or_insert_with(|| fresh.clone());
@@ -3236,5 +3239,32 @@ mod tests {
         });
         assert_eq!(tried, Some([Some(2), None, None]), "what changed just now can change again");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Who may write to a file can change right after the kernel said yes. A look after that finds the new stamp, and the yes is not
+    /// of it, however old it is by then.
+    #[test]
+    fn a_yes_of_the_kernel_is_not_kept_for_what_the_file_was_after_it() {
+        let root = std::env::temp_dir().join(format!("incremental-yes-then-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let at = root.join("in");
+        fs::write(&at, "1").unwrap();
+        std::thread::sleep(2 * TICK);
+        let world = World::new(&root);
+        world.share_looks();
+        world.begin_looks(Moment::now(SystemTime::now()));
+        let yes = Answer::Found("yes".to_owned());
+        // A look is taken anew here, so none is kept from before the question.
+        let is_kept = world.anew_since(Some(SystemTime::now() + 20 * TICK), || {
+            let said = world.right_by(&at, "write", || {
+                fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).unwrap();
+                std::thread::sleep(2 * TICK);
+                yes.clone()
+            });
+            assert_eq!(said, yes);
+            world.is_remembered(&at, "write")
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!is_kept, "the file may not be written to any more");
     }
 }

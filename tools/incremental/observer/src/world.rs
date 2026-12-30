@@ -358,12 +358,14 @@ impl State {
 impl Answers {
     /// Takes the names that are in the directory, as `names` reads them.
     fn list(&mut self, names: impl FnOnce(&[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32>) -> Result<(), i32> {
-        let before = answer::stat(&self.path, true).ok().map(|there| answer::stamp(&there));
-        // A change within one tick of the clock would not move the stamp, also one behind the reader: so the age is the one from
-        // before the listing. gVisor asks another program for its files, and says nothing of when that tells it.
-        let tells = |stamp: &Stamp| mem::age_ms(stamp.ctime) >= 20 && crate::notify::works();
-        self.names_at = before.filter(|stamp| tells(stamp) && !answer::is_made_up(&self.path));
-        let mut names = names(&self.path)?;
+        let read = || names(&self.path);
+        let (names, stamp) = match answer::stat(&self.path, true) {
+            Ok(there) => answer::read_for(answer::stamp(&there), read),
+            Err(_) => (read(), None),
+        };
+        // gVisor asks another program for its files, and says nothing of when that tells it.
+        self.names_at = stamp.filter(|_| crate::notify::works() && !answer::is_made_up(&self.path));
+        let mut names = names?;
         names.sort_unstable();
         self.names = Some(names);
         Ok(())
@@ -471,7 +473,7 @@ impl World {
                     had.stamp = Some((stamp, found.st_mode));
                     // A write within one tick of the clock would not move the stamp, so content that has only just changed
                     // is read now, while the stamp still tells the two apart.
-                    if mem::age_ms(stamp.ctime) < 20 {
+                    if !mem::tells(stamp.ctime) {
                         world.settle(had);
                     }
                 }
@@ -654,27 +656,24 @@ impl World {
             || now.map_or_else(is_same, |there| there.as_ref().is_ok_and(|it| answer::stamp(it) == was));
         let content = |sum: &str| if answer::runs(mode) { format!("{sum} x") } else { sum.to_owned() };
         let known = self.digests().get(&was).map(|sum| content(sum));
-        // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
-        // now. That is not so of a file that is young when somebody begins to read it: it can change within the same tick of the
-        // clock, behind the reader, and no digest of it may stand for the stamp.
-        let is_steady = mem::age_ms(was.ctime) >= 20;
+        // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until now.
         had.file = Some(match known {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
-            None => match answer::hash(&had.path) {
-                Ok(sum) if is_same() => {
-                    if is_steady {
-                        self.digests().note(was, &sum);
-                        let digest = Digest { path: answer::path(&had.path), stamp: was, mode, content: content(&sum) };
+            None => match answer::read_for(was, || answer::hash(&had.path)) {
+                (Ok(sum), stamp) if is_same() => {
+                    if let Some(stamp) = stamp {
+                        self.digests().note(stamp, &sum);
+                        let digest = Digest { path: answer::path(&had.path), stamp, mode, content: content(&sum) };
                         self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
                     }
                     Got::Found(content(&sum))
                 }
                 // Where the stamp is another one now, it may be that the work could read it.
-                Err(error @ (EACCES | EPERM)) if is_same() => answer::from(error),
+                (Err(error @ (EACCES | EPERM)), _) if is_same() => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
                 // Nor is what a file holds that somebody writes to.
-                Ok(_) | Err(_) => Got::Unknown,
+                _ => Got::Unknown,
             },
         });
     }

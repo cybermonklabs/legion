@@ -50,10 +50,17 @@ pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
 }
 
 /// Whether a file that had this time when somebody looked at it can change again and keep the time. `looked` is from before that
-/// look, and what was read after it may be kept for the file's stamp only where this says no: a later change could be behind
-/// the reader.
-pub fn is_young(changed: (i64, i64), looked: SystemTime) -> bool {
+/// look.
+fn is_young(changed: (i64, i64), looked: SystemTime) -> bool {
     is_since(changed, looked - 5 * TICK)
+}
+
+/// Reads something of a file, and says beside it whether that may be kept for the file's stamp: a later change moves the stamp
+/// then, also one behind the reader. `changed` is the time that the file had at a look before the read, and `looked` is from
+/// before that look. Whatever is kept for a stamp is read by this, so the look can't come after it.
+pub fn read_for<T>(changed: (i64, i64), looked: SystemTime, read: impl FnOnce() -> T) -> (T, bool) {
+    let tells = !is_young(changed, looked);
+    (read(), tells)
 }
 
 /// Where the times of file systems can be had.

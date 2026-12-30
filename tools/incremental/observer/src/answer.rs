@@ -6,7 +6,7 @@
 //! path that cannot be read is `not readable`.
 
 use crate::own::split;
-use crate::{Ask, Got};
+use crate::{Ask, Got, mem};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
@@ -102,6 +102,14 @@ pub fn stamp(there: &stat64) -> Stamp {
         mtime: (there.st_mtime, there.st_mtime_nsec),
         ctime: (there.st_ctime, there.st_ctime_nsec),
     }
+}
+
+/// Reads something of what had this stamp right before, and gives with it the stamp that stands for what was read. None does where a
+/// change can keep the stamp: all changes within one tick of the clock have the same time, and one of them can come behind the
+/// reader. So the age that counts is the one from before the read, and whatever is kept for a stamp is read by this.
+pub fn read_for<T>(stamp: Stamp, read: impl FnOnce() -> T) -> (T, Option<Stamp>) {
+    let tells = mem::tells(stamp.ctime);
+    (read(), tells.then_some(stamp))
 }
 
 /// What a path is, in the one word that the engine uses.
