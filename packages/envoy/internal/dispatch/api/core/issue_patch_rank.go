@@ -28,7 +28,42 @@ type closeLockRetry struct {
 	stop context.CancelFunc
 }
 
+type firstIssueRead struct {
+	done, foldUnseen bool
+	absent           map[string]bool
+}
+
+func (first *firstIssueRead) once(ctx context.Context, q Queryer, writer IssueWriter, fold *issueFold, parent string, waits IssueWaitsInput) error {
+	if first.done {
+		return nil
+	}
+	if fold != nil {
+		sees, err := fold.seesTarget(ctx, q, writer)
+		if err != nil {
+			return err
+		}
+		first.foldUnseen = !sees
+	}
+	keys := waits.targets
+	if parent != "" {
+		keys = append([]string{parent}, keys...)
+	}
+	named, err := readDependencyKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	first.absent = map[string]bool{}
+	for _, issue := range named {
+		if issue.project == "" {
+			first.absent[issue.key] = true
+		}
+	}
+	first.done = true
+	return nil
+}
+
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry

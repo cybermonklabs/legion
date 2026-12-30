@@ -19,6 +19,7 @@ type IssueWaitsInput struct {
 	targets  []string
 	Provided bool `json:"-" dispatch:"private"`
 	field    string
+	absent   map[string]bool
 }
 
 type IssueDependencyMembers struct {

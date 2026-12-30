@@ -95,6 +95,7 @@ type IssueWriteCall struct {
 	Close          *issueCloseRequest `json:"-" dispatch:"private"`
 	WriteID        string             `json:"-" dispatch:"private"`
 	rankVisibility []byte
+	firstRead      *firstIssueRead
 }
 
 type IssueWriteCallStep struct {
@@ -325,6 +326,17 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
+	if err := call.firstRead.once(ctx, pool, call.Writer, fold, parentKey, targets); err != nil {
+		return IssueWriteResult{}, err
+	}
+	waits.absent, targets.absent = call.firstRead.absent, call.firstRead.absent
+	if call.firstRead.absent[parentKey] {
+		p0.parent = nil
+	}
 	var verifiedRead *verifiedCloseCheckRead
 	if closes && fold == nil {
 		if err := s.probeEqualMove(ctx, call); err != nil {
@@ -367,10 +379,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 				s.SettleIssueBeforeClose(call.Outliving, key)
 			}
 		}
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return IssueWriteResult{}, err
 	}
 	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	var tx pgx.Tx
@@ -537,6 +545,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	parentAbsent = parentAbsent || call.firstRead.absent[parentKey]
 	moveWrite := p0
 	if parentAbsent {
 		moveWrite.parent = nil
@@ -556,11 +565,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 	named := make([]string, 0, 3+len(inheriting))
 	if fold != nil {
-		sees, err := fold.seesTarget(ctx, tx, call.Writer)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		if fold.unseen = !sees; sees {
+		if fold.unseen = call.firstRead.foldUnseen; !fold.unseen {
 			named = append(named, fold.target)
 		}
 	}
@@ -1024,7 +1029,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		}
 	}
 	if needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, blockerAdds, *needsChange); err != nil {
+		if err := writeNeedsChange(ctx, tx, key, before.Project, callerProject, targets, *needsChange); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
