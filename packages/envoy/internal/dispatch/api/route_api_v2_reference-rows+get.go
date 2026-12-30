@@ -38,6 +38,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:  referencedByRowsList,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencedByRowsV2{}},
 		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ActingSessionMismatchRefusal,
-			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}),
+			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}, core.DocumentServiceDownRefusal),
 	}
 })
