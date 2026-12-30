@@ -238,16 +238,12 @@ func needsDecodeCapCheck(fork *crdt.Doc) bool {
 
 const itemCountAttempts = 3
 
-var (
-	errEditsOutranItemCount    = errors.New("an edit landed after the last count of the document's items, before the server's own write")
-	errInstallsOutranItemCount = errors.New("the block schema changed after the last count of the document's items, before the server's own write")
-)
+var errEditsOutranItemCount = errors.New("an edit landed after the last count of the document's items, before the server's own write")
 
 func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any) error {
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
-	var outrun error
-	for range itemCountAttempts {
+	for outrun := 0; outrun < itemCountAttempts; {
 		log.Drain()
 		schema := pmdoc.ServedSchema()
 		items := 0
@@ -261,27 +257,23 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 		if s.afterSettleItemsCounted != nil {
 			s.afterSettleItemsCounted()
 		}
-		outrun = nil
 		err := doc.TransactE(func(transaction *crdt.Transaction) error {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
 			}
 			if log.Pending() > 0 {
-				outrun = errEditsOutranItemCount
-				return nil
+				return errEditsOutranItemCount
 			}
-			return rewrite(transaction, func() error {
-				if pmdoc.ServedSchema() != schema {
-					outrun = errInstallsOutranItemCount
-				}
-				return outrun
-			})
+			return rewrite(transaction, func() error { return schemaMovedFrom(schema) })
 		}, origin)
-		if outrun == nil {
+		switch {
+		case errors.Is(err, errEditsOutranItemCount):
+			outrun++
+		case !errors.Is(err, errSchemaMoved):
 			return err
 		}
 	}
-	return outrun
+	return errEditsOutranItemCount
 }
 
 func refuseUndecodable(fork *crdt.Doc) error {

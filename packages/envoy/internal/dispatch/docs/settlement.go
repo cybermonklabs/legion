@@ -156,8 +156,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			s.postponeFullDocument(parent, room)
 		}
 	}()
-	schema := pmdoc.ServedSchema()
-	ledger := &Ledger{service: s, ownTx: true, schema: schema, pinned: true}
+	ledger := &Ledger{service: s, ownTx: true, schema: pmdoc.ServedSchema(), pinned: true}
 	settle.ledger = ledger
 	defer func() { settle.ledger.Discard() }()
 	defer settle.letClose()
@@ -187,9 +186,6 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ctx = withOwnerVerified(ctx)
 	if step, outcome := settle.readLocked(ctx, parent); step != settleOn {
 		return outcome
-	}
-	if settle.schemaMovedSince(schema) {
-		return settle.overtaken()
 	}
 	switch step, outcome := settle.applyStamp(ctx); step {
 	case settleWithoutRepairs:
@@ -282,8 +278,6 @@ func (st *settlement) abandon(err error) settleOutcome {
 func (st *settlement) refuseWrite(err error) (settleStep, settleOutcome) {
 	next := settleOutcome{err: err}
 	switch {
-	case errors.Is(err, errInstallsOutranItemCount):
-		next = st.overtaken()
 	case errors.Is(err, ErrDocumentTooLarge):
 		st.full = true
 		st.service.log().Warn("dispatch: a document at its item limit has no room for its settlement, which it still owes", "room", st.room, "error", err)
@@ -427,11 +421,6 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
 	return nil
 }
 
-func (st *settlement) schemaMovedSince(schema pmdoc.Schema) bool {
-	st.ledger.beforeSchemaCheck()
-	return pmdoc.ServedSchema() != schema
-}
-
 func (st *settlement) overtaken() settleOutcome {
 	return settleOutcome{next: settleOvertaken, generation: st.generation}
 }
@@ -517,7 +506,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		st.keep(slot, update)
 		st.repaired = slot != nil
 		if err != nil {
-			if refusedByItemCount(err) && st.schemaMovedSince(ledger.schema) {
+			if refusedByItemCount(err) && schemaMovedFrom(ledger.schema) != nil {
 				return settleWithoutRepairs, st.overtaken()
 			}
 			return st.refuseWrite(fmt.Errorf("write reconciled typed blocks: %w", err))
