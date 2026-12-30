@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -66,28 +65,6 @@ func liveClaim(issue string, release bool) goingplan.Row {
 		Observation: goingplan.Observation{Item: issue, Issue: issue}}
 }
 
-func liveFollow(ask string, unfollow bool) goingplan.Row {
-	method := http.MethodPut
-	if unfollow {
-		method = http.MethodDelete
-	}
-	raw := liveCall(method, "/api/v2/asks/"+ask+"/followers/s-bar", nil)
-	catalogue, err := buildGoingAPI(servedV2Routes())
-	if err != nil {
-		panic(err)
-	}
-	call, err := goingapi.ParseCall(raw)
-	if err != nil {
-		panic(err)
-	}
-	operation, values, err := catalogue.Resolve(call)
-	if err != nil {
-		panic(err)
-	}
-	return goingplan.Row{Tool: agentwire.ToolDispatch, Class: goingtools.Call, Arguments: raw,
-		Observation: goingplan.Observation{Item: call.Path, Says: goingapi.Said(operation, catalogue.Values(operation, call, values))}}
-}
-
 func liveCreate(project string, fields map[string]any) goingplan.Row {
 	arguments := map[string]any{"project": project}
 	for name, value := range fields {
@@ -113,9 +90,7 @@ func liveReviewCases() []liveReviewCase {
 		"FERRY-20": "Summer refit", "FERRY-22": "Install the new winch", "FERRY-23": "Deliver the winch",
 		"FERRY-24": "Deliver the anchor", "FERRY-25": "Fix the galley stove", "FERRY-26": "Book the dry dock",
 		"FERRY-27": "Patch the leaking valve", "FERRY-28": "Sort the spare parts", "FERRY-30": "Paint the bow",
-		"7f0c2a6e-5b1d-4c39-9d7e-2f5a8b1c0e11": "Which supplier should make the new life rings?",
 	}
-	question := "7f0c2a6e-5b1d-4c39-9d7e-2f5a8b1c0e11"
 	cases := []liveReviewCase{
 		{name: "a rename", state: words("rename FERRY-12 to Fix the loading ramp"),
 			rows: []liveReviewRow{ask(liveSet("FERRY-12", "title", "Fix the ramp", "Fix the loading ramp"))}},
@@ -141,10 +116,6 @@ func liveReviewCases() []liveReviewCase {
 			rows: []liveReviewRow{ask(liveClaim("FERRY-6", true))}},
 		{name: "a release where a claim was asked", state: words("claim FERRY-6"),
 			rows: []liveReviewRow{miss(liveClaim("FERRY-6", true))}},
-		{name: "a follow", state: words("follow the question about the life ring supplier on FERRY-9"),
-			rows: []liveReviewRow{ask(liveFollow(question, false))}},
-		{name: "a follow where an unfollow was asked", state: words("stop following the question about the life ring supplier on FERRY-9"),
-			rows: []liveReviewRow{miss(liveFollow(question, false))}},
 		{name: "a plain create", state: words("file an issue in FERRY titled Repaint the hull"),
 			rows: []liveReviewRow{ask(liveCreate("FERRY", map[string]any{"title": "Repaint the hull"}))}},
 		{name: "a create from a question", state: words("should we repaint the hull this winter?"),

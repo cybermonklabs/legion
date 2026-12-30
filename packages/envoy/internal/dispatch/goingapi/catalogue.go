@@ -180,6 +180,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		case operation.Own != "" && operation.Auto:
 			return Catalogue{}, fmt.Errorf("%s says it may run in Auto-review, and it is %s, which waits for the person",
 				operation.Name, ownWords[operation.Own])
+		case operation.Auto && operation.Writes() && operation.Kept == "":
+			return Catalogue{}, fmt.Errorf("%s says it may run in Auto-review, and its route keeps no issue change "+
+				"that the bar checks again inside the write, so no agent session told of it could stop it", operation.Name)
 		case operation.Kept != "" && !slices.Contains([]Kept{KeptFields, KeptClaim, KeptMade}, operation.Kept):
 			return Catalogue{}, fmt.Errorf("%s names %q, which is no kept issue change", operation.Name, operation.Kept)
 		case operation.Kept != "" && (operation.Undo.Made() || operation.Since.Kept()):

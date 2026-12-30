@@ -159,6 +159,15 @@ func TestAWriteWaitsForThePersonUnlessItsRouteSaysOtherwise(t *testing.T) {
 			t.Errorf("a catalogue took %s declared to run in Auto-review: %v", own, err)
 		}
 	}
+	unkept := write
+	unkept.Auto = true
+	if _, err := New([]Operation{unkept}, nil, nil); err == nil || !strings.Contains(err.Error(), "checks again inside the write") {
+		t.Errorf("a catalogue took a write declared to run in Auto-review that keeps no issue change: %v", err)
+	}
+	unkept.Kept = KeptFields
+	if _, err := New([]Operation{unkept}, nil, nil); err != nil {
+		t.Errorf("a catalogue refused a kept issue change declared to run in Auto-review: %v", err)
+	}
 	operation := write
 	operation.Own = "gossip"
 	if _, err := New([]Operation{operation}, nil, nil); err == nil {

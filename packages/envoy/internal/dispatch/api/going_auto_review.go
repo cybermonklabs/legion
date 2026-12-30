@@ -63,7 +63,7 @@ func (s *server) autoReviewOptIn(row goingplan.Row) string {
 	if !goingplan.IsCall(row.Tool) {
 		return reviewAlwaysWaits
 	}
-	call, operation, _, err := s.goingRowCall(row)
+	call, operation, err := s.goingRowCall(row)
 	switch {
 	case err != nil:
 		return reviewAlwaysWaits
@@ -75,23 +75,19 @@ func (s *server) autoReviewOptIn(row goingplan.Row) string {
 	return ""
 }
 
-// goingRowCall is the call a row of the dispatch tool makes, the catalogue's operation it names
-// and the values of that operation's path.
-func (s *server) goingRowCall(row goingplan.Row) (goingapi.Call, goingapi.Operation, map[string]string, error) {
+func (s *server) goingRowCall(row goingplan.Row) (goingapi.Call, goingapi.Operation, error) {
 	call, err := goingapi.ParseCall(row.Arguments)
 	if err != nil {
-		return goingapi.Call{}, goingapi.Operation{}, nil, err
+		return goingapi.Call{}, goingapi.Operation{}, err
 	}
-	operation, values, err := s.goingAPI.Resolve(call)
-	return call, operation, values, err
+	operation, _, err := s.goingAPI.Resolve(call)
+	return call, operation, err
 }
 
 func goingCreateHasText(body map[string]any) bool {
 	spec, _ := body["spec"].(string)
 	return strings.TrimSpace(spec) != ""
 }
-
-const goingAskFollowersPattern = "/api/v2/asks/{id}/followers/{session_id}"
 
 type goingRowEvent struct {
 	event    model.Event
@@ -102,14 +98,13 @@ type goingRowLookups struct {
 	parentOf    func(key string) (string, error)
 	descendants func(key string) ([]string, error)
 	openAsks    func(key string) ([]string, error)
-	askOwner    func(id string) (owner, string, error)
 }
 
 // goingRowEvents is the events the write of row is modelled to store, as its route stores them.
 // An issue below a changed issue that takes its priority gets an issue.updated whose changed
 // fields are only the resolved priority and its source (queueInheritedPriorityEvents), a quiet
 // event that neither the issue's route nor its claimant nor a subscriber of its topic is sent.
-func goingRowEvents(row goingplan.Row, call goingapi.Call, operation goingapi.Operation, values map[string]string, login string, look goingRowLookups) ([]goingRowEvent, error) {
+func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look goingRowLookups) ([]goingRowEvent, error) {
 	actor := model.Actor{Kind: "user", ID: login}
 	arguments := call.Body
 	text := func(name string) (string, bool) {
@@ -138,18 +133,6 @@ func goingRowEvents(row goingplan.Row, call goingapi.Call, operation goingapi.Op
 			payload["previous_claim"] = map[string]any{"actor": map[string]any{"kind": row.Claim.Kind, "id": row.Claim.ID}}
 		}
 		events = append(events, issueEvent(row.Issue, kind, payload))
-	case operation.Pattern == goingAskFollowersPattern:
-		kind := "ask.follower_added"
-		if call.Method == http.MethodDelete {
-			kind = "ask.follower_removed"
-		}
-		own, scope, err := look.askOwner(values["id"])
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, goingRowEvent{event: own.event(kind, actor, model.AskFollowerEventPayload{
-			AskID: values["id"], SessionID: values["session_id"], By: actor, ScopeArtifactID: scope,
-		})})
 	case row.Class == goingtools.Field:
 		changes := map[string]any{}
 		for _, field := range row.Fields {
@@ -234,11 +217,11 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
 		return reviewAgentSession, err
 	}
-	call, operation, values, err := s.goingRowCall(row)
+	call, _, err := s.goingRowCall(row)
 	if err != nil {
 		return "", err
 	}
-	events, err := goingRowEvents(row, call, operation, values, login, goingRowLookups{
+	events, err := goingRowEvents(row, call, login, goingRowLookups{
 		parentOf: func(key string) (string, error) {
 			var parent string
 			err := q.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, key).Scan(&parent)
@@ -264,9 +247,6 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 				return nil, err
 			}
 			return pgx.CollectRows(rows, pgx.RowTo[string])
-		},
-		askOwner: func(id string) (owner, string, error) {
-			return s.loadAskOwnerAndScope(ctx, q, id)
 		},
 	})
 	if err != nil {
