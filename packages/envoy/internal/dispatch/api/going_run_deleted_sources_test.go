@@ -301,15 +301,18 @@ func TestAReaderWhomNoListOfProjectsNamesLosesWhatTheyReadOfEach(t *testing.T) {
 
 func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
 	t.Parallel()
-	for path, held := range map[string]string{"/api/v2/issues/VAULT-1": harbourCode, "/api/v2/projects?limit=200": "VAULT"} {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range []struct{ path, held, given string }{
+		{"/api/v2/issues/VAULT-1", harbourCode, harbourCode},
+		{"/api/v2/projects?limit=200", "VAULT", "It names no project."},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
 			t.Parallel()
-			requireNoModelIsGivenWhatIsLost(t, path, held)
+			requireNoModelIsGivenWhatIsLost(t, tc.path, tc.held, tc.given)
 		})
 	}
 }
 
-func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held string) {
+func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held, given string) {
 	t.Helper()
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
@@ -327,10 +330,10 @@ func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held string) {
 	}}}
 	run.reads(t, path, held)
 	calls := map[string]func() error{
-		"the writer of a change":  func() error { _, err := run.changeWork.Write(t.Context(), "rules", held); return err },
-		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", held, nil); return err },
+		"the writer of a change":  func() error { _, err := run.changeWork.Write(t.Context(), "rules", given); return err },
+		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", given, nil); return err },
 		"the decision model": func() error {
-			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+held+`"}`), question.AsksQuestions())
+			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+given+`"}`), question.AsksQuestions())
 			return err
 		},
 	}
