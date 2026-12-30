@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -727,17 +728,17 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plan mode: %v", err)
 	}
-	if _, err := tx.Exec(ctx, "prepare list_open_asks (text, jsonb) as "+core.ReaderIssueAsksQueryOpenForTest); err != nil {
+	if _, err := tx.Exec(ctx, "prepare list_open_asks (text, text, jsonb) as "+testserver.AskStatement(asks.OfIssue("nonexistent-issue", asks.StateOpen, nil))); err != nil {
 		t.Fatalf("prepare open asks query: %v", err)
 	}
 	for i := range 6 {
-		if _, err := tx.Exec(ctx, "execute list_open_asks('nonexistent-issue', null)"); err != nil {
+		if _, err := tx.Exec(ctx, "execute list_open_asks('nonexistent-issue', 'open', null)"); err != nil {
 			t.Fatalf("execute open asks query %d: %v", i, err)
 		}
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) execute list_open_asks('nonexistent-issue', null)").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) execute list_open_asks('nonexistent-issue', 'open', null)").Scan(&planJSON); err != nil {
 		t.Fatalf("explain execute open asks query: %v", err)
 	}
 	var plans []struct {
