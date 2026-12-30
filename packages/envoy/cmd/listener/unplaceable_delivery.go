@@ -209,7 +209,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))
-	message.finalize(false)
+	message.answer(durableGiveUp, 0)
 }
 
 func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error) {

@@ -85,11 +85,11 @@ func (r *lateCompletionLive) twoTreeClaude(launch tmux.ClaudeLaunch, work string
 	return launch
 }
 
-func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
+func (r *lateCompletionLive) assertPaneBackend(role claim.Role, token claim.Token) {
 	r.t.Helper()
-	token := r.token(role)
+	driven := r.drivenToken(token)
 	want := runtime.Of(r.cfg.BackendFor(role))
-	if got := r.panes[token].harness; got != want {
+	if got := r.panes[driven].harness; got != want {
 		r.t.Fatalf("pane-backend: %s stand-in speaks %s, configured %s", token, got, want)
 	}
 	var environment []string
@@ -125,14 +125,14 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role) {
 		values[key] = value
 	}
 	if want == runtime.BackendClaude {
-		if got := values["ANTHROPIC_BASE_URL"]; got != r.panes[token].url {
-			r.t.Fatalf("pane-backend: %s Claude model endpoint %q, want %q", token, got, r.panes[token].url)
+		if got := values["ANTHROPIC_BASE_URL"]; got != r.panes[driven].url {
+			r.t.Fatalf("pane-backend: %s Claude model endpoint %q, want %q", token, got, r.panes[driven].url)
 		}
 	} else {
 		if got := values["ANTHROPIC_BASE_URL"]; got != "" {
 			r.t.Fatalf("pane-backend: %s OMP launch inherited Claude endpoint %q", token, got)
 		}
-		overlays := r.overlays[token]
+		overlays := r.overlays[driven]
 		if r.twoTree != nil && len(overlays) != 0 {
 			overlays = append(slices.Clone(r.spareOverlays), r.cfg.RoleConfigFiles[role]...)
 			source := filepath.Join(launchSourceRoot, "packages", "daemon", "internal", "runtime")

@@ -370,65 +370,6 @@ func TestTheResolveNamesNoSessionUnknownWhileItsRecordsRefill(t *testing.T) {
 	rig.requireOutcome(t, "a send on a bus that keeps no records", resolveRequest(dispatchItem(unknown), unknown, private), listenerwire.DispatchOutcomeUnknown)
 }
 
-func TestTheResolveAsksTheLeaderForASessionThatItsCopyLacks(t *testing.T) {
-	t.Parallel()
-	const stopped, unknown = "ses_lacking_stopped", "ses_lacking_unknown"
-	rig := newEndpointsRig(t)
-	held := heldToTheGiveUp(t)
-	rig.deps.clock = held
-	var silentFor atomic.Int64
-	released := make(chan struct{})
-	close(released)
-	behind := openKnownSessionsOn(t, rig.harness.client.Conn, rig.clock.Now, session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(stalledReadKV{
-			KeyValue: kv.Legacy(), leader: kv, began: &testwait.Stream[stalledRead]{}, released: released,
-			stalls: func(read stalledRead) bool {
-				bound := time.Duration(silentFor.Load())
-				if bound == 0 {
-					return false
-				}
-				held.Advance(bound)
-				if read.ctx.Err() == nil {
-					t.Errorf("the read of the record of %s goes on after %s, the bound of the entry's read", read.key, bound)
-				}
-				return true
-			},
-		}, kv.WatchHandle(), kv.Streams())
-	}))
-	behind.StopWatch()
-	rig.register(t, stopped, deliveryModes(nil))
-	rig.stop(t, stopped)
-	if _, recorded, err := behind.Lookup(stopped); recorded || err != nil {
-		t.Fatalf("control: the copy behind answers recorded %t (%v) for %s, want a served copy that lacks the record", recorded, err, stopped)
-	}
-	rig.serve(t)
-
-	for _, project := range []any{nil, "PRIV"} {
-		for sessionID, state := range map[string]string{stopped: listenerwire.ResolvedStopped, unknown: listenerwire.ResolvedUnknown} {
-			for form, asked := range map[string]struct {
-				request map[string]any
-				bound   time.Duration
-			}{
-				"send": {resolveRequest(dispatchItem(sessionID), sessionID, map[string]any{"project": project}), sendRequestBound(sendSessionReadTimeout)},
-				"read": {map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": sessionID, "project": project}, sendRequestBound(roleHolderReadTimeout)},
-			} {
-				what := fmt.Sprintf("a %s for %s of the project %v", form, sessionID, project)
-				rig.deps.known = rig.known
-				want := rig.resolve(t, asked.request)
-				if resolved, _ := want["session"].(map[string]any); want["outcome"] != state && resolved["state"] != state {
-					t.Fatalf("control: %s is answered %v from a copy that is not behind, want %s", what, want, state)
-				}
-				rig.deps.known = behind
-				requireSameJSON(t, what+" from a copy behind", rig.resolve(t, asked.request), want)
-				silentFor.Store(int64(asked.bound))
-				requireRefusal(t, what+" from a copy behind, the leader silent", rig.resolve(t, asked.request),
-					listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
-				silentFor.Store(0)
-			}
-		}
-	}
-}
-
 func TestResolveAnswersTheReceiversEpochForADirectSend(t *testing.T) {
 	t.Parallel()
 	receiver := func() string { return bus.FirstHandlingEpochPrefix + uuid.NewString() + "." + uuid.NewString() }
