@@ -42,6 +42,7 @@ type testRun struct {
 	sqlProxy           any
 	hours              func(gate, record *neighbourHoursFile)
 	noHours            bool
+	settings           []map[string]any
 }
 
 var testDigest = "@sha256:" + strings.Repeat("0", 64)
@@ -232,6 +233,9 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	}
 	record = maps.Clone(record)
 	record["sql_proxy"] = proxy
+	if record["production_settings"] = r.settings; r.settings == nil {
+		record["production_settings"] = []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": "off", "rule": "production's", "set": true}}
+	}
 	if !r.noRecord {
 		write(shapeRunRecordFile, record)
 	}

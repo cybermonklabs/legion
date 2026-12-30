@@ -462,7 +462,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"ClickHouse event store", "applies the event store's ClickHouse migrations, retrying until they apply, and then keeps the store's copy of each project's visibility and repositories current at each project change and every minute " +
-		"(cmd/dispatch/startup_late_background.go's startEventStoreMigrations, cmd/dispatch/startup_event_store.go's runEventStore), only where ClickHouse is configured: production's stack has no event store, and the copy has none either"},
+		"(cmd/dispatch/startup_late_background.go's startEventStoreMigrations, cmd/dispatch/startup_event_store.go's runEventStore), only where ClickHouse is configured, as production's stack does and the copy does not: the read of every project that each production worker sends PostgreSQL for it is not in the load"},
 	{"search index build", "builds the search indexes the boot did not build and stops once every one is built (cmd/dispatch/startup_search_indexes.go's startSearchIndexBuild)"},
 	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/index_retirement.go's RunIndexRetirement): only a release that retires an index owes it work"},
 	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go's RunMeaningVectorIndexBuild): only a new project owes it a build"},
@@ -487,7 +487,8 @@ var backgroundOutLoops = []backgroundOut{
 	{"comment list warm-up", "builds the answers of up to 200 issues' comment lists once, in the 30 seconds after this process starts and at half of its time (internal/dispatch/api/comment_list_warm.go's server.warmCommentLists), and then stops; per-process memory"},
 	{"event horizon observer", "reads the event log's safe horizon at an interval for the process's own gauge (internal/dispatch/api/metrics_horizon.go's server.observeHorizon); no write owes it an item"},
 	{"CI record revisions", "watches the CI records' bucket and keeps each record's revision in memory for the merge bot (cmd/dispatch/cireconcile.go's startCIRecordRevisions, internal/cistore/revisions.go's RecordRevisions.Run); per-process state"},
-	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored"},
+	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored, " +
+		"and in print, the copy's mode (cluster/standins.sh's MERGE_BOT_MODES_COPY), it takes no staging step"},
 	{"merge window GitHub readiness sweep", "the merge window reconcile starts it for each merge window repository, whatever the repository's merge bot mode " +
 		"(cmd/dispatch/startup_github_loops.go's startGitHubLoops, internal/dispatch/delivery/window_reconcile.go's WindowReconcile.WithGitHubReadiness and WindowReconcile.Run); " +
 		"it reads each repository's GitHub readiness every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep)"},

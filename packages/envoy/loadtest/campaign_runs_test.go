@@ -120,6 +120,10 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			(err != nil || !strings.Contains(string(b), map[bool]string{true: `"layout": "A'"`, false: `"layout": "A"`}[j.Shape == "n4-48-inrow"])) {
 			t.Errorf("%s's run.json holds no layout of its shape: %v %s", j.Shape, err, b)
 		}
+		if b, err := os.ReadFile(filepath.Join(j.Dir, shapeRunRecordFile)); j.Role == campaignRoleShape && j.State == jobSucceeded && j.Fleet == tc.table().Fleet.Name &&
+			(err != nil || !strings.Contains(string(b), "a worker has more CPUs than production's")) {
+			t.Errorf("%s's run.json holds no difference of its servers from production's: %v %s", j.Shape, err, b)
+		}
 	}
 	prepares := 0
 	for _, name := range tc.cluster.creates[:2] {
@@ -333,6 +337,9 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 	st := tc.stateNow()
 	recorded := map[shapeRunKind]int{}
 	for _, j := range st.Jobs {
+		if args := tc.cluster.jobs[j.Name].args; j.Role == campaignRolePrepare && argAfter(args, "--production-env") != "DISPATCH_VERSION_PASS=off" {
+			t.Errorf("the copy %s was prepared with --production-env %q, want DISPATCH_VERSION_PASS=off: its servers would pack the versions its runs start from", j.Name, argAfter(args, "--production-env"))
+		}
 		if j.Role != campaignRoleShape || !j.Judged || j.State != jobSucceeded {
 			continue
 		}
@@ -358,13 +365,10 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 		if want := j.Kind != shapeKindControl; rec.IndexUpkeep == nil || rec.IndexUpkeep.InBuild != want || rec.IndexUpkeep.RebuilderStarted != want {
 			t.Errorf("%s's run.json carries the index upkeep %+v, want shape.json's, in the build and its rebuilder started %t", j.Name, rec.IndexUpkeep, want)
 		}
-		if j.Kind == shapeKindControl {
-			if len(rec.Settings) != 0 {
-				t.Errorf("the base's control %s records production's settings %+v", j.Name, rec.Settings)
-			}
-			continue
+		want, settings := map[string]string{}, 1
+		if j.Kind != shapeKindControl {
+			settings = 6
 		}
-		want := map[string]string{}
 		args := tc.cluster.jobs[j.Name].args
 		for k, a := range args {
 			if a == "--production-env" {
@@ -382,8 +386,8 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 				t.Errorf("%s's graph build memory rule %q names neither db-custom-32-212992's 212992 MiB nor its shared_buffers' 70997 MiB", j.Name, s.Rule)
 			}
 		}
-		if len(want) != 7 || !maps.Equal(got, want) {
-			t.Errorf("%s records production's settings %v, want the 7 its servers started with, %v", j.Name, got, want)
+		if len(want) != settings || got["DISPATCH_VERSION_PASS"] != "off" || !maps.Equal(got, want) {
+			t.Errorf("%s records production's settings %v, want the %d its servers started with, %v, the version pass off among them", j.Name, got, settings, want)
 		}
 		recorded[j.Kind]++
 	}

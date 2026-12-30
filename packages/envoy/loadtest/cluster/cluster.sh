@@ -209,9 +209,9 @@
 #       secrets broker is loadgen stub-broker in the runner pod (Service stub-broker), each of which
 #       up starts, and waits to serve, before any Dispatch pod; the copy's Dispatch calls the
 #       stand-in's Messages route with the run's throwaway token as its key, for the card under the
-#       base /command-bar, naming the deployment production answers with, paced at its quota, and
-#       for Rewrite and Define at production's deployment and tokens-per-minute ceiling, and calls
-#       the broker's stand-in with the run's other throwaway token as its account token. People
+#       base /command-bar and for Rewrite and Define at its root, each at production's deployment and
+#       tokens-per-minute ceiling, and calls the broker's stand-in with the run's other throwaway
+#       token as its account token. People
 #       sign in to the copy's Dispatch as production's do, with Google: production's
 #       DISPATCH_SIGNIN_* settings, the issuer https://accounts.google.com, whose host each
 #       Dispatch pod alone resolves to

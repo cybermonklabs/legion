@@ -127,8 +127,6 @@ spec:
               value: example.com
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
-            - name: DISPATCH_NATIVE_REMOVAL_STEP
-              value: "off"
             - name: DISPATCH_SERVER_URL
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
@@ -162,20 +160,18 @@ spec:
               value: /var/run/secrets/envoy-listener/token
             # The command bar's model group, as dispatch.yaml gives it: loadgen stub-chat's
             # Messages route under the base /command-bar behind the Service stub-chat, the run's
-            # token as its key, the deployment production's stack answers with and that
-            # deployment's quota, the stand-in's certificate in SSL_CERT_DIR.
+            # token as its key, production's deployment and tokens-per-minute ceiling, the stand-in's
+            # certificate in SSL_CERT_DIR.
             - name: DISPATCH_COMMAND_BAR_MODEL_KIND
               value: anthropic
             - name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT
               value: https://__P__stub-chat.__NAMESPACE__.svc:8444/command-bar
             - name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT
-              value: grok-4.7
+              value: claude-opus-5-5
             - name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE
               value: /var/run/secrets/stub-chat/token
             - name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE
-              value: "1000000"
-            - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
-              value: grok-4.7=1000000
+              value: "200000"
             - name: SSL_CERT_DIR
               value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store
             # Rewrite and Define's model group, as dispatch.yaml gives it: the stand-in's Messages
