@@ -193,10 +193,10 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
 	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
-		Durable:       WakeConsumerName(spec.Project),
-		FilterSubject: legionWakeSubject,
-		AckPolicy:     jetstream.AckExplicitPolicy,
-		AckWait:       spec.AckWait,
+		Durable:        WakeConsumerName(spec.Project),
+		FilterSubjects: []string{legionWakeSubject, privatePrefix(spec.Project) + legionWakeSubject},
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		AckWait:        spec.AckWait,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
@@ -292,6 +292,7 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 			filters = append(filters, projectEventSubject(project, eventType))
 		}
 	}
+	filters = append(filters, privatePrefix(spec.Project)+"notifications.dispatch.issue.>", privatePrefix(spec.Project)+projectEventSubject(spec.Project, "project.updated"))
 	return jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
 		FilterSubjects: filters,
@@ -840,7 +841,7 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
+	decoded, err := decodeMessage(intakeSubject(spec.Project, message.Subject()), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1313,6 +1314,12 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 		return ConsumerSpec{}, errors.New("intake consumers on fresh names need Connect: each generation's calls go on a connection of its own")
 	}
 	return spec, nil
+}
+
+func privatePrefix(project string) string { return "private." + project + "." }
+
+func intakeSubject(project, subject string) string {
+	return strings.TrimPrefix(subject, privatePrefix(project))
 }
 
 const githubHearsNoRepository = "notifications.github.-.-"
