@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package events
 
 import (
@@ -68,9 +70,9 @@ func (s *relayStop) pass(ctx context.Context) {
 	}
 }
 
-func (s *relayStop) await(t *testing.T, fake *relaytest.Clock, what string) {
+func (s *relayStop) await(t *testing.T, fake *relaytest.Clock, database *store.Store, what string) {
 	t.Helper()
-	untilOn(t, fake, what, func() bool {
+	untilOn(t, fake, database, what, func() bool {
 		select {
 		case <-s.reached:
 			return true
@@ -80,13 +82,13 @@ func (s *relayStop) await(t *testing.T, fake *relaytest.Clock, what string) {
 	})
 }
 
-func (s *relayStop) holdTurn(t *testing.T, fake *relaytest.Clock, relay *EventStreamRelay) {
+func (s *relayStop) holdTurn(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay) {
 	t.Helper()
 	s.armed.Store(true)
 	relay.mu.Lock()
 	signal(relay.generation.wake)
 	relay.mu.Unlock()
-	s.await(t, fake, "a turn of the ordered feed to stop")
+	s.await(t, fake, database, "a turn of the ordered feed to stop")
 }
 
 func (s *relayStop) letGo() { close(s.resume) }
@@ -153,15 +155,15 @@ func awaitReadAhead(t *testing.T, relay *EventStreamRelay) {
 	})
 }
 
-func awaitCatchUp(t *testing.T, fake *relaytest.Clock, relay *EventStreamRelay, reads <-chan relayRead) {
+func awaitCatchUp(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, reads <-chan relayRead) {
 	t.Helper()
-	awaitRelayTurn(t, fake, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
+	awaitRelayTurn(t, fake, database, reads, "the relay's catch-up after its LISTEN", anyRelayTurn)
 	awaitReadAhead(t, relay)
 }
 
-func awaitHeldTurn(t *testing.T, fake *relaytest.Clock, reads <-chan relayRead, below int64) {
+func awaitHeldTurn(t *testing.T, fake *relaytest.Clock, database *store.Store, reads <-chan relayRead, below int64) {
 	t.Helper()
-	awaitRelayTurn(t, fake, reads, fmt.Sprintf("a turn that left the gap below event %d held", below), func(read relayRead) bool {
+	awaitRelayTurn(t, fake, database, reads, fmt.Sprintf("a turn that left the gap below event %d held", below), func(read relayRead) bool {
 		return read.gap == GapHeld && read.safe < below
 	})
 }
@@ -227,9 +229,9 @@ func (log *committedLog) drain(t *testing.T) {
 	}
 }
 
-func (log *committedLog) await(t *testing.T, fake *relaytest.Clock, what string, ids ...int64) {
+func (log *committedLog) await(t *testing.T, fake *relaytest.Clock, database *store.Store, what string, ids ...int64) {
 	t.Helper()
-	untilOn(t, fake, fmt.Sprintf("the committed events %v, %s", ids, what), func() bool {
+	untilOn(t, fake, database, fmt.Sprintf("the committed events %v, %s", ids, what), func() bool {
 		log.drain(t)
 		return !slices.ContainsFunc(ids, func(id int64) bool { return log.counts[id] == 0 })
 	})
@@ -255,9 +257,9 @@ func (log *committedLog) requireNone(t *testing.T, why string, ids ...int64) {
 	}
 }
 
-func (log *committedLog) awaitResetEnd(t *testing.T, fake *relaytest.Clock) {
+func (log *committedLog) awaitResetEnd(t *testing.T, fake *relaytest.Clock, database *store.Store) {
 	t.Helper()
-	untilOn(t, fake, "the feed of committed events to close after the reset", func() bool {
+	untilOn(t, fake, database, "the feed of committed events to close after the reset", func() bool {
 		select {
 		case event, open := <-log.feed.Events:
 			if open {
@@ -275,9 +277,9 @@ func (log *committedLog) awaitResetEnd(t *testing.T, fake *relaytest.Clock) {
 	}
 }
 
-func awaitRelayTurn(t *testing.T, fake *relaytest.Clock, reads <-chan relayRead, what string, holds func(relayRead) bool) {
+func awaitRelayTurn(t *testing.T, fake *relaytest.Clock, database *store.Store, reads <-chan relayRead, what string, holds func(relayRead) bool) {
 	t.Helper()
-	untilOn(t, fake, what, func() bool {
+	untilOn(t, fake, database, what, func() bool {
 		for {
 			select {
 			case read := <-reads:
@@ -293,9 +295,9 @@ func awaitRelayTurn(t *testing.T, fake *relaytest.Clock, reads <-chan relayRead,
 
 func anyRelayTurn(relayRead) bool { return true }
 
-func awaitPublished(t *testing.T, fake *relaytest.Clock, relay *EventStreamRelay, id int64) {
+func awaitPublished(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, id int64) {
 	t.Helper()
-	untilOn(t, fake, fmt.Sprintf("the ordered feed to publish through event %d", id), func() bool {
+	untilOn(t, fake, database, fmt.Sprintf("the ordered feed to publish through event %d", id), func() bool {
 		return relayPublished(relay) >= id
 	})
 }
@@ -385,12 +387,12 @@ func TestACommittedEventComesWhileAnOlderWriteStaysOpen(t *testing.T) {
 	log := logCommitted(t, relay)
 
 	low, high, commitLow := appendOutOfOrder(t, database)
-	log.await(t, fake, "while an older write is open", high)
+	log.await(t, fake, database, "while an older write is open", high)
 	requireOrderedBelow(t, relay, low)
 
 	commitLow()
-	log.await(t, fake, "once the older write commits", low)
-	awaitPublished(t, fake, relay, high)
+	log.await(t, fake, database, "once the older write commits", low)
+	awaitPublished(t, fake, database, relay, high)
 	log.requireOnce(t, low, high)
 }
 
@@ -404,11 +406,11 @@ func TestACommitLargerThanAReadAheadPageComesWholeWhileTheHorizonIsHeld(t *testi
 
 	release := holdHorizon(t, database)
 	ids := commitHorizonEvents(t, database, 8)
-	log.await(t, fake, "of one commit larger than a page", ids...)
+	log.await(t, fake, database, "of one commit larger than a page", ids...)
 	requireOrderedBelow(t, relay, ids[0])
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, append(ids, last)...)
 }
 
@@ -420,7 +422,7 @@ func TestReadAheadCountersCountOneStatementPerTurnAndOrderedEventsOnce(t *testin
 	relay, fake, registry := newReadAheadRelay(t, deps)
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 	before := map[string]int64{}
 	requireRise := func(when string, rises map[string]int64) {
 		t.Helper()
@@ -436,7 +438,7 @@ func TestReadAheadCountersCountOneStatementPerTurnAndOrderedEventsOnce(t *testin
 
 	low, commitLow := openHorizonEvent(t, database)
 	ids := commitHorizonEvents(t, database, 8)
-	log.await(t, fake, "above one open write", ids...)
+	log.await(t, fake, database, "above one open write", ids...)
 	awaitReadAhead(t, relay)
 	requireRise("after three pages read ahead", map[string]int64{
 		readAheadTurnsMetric: 3, readAheadStatementsMetric: 3, readAheadRowsMetric: 8, readAheadEventsMetric: 8,
@@ -444,8 +446,8 @@ func TestReadAheadCountersCountOneStatementPerTurnAndOrderedEventsOnce(t *testin
 	})
 
 	commitLow()
-	awaitPublished(t, fake, relay, ids[len(ids)-1])
-	untilOn(t, fake, "the read ahead of the turn the last commit woke", func() bool {
+	awaitPublished(t, fake, database, relay, ids[len(ids)-1])
+	untilOn(t, fake, database, "the read ahead of the turn the last commit woke", func() bool {
 		return readAheadCount(t, registry, readAheadTurnsMetric)-before[readAheadTurnsMetric] >= 4
 	})
 	awaitReadAhead(t, relay)
@@ -470,19 +472,19 @@ func TestEachCommittedEventComesToEachSubscriberOnce(t *testing.T) {
 	for range 3 {
 		id := commitHorizonEvent(t.Context(), t, database)
 		for _, log := range logs {
-			log.await(t, fake, "while three writes are open", id)
+			log.await(t, fake, database, "while three writes are open", id)
 		}
 	}
 	commitHigh()
 	for _, log := range logs {
-		log.await(t, fake, "the newest open write, whose gap the limit keeps", high)
+		log.await(t, fake, database, "the newest open write, whose gap the limit keeps", high)
 	}
 	commitLow()
 	if err := rolledBack.Rollback(t.Context()); err != nil {
 		t.Fatalf("roll the write of event %d back: %v", never, err)
 	}
 	last := commitHorizonEvent(t.Context(), t, database)
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 
 	rows, err := database.Pool.Query(t.Context(), `select id from events where id > $1 order by id`, start)
 	if err != nil {
@@ -516,21 +518,21 @@ func TestAGapPastTheLimitComesWhenTheHorizonPassesIt(t *testing.T) {
 	low, commitLow := openHorizonEvent(t, database)
 	high, commitHigh := openHorizonEvent(t, database)
 	above := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "above two open writes", above)
+	log.await(t, fake, database, "above two open writes", above)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
 		t.Fatalf("%d gaps dropped after two opened past a limit of 1, want 1", got)
 	}
 
 	commitHigh()
-	log.await(t, fake, "the kept gap's, as it commits", high)
+	log.await(t, fake, database, "the kept gap's, as it commits", high)
 	commitLow()
 	fence := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "after the dropped gap's write", fence)
+	log.await(t, fake, database, "after the dropped gap's write", fence)
 	log.requireNone(t, "its gap was dropped and the horizon stands below it", low)
 	requireOrderedBelow(t, relay, low)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, low, high, above, fence, last)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
 		t.Errorf("%d gaps dropped at the end, want 1", got)
@@ -547,27 +549,27 @@ func TestTheOpenGapLimitForTestHoldsUntilItsReset(t *testing.T) {
 	low, commitLow := openHorizonEvent(t, database)
 	high, commitHigh := openHorizonEvent(t, database)
 	above := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "above two open writes", above)
+	log.await(t, fake, database, "above two open writes", above)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
 		t.Fatalf("%d gaps dropped after two opened past a limit of 1, want 1", got)
 	}
 	commitHigh()
 	commitLow()
 	fence := commitHorizonEvent(t.Context(), t, database)
-	awaitPublished(t, fake, relay, fence)
+	awaitPublished(t, fake, database, relay, fence)
 	log.requireOnce(t, low, high, above, fence)
 
 	relay.SetOpenGapLimitForTest(0)
 	release := holdHorizon(t, database)
 	sequenceSQL(t, database, `select nextval('public.events_id_seq') from generate_series(1, $1::int)`, readAheadGapLimit+3)
 	next := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "above three more missing ids than production's limit", next)
+	log.await(t, fake, database, "above three more missing ids than production's limit", next)
 	requireOrderedBelow(t, relay, next)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1+3 {
 		t.Errorf("%d gaps dropped once three opened past production's limit, want 4", got)
 	}
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, next, last)
 }
 
@@ -581,12 +583,12 @@ func TestTheReadAheadTakesNoNewRowsPastItsLimit(t *testing.T) {
 	relay.keptLimit = 3
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 	held := readAheadCount(t, registry, readAheadHeldMetric)
 
 	release := holdHorizon(t, database)
 	ids := commitHorizonEvents(t, database, 5)
-	log.await(t, fake, "the three the limit leaves room for", ids[:3]...)
+	log.await(t, fake, database, "the three the limit leaves room for", ids[:3]...)
 	awaitReadAhead(t, relay)
 	log.requireNone(t, "the limit leaves room for three", ids[3:]...)
 	requireOrderedBelow(t, relay, ids[0])
@@ -595,7 +597,7 @@ func TestTheReadAheadTakesNoNewRowsPastItsLimit(t *testing.T) {
 	}
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, append(ids, last)...)
 }
 
@@ -608,20 +610,20 @@ func TestAFullReadAheadStillFillsItsOldestGap(t *testing.T) {
 	release := holdHorizon(t, database)
 	low, commitLow := openHorizonEvent(t, database)
 	ids := commitHorizonEvents(t, database, readAheadKeptLimit-2)
-	log.await(t, fake, "the newest of two fewer than the limit, above one open write", ids[len(ids)-1])
+	log.await(t, fake, database, "the newest of two fewer than the limit, above one open write", ids[len(ids)-1])
 	sequenceSQL(t, database, `select nextval('public.events_id_seq')`)
 	above := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "the last the limit leaves room for, above a second gap", above)
+	log.await(t, fake, database, "the last the limit leaves room for, above a second gap", above)
 
 	commitLow()
-	log.await(t, fake, "the older gap's, with the ids and gaps past their limit", low)
+	log.await(t, fake, database, "the older gap's, with the ids and gaps past their limit", low)
 	requireOrderedBelow(t, relay, low)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 0 {
 		t.Errorf("%d gaps dropped with two open, want none", got)
 	}
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, append(ids, low, above, last)...)
 }
 
@@ -635,7 +637,7 @@ func TestALowerOpenGapLimitForTestDropsTheOldestGapsAlreadyOpen(t *testing.T) {
 	low, commitLow := openHorizonEvent(t, database)
 	high, commitHigh := openHorizonEvent(t, database)
 	above := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "above two open writes", above)
+	log.await(t, fake, database, "above two open writes", above)
 	relay.SetOpenGapLimitForTest(1)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
 		t.Fatalf("%d gaps dropped as the limit fell to 1 with two open, want 1", got)
@@ -643,14 +645,14 @@ func TestALowerOpenGapLimitForTestDropsTheOldestGapsAlreadyOpen(t *testing.T) {
 
 	commitLow()
 	commitHigh()
-	log.await(t, fake, "the gap the lower limit keeps", high)
+	log.await(t, fake, database, "the gap the lower limit keeps", high)
 	fence := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "after both writes", fence)
+	log.await(t, fake, database, "after both writes", fence)
 	log.requireNone(t, "the lower limit dropped its gap and the horizon stands below it", low)
 	requireOrderedBelow(t, relay, low)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, low, high, above, fence, last)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
 		t.Errorf("%d gaps dropped at the end, want 1", got)
@@ -667,18 +669,18 @@ func TestTheReadAheadCountsOpenGapsAgainstItsLimit(t *testing.T) {
 	release := holdHorizon(t, database)
 	open, commitOpen := openHorizonEvent(t, database)
 	first := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "above the open write", first)
+	log.await(t, fake, database, "above the open write", first)
 	pair := commitHorizonEvents(t, database, 2)
-	log.await(t, fake, "the one the limit leaves room for", pair[0])
+	log.await(t, fake, database, "the one the limit leaves room for", pair[0])
 	log.requireNone(t, "two ids and one gap fill the limit of 3", pair[1])
 
 	commitOpen()
-	log.await(t, fake, "the open write's, as it commits", open)
+	log.await(t, fake, database, "the open write's, as it commits", open)
 	log.requireNone(t, "a gap that is found stays in the count as an id", pair[1])
 	requireOrderedBelow(t, relay, open)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, open, first, pair[0], pair[1], last)
 }
 
@@ -691,7 +693,7 @@ func TestTheReadAheadReadsOnlyTheRowsAboveItsMarkAndItsOpenGaps(t *testing.T) {
 
 	openHorizonEvent(t, database)
 	for range commits {
-		log.await(t, fake, "while a write is open", commitHorizonEvent(t.Context(), t, database))
+		log.await(t, fake, database, "while a write is open", commitHorizonEvent(t.Context(), t, database))
 	}
 	for _, name := range []string{readAheadRowsMetric, readAheadEventsMetric} {
 		if got := readAheadCount(t, registry, name); got != commits {
@@ -710,11 +712,11 @@ func TestAnOwnerlessEventComesAsAnOwnedEventDoes(t *testing.T) {
 	release := holdHorizon(t, database)
 	ownerless := commitHorizonEvent(t.Context(), t, database)
 	owned := appendEvent(t, database, NewBroker(), issueUpdated("PP-1")).ID
-	log.await(t, fake, "while the horizon is held", ownerless, owned)
+	log.await(t, fake, database, "while the horizon is held", ownerless, owned)
 	requireOrderedBelow(t, relay, ownerless)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, ownerless, owned, last)
 }
 
@@ -728,11 +730,11 @@ func TestTheOrderedFeedIsTheSameWithACommittedSubscriber(t *testing.T) {
 	alone, _, _ := subscribeRelay(t, plain)
 
 	low, high, commitLow := appendOutOfOrder(t, database)
-	log.await(t, fake, "while an older write is open", high)
+	log.await(t, fake, database, "while an older write is open", high)
 	commitLow()
 	last := commitHorizonEvent(t.Context(), t, database)
 	for index, id := range []int64{low, high, last} {
-		got, want := receiveRelayedOn(t, fake, beside), receiveRelayedOn(t, plainFake, alone)
+		got, want := receiveRelayedOn(t, fake, database, beside), receiveRelayedOn(t, plainFake, database, alone)
 		if got.Event.ID != id || want.Event.ID != id || string(got.Encoded) != string(want.Encoded) {
 			t.Errorf("event %d of the ordered feed is %s beside a committed subscriber and %s without one, want event %d on both",
 				index+1, got.Encoded, want.Encoded, id)
@@ -749,16 +751,16 @@ func TestABlockedReadAheadDoesNotDelayTheOrderedFeed(t *testing.T) {
 	reads := reportRelayReads(relay)
 	ordered, _, head := subscribeRelay(t, relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	stop.armed.Store(true)
 	first := commitHorizonEvent(t.Context(), t, database)
-	stop.await(t, fake, "a read ahead to block")
-	receiveRelayedThroughOn(t, fake, ordered, head, first)
+	stop.await(t, fake, database, "a read ahead to block")
+	receiveRelayedThroughOn(t, fake, database, ordered, head, first)
 
 	from := fake.Now()
 	next := commitHorizonEvent(t.Context(), t, database)
-	receiveRelayedThroughOn(t, fake, ordered, first, next)
+	receiveRelayedThroughOn(t, fake, database, ordered, first, next)
 	if waited := fake.Now().Sub(from); waited > relay.window() {
 		t.Errorf("the ordered feed handed event %d on after %s beside a blocked read ahead, want its coalescing window of %s at most", next, waited, relay.window())
 	}
@@ -779,14 +781,14 @@ func TestATimedOutReadAheadIsReadAgainAtTheNextTurn(t *testing.T) {
 	relay.gapFallback = 2 * readAheadTimeout
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 	statements := readAheadCount(t, registry, readAheadStatementsMetric)
 
 	release := holdHorizon(t, database)
 	stop.armed.Store(true)
 	id := commitHorizonEvent(t.Context(), t, database)
-	stop.await(t, fake, "a read ahead to block")
-	awaitHeldTurn(t, fake, reads, id)
+	stop.await(t, fake, database, "a read ahead to block")
+	awaitHeldTurn(t, fake, database, reads, id)
 	fake.MoveTo(t, "the bound of the blocked read ahead", fake.Now().Add(readAheadTimeout))
 	awaitReadAhead(t, relay)
 	if got := readAheadCount(t, registry, readAheadTimeoutsMetric); got != 1 {
@@ -799,7 +801,7 @@ func TestATimedOutReadAheadIsReadAgainAtTheNextTurn(t *testing.T) {
 
 	const what = "the relay's gap re-read timer"
 	fake.MoveTo(t, what, fake.AwaitOneTimer(t, what))
-	log.await(t, fake, "at the turn after the timeout", id)
+	log.await(t, fake, database, "at the turn after the timeout", id)
 	awaitReadAhead(t, relay)
 	if got := readAheadCount(t, registry, readAheadStatementsMetric) - statements; got != 2 {
 		t.Errorf("%d read-ahead statements for one event whose first read timed out, want 2", got)
@@ -807,7 +809,7 @@ func TestATimedOutReadAheadIsReadAgainAtTheNextTurn(t *testing.T) {
 	requireOrderedBelow(t, relay, id)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, id, last)
 }
 
@@ -819,21 +821,21 @@ func TestACommitDuringAReadAheadIsReadByTheNext(t *testing.T) {
 	relay, fake, registry := newReadAheadRelay(t, deps)
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 	statements := readAheadCount(t, registry, readAheadStatementsMetric)
 
 	release := holdHorizon(t, database)
 	stop.armed.Store(true)
 	first := commitHorizonEvent(t.Context(), t, database)
-	stop.await(t, fake, "a read ahead that found the first event")
+	stop.await(t, fake, database, "a read ahead that found the first event")
 	second := commitHorizonEvent(t.Context(), t, database)
-	untilOn(t, fake, "the second event's turn to ask for a read ahead", func() bool {
+	untilOn(t, fake, database, "the second event's turn to ask for a read ahead", func() bool {
 		relay.mu.Lock()
 		defer relay.mu.Unlock()
 		return relay.generation.ahead.owed
 	})
 	stop.letGo()
-	log.await(t, fake, "while the horizon is held", first, second)
+	log.await(t, fake, database, "while the horizon is held", first, second)
 	awaitReadAhead(t, relay)
 	if got := readAheadCount(t, registry, readAheadStatementsMetric) - statements; got != 2 {
 		t.Errorf("two commits, the second during the first's read ahead, took %d statements, want 2", got)
@@ -841,7 +843,7 @@ func TestACommitDuringAReadAheadIsReadByTheNext(t *testing.T) {
 	requireOrderedBelow(t, relay, first)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, first, second, last)
 }
 
@@ -853,13 +855,13 @@ func TestAReadAheadOfManyPagesTakesNoTurnOfTheOrderedFeed(t *testing.T) {
 	relay, fake, _ := newReadAheadRelay(t, deps)
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	holdHorizon(t, database)
 	ids := commitHorizonEvents(t, database, 8)
-	log.await(t, fake, "of one commit larger than a page", ids...)
+	log.await(t, fake, database, "of one commit larger than a page", ids...)
 	awaitReadAhead(t, relay)
-	awaitHeldTurn(t, fake, reads, ids[0])
+	awaitHeldTurn(t, fake, database, reads, ids[0])
 	if wait := fake.AwaitOneTimer(t, "the relay's gap re-read timer").Sub(fake.Now()); wait != eventRelayGapMin {
 		t.Errorf("the ordered feed looks at its gap again in %s after three pages read ahead, want its first wait of %s", wait, eventRelayGapMin)
 	}
@@ -876,7 +878,7 @@ func TestALostNotificationsEventComesOnceTheRelayListensAgain(t *testing.T) {
 	dials := recordRelayDials(relay, deps)
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	release := holdHorizon(t, database)
 	pids := dials.PIDs()
@@ -889,11 +891,11 @@ func TestALostNotificationsEventComesOnceTheRelayListensAgain(t *testing.T) {
 	lost := commitHorizonEvent(t.Context(), t, database)
 	log.requireNone(t, "no connection of the relay listens", lost)
 	fake.MoveTo(t, what, backoff)
-	log.await(t, fake, "once the relay listens again", lost)
+	log.await(t, fake, database, "once the relay listens again", lost)
 	requireOrderedBelow(t, relay, lost)
 
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, lost, last)
 }
 
@@ -903,13 +905,13 @@ func TestALogResetStartsTheReadAheadAgainFromTheNewCursor(t *testing.T) {
 	relay, fake, _ := newReadAheadRelay(t, newReadAheadDeps(t, database))
 	log := logCommitted(t, relay)
 	release := holdHorizon(t, database)
-	log.await(t, fake, "of the old log, while the horizon is held", commitHorizonEvents(t, database, 5)...)
+	log.await(t, fake, database, "of the old log, while the horizon is held", commitHorizonEvents(t, database, 5)...)
 	old := release()
-	log.await(t, fake, "the old log's newest", old)
+	log.await(t, fake, database, "the old log's newest", old)
 
 	resetEventLog(t.Context(), t, database)
 	commitHorizonEvent(t.Context(), t, database)
-	log.awaitResetEnd(t, fake)
+	log.awaitResetEnd(t, fake, database)
 
 	log = logCommitted(t, relay)
 	release = holdHorizon(t, database)
@@ -917,9 +919,9 @@ func TestALogResetStartsTheReadAheadAgainFromTheNewCursor(t *testing.T) {
 	if next >= old {
 		t.Fatalf("event %d of the new log is not below the old log's %d, so this test proves nothing", next, old)
 	}
-	log.await(t, fake, "of the new log, while the horizon is held", next)
+	log.await(t, fake, database, "of the new log, while the horizon is held", next)
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	log.requireOnce(t, next, last)
 }
 
@@ -932,19 +934,19 @@ func TestAReadAheadOfALogThatWasResetHandsNothingOn(t *testing.T) {
 	turn := stopBeforeTurn(t, relay)
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	ahead.armed.Store(true)
 	old := commitHorizonEvent(t.Context(), t, database)
-	ahead.await(t, fake, "a read ahead to stop before its statement")
-	turn.holdTurn(t, fake, relay)
+	ahead.await(t, fake, database, "a read ahead to stop before its statement")
+	turn.holdTurn(t, fake, database, relay)
 	refilled := refillEventLog(t, database, old, 2)
 	ahead.letGo()
 	awaitReadAhead(t, relay)
 	log.requireOnce(t, old)
 	log.requireNone(t, "it is of the new log, and this feed is of the old one", refilled[1])
 	turn.letGo()
-	log.awaitResetEnd(t, fake)
+	log.awaitResetEnd(t, fake, database)
 }
 
 func TestAResetOfALogOnlyReadAheadEndsTheGeneration(t *testing.T) {
@@ -965,22 +967,22 @@ func TestAResetOfALogOnlyReadAheadEndsTheGeneration(t *testing.T) {
 			turn := stopBeforeTurn(t, relay)
 			reads := reportRelayReads(relay)
 			log := logCommitted(t, relay)
-			awaitCatchUp(t, fake, relay, reads)
+			awaitCatchUp(t, fake, database, relay, reads)
 
 			unlock := lockEventLog(t, database)
 			old := commitHorizonEvent(t.Context(), t, database)
-			log.await(t, fake, "while the ordered feed has handed none on", old)
-			awaitHeldTurn(t, fake, reads, old)
+			log.await(t, fake, database, "while the ordered feed has handed none on", old)
+			awaitHeldTurn(t, fake, database, reads, old)
 			requireOrderedBelow(t, relay, old)
 			unlock()
 			stop := turn
 			if row.atPage {
 				stop = page
 			}
-			stop.holdTurn(t, fake, relay)
+			stop.holdTurn(t, fake, database, relay)
 			refillEventLog(t, database, old, 2)
 			stop.letGo()
-			log.awaitResetEnd(t, fake)
+			log.awaitResetEnd(t, fake, database)
 		})
 	}
 }
@@ -994,30 +996,30 @@ func TestAReadAheadFromBeforeTheFirstOrderedEventIsReadAgain(t *testing.T) {
 	turn := stopBeforeTurn(t, relay)
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	unlock := lockEventLog(t, database)
 	begun.armed.Store(true)
 	found.armed.Store(true)
 	first := commitHorizonEvent(t.Context(), t, database)
-	begun.await(t, fake, "a read ahead to stop before its statement")
-	awaitHeldTurn(t, fake, reads, first)
-	turn.holdTurn(t, fake, relay)
+	begun.await(t, fake, database, "a read ahead to stop before its statement")
+	awaitHeldTurn(t, fake, database, reads, first)
+	turn.holdTurn(t, fake, database, relay)
 	old := commitHorizonEvents(t, database, 2)
 	begun.letGo()
-	found.await(t, fake, "the read ahead to find the old log's events")
+	found.await(t, fake, database, "the read ahead to find the old log's events")
 	unlock()
 	refillEventLog(t, database, first, 1)
 	turn.letGo()
-	awaitPublished(t, fake, relay, first)
+	awaitPublished(t, fake, database, relay, first)
 	found.letGo()
 	awaitReadAhead(t, relay)
 	log.requireOnce(t, first)
 	log.requireNone(t, "it is of the old log, and the ordered feed is of the new one", old...)
 
 	next := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "of the new log", next)
-	awaitPublished(t, fake, relay, next)
+	log.await(t, fake, database, "of the new log", next)
+	awaitPublished(t, fake, database, relay, next)
 	log.requireOnce(t, first, next)
 }
 
@@ -1030,29 +1032,29 @@ func TestAnOrderedPageFromBeforeTheFirstReadAheadIsReadAgain(t *testing.T) {
 	reads := reportRelayReads(relay)
 	ordered, _, _ := subscribeRelay(t, relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	unlock := lockEventLog(t, database)
 	ahead.armed.Store(true)
 	first := commitHorizonEvent(t.Context(), t, database)
-	ahead.await(t, fake, "a read ahead to stop before its statement")
-	awaitHeldTurn(t, fake, reads, first)
+	ahead.await(t, fake, database, "a read ahead to stop before its statement")
+	awaitHeldTurn(t, fake, database, reads, first)
 	unlock()
-	page.holdTurn(t, fake, relay)
+	page.holdTurn(t, fake, database, relay)
 	refillEventLog(t, database, first, 1)
 	ahead.letGo()
-	log.await(t, fake, "of the new log, read ahead", first)
+	log.await(t, fake, database, "of the new log, read ahead", first)
 	page.letGo()
 	var createdAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, first).Scan(&createdAt); err != nil {
 		t.Fatalf("read when the new log's event %d was written: %v", first, err)
 	}
-	if got := receiveRelayedOn(t, fake, ordered).Event; got.ID != first || !got.CreatedAt.Equal(createdAt) {
+	if got := receiveRelayedOn(t, fake, database, ordered).Event; got.ID != first || !got.CreatedAt.Equal(createdAt) {
 		t.Errorf("the ordered feed handed on event %d of %s, want the new log's %d of %s", got.ID, got.CreatedAt, first, createdAt)
 	}
 
 	next := commitHorizonEvent(t.Context(), t, database)
-	receiveRelayedThroughOn(t, fake, ordered, first, next)
+	receiveRelayedThroughOn(t, fake, database, ordered, first, next)
 	log.requireOnce(t, first, next)
 }
 
@@ -1084,7 +1086,7 @@ func TestARelayReadsAheadOnlyForACommittedSubscriberAndFromTheCursor(t *testing.
 	reads := reportRelayReads(relay)
 	subscribeRelay(t, relay)
 	low, high, commitLow := appendOutOfOrder(t, database)
-	awaitRelayTurn(t, fake, reads, "a turn that left an event above the horizon", func(read relayRead) bool {
+	awaitRelayTurn(t, fake, database, reads, "a turn that left an event above the horizon", func(read relayRead) bool {
 		return read.gap != GapNone && read.safe < low
 	})
 	for _, name := range []string{readAheadTurnsMetric, readAheadStatementsMetric} {
@@ -1095,10 +1097,10 @@ func TestARelayReadsAheadOnlyForACommittedSubscriberAndFromTheCursor(t *testing.
 
 	log := logCommitted(t, relay)
 	next := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "both above the cursor the subscriber joined at", high, next)
+	log.await(t, fake, database, "both above the cursor the subscriber joined at", high, next)
 	requireOrderedBelow(t, relay, low)
 	commitLow()
-	awaitPublished(t, fake, relay, next)
+	awaitPublished(t, fake, database, relay, next)
 	log.requireOnce(t, low, high, next)
 }
 
@@ -1120,30 +1122,30 @@ func TestAFailedReadAheadNeitherHoldsNorRepeatsTheOrderedFeed(t *testing.T) {
 	reads := reportRelayReads(relay)
 	ordered, _, head := subscribeRelay(t, relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	failing.Store(true)
 	low, high, commitLow := appendOutOfOrder(t, database)
-	awaitHeldTurn(t, fake, reads, low)
+	awaitHeldTurn(t, fake, database, reads, low)
 	awaitReadAhead(t, relay)
 	const what = "the relay's gap re-read timer"
 	fake.MoveTo(t, what, fake.AwaitOneTimer(t, what))
-	awaitRelayTurn(t, fake, reads, "the gap re-read after the failed read ahead", anyRelayTurn)
+	awaitRelayTurn(t, fake, database, reads, "the gap re-read after the failed read ahead", anyRelayTurn)
 	awaitReadAhead(t, relay)
 	if got := failed.Load(); got != 1 {
 		t.Fatalf("one commit had %d read aheads fail, want 1: a failed one waits for the next notification", got)
 	}
 	log.requireNone(t, "its read ahead failed", high)
 	commitLow()
-	receiveRelayedThroughOn(t, fake, ordered, head, high)
+	receiveRelayedThroughOn(t, fake, database, ordered, head, high)
 	log.requireOnce(t, low, high)
 
 	failing.Store(false)
 	release := holdHorizon(t, database)
 	next := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "once a read ahead works again", next)
+	log.await(t, fake, database, "once a read ahead works again", next)
 	last := release()
-	receiveRelayedThroughOn(t, fake, ordered, high, last)
+	receiveRelayedThroughOn(t, fake, database, ordered, high, last)
 	log.requireOnce(t, next, last)
 }
 
@@ -1160,15 +1162,15 @@ func TestTheReadAheadsTimeIsNotInTheRelaysReadTime(t *testing.T) {
 	relay.gapFallback = time.Second
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	stop.armed.Store(true)
 	low, high, _ := appendOutOfOrder(t, database)
-	stop.await(t, fake, "a read ahead to begin")
-	awaitHeldTurn(t, fake, reads, low)
+	stop.await(t, fake, database, "a read ahead to begin")
+	awaitHeldTurn(t, fake, database, reads, low)
 	fake.Advance(100 * time.Millisecond)
 	stop.letGo()
-	log.await(t, fake, "from a read ahead that took 100 ms", high)
+	log.await(t, fake, database, "from a read ahead that took 100 ms", high)
 	waitForRelayLine(t, logged, 0, fmt.Sprintf("the lag line of the turn that saw event %d", high), func(line relayLagLine) bool {
 		return line.newest >= high
 	})
@@ -1186,11 +1188,11 @@ func TestTheLastSubscriberOfEitherFeedEndsTheGeneration(t *testing.T) {
 	_, cancelOrdered, _ := subscribeRelay(t, relay)
 	log := logCommitted(t, relay)
 	cancelOrdered()
-	log.await(t, fake, "with the ordered subscriber gone", commitHorizonEvent(t.Context(), t, database))
+	log.await(t, fake, database, "with the ordered subscriber gone", commitHorizonEvent(t.Context(), t, database))
 
 	ordered, cancelOrdered, head := subscribeRelay(t, relay)
 	log.feed.Cancel()
-	receiveRelayedThroughOn(t, fake, ordered, head, commitHorizonEvent(t.Context(), t, database))
+	receiveRelayedThroughOn(t, fake, database, ordered, head, commitHorizonEvent(t.Context(), t, database))
 	cancelOrdered()
 	testwait.Returns(t, "every goroutine of the relay to return after its last subscriber, an ordered one, left", relay.running.Wait)
 
@@ -1214,7 +1216,7 @@ func TestAFullCommittedSubscriberIsClosedAndTheNextStartsAtTheCursor(t *testing.
 
 	release := holdHorizon(t, database)
 	ids := commitHorizonEvents(t, database, 3)
-	log.await(t, fake, "more than the other subscriber's buffer holds", ids...)
+	log.await(t, fake, database, "more than the other subscriber's buffer holds", ids...)
 	if event, open := <-full.Events; !open || event.ID != ids[0] {
 		t.Fatalf("the full subscriber was handed event %d (open %t), want %d", event.ID, open, ids[0])
 	}
@@ -1231,8 +1233,8 @@ func TestAFullCommittedSubscriberIsClosedAndTheNextStartsAtTheCursor(t *testing.
 	again := logCommitted(t, relay)
 	full.Cancel()
 	last := release()
-	again.await(t, fake, "from the cursor on", append(ids, last)...)
-	awaitPublished(t, fake, relay, last)
+	again.await(t, fake, database, "from the cursor on", append(ids, last)...)
+	awaitPublished(t, fake, database, relay, last)
 	again.requireOnce(t, append(ids, last)...)
 }
 
@@ -1275,20 +1277,20 @@ func TestAReadAheadInFlightIsNotHandedToTheNextFirstSubscriber(t *testing.T) {
 	reads := reportRelayReads(relay)
 	subscribeRelay(t, relay)
 	first := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 
 	release := holdHorizon(t, database)
 	sequenceSQL(t, database, `select nextval('public.events_id_seq') from generate_series(1, 2)`)
 	stop.armed.Store(true)
 	before := commitHorizonEvent(t.Context(), t, database)
-	stop.await(t, fake, fmt.Sprintf("a read ahead that found event %d", before))
+	stop.await(t, fake, database, fmt.Sprintf("a read ahead that found event %d", before))
 	first.feed.Cancel()
 	second := logCommitted(t, relay)
 	stop.letGo()
 	after := commitHorizonEvent(t.Context(), t, database)
-	second.await(t, fake, "from the cursor on", before, after)
+	second.await(t, fake, database, "from the cursor on", before, after)
 	last := release()
-	awaitPublished(t, fake, relay, last)
+	awaitPublished(t, fake, database, relay, last)
 	second.requireOnce(t, before, after, last)
 	if got := readAheadCount(t, registry, readAheadGapsDroppedMetric); got != 1 {
 		t.Errorf("%d gaps dropped, want the 1 of the second subscriber's own read: the first's is not handed on", got)
@@ -1301,12 +1303,12 @@ func TestAGapRereadReadsNothingAheadAndForgetsWhatTheHorizonPassed(t *testing.T)
 	relay, fake, registry := newReadAheadRelay(t, newReadAheadDeps(t, database))
 	reads := reportRelayReads(relay)
 	log := logCommitted(t, relay)
-	awaitCatchUp(t, fake, relay, reads)
+	awaitCatchUp(t, fake, database, relay, reads)
 	open, _ := openEventWriter(t.Context(), t, database)
 	low := insertHorizonEvent(t.Context(), t, open)
 	high := commitHorizonEvent(t.Context(), t, database)
-	log.await(t, fake, "above a write that rolls back", high)
-	awaitHeldTurn(t, fake, reads, low)
+	log.await(t, fake, database, "above a write that rolls back", high)
+	awaitHeldTurn(t, fake, database, reads, low)
 	awaitReadAhead(t, relay)
 	statements := readAheadCount(t, registry, readAheadStatementsMetric)
 

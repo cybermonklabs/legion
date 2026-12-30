@@ -247,7 +247,7 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 	}
 	for name, want := range map[string]int64{
 		"dispatch/docs (fold, read cache, rooms)": 20, "pmdoc (document tree, render, block tokens)": 20,
-		"API handlers (dispatch/api)": 20, "encoding/json (v1 and v2)": 7, "GC mark (background workers and assists)": 5,
+		"API handlers (dispatch/api)": 16, "dispatch/events (SSE stream)": 4, "encoding/json (v1 and v2)": 7, "GC mark (background workers and assists)": 5,
 		"crypto (sha256 of block tokens; TLS)": 11, "pgx / pgconn (database driver)": 3, "runtime.mallocgc (allocation)": 7,
 		"pmdoc.walkNode": 9, "len16": 9, "refreshAnchors": 0, "NATS client": 1,
 	} {

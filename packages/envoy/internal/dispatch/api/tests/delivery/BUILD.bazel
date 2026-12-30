@@ -10,6 +10,7 @@ go_test(
         "advances_collation_test.go",
         "advances_inheritance_test.go",
         "advances_relation_test.go",
+        "agents_known_mention_test.go",
         "ci_reconcile_passes_test.go",
         "closed_settlement_hooks_test.go",
         "closed_settlement_reopen_approval_hooks_test.go",
@@ -134,6 +135,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
@@ -185,7 +187,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()
