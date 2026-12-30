@@ -6,12 +6,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
   issueCoverageQuery,
-  issueQuery,
   issueResultsQuery,
 } from "../../api/queries";
 import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
@@ -25,14 +24,13 @@ import {
   issueDetails,
   SPEC_SLUG,
 } from "./decisions-filter/decisions-fixtures";
-import { IssueOutlinePage } from "./IssueOutlinePage";
 import { presetPath } from "./issue-address";
 import { TWO_THREADS } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
-import { AppProviders, stubReads } from "./slots/stage-fixtures";
+import { AppProviders } from "./slots/stage-fixtures";
 import { coverageRead } from "./spec-filter/spec-fixtures";
 import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
@@ -386,44 +384,5 @@ test("a failed refresh of every held source keeps displayed content without a fa
       view?.unmount();
       for (const read of Object.values(sources)) read.mockRestore();
     }
-  }
-});
-
-test("a later read of the issue that fails keeps its page, and an issue that is gone takes it away", async () => {
-  const issue = issueDetails();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const reads = [
-    getIssue,
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-    ...stubReads(),
-  ];
-  const { queryKey } = issueQuery(issue.key, true);
-  const view = render(
-    <MemoryRouter initialEntries={[presetPath(issue.key, "conversation")]}>
-      <AppProviders client={client}>
-        <IssueOutlinePage />
-      </AppProviders>
-    </MemoryRouter>
-  );
-  const readAgain = async (status: number, code: string) => {
-    getIssue.mockRejectedValue(new ApiError(status, { code, error: "the read failed" }));
-    await act(() => client.invalidateQueries({ exact: true, queryKey }));
-    expect(client.getQueryState(queryKey)?.status).toBe("error");
-  };
-  try {
-    const column = await view.findByTestId("issue-column");
-    await readAgain(503, "UNAVAILABLE");
-    expect(view.getByTestId("issue-column")).toBe(column);
-
-    await readAgain(404, "ISSUE_NOT_FOUND");
-    await view.findByText("Issue not found");
-    expect(view.queryByTestId("issue-column")).toBeNull();
-  } finally {
-    view.unmount();
-    for (const read of reads) read.mockRestore();
   }
 });

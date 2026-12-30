@@ -4,7 +4,6 @@ import { useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { leavesNothingToShow } from "../../lib/failed-read";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -46,10 +45,9 @@ export function IssueOutlinePage(): ReactNode {
 }
 
 /**
- * The page of one issue. A failed read draws the failed state where no issue is held or Dispatch
- * no longer finds the issue, then, while no issue is held, the loading line, and only a loaded
- * issue mounts the slots. A background refetch keeps the issue, also one that fails, so the slots
- * stay mounted through it.
+ * The page of one issue. A failed read draws the failed state whether or not an issue is held,
+ * then, while no issue is held, the loading line, and only a loaded issue mounts the slots. A
+ * background refetch keeps the issue, so the slots stay mounted through it.
  *
  * The words of the failed, missing and loading states are copied from today's `IssueDetail` in
  * `features/issue/IssuePage.tsx`, because R33 of INFRA-1196 changes no file today's page uses
@@ -71,7 +69,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (leavesNothingToShow(issue)) {
+  if (issue.isError) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}

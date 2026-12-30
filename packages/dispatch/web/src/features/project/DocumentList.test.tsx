@@ -472,19 +472,3 @@ test("an upload in doubt keeps its message and the documents while the read of t
     realClock();
   }
 });
-
-test("a list whose last read failed does not say that there are no documents", async () => {
-  const { listProjectArtifacts, queryClient, view } = renderList([]);
-
-  try {
-    await screen.findByText("No documents yet.");
-    listProjectArtifacts.mockRejectedValue(UNAVAILABLE);
-    await act(() => queryClient.invalidateQueries({ queryKey: ["project", "CORE", "artifacts"] }));
-
-    await screen.findByText("Could not load documents.");
-    expect(screen.queryByText("No documents yet.")).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listProjectArtifacts.mockRestore();
-  }
-});

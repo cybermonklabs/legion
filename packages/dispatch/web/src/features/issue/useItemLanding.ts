@@ -22,10 +22,6 @@ export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
 }
 
-function namesNoItem(refusal: Error | null): boolean {
-  return refusal instanceof ApiError && (refusal.status === 404 || refusal.status === 400);
-}
-
 export function useItemLanding(
   route: IssueRoute,
   issue: IssueDetails | undefined
@@ -60,7 +56,10 @@ export function useItemLanding(
       if (candidates !== undefined) {
         return { candidates, kind: "ambiguous" };
       }
-      return namesNoItem(resolution.error)
+      const dead =
+        resolution.error instanceof ApiError &&
+        (resolution.error.status === 404 || resolution.error.status === 400);
+      return dead
         ? { kind: "missing" }
         : {
             kind: "unavailable",
@@ -100,10 +99,15 @@ export function useItemLanding(
   if (query.isPending) {
     return { kind: "pending" };
   }
-  if (query.isError && item === undefined && !namesNoItem(query.error)) {
-    return { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
+  if (query.isError) {
+    const dead =
+      query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
+    return dead
+      ? { kind: "missing" }
+      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
   }
-  if (item === undefined || namesNoItem(query.error)) {
+
+  if (item === undefined) {
     return { kind: "missing" };
   }
   if (item.issue_key !== route.key) {

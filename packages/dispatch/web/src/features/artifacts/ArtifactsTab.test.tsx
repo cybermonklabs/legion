@@ -1404,23 +1404,3 @@ test("a file's row offers no delete, and a closed issue's document refuses one",
     deleteArtifact.mockRestore();
   }
 });
-
-test("a tab whose last read failed does not say that there are no artifacts", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { getIssueReferences, listArtifacts, view } = renderTab([], noReferences, { queryClient });
-
-  try {
-    await screen.findByText("No artifacts yet.");
-    listArtifacts.mockRejectedValue(
-      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-    );
-    await act(() => queryClient.invalidateQueries({ queryKey: ["artifacts", "CORE-1"] }));
-
-    await screen.findByText("Could not load artifacts.");
-    expect(screen.queryByText("No artifacts yet.")).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});

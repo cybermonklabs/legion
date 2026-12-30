@@ -465,10 +465,6 @@ The place where you made the change says the same, and follows its line in the c
 **Discard** there changes what the page says too. After Dispatch has read the change and refused it,
 most places give the reason and no **Retry**, since Dispatch would refuse the next try as well.
 
-When Dispatch cannot refresh an issue that is open, its page stays with **Could not refresh this
-issue. Showing what was last loaded.** and a **Retry**, so a file you chose and the summary you
-typed are not lost.
-
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
 ignored.

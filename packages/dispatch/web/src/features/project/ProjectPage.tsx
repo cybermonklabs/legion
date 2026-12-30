@@ -12,7 +12,6 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { leavesNothingToShow } from "../../lib/failed-read";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
@@ -145,7 +144,7 @@ export function ProjectPage(): ReactNode {
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (leavesNothingToShow(projects)) {
+  if (projects.isError) {
     return <p className={dangerText}>Could not load this project.</p>;
   }
   if (project === undefined) {
