@@ -432,7 +432,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeThe
 
 func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	t.Helper()
-	ran := false
+	historyOf := map[string]string{}
 	headColumns := []string{
 		"commit_keys_head",
 		"commit_keys_base",
@@ -627,10 +627,18 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		if history.test == nil {
 			t.Fatalf("the history %q names no test of its own", history.name)
 		}
-		if name := runtime.FuncForPC(reflect.ValueOf(history.test).Pointer()).Name(); !strings.HasSuffix(name, "."+t.Name()) {
+		test := runtime.FuncForPC(reflect.ValueOf(history.test).Pointer()).Name()
+		test = test[strings.LastIndex(test, ".")+1:]
+		if !strings.HasPrefix(test, "TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema") {
+			t.Fatalf("the history %q names %s, which runs no history of this list", history.name, test)
+		}
+		if other, taken := historyOf[test]; taken {
+			t.Fatalf("the histories %q and %q both name %s", other, history.name, test)
+		}
+		historyOf[test] = history.name
+		if test != t.Name() {
 			continue
 		}
-		ran = true
 		t.Run(history.name, func(t *testing.T) {
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
@@ -792,7 +800,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 		})
 	}
-	if !ran {
+	if historyOf[t.Name()] == "" {
 		t.Fatal("no history names this test")
 	}
 }
