@@ -1,0 +1,419 @@
+import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
+import type { EnvoyPresence } from "@legion/contracts/envoy-native"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import { LoggableError, messageFor } from "@legion/envoy-client/errors"
+import type { PersonIdentity } from "@legion/envoy-client/host/identity"
+import { listenerRoleKey } from "@legion/envoy-client/host/listener-role-name"
+import {
+  createNativeRegistry,
+  type NativeRegistry,
+  type NativeRegistryOptions,
+} from "@legion/envoy-client/host/native-registry"
+import type {
+  OpenRecord,
+  SessionMailHarness,
+  StoppedMessage,
+} from "@legion/envoy-client/host/session-mail-host"
+import { answeredByListener } from "@legion/envoy-client/host/session-mail-news"
+import { createToldSilences } from "@legion/envoy-client/host/session-outage"
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
+import type {
+  NativePath,
+  NativeSession,
+  RelayStart,
+  Replacement,
+  SessionTransportSetup,
+} from "@legion/envoy-client/host/session-transport"
+import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
+import type { NativeClock } from "@legion/envoy-client/native/clock"
+import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { tellUnmarkedWithdrawn } from "@legion/pi-shared/stop-told"
+import type { ReopenConnection } from "./channel-connection"
+import type { ChannelConnection } from "./channel-topics"
+import type { ClaudeMailHarnessHost } from "./claude-mail-harness"
+import { type ClaudeRecordRuntime, WITHDRAWAL_SAVE_MS } from "./claude-record-delivery"
+import { type ClaudeSessionWay, openClaudeSessionWay } from "./claude-session-way"
+import type { StopQueueMark } from "./claude-stop"
+import { nativeStreamConnection } from "./native-stream"
+
+export const NO_PATH_YET = "this session has no path to Envoy yet"
+
+export interface NativeRelay {
+  readonly connection: ChannelConnection
+  readonly reopen: ReopenConnection
+  readonly stop: () => void
+}
+
+export interface NativeBuild extends NativePath {
+  readonly removalRequestsAndReports: boolean
+}
+
+export interface NativeSessionOptions extends NativeBuild {
+  readonly signIn: (
+    session: string,
+    tokens: NatsTokenFunctions | undefined,
+  ) => ReturnType<SessionTransportSetup["signIn"]>
+  readonly dialRelay: (session: string, given: RelayStart) => Promise<NativeRelay>
+  readonly useStream: (connection: ChannelConnection) => void
+  readonly mod: ClaudeMailHarnessHost["mod"]
+  readonly takesBackQueued: boolean
+  readonly deliveryModes: () => DeliveryModes
+  readonly clock: NativeClock
+}
+
+export interface NativeRelayLink extends NativeRelay {
+  readonly sessionId: string
+  readonly given: RelayStart
+  connection: ChannelConnection
+}
+
+export interface NativeChannelHost {
+  readonly native: NativeSessionOptions
+  readonly session: () => string
+  readonly clientInstanceID: string
+  readonly directory: () => string
+  readonly listener: NativeRegistryOptions["listener"]
+  readonly clockOffset: () => number | undefined
+  readonly presence: SessionTransportPresence
+  readonly harness: (
+    runtime: ClaudeRecordRuntime,
+    stopEnds: ClaudeMailHarnessHost["stopEnds"],
+  ) => SessionMailHarness
+  readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
+  readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
+  readonly closeRelay: (link: NativeRelayLink) => Promise<void>
+  readonly began: (topics: readonly string[]) => void
+  readonly ended: (topics: readonly string[]) => void
+  readonly pathMoved: () => void
+  readonly tell: (
+    runtime: ClaudeRecordRuntime,
+    delivery: DispatchDelivery,
+    error: string,
+  ) => Promise<void>
+  readonly tellUntold: () => void
+  readonly log: (line: string) => void
+}
+
+type SessionTransportPresence = (
+  session: string,
+  takes: Parameters<SessionTransportSetup["presence"]>[0],
+) => EnvoyPresence
+
+interface NativeMail {
+  readonly way: ClaudeSessionWay
+  readonly session: NativeSession
+  readonly registry: NativeRegistry
+}
+
+interface NativeStop {
+  readonly runtime: ClaudeRecordRuntime
+  readonly named: PromiseWithResolvers<readonly string[] | undefined>
+  ends?: Promise<readonly StoppedMessage[]> | undefined
+}
+
+interface LeftWay {
+  readonly way: ClaudeSessionWay
+  readonly roles: Replacement["roles"]
+  readonly left: () => void
+}
+
+type StopOutcome = { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+
+export interface NativeChannel {
+  settled(session: string): Promise<void>
+  isOpen(session: string): boolean
+  open(runtime: ClaudeRecordRuntime): void
+  stands(): boolean
+  wasNative(session: string): boolean
+  wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
+  registry(): SessionRegistry | undefined
+  relay(): NativeRelayLink | undefined
+  relayIsUp(connection: ChannelConnection, isUp: boolean): void
+  relayReopened(connection: ChannelConnection): void
+  changed(topics: readonly string[], kind: "follow" | "unfollow"): void
+  register(topics: readonly string[]): Promise<void>
+  answeredByListener(topics: readonly string[]): void
+  deliveryModesChanged(): void
+  leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
+  markStop(): StopQueueMark | undefined
+  stopped<Outcome extends { readonly outcome: string }>(
+    outcome: Outcome,
+  ): Promise<Outcome | StopOutcome | undefined>
+  close(): Promise<void>
+}
+
+export function createNativeChannel(host: NativeChannelHost): NativeChannel {
+  const { native, log } = host
+  const { clock } = native
+  const toldIn = createToldSilences()
+  const nativeSessions = new Set<string>()
+  const unnamedStops = new Set<string>()
+  const closing = new Map<string, Promise<void>>()
+  const unsent = new Map<string, "follow" | "unfollow">()
+  let way: ClaudeSessionWay | undefined
+  let mail: NativeMail | undefined
+  let relay: NativeRelayLink | undefined
+  let replaced: LeftWay | undefined
+  let stop: NativeStop | undefined
+
+  const failed =
+    (what: string) =>
+    (error: unknown): void =>
+      log(`${what} — ${messageFor(error)}`)
+
+  const standing = (): NativeMail | undefined =>
+    mail !== undefined && mail.way === way && way.sessionId === host.session() ? mail : undefined
+
+  const stopEnds = () => stop?.named.promise
+
+  const closeWay = ({ way: ended, left }: Pick<LeftWay, "way" | "left">): Promise<void> => {
+    const { sessionId } = ended
+    const run = ended.transport
+      .close()
+      .catch(failed(`the way of session ${sessionId} to Envoy was not closed`))
+      .then(left)
+    closing.set(sessionId, run)
+    void run.then(() => {
+      if (closing.get(sessionId) === run) closing.delete(sessionId)
+    })
+    return run
+  }
+
+  const opened = (current: ClaudeSessionWay, session: NativeSession): void => {
+    const { runtime, sessionId, transport } = current
+    if (way !== current) return
+    const registry = createNativeRegistry({
+      sessionID: sessionId,
+      clientInstanceID: host.clientInstanceID,
+      native: session,
+      view: runtime.read,
+      directory: host.directory,
+      listener: host.listener,
+      wasNative: (other) => nativeSessions.has(other),
+      clock,
+      began: host.began,
+      ended: host.ended,
+      roleMoved: host.pathMoved,
+    })
+    mail = { way: current, session, registry }
+    nativeSessions.add(sessionId)
+    void registry.sync().catch(failed("the session's list of topics was not read"))
+    native.useStream(nativeStreamConnection(sessionId, transport))
+    host.tellUntold()
+    host.pathMoved()
+  }
+
+  const startRelay = async (current: ClaudeSessionWay, given: RelayStart) => {
+    const { runtime, sessionId } = current
+    const link: NativeRelayLink = {
+      ...(await native.dialRelay(sessionId, given)),
+      sessionId,
+      given,
+    }
+    const close = async (): Promise<void> => {
+      if (relay === link) relay = undefined
+      await host.closeRelay(link)
+    }
+    try {
+      given.signal.throwIfAborted()
+      if (way !== current) throw new Error("the session changed before its relay opened")
+      if (mail?.way === current) {
+        await mail.registry.sync()
+        mail = undefined
+      }
+      nativeSessions.delete(sessionId)
+      relay = link
+      await host.openRelay(runtime, link)
+    } catch (error) {
+      await close()
+      throw error
+    }
+    host.pathMoved()
+    return { close }
+  }
+
+  return {
+    settled: async (session) => await closing.get(session),
+    isOpen: (session) => way?.sessionId === session,
+    open(runtime) {
+      const { sessionId } = runtime.binding
+      const before = replaced
+      replaced = undefined
+      const current: ClaudeSessionWay = openClaudeSessionWay({
+        openSessionMail: native.openSessionMail,
+        broker: native.broker,
+        runtime,
+        process: host.clientInstanceID,
+        capabilities: {
+          durableRecords: true,
+          confirmsDurableWrites: runtime.records.capability === "confirmed",
+          removalRequestsAndReports: native.removalRequestsAndReports,
+          listenerSocket: false,
+          takesBackQueued: native.takesBackQueued,
+        },
+        deliveryModes: native.deliveryModes(),
+        harness: host.harness(runtime, stopEnds),
+        told: toldIn(sessionId),
+        clock,
+        clockOffset: host.clockOffset,
+        log: (_level, text) => log(text),
+        recordOf: host.recordOf,
+        ...(before === undefined
+          ? {}
+          : { replaces: { session: before.way.transport, roles: before.roles } }),
+        signIn: (tokens) => native.signIn(sessionId, tokens),
+        presence: (takes) => host.presence(sessionId, takes),
+        opened: (session) => opened(current, session),
+        roleAnswered(role, isHeld) {
+          if (mail?.way === current) mail.registry.roleAnswered(role, isHeld)
+        },
+        startRelay: (given) => startRelay(current, given),
+      })
+      way = current
+      current.started.catch(failed(`session ${sessionId} has no path to Envoy`))
+      if (before !== undefined) void current.transport.takenOver.then(before.left)
+    },
+    stands: () => standing() !== undefined,
+    wasNative: (session) => nativeSessions.has(session),
+    wasUnnamed: ({ id, attempt }) => unnamedStops.has(handledAttemptKey(id, attempt)),
+    registry: () => standing()?.registry,
+    relay: () => relay,
+    relayIsUp(connection, isUp) {
+      if (relay?.connection === connection) relay.given.connection(isUp)
+    },
+    relayReopened(connection) {
+      if (relay === undefined) return
+      relay.connection = connection
+      relay.given.connection(true)
+    },
+    changed(topics, kind) {
+      if (standing() !== undefined || relay !== undefined) return
+      for (const topic of topics) {
+        if (!topic.startsWith(ROLE_TOPIC_PREFIX)) unsent.set(topic, kind)
+      }
+    },
+    async register(topics) {
+      const current = standing()
+      if (current === undefined) return
+      const changes = [...unsent].map(([topic, kind]) => ({ topic, kind }))
+      if (changes.length > 0) {
+        await current.session.change(changes)
+        for (const { topic, kind } of changes) {
+          if (unsent.get(topic) === kind) unsent.delete(topic)
+        }
+      }
+      await current.registry.sync()
+      await current.registry.follow(topics)
+    },
+    answeredByListener(topics) {
+      if (relay === undefined || way === undefined) return
+      const { runtime } = way
+      unsent.clear()
+      void (async () => {
+        const answered = answeredByListener(await runtime.read(), topics)
+        if (answered === undefined) return
+        await runtime.append([runtime.record("native-session", answered)])
+      })().catch(failed("the listener's answer to a follow was not saved"))
+    },
+    deliveryModesChanged() {
+      void way?.transport
+        .setDeliveryModes(native.deliveryModes())
+        .catch(failed("the session's delivery modes were not told to Envoy"))
+    },
+    leave(cleared, left) {
+      const leaving = way
+      way = undefined
+      mail = undefined
+      unsent.clear()
+      if (cleared === undefined) {
+        if (replaced !== undefined) void closeWay(replaced)
+        replaced = undefined
+        if (leaving === undefined) left()
+        else void closeWay({ way: leaving, left })
+        return
+      }
+      if (leaving === undefined) {
+        left()
+        return
+      }
+      const { role } = cleared
+      const roles = role === undefined ? [] : [parseRoleClaimKey(listenerRoleKey(role))]
+      void closeWay({ way: leaving, left })
+    },
+    markStop() {
+      const current = standing()
+      if (current === undefined) return undefined
+      const marked: NativeStop = { runtime: current.way.runtime, named: Promise.withResolvers() }
+      stop = marked
+      return {
+        async ids() {
+          const ends = current.session.stop()
+          ends.catch(() => undefined)
+          marked.ends = ends
+          return []
+        },
+        finish(withdrawn) {
+          marked.named.resolve(withdrawn)
+          return []
+        },
+      }
+    },
+    async stopped(outcome) {
+      const marked = stop
+      if (marked?.ends === undefined) return undefined
+      const { ends, runtime } = marked
+      marked.ends = undefined
+      const late = Promise.withResolvers<readonly StoppedMessage[]>()
+      const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
+      const known = await Promise.race([ends, late.promise]).catch(() => [])
+      cancel()
+      const notRun = (all: readonly StoppedMessage[]) =>
+        all.flatMap(({ delivery, end }) => (end === "not-run" ? [delivery] : []))
+      const named =
+        outcome.outcome === "stopped" ? [...new Set(notRun(known).map(({ id }) => id))] : []
+      void ends
+        .then(async (all) => {
+          const unsure = all.filter(({ end }) => end === "not-known")
+          for (const { delivery } of unsure) {
+            unnamedStops.add(handledAttemptKey(delivery.id, delivery.attempt))
+          }
+          if (unsure.length > 0) host.tellUntold()
+          await tellUnmarkedWithdrawn(
+            {
+              tell: (delivery, error) => host.tell(runtime, delivery, error),
+              failed: (messageId, error) =>
+                failed(`the person was not told what a Stop did to message ${messageId}`)(error),
+            },
+            notRun(all),
+            named,
+          )
+        })
+        .catch(failed("the Stop did not end"))
+      return outcome.outcome === "stopped" ? { outcome: "stopped", withdrawn: named } : outcome
+    },
+    async close() {
+      const ways = [
+        ...(replaced === undefined ? [] : [replaced]),
+        ...(way === undefined ? [] : [{ way, left: () => undefined }]),
+      ]
+      way = undefined
+      mail = undefined
+      replaced = undefined
+      await Promise.all([...ways.map(closeWay), ...closing.values()])
+    },
+  }
+}
+
+export function noPathRegistry({
+  getRole,
+}: Pick<NativeChannelHost["listener"], "getRole">): SessionRegistry {
+  const refuse = (): Promise<never> => Promise.reject(new LoggableError(NO_PATH_YET))
+  return {
+    getRole,
+    getInterest: refuse,
+    setRole: refuse,
+    unregisterSession: refuse,
+    unsubscribe: refuse,
+  }
+}
