@@ -117,8 +117,8 @@ func graphViewMap(t *testing.T, handler http.Handler, root, login string) ([]gra
 }
 
 // TestIssueGraphViewsCarryStoredPlanNeeds stores a qualified plan need with the writer that
-// creates it (schema 26), then reads the tree and the map with the writer that cannot (schema
-// 25): each view still answers the stored need as a wait of its own kind.
+// creates it (schema 27), then reads the tree and the map with the writer that cannot (schema
+// 26): each view still answers the stored need as a wait of its own kind.
 //
 //nolint:paralleltest // Each phase installs a process-wide document writer schema.
 func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
@@ -137,11 +137,11 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 		apitest.WantStatus(t, "place the issue under the root", tour.Serve(child.RequestFor(t, http.MethodPatch, "",
 			testserver.TourPerson("alice"), map[string]any{"parent": root.Key})), http.StatusOK)
 	}
-	restore := graphViewWriter(t, 26)
+	restore := graphViewWriter(t, 27)
 	apitest.WantStatus(t, "select a task that needs a task of the sibling and of an issue outside the tree",
 		tour.Serve(waiter.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", target.Need("work"), hidden.Need("work")))), http.StatusOK)
 	restore()
-	t.Cleanup(graphViewWriter(t, 25))
+	t.Cleanup(graphViewWriter(t, 26))
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
 	apitest.WantStatus(t, "the reader cannot open the private target", hidden.Call(t, http.MethodGet, "", testserver.TourPerson("bob"), nil), http.StatusNotFound)
 
@@ -252,7 +252,7 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 
 	// The waiter's next selected plan also needs mid and buried, both under target; buried's
 	// project then turns private. The task restates the hidden need, so the plan keeps it.
-	restoreLinks := graphViewWriter(t, 26)
+	restoreLinks := graphViewWriter(t, 27)
 	apitest.WantStatus(t, "place buried under mid", tour.Serve(buried.RequestFor(t, http.MethodPatch, "",
 		testserver.TourPerson("alice"), map[string]any{"parent": mid.Issue.Key})), http.StatusOK)
 	apitest.WantStatus(t, "place mid under target", tour.Serve(mid.RequestFor(t, http.MethodPatch, "",
