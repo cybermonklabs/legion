@@ -1209,13 +1209,15 @@ pub fn main() {
             if child == 0 {
                 write(ready[1], c"r".as_ptr().cast(), 1);
                 read(go[0], ready.as_mut_ptr().cast(), 1);
-                println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop));
-                _exit(0);
+                // It ends at once, before anybody could look what became of it.
+                _exit(i32::from(std::net::UdpSocket::bind(s(1)).is_err()));
             }
             read(ready[0], ready.as_mut_ptr().cast(), 1);
             println!("traced: {}", ptrace(PTRACE_SEIZE, child, 0, 0) == 0);
             write(go[1], c"g".as_ptr().cast(), 1);
-            waitpid(child, std::ptr::null_mut(), 0);
+            let mut ended = 0;
+            waitpid(child, &raw mut ended, 0);
+            println!("{}", if ended == 0 { "Ok" } else { "refused" });
         },
         // It has the first address itself, and asks for the second one.
         "bind-twice" => {
@@ -1236,6 +1238,57 @@ pub fn main() {
                 println!("Ok {}", must(bind(one, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind"));
             }
         },
+        // Word by word: a server of its own, over TCP or UDP, or a socket that listens without an address; a call to an
+        // address; the interfaces; and time for somebody else to change them. It says which error it gets each time.
+        "net" => {
+            let mut held: Vec<std::os::fd::OwnedFd> = Vec::new();
+            for word in &a[1..] {
+                let (what, to) = word.split_once('=').unwrap_or((word.as_str(), ""));
+                let got = match what {
+                    "tcp" => std::net::TcpListener::bind(to).map(|one| held.push(one.into())),
+                    "udp" => std::net::UdpSocket::bind(to).map(|one| held.push(one.into())),
+                    "listen" => unsafe {
+                        held.push(std::os::fd::OwnedFd::from_raw_fd(socket(AF_INET, SOCK_STREAM, 0)));
+                        if listen(held[held.len() - 1].as_raw_fd(), 1) == 0 {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::last_os_error())
+                        }
+                    },
+                    // A server for IPv6 alone.
+                    "six" => unsafe {
+                        let one = std::os::fd::OwnedFd::from_raw_fd(socket(AF_INET6, SOCK_STREAM, 0));
+                        let (on, mut at): (i32, sockaddr_in6) = (1, std::mem::zeroed());
+                        must(
+                            setsockopt(one.as_raw_fd(), IPPROTO_IPV6, IPV6_V6ONLY, (&raw const on).cast(), 4) as _,
+                            "six",
+                        );
+                        (at.sin6_family, at.sin6_port) = (AF_INET6 as _, to.parse::<u16>().unwrap().to_be());
+                        must(bind(one.as_raw_fd(), (&raw const at).cast(), size_of_val(&at) as _) as _, "bind");
+                        must(listen(one.as_raw_fd(), 1) as _, "listen");
+                        held.push(one);
+                        Ok(())
+                    },
+                    "to" => std::net::TcpStream::connect(to).map(drop),
+                    "close" => {
+                        held.clear();
+                        Ok(())
+                    }
+                    "asks" => unsafe {
+                        let mut first: *mut ifaddrs = std::ptr::null_mut();
+                        must(getifaddrs(&raw mut first) as _, "getifaddrs");
+                        Ok(())
+                    },
+                    "waits" => {
+                        std::fs::write("waits", "").unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        Ok(())
+                    }
+                    word => panic!("{word}?"),
+                };
+                print!("{} ", got.map_or_else(|error| error.raw_os_error().unwrap(), |()| 0));
+            }
+        }
         "bind-udp" => println!("{:?}", std::net::UdpSocket::bind(s(1)).map(drop)),
         // `-again`: its own server there has closed before, and whoever has the address now is a stranger.
         "again" => {

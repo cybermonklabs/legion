@@ -145,10 +145,12 @@ impl Shared {
         if told.is_some() && self.is_hasty {
             self.hold_fast(call.id);
         }
-        // ENOENT here: the caller died in the meantime, so its call never ran.
-        unsafe { ioctl(self.listener, SEND as _, &raw const answer) };
-        if is_awaited {
-            self.world.ended(tid, told.as_ref().and_then(Told::gave));
+        // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
+        let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        match is_awaited {
+            true if is_made => self.world.ended(tid, told.as_ref().and_then(Told::gave)),
+            true => self.world.never_made(tid),
+            false => {}
         }
     }
 

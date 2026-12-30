@@ -178,6 +178,83 @@ fn a_host_that_does_not_ask_for_it_has_the_next_run_decide() {
     }
 }
 
+/// A unit that says that it wrote into a directory does not hide what another one writes there later and does not say: a unit
+/// between the two that lists the directory is decided once more, also in the first run of all.
+#[test]
+fn what_a_unit_says_does_not_hide_what_another_one_writes_there_after_it() {
+    let scratch = Scratch::new();
+    ["says.src", "writes.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let listing = Question::Dir("shared".into());
+    let run = |name: &str| match name {
+        "says" => {
+            let mut ran = asks(&scratch, name, &file("says.src"));
+            scratch.write("shared/said", &scratch.read("says.src"));
+            ran.touched.push(Below { place: String::new(), path: "shared/said".into() });
+            ran
+        }
+        "lists" => asks(&scratch, name, &listing),
+        _ => {
+            scratch.write("aside", "");
+            let path = format!("shared/unsaid-{}", scratch.read("writes.src"));
+            fs::rename(scratch.path("aside"), scratch.path(&path)).unwrap();
+            asks(&scratch, name, &file("writes.src"))
+        }
+    };
+    let units = vec![unit("says"), needs("lists", &["says"]), needs("writes", &["lists"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    for turn in 0..3 {
+        ["says.src", "writes.src"].iter().for_each(|name| scratch.write(name, &turn.to_string()));
+        later();
+        let ends = looks_back(&scratch, &mut plugin);
+        let now = World::new(scratch.path("")).answer(&listing).unwrap();
+        assert_eq!(scratch.read("out/lists"), format!("{now:?}"), "turn {turn}: {ends:?}");
+        let ends = looks_back(&scratch, &mut plugin);
+        assert!(ends.values().all(|end| *end == KEPT), "turn {turn}: {ends:?}");
+    }
+}
+
+/// Two units that each write what the other has read, and say so, are decided again without a look back. It adds no round.
+#[test]
+fn two_units_that_say_that_they_write_what_the_other_read_get_no_round_more() {
+    let count = |run: fn(&Scratch, &mut Closures) -> BTreeMap<String, End>| {
+        let scratch = Scratch::new();
+        ["a.src", "b.src"].iter().for_each(|name| scratch.write(name, "0"));
+        later();
+        let count = Cell::new(0);
+        let runs = |name: &str| {
+            count.set(count.get() + 1);
+            let (mine, other) = if name == "a" { ("a.src", "b.src") } else { ("b.src", "a.src") };
+            let mut ran = asks(&scratch, name, &file(mine));
+            scratch.write(other, &count.get().to_string());
+            ran.touched.push(Below { place: String::new(), path: other.into() });
+            ran
+        };
+        let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), runs);
+        let rounds: Vec<usize> = (0..3).map(|_| asked_for_units(&scratch, &mut plugin, run).0).collect();
+        (rounds, count.get())
+    };
+    assert_eq!(count(looks_back), count(|scratch, plugin| scratch.drive(plugin)));
+}
+
+/// A unit that writes where it read before, and does not say so, does the same each time: another run in the first run of all
+/// would be in vain.
+#[test]
+fn a_unit_that_writes_where_it_read_itself_runs_once_in_the_first_run() {
+    let scratch = Scratch::new();
+    scratch.write("shared/there", "");
+    let count = Cell::new(0);
+    let run = |name: &str| {
+        count.set(count.get() + 1);
+        let ran = asks(&scratch, name, &Question::Dir("shared".into()));
+        scratch.write(&format!("shared/{}", count.get()), "");
+        later();
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("a")], |_, asked| yes(asked), run);
+    looks_back(&scratch, &mut plugin);
+    assert_eq!(count.get(), 1);
+}
+
 /// The output of a unit that was kept is no known write of the one that ran: who writes over it is found, and it comes back.
 #[test]
 fn an_output_that_another_unit_wrote_over_comes_back_in_that_run() {

@@ -118,6 +118,20 @@ def test_a_file_that_a_program_saw_in_a_list_and_wrote_then_is_no_new_name(
     assert record(root, names, "w~/dir/one", "d~/dir")["made_in"] == {"dir": ["one"]}
 
 
+def test_a_directory_that_a_program_made_and_listed_counts_by_the_names_of_others(
+    root: pathlib.Path,
+) -> None:
+    (root / "dir").mkdir()
+    (root / "dir/own").write_text("")
+    found = record(root, "m~/dir", "w~/dir/own", "d~/dir", "s~/dir/no")
+    assert (found["dirs"], found["others_in"]) == ([], {"dir": ["own"]})
+    assert found["got"] == {"dir/no": None}
+    assert found["as_of"].keys() == {"dir", "dir/no"}
+    (root / "dir/other").write_text("")
+    found = record(root, "m~/dir", "w~/dir/own", "d~/dir")
+    assert (found["others_in"], found["as_of"]) == ({"dir": ["own"]}, {})
+
+
 def test_a_file_that_a_program_made_as_it_wrote_at_its_end_is_a_new_name(
     root: pathlib.Path,
 ) -> None:

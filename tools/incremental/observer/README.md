@@ -17,9 +17,10 @@ is ever there, and the look is the message:
 
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
-  start, and the client can ask which files these are (`Watched::at_start`). It can ask as well which files only some
-  programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path, whoever did it
-  (`Watched::looked_at`).
+  start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
+  family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
+  files only some programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path,
+  whoever did it (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -40,7 +41,8 @@ family: where the stack of a program begins says of which program a process is, 
 program and a fork keeps it. Where the kernel picks no places (`setarch -R`), what such a process does counts for all.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
-unit. So all that the first unit used counts for the later ones as well.
+unit. So all that the first unit used counts for the later ones as well. The same goes for a unit whose process ended without
+the end mark and left another one running.
 
 These make a record that is never used:
 
@@ -112,6 +114,18 @@ question only where the work asks for its own or sets it, since `renice` changes
 `setpriority`, `nice` (which the C library makes of those two), the `sched_get*` and `sched_set*` calls for a priority,
 `ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. The priority of another
 process, also of one of the work's, and of a group of processes is a gap: somebody can change it at any moment.
+
+Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
+gives a socket that address (`bind`), whether it got it or not, or that calls a server of its own through it. For `127.0.0.1`
+and `0.0.0.0` it is asked only where the machine does not even have those. For a port below 1024, and where the kernel says
+`EACCES`, the file `/proc/sys/net/ipv4/ip_unprivileged_port_start` is a question. Each other reason for which the kernel
+refuses an address is the gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only
+what the kernel says of the call itself, as `EINVAL` for a socket that has an address already, is nothing.
+
+A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
+has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
+
+A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
 ## How it watches
 

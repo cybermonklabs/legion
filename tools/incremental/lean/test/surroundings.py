@@ -137,6 +137,12 @@ def nothing(one):
     pass
 
 
+def forget(one):
+    """Takes away all that builds left beside the sources."""
+    for place in (one.tree / ".lake", one.store, one.cache):
+        shutil.rmtree(place, ignore_errors=True)
+
+
 def same_time(path, old, new):
     """Another text of the same size, with the times that the file had."""
 
@@ -253,7 +259,8 @@ class Case:
     """`changes` are pairs of what is done and how; `says` is why `leanplug` does not build all of it, `never` what compiles each
     time, `kept` what must not compile after a change, by its name, and `packages` are the directories of others whose modules are
     compared too. After the changes `unrecorded` Lake writes no records, so there only `BODIES` are compared. `rights` says that the
-    case is about access rights, and `found_by` names the faults of `faults.py` with which it has to go wrong."""
+    case is about access rights, `found_by` names the faults of `faults.py` with which it has to go wrong, and `needs` the programs
+    without which Lake can't build it: then nothing is built from nothing either, and the case is not judged."""
 
     what: str
     files: dict
@@ -268,6 +275,7 @@ class Case:
     unrecorded: tuple = ()
     rights: bool = False
     found_by: tuple = ()
+    needs: tuple = ()
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -359,6 +367,65 @@ run_cmd do
     throwError "the mark of the other module never came"
   logInfo m!"{(← dir.readDir).size}"
 """
+# Each way to put an empty file at a path so that Lean's record of the compile does not hold it, as `put`. No module then says who
+# wrote it, so nothing has the engine decide a module again that listed that directory before. Of the rename the
+# record has where the file came from, `aside`, and not where it went. A file that is there already stays as it is, so that the next
+# compile of that module writes nothing.
+BY_RENAME = """def put (path : System.FilePath) : IO Unit := do
+  unless ← path.pathExists do
+    IO.FS.writeFile "aside" ""
+    IO.FS.rename "aside" path
+"""
+BY_PROGRAM = """def put (path : System.FilePath) : IO Unit := do
+  unless ← path.pathExists do
+    discard <| IO.Process.run {cmd := "touch", args := #[path.toString]}
+"""
+# `0100` is `O_CREAT`
+BY_NATIVE_CODE = """@[extern c inline "({ extern int open(const char *, int, ...); extern int close(int); close(open(lean_string_cstr(#1), 0100, 0644)); })"]
+opaque make (path : @& String) : UInt32
+
+@[noinline] def put (path : String) : IO Unit :=
+  unless make path == 0 do
+    throw <| IO.userError s!"nothing could be put at {path}"
+"""
+
+
+def unsaid(what, head, more=None, is_said_before=False, **settings):
+    """A case in which compile-time code of `List` lists a directory, and that of `Give`, which imports it, then puts a file there by
+    the `put` that `head` gives: once after an edit, and once in the first build of all, where no module has a record yet. The import
+    makes the order certain: `List` is always decided on the listing from before. So a build from nothing also lists before that file
+    comes, and what is right is what one gives once the file is there. The first build of `leanplug` in such a project can differ from
+    the first one of Lake in what `List` says, because Lake never lists again. With `is_said_before`, `List` imports a module that
+    writes another file there with `IO.FS.writeFile`, which its record holds: that one says that it wrote in the directory, and it can
+    not speak for what comes after the listing."""
+    runs = lambda imports, act: f"import Lean.Elab.Command\n{imports}\nrun_cmd do\n  {act}\n"
+    gives = lambda act: runs("import Garden.List\n" + head, act)
+    lists = runs("import Garden.Say\n" if is_said_before else "", SAY('(← System.FilePath.readDir "shared").size').strip())
+    says = {"Garden/Say.lean": runs("", "pure ()")} if is_said_before else {}
+    all_of = files(**{"Garden/Give.lean": gives("pure ()"), "Garden/List.lean": lists}, **says) | {"shared/one": ""} | (more or {})
+    every = tuple(path[: -len(".lean")].replace("/", ".") for path in all_of if path.endswith(".lean"))
+    come = ("shared/two", "shared/said") if is_said_before else ("shared/two",)
+    edits = [write("Garden/Give.lean", gives('put "shared/two"'))]
+    if is_said_before:
+        edits.append(write("Garden/Say.lean", runs("", 'IO.FS.writeFile "shared/said" ""')))
+    are_there = lambda one: [write(path, "")(one) for path in come] if one.name == "nothing" else None
+    as_at_first = lambda one: [step(one) for step in (*map(remove, come), forget)] if one.name != "nothing" else None
+    return Case(
+        what,
+        all_of,
+        [
+            ("nothing changes", nothing),
+            ("one more entry is written", also(are_there, *edits)),
+            ("nothing changes after it", nothing),
+            ("the first build of all writes it", as_at_first),
+            ("nothing changes after that", nothing),
+        ],
+        kept=dict.fromkeys(("nothing changes", "nothing changes after it", "nothing changes after that"), every),
+        # as in `written-beside`
+        lake=False,
+        **settings,
+    )
+
 
 CASES = {
     "file-absent": Case(
@@ -546,6 +613,19 @@ CASES = {
         [("nothing changes", nothing), ("one more entry is written", write("Garden/Give.lean", WRITES('  IO.FS.writeFile "shared/two" "two"\n')))],
         # Lake keeps `Garden.List` on the listing from before: it compares what a module read before anything of this build ran.
         lake=False,
+    ),
+    "written-by-rename": unsaid("compile-time code renames a file into a directory that compile-time code of another module lists", "\n" + BY_RENAME),
+    "written-by-program": unsaid("a program that compile-time code starts writes in a directory that compile-time code of another module lists", "\n" + BY_PROGRAM),
+    "written-by-native-code": unsaid(
+        "native code that a compile loads writes in a directory that compile-time code of another module lists",
+        "import Put\n",
+        {"Put.lean": BY_NATIVE_CODE, "lakefile.toml": TOML + '\n[[lean_lib]]\nname = "Put"\nprecompileModules = true\n' + LIB},
+        needs=("cc", "ld.lld"),
+    ),
+    "written-after-a-said-write": unsaid(
+        "compile-time code renames a file into a directory in which another module says that it wrote, after a third one has listed it",
+        "\n" + BY_RENAME,
+        is_said_before=True,
     ),
     "outside": Case(
         "a module reads a file above the project",
@@ -1038,8 +1118,7 @@ class World:
         self.begin(self.nothing, case)
         for _, change in case.changes[:count]:
             change(self.nothing)
-        for place in (self.nothing.tree / ".lake", self.nothing.store, self.nothing.cache):
-            shutil.rmtree(place, ignore_errors=True)
+        forget(self.nothing)
         return self.build(self.nothing, case)
 
     def build(self, one, case):
@@ -1053,6 +1132,8 @@ class World:
     def run(self, name, case):
         if case.rights and not self.rights_bind:
             return [(name, program.name, "all of it", "NOT JUDGED", "UNKNOWN: access rights do not bind this user", {}) for program in self.programs]
+        if missing := [tool for tool in case.needs if not shutil.which(tool, path=self.nothing.builds.env["PATH"])]:
+            return [(name, program.name, "all of it", "NOT JUDGED", f"UNKNOWN: there is no program {missing}, without which Lake can't build it", {}) for program in self.programs]
         rows = []
         fresh = [self.fresh(case, count) for count in range(len(case.changes) + 1)]
         for program in self.programs:

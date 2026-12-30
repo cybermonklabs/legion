@@ -109,10 +109,10 @@ fn gave(tid: i32) -> Option<i64> {
     (unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0).then_some(regs.rax.cast_signed())
 }
 
-/// Lets a stopped thread go on. A thread that has ended needs nothing.
+/// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in.
 fn stopped(tid: i32, status: i32, world: &World) {
     if !WIFSTOPPED(status) {
-        return;
+        return world.ended(tid, None);
     }
     let (signal, event) = (WSTOPSIG(status), status >> 16);
     let (mut how, mut deliver) = (PTRACE_CONT, 0);
@@ -140,5 +140,8 @@ fn stopped(tid: i32, status: i32, world: &World) {
         }
         _ => {}
     }
-    unsafe { ptrace(how, tid, 0, deliver as c_ulong) };
+    // It fails for a thread that was killed while it stood there, and the kernel skips the call of that one.
+    if unsafe { ptrace(how, tid, 0, deliver as c_ulong) } != 0 {
+        world.never_made(tid);
+    }
 }

@@ -1530,47 +1530,6 @@ run_cmd do
      {"Used": "lists the directory where the files of the modules are"})
 
 
-# `Used` lists a directory that only the compile of `Give` writes to, and that no build tool knows. `Give` writes its
-# entries, waits, and writes the mark `done` last; `Used` waits for that mark and only then lists. The edit gives `Give`
-# one more entry.
-#
-# It was written to show the second decision of a kept unit (`Drive::list_again`), and as the runner drives it, it cannot:
-# `Used` is never kept at all, because it has to wait for a path that is not there when it begins, or the build from
-# nothing has no one result, and a path that was missing while a unit ran leaves the record as one that may miss
-# something. The case `written-beside` of `surroundings.py` shows the second decision instead: there the mark is written
-# once and never again, so that `Used` is kept where nothing changed, and the next edit then keeps it wrongly on the
-# listing from before unless the engine decides it again. The plug-in names what compile-time code wrote
-# (`compile::reads_of`, `Ran::touched`), which is what lets the engine order the two.
-case("lists-a-directory-of-its-own", "made", "compile-time code writes one more entry into a directory that compile-time code of another module lists", """
-== Give
-import Lean.Elab.Command
-open Lean Elab Command
-run_cmd do
-  IO.FS.createDirAll "shared"
-  IO.FS.writeFile "shared/one" "one"
-  IO.sleep 2000
-  IO.FS.writeFile "shared/done" "done"
-def give : Nat := 1
-== Used
-import Lean.Elab.Command
-open Lean Elab Command
-run_cmd do
-  let dir : System.FilePath := "shared"
-  let mut there := false
-  for _ in [0:600] do
-    if there then
-      break
-    there ← (dir / "done").pathExists
-    if !there then
-      IO.sleep 100
-  unless there do
-    throwError "the mark of `Give` never came"
-  let names ← dir.readDir
-  logInfo m!"two: {names.any (fun one => one.fileName == "two")}"
-""", [("Give", '  IO.FS.writeFile "shared/one" "one"\n', '  IO.FS.writeFile "shared/one" "one"\n  IO.FS.writeFile "shared/two" "two"\n')],
-     {"Used": "lists the directory that `Give` writes to"})
-
-
 case("import-by-hand-gone", "deleted", "a module is gone that compile-time code of another one looks for by itself", """
 == Give
 def give : Nat := 1

@@ -48,6 +48,9 @@ class Record(TypedDict):
     """Where a module of Python's own was looked for first. What counts is `modules_like_pythons`."""
     made_in: dict[str, list[str]]
     """For each of `dirs`, the names that the stage itself made there."""
+    others_in: dict[str, list[str]]
+    """The directories that the stage made and then listed, each with the names that it made there.
+    Where nothing is there it makes them again and sees the same, so what counts are other names."""
     variables: list[str]
     searched: list[str]
     """The names of programs that were looked for along `PATH`. What counts is where it leads."""
@@ -74,8 +77,8 @@ class Record(TypedDict):
     """The same moment for some of `files`, `links` and `dirs`, where it is another one."""
     got: dict[str, str | None]
     """What each look of the stage found, for those of `files`, `links` and `left` where that is
-    known: None for nothing, or `directory` or `file`. For the others, what is there now is it, as
-    `began` and `as_of` say."""
+    known: None for nothing, `directory`, `file`, or `nowhere` for a link that leads to nothing. For
+    the others, what is there now is it, as `began` and `as_of` say."""
     wrote_in: list[str]
     """The directories in which the stage gave something a name, or took one away."""
 
@@ -178,7 +181,7 @@ class Seen:
             if _hooks.listener is not None and there(path, follow=False) is None:
                 self.found(path, _hooks.NOTHING)
                 return
-        if self.got.get(path) == _hooks.NOTHING and there(path, follow=False) is not None:
+        if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
             self.found(path, _hooks.SOMETHING)
 
     def found(self, path: str, what: int) -> None:
@@ -395,7 +398,11 @@ class _Forked:
         return True
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
-        self._tell(b"i", f"{folder}/{module}")
+        name = module.rpartition(".")[2]
+        is_nowhere = names is not None and not any(
+            one == name or one.startswith(name + ".") for one in names
+        )
+        self._tell(b"j" if is_nowhere else b"i", f"{folder}/{module}")
 
     def found(self, path: str, what: int) -> None: ...
 
@@ -709,10 +716,12 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
         seen.lists.setdefault(path)
     elif kind == "m":
         seen.folders.add(path)
+        if path not in seen.removed:
+            seen.names.setdefault(path, {})
     elif kind == "g":
         seen.remove(path)
-    elif kind == "i":
-        seen.look_for(_folder(path), path.rpartition("/")[2])
+    elif kind in "ij":  # j: where no name in the directory was that of the module
+        seen.look_for(_folder(path), path.rpartition("/")[2], () if kind == "j" else None)
     else:
         seen.ask(path)
         seen.found(path, _hooks.NOTHING if kind == "s" else _hooks.SOMETHING)
@@ -837,11 +846,15 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
                 or (seen.is_deaf and _is_newer(path, seen.began))
             )
             (left if is_changed else files).append(path)
-    gone = list[str]()
-    for path in seen.again | seen.absent:
+
+    def is_kept_there(path: str) -> bool:
         # A cache that it made is read in its next run too, and a temporary file is not.
         is_ours = path.startswith(_places.root) and not temporary.startswith(_places.root)
-        is_kept = counts.outside_of_folders(path) and (is_ours or not path.startswith(temporary))
+        return is_ours or not path.startswith(temporary)
+
+    gone = list[str]()
+    for path in seen.again | seen.absent:
+        is_kept = counts.outside_of_folders(path) and is_kept_there(path)
         if path not in left and is_kept and os.path.isfile(path):
             left.append(path)
         elif path in seen.absent and is_kept and there(path, follow=False) is None:
@@ -865,8 +878,21 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         or _hooks.NOTHING in (seen.got.get(path), before.got.get(path))
     ]
     links += gone
+    # Below what it made it saw its own, but somebody else can have put something there since.
+    links += [
+        path
+        for path in seen.links
+        if seen.got.get(path) == _hooks.NOTHING and counts.is_in_folders(path)
+        if path not in seen.absent and path not in seen.folders  # the stage itself makes these
+        if is_kept_there(path) and there(path, follow=False) is None
+    ]
+    own_dirs = [
+        path
+        for path in seen.lists
+        if path not in _dirs and counts.is_in_folders(path) and is_kept_there(path) and there(path)
+    ]
     made_in = collections.defaultdict[str, list[str]](list)
-    if dirs:
+    if dirs or own_dirs:
         for path in sorted({*seen.made, *seen.folders}):
             folder, _, name = path.rpartition("/")
             is_own = path not in seen.listed or (path + "/").startswith(outs)
@@ -883,7 +909,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     if unseen := list(itertools.islice(others, _NAMED + 1)):
         words = ", ".join(map(short, unseen[:_NAMED]))
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
-    seen.since = {**before.since, **_as_of(seen, files, links, dirs)}
+    seen.since = {**before.since, **_as_of(seen, files, links, [*dirs, *own_dirs])}
     return {
         "files": sorted(map(short, files)),
         "links": sorted(map(short, links)),
@@ -894,6 +920,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
             if path not in dirs and counts(path)
         ),
         "made_in": {short(path): made_in[path] for path in sorted(dirs) if path in made_in},
+        "others_in": {short(path): made_in.get(path, []) for path in sorted(own_dirs)},
         "variables": sorted(asked.keys() - _OF_A_SESSION),
         "left": sorted(map(short, left)),
         "searched": sorted(seen.searched | before.searched),
@@ -910,7 +937,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "began": seen.began,
         "as_of": {
             short(path): seen.since[path]
-            for path in (*files, *left, *links, *dirs)
+            for path in (*files, *left, *links, *dirs, *own_dirs)
             if path in seen.since
         },
         "got": {
@@ -936,7 +963,11 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             now = None
         except OSError:  # such as a path through a file, where nothing is there for another reason
             continue
-        if what == _hooks.NOTHING:
+        if what == _hooks.NOTHING and now is not None and stat.S_ISLNK(now.st_mode):
+            # Whoever follows it finds nothing too. A link of now can have come after the look.
+            if now.st_ctime_ns < seen.began - _TICK_NS and there(path) is None:
+                yield path, "nowhere"
+        elif what == _hooks.NOTHING:
             yield path, None
         elif now is not None and now.st_ino == what and path not in is_read:
             if stat.S_ISDIR(now.st_mode) or stat.S_ISREG(now.st_mode):
@@ -1002,13 +1033,21 @@ class _Counts:
         )
 
     def __call__(self, path: str) -> bool:
-        if path in self._made or not self.outside_of_folders(path):
-            return False
+        return self._is_there_for_others(path) and not self._is_below(path)
+
+    def is_in_folders(self, path: str) -> bool:
+        """Whether the user could declare it, had the stage not made the directory itself."""
+        return self._is_there_for_others(path) and self._is_below(path)
+
+    def _is_there_for_others(self, path: str) -> bool:
+        return path not in self._made and self.outside_of_folders(path)
+
+    def _is_below(self, path: str) -> bool:
         while self._folders and path and path not in self._before:
             if path in self._folders:
-                return False
+                return True
             path = path.rpartition("/")[0]
-        return True
+        return False
 
 
 def _is_newer(path: str, moment: int) -> bool:

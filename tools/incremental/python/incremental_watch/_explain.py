@@ -35,6 +35,10 @@ def explain(record: Record | None) -> list[str]:
         lines.append(f"{path}: it read and changed this file; another change of it runs the stage")
     for path in record["dirs"]:
         lines.append(_find(path, "it listed", f"pipeline.input({path!r})", earlier))
+    for path in record["others_in"]:
+        lines.append(
+            f"{path}: it made and listed this directory; another name in it runs the stage"
+        )
     for path in _without_forms(record["links"]):
         lines.append(_find(path, "it looked whether this is there", None, earlier))
     for name in record["of_project"]:
