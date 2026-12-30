@@ -2,6 +2,22 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 const SUBPIXEL_ROOM = 0.5;
 
+function wordsRuler(
+  element: Element,
+  context: CanvasRenderingContext2D
+): (words: string) => number {
+  const style = getComputedStyle(element);
+  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const spacing = Number.parseFloat(style.letterSpacing) || 0;
+  return (words) =>
+    context.measureText(words).width + Math.max(0, Array.from(words).length - 1) * spacing;
+}
+
+export function wordsWidth(element: Element, words: string): number | undefined {
+  const context = document.createElement("canvas").getContext("2d");
+  return context === null ? undefined : wordsRuler(element, context)(words);
+}
+
 export function useFittedTitle(
   title: string,
   withoutRoom: "empty" | "keep"
@@ -19,11 +35,7 @@ export function useFittedTitle(
         if (withoutRoom === "empty") setShown("");
         return;
       }
-      const style = getComputedStyle(element);
-      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const spacing = Number.parseFloat(style.letterSpacing) || 0;
-      const width = (words: string) =>
-        context.measureText(words).width + Math.max(0, Array.from(words).length - 1) * spacing;
+      const width = wordsRuler(element, context);
       if (width(title) <= room) {
         setShown(title);
         return;
@@ -62,6 +74,7 @@ export interface KindRoom {
   readonly outer: number;
   readonly sameLine: boolean;
   readonly showIssue: boolean;
+  readonly title?: number | undefined;
   readonly width: number;
 }
 
@@ -73,11 +86,12 @@ export function kindTakesCompact({
   outer,
   sameLine,
   showIssue,
+  title = outer / 2,
   width,
 }: KindRoom): boolean {
   const room =
     key !== undefined
-      ? width - outer / 2 - key - headGap - (sameLine ? controls + headGap : 0)
+      ? width - Math.min(outer / 2, title) - key - headGap - (sameLine ? controls + headGap : 0)
       : showIssue
         ? width / 2
         : width - controls - headGap;
