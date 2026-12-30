@@ -40,6 +40,7 @@ type copyPrivateIDs struct {
 	seed      uint64
 	keep      map[string]bool
 	words     map[string]string
+	logins    map[string]string
 	keys      map[string]string
 	taken     map[string]bool
 	roles     map[string]string
@@ -1628,3 +1629,11 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRep
 	}
 	return nil
 }
+
+var copyLogins map[string]map[string]string
+
+var copyLoginWord = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[\pL\p{Nd}]+`)
+
+type copyReadLogins struct{ private, public map[string]bool }
+
+func (x *copyPrivateIDs) nameLogins(*copyReadLogins) error { return nil }
