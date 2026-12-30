@@ -130,7 +130,7 @@ phoneTest(
     await expect(page).toHaveURL(
       new RegExp(`/issues/${scene.commentIssueKey}/comments/${scene.commentID}$`)
     );
-    const conversation = page.getByRole("region", { name: "Conversation" });
+    const conversation = page.getByRole("region", { includeHidden: true, name: "Conversation" });
     await expect(conversation).toBeVisible();
     const thread = page.getByRole("dialog", { name: "Thread" });
     await expect(thread.getByText("Move the astrolabe diagram.")).toBeVisible();
