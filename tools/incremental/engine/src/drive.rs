@@ -431,6 +431,8 @@ struct Drive<'a, 'b> {
     busy: Vec<(Listed, Use)>,
     /// When to ask for them again.
     ask_at: Instant,
+    /// Whether another run in this project was at work since this one began, as the plug-in said.
+    is_beside: bool,
     /// The units that did not run because they have to be decided again. The plug-in holds their claims.
     again: BTreeSet<String>,
     /// Whether the profile was told how many units were decided before the first unit started.
@@ -497,6 +499,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             is_late: false,
             busy: Vec::new(),
             ask_at: Instant::now(),
+            is_beside: false,
             again: BTreeSet::new(),
             told_first: false,
             did: 0,
@@ -725,13 +728,19 @@ impl<'a, 'b> Drive<'a, 'b> {
         self.take(units.into_iter().zip(verdicts).collect(), Some(claimed))
     }
 
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        let claims = self.engine.claim(units, what)?;
+        self.is_beside |= claims.iter().any(|claim| *claim != Claim::Mine);
+        Ok(claims)
+    }
+
     /// Asks for the units again that another run held. What that run did counts, so they are decided again.
     fn claim_busy(&mut self) -> Result<()> {
         let (keep, put_back): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.busy).into_iter().partition(|(_, what)| *what == Use::Keep);
         for (units, what) in [(keep, Use::Keep), (put_back, Use::PutBack)] {
             let names: Vec<&str> = units.iter().map(|(unit, _)| unit.unit.as_str()).collect();
-            let claims = self.engine.claim(&names, what)?;
+            let claims = self.claim(&names, what)?;
             let mut free = Vec::new();
             for ((unit, what), claim) in units.into_iter().zip(claims) {
                 if claim == Claim::Busy { self.busy.push((unit, what)) } else { free.push(unit) }
@@ -763,7 +772,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         for what in [Use::Keep, Use::PutBack] {
             let asks = units.iter().filter(|(_, is)| !is_held(is) && use_of(is) == Some(what));
             let asks: Vec<&str> = asks.map(|(unit, _)| unit.unit.as_str()).collect();
-            let said = self.engine.claim(&asks, what)?;
+            let said = self.claim(&asks, what)?;
             claims.extend(asks.into_iter().map(str::to_owned).zip(said));
         }
         let (mut again, mut taken, mut ended) = ((Vec::new(), Vec::new()), Vec::with_capacity(units.len()), Vec::new());
@@ -942,8 +951,12 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// Waits until the plug-in says something, and takes all that it said by then. Where there are more units to decide, it
-    /// waits for nothing and takes only what is there.
+    /// waits for nothing and takes only what is there. Records wait for others, to be written together, but not where another
+    /// run is at work: what a unit made is free for that run only once its record is written.
     fn wait(&mut self, is_left: bool) -> Result<()> {
+        if self.is_beside && self.engine.write_by().is_some() {
+            self.engine.flush()?;
+        }
         let late = self.open.values().filter_map(|open| open.until).min();
         let write = self.engine.write_by();
         let ask = self.waits_for_others().then_some(self.ask_at);
@@ -969,6 +982,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         match heard {
             Heard::More | Heard::Ended { ended: Ended::NotRun, .. } => {}
             Heard::Ended { unit, ended: Ended::Again, .. } => {
+                self.is_beside = true;
                 self.again.insert(unit);
             }
             Heard::Ended { unit, ended, word } => {
