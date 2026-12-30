@@ -12,6 +12,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay/quintrun",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -21,4 +22,5 @@ go_test(
     size = "small",
     srcs = ["archive_test.go"],
     embed = [":modelreplay"],
+    deps = ["//packages/envoy/modelreplay/quintrun"],
 )

@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/modelreplay/quintrun"
 )
 
 const TraceArchivesEnv = "LEGION_TEST_MODEL_TRACE_ARCHIVES"
@@ -23,12 +25,7 @@ const archiveDir = "/model-traces/"
 var archiveBase = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*\.tar$`)
 
 func archiveOptions(opts RunOptions, version, evaluator string) string {
-	module := ""
-	if opts.Module != "" {
-		module = " --main=" + opts.Module
-	}
-	return fmt.Sprintf("%s%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1\nquint %s\nquint-evaluator %s\n",
-		opts.Main, module, opts.Traces, opts.Samples, opts.Steps, opts.Seed, version, evaluator)
+	return fmt.Sprintf("%s\nquint %s\nquint-evaluator %s\n", quintrun.Record(opts.run()), version, evaluator)
 }
 
 func archivedQuint() (QuintRunner, error) {

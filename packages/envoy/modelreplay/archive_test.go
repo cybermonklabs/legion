@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/modelreplay/quintrun"
 )
 
 const (
@@ -212,4 +215,28 @@ func TestArchivedTracesAreReadOnlyForTheExactRunAndModel(t *testing.T) {
 			t.Fatalf("a repeated name: traces=%d fatal=%q, want a failure naming the model files", len(traces), fatal)
 		}
 	})
+}
+
+func TestRunOptionsCarryEveryRunnerOption(t *testing.T) {
+	var opts RunOptions
+	want := reflect.ValueOf(&quintrun.Options{}).Elem()
+	for i := range want.NumField() {
+		name := want.Type().Field(i).Name
+		field := reflect.ValueOf(&opts).Elem().FieldByName(name)
+		if !field.IsValid() || field.Type() != want.Field(i).Type() {
+			t.Fatalf("RunOptions has no field %s of type %s", name, want.Field(i).Type())
+		}
+		switch field.Kind() {
+		case reflect.String:
+			field.SetString(name)
+		case reflect.Int:
+			field.SetInt(int64(i + 1))
+		default:
+			t.Fatalf("quintrun.Options.%s is a %s; set it here", name, field.Kind())
+		}
+		want.Field(i).Set(field)
+	}
+	if got := opts.run(); got != want.Interface() {
+		t.Fatalf("RunOptions.run() = %+v, want %+v", got, want.Interface())
+	}
 }

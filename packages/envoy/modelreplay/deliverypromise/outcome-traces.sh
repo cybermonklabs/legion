@@ -2,13 +2,15 @@
 set -euo pipefail
 args=("$@")
 
-usage='usage: outcome-traces.sh <quint> <quint row> <evaluator> <evaluator row> <jq> <tar> <git> <bound s> <model file>... -- {<archive>.tar <main> <module or -> <seed> <traces> <samples> <steps> <patch or ->}...'
+usage='usage: outcome-traces.sh <quinttrace> <quint> <quint row> <evaluator> <evaluator row> <jq> <tar> <git> <bound s> <model file>... -- {<archive>.tar <main> <module or -> <seed> <traces> <samples> <steps> <patch or ->}...'
 fail_usage() {
   echo "outcome-traces.sh: $1; $usage" >&2
   exit 2
 }
-[[ $# -ge 18 ]] || fail_usage "too few arguments"
+[[ $# -ge 19 ]] || fail_usage "too few arguments"
 root=$PWD
+generator=$root/$1
+shift
 quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 tar=$root/$6 git=$root/$7 bound=$8
 shift 8
 [[ $bound =~ ^[1-9][0-9]*$ ]] || fail_usage "bound $bound is not a whole number of seconds"
@@ -157,13 +159,13 @@ for ((i = 0; i < count; i++)); do
       exit 1
     fi
   fi
-  flags=(--n-traces="$traces" --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
-  [[ $module == - ]] || flags=(--main="$module" "${flags[@]}")
-  options="$main ${flags[*]}"
+  run_module=$module
+  [[ $module != - ]] || run_module=
   status=0
-  cd -- "$work/tree/${main%/*}"
-  QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "$archive: quint run $options" "$scratch/log" "$quint" run "${main##*/}" \
-    --out-itf="$work/quint/trace_{seq}.itf.json" "${flags[@]}" || status=$?
+  cd -- "$work/tree"
+  bounded "$archive: quinttrace" "$scratch/log" "$generator" --quint="$quint" --home="$home" --model="$main" \
+    --module="$run_module" --seed="$seed" --traces="$traces" --samples="$samples" --steps="$steps" \
+    --out="$work/quint" --record="$work/record" || status=$?
   cd -- "$root"
   log=$out
   if [[ $log == *"Fetching Rust evaluator"* || $log == *"Downloading Apalache"* ]]; then
@@ -171,9 +173,10 @@ for ((i = 0; i < count; i++)); do
     exit 1
   fi
   if [[ $status -ne 0 ]]; then
-    printf 'outcome-traces.sh: %s: quint run %s failed with exit %d:\n%s\n' "$archive" "$options" "$status" "$log" >&2
+    printf 'outcome-traces.sh: %s: quinttrace failed with exit %d:\n%s\n' "$archive" "$status" "$log" >&2
     exit 1
   fi
+  read -r options <"$work/record"
   shopt -s nullglob
   written=("$work"/quint/trace_*.itf.json)
   shopt -u nullglob

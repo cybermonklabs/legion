@@ -221,6 +221,7 @@ genrule(
     outs = ["model-traces/%s.tar" % run[0] for run in _MODEL_RUNS],
     cmd = " ".join([
         "bash $(location //packages/envoy/modelreplay/deliverypromise:outcome-traces.sh)",
+        "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
         "$(location //bazel/tools:quint)",
         "$(location //bazel/tools:quint_row)",
         "$(location //bazel/tools:quint_evaluator)",
@@ -246,6 +247,7 @@ genrule(
         "//bazel/tools:quint_evaluator",
         "//bazel/tools:quint_evaluator_row",
         "//bazel/tools:quint_row",
+        "//packages/envoy/modelreplay/quintrun/quinttrace",
         "@quint_host_runtime//:host-runtime.json",
         "@tar",
         "@tar//:files",
