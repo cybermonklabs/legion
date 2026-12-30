@@ -2,7 +2,6 @@ package boardrank
 
 import (
 	"context"
-	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -30,13 +29,13 @@ func collidingProjects(t *testing.T, database *store.Store) (string, string) {
 	return pair[0], pair[1]
 }
 
-func heldKeys(t *testing.T, tx pgx.Tx, projects ...string) []int64 {
+func heldKeys(t *testing.T, database *store.Store, tx pgx.Tx, projects ...string) []int64 {
 	t.Helper()
-	rows, err := tx.Query(context.Background(), `select distinct k from (
+	rows, err := database.Pool.Query(context.Background(), `select distinct k from (
 		select hashtext('issue-rank:' || p)::bigint as k from unnest($1::text[]) as p) keys
-		where exists (select from pg_locks where pid = pg_backend_pid() and granted and locktype = 'advisory' and objsubid = 1
+		where exists (select from pg_locks where pid = $2 and granted and locktype = 'advisory' and objsubid = 1
 			and classid = ((k >> 32) & 4294967295)::oid and objid = (k & 4294967295)::oid)
-		order by k`, projects)
+		order by k`, projects, tx.Conn().PgConn().PID())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,75 +82,23 @@ func TestRankKeysAreTakenOnceEachInKeyOrder(t *testing.T) {
 	if err := Lock(context.Background(), locked, "AA"); err != nil {
 		t.Fatal(err)
 	}
-	if got, one := heldKeys(t, locked, projects...), distinctKeys(t, database, "AA"); !slices.Equal(got, one) {
+	if got, one := heldKeys(t, database, locked, projects...), distinctKeys(t, database, "AA"); !slices.Equal(got, one) {
 		t.Fatalf("Lock of AA holds %v, want %v", got, one)
 	}
 	if err := locked.Rollback(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	tried := begin(t, database)
-	if err := TryRankKeys(context.Background(), tried, projects); err != nil {
-		t.Fatalf("TryRankKeys with no key held: %v", err)
-	}
-	if got := heldKeys(t, tried, projects...); !slices.Equal(got, want) {
-		t.Fatalf("TryRankKeys holds %v, want %v", got, want)
-	}
-	if err := tried.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	holder := begin(t, database)
 	if _, err := holder.Exec(context.Background(), `select pg_advisory_xact_lock($1::bigint)`, want[1]); err != nil {
 		t.Fatal(err)
 	}
-	refused := begin(t, database)
-	err := TryRankKeys(context.Background(), refused, projects)
-	var contended *Contended
-	if !errors.As(err, &contended) || contended.Key != want[1] {
-		t.Fatalf("TryRankKeys with key %d held answered %v, want that key contended", want[1], err)
-	}
-	if got := heldKeys(t, refused, projects...); !slices.Equal(got, want[:1]) {
-		t.Fatalf("TryRankKeys refused at key %d holds %v, want only the key below it %v", want[1], got, want[:1])
-	}
-}
-
-func TestWaitKeyWaitsForTheKeyAloneAndReleasesIt(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	key := distinctKeys(t, database, "AA")[0]
-	holder := begin(t, database)
-	if _, err := holder.Exec(context.Background(), `select pg_advisory_xact_lock($1::bigint)`, key); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
+	waiting := begin(t, database)
 	waited := make(chan error, 1)
-	go func() { waited <- WaitKey(ctx, database.Pool, &Contended{Project: "AA", Key: key}) }()
-	awaitWaiter(t, holder, waited)
-	cancel()
-	if err := <-waited; !errors.Is(err, context.Canceled) {
-		t.Fatalf("a cancelled wait answered %v, want context.Canceled", err)
-	}
-	waited = make(chan error, 1)
-	go func() { waited <- WaitKey(context.Background(), database.Pool, &Contended{Project: "AA", Key: key}) }()
-	awaitWaiter(t, holder, waited)
-	if err := holder.Commit(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-waited; err != nil {
-		t.Fatalf("WaitKey once the key is free: %v", err)
-	}
-	after := begin(t, database)
-	var granted bool
-	if err := after.QueryRow(context.Background(), `select pg_try_advisory_xact_lock($1::bigint)`, key).Scan(&granted); err != nil || !granted {
-		t.Fatalf("the key after WaitKey returned: granted %t, %v; want it free", granted, err)
-	}
-}
-
-func awaitWaiter(t *testing.T, holder pgx.Tx, waited chan error) {
-	t.Helper()
-	testwait.Eventually(t, "WaitKey to queue behind the held key", func() bool {
+	go func() { waited <- Lock(context.Background(), waiting, projects...) }()
+	testwait.Eventually(t, "Lock to queue behind the held key", func() bool {
 		select {
 		case err := <-waited:
-			t.Fatalf("WaitKey returned %v before it queued behind the held key", err)
+			t.Fatalf("Lock returned %v before it queued behind the held key", err)
 		default:
 		}
 		count, err := storetest.LockWaiters(context.Background(), holder)
@@ -160,4 +107,16 @@ func awaitWaiter(t *testing.T, holder pgx.Tx, waited chan error) {
 		}
 		return count == 1
 	})
+	if got := heldKeys(t, database, waiting, projects...); !slices.Equal(got, want[:1]) {
+		t.Fatalf("Lock that waits at key %d holds %v, want only the key below it %v", want[1], got, want[:1])
+	}
+	if err := holder.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "Lock once the key is free", waited); err != nil {
+		t.Fatalf("Lock once the key is free: %v", err)
+	}
+	if got := heldKeys(t, database, waiting, projects...); !slices.Equal(got, want) {
+		t.Fatalf("Lock of %v holds %v, want %v", projects, got, want)
+	}
 }

@@ -28,12 +28,18 @@ func rankOrderProjects(ctx context.Context, q Queryer, seeds []string) ([]string
 	return projects, nil
 }
 
-func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
-	owners := make([]model.Event, len(projects))
-	for index, project := range projects {
-		owners[index] = ProjectOwner(project).Event("", actor, nil)
+// LockRankProjects locks the owner of each project whose delivery-rank order a write of seeds can
+// move, and returns those projects.
+func LockRankProjects(ctx context.Context, tx pgx.Tx, seeds []string) ([]string, error) {
+	projects, err := rankOrderProjects(ctx, tx, seeds)
+	if err != nil {
+		return nil, err
 	}
-	return owners
+	owners := make([]store.Owner, len(projects))
+	for index, project := range projects {
+		owners[index] = store.ProjectOwner(project)
+	}
+	return projects, store.LockOwners(ctx, tx, owners...)
 }
 
 type rankOrders struct {
@@ -41,13 +47,17 @@ type rankOrders struct {
 	before   []deliveryrank.ProjectOrder
 }
 
-func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
-	projects, err := rankOrderProjects(ctx, tx, seeds)
+// ReadRankOrders reads the delivery-rank orders that the writes joined to this transaction can move.
+// It answers ErrIssueStatePlanMoved for an order whose project the transaction does not hold.
+func (joined *IssueWriteTransaction) ReadRankOrders(ctx context.Context, tx pgx.Tx) (rankOrders, error) {
+	projects, err := rankOrderProjects(ctx, tx, joined.RankSeeds)
 	if err != nil {
 		return rankOrders{}, err
 	}
-	if err := s.Deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
-		return rankOrders{}, err
+	for _, project := range projects {
+		if !slices.Contains(joined.RankProjects, project) {
+			return rankOrders{}, ErrIssueStatePlanMoved
+		}
 	}
 	return readRankOrders(ctx, tx, projects)
 }
