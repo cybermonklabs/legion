@@ -76,7 +76,7 @@ func destinationKey(subject string) string {
 }
 
 func recordedKeyLane(key string) string {
-	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "."+report.TaskDependencyChangedEvent) {
+	if strings.HasPrefix(key, dispatchTopicPrefix) && !strings.HasSuffix(key, "!"+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
 	return key
