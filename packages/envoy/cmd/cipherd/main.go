@@ -75,7 +75,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
@@ -262,7 +261,7 @@ func main() {
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
-	defer login.close()
+	defer login.Close()
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -443,7 +442,7 @@ func main() {
 	fatal(err)
 	pathPool := login.Pool
 	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 		fatal(err)
 		defer pathPool.Close()
 	}
@@ -612,7 +611,7 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
@@ -910,9 +909,9 @@ func publicURLPortZero(publicURL string) bool {
 	return err == nil && port == 0
 }
 
-// testTimeUnitAllowed is false in every ordinary build of the broker. Only a build with the tag
-// cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
-var testTimeUnitAllowed = false
+var testTimeUnitFlag string
+
+var testTimeUnitAllowed = testTimeUnitFlag == "enabled"
 
 type testSetting struct {
 	name string
@@ -2139,7 +2138,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
-	defer login.close()
+	defer login.Close()
 	loginCheck, err := login.CheckVersions(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: the NATS login's database: %v\n", versionsCommand, err)

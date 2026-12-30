@@ -406,6 +406,13 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       if (window.innerWidth !== readWidth.current) keepFit(fit());
     };
     window.addEventListener("resize", refit);
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    const readAgain = () => {
+      needs.current.headers.clear();
+      needs.current.rows.clear();
+      keepFit(fit());
+    };
+    fonts?.addEventListener("loadingdone", readAgain);
     const observer = new MutationObserver(() => {
       const next = fit();
       if (next !== undefined) flushSync(() => keepFit(next));
@@ -419,6 +426,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     drawn.current = observer;
     return () => {
       window.removeEventListener("resize", refit);
+      fonts?.removeEventListener("loadingdone", readAgain);
       observer.disconnect();
       drawn.current = null;
     };

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -107,7 +108,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchIssueV2Input{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: core.WriteAdvice{},
+			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
 			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: core.StatusChangeAnswer{}}},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},

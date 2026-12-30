@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -63,11 +64,11 @@ var relatedOtherProjectsArm = &meaningVectorArmKind{
          ` + askBlockNodeSQL + ` as block_id,
          i.title as issue_title, i.status as issue_status, v.project_key as project,
          a.slug as owner_slug, a.name as owner_name, e.id as window_id`,
-	reads: meaningVectorAskOwners(`v.owner_id::uuid`),
+	reads: meaningVectorAskOwners(`v.owner_id::uuid`, askrows.Kind, askrows.State, askrows.AnswerText),
 	live: func(credential string) string {
 		return `coalesce(i.project_key, a.project_key) = v.project_key
-     and k.kind = 'question' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'
-     and btrim(coalesce(` + asks.NodeAnswerTextOf("k") + `, '')) <> ''
+     and k.kind = 'question' and k.state = '` + asks.StateAnswered + `'
+     and btrim(coalesce(k.answer_text, '')) <> ''
      and ` + searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", credential))
 	},
 	readable:   searchReadable("v.project_key"),
