@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -212,6 +213,60 @@ func TestARefusedSettlementOfAFullDocumentKeepsItsAnchorsOnTheirBlocks(t *testin
 			full.requireOwed(false, "once its repairs fit")
 			requireAnchor("once its repairs fit", false)
 		})
+	}
+}
+
+func TestARefusedSettlementReadsAnAnchorInWordsStoredAheadOfTheirParagraph(t *testing.T) {
+	t.Parallel()
+	full := newLimitedDocument(t, testItemLimit, "Alpha.\n", "Outro.\n", 512)
+	settleNow(full.service, full.id)
+	if err := full.service.Evict(t.Context(), full.id); err != nil {
+		t.Fatal(err)
+	}
+	full.fillStored(40)
+	versioned := NewPgVersioned(full.database)
+	state := crdt.EncodeStateAsUpdateV1(loadDocument(t, versioned, full.id).Doc, nil)
+	typed := func(client crdt.ClientID, change func(*pmdoc.Node)) (update []byte) {
+		t.Helper()
+		page := copyPageDocument(t, state, client)
+		update = docspeer.Transact(page, func(transaction *crdt.Transaction) {
+			tree, err := pmdoc.ReadInTransaction(transaction, page.GetXmlFragment(fragmentName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(tree)
+			if err := pmdoc.Update(transaction, page.GetXmlFragment(fragmentName), tree); err != nil {
+				t.Fatal(err)
+			}
+		})
+		state = crdt.EncodeStateAsUpdateV1(page, nil)
+		return update
+	}
+	paragraph := typed(7101, func(tree *pmdoc.Node) {
+		tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "No id."}}}, paragraphNode("typed", "Typed "))
+	})
+	words := typed(7102, func(tree *pmdoc.Node) {
+		block := tree.Children[len(tree.Children)-1]
+		block.Children = append(block.Children, &pmdoc.Node{Type: "text", Text: "mine", Marks: []pmdoc.Mark{{
+			Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(anchoredStageComment), By: pmdoc.Some("user:alice")}},
+		}}})
+	})
+	if _, _, err := versioned.AppendGuardedUpdate(t.Context(), full.id, words); err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, versioned, full.id, paragraph)
+	if guardedMarkerCount(t, full.database, full.id) == 0 {
+		t.Fatal("the words stored ahead of their paragraph have no marker, so no reader has a part to put back")
+	}
+	insertAnchorRow(t, full.service, full.id, "comment", anchoredStageComment, anchoredStageComment, "mine")
+	pinAnchorBlock(t, full.service, "comments", anchoredStageComment, "typed")
+	full.service.roomItemLimit = loadDocument(t, versioned, full.id).Doc.StructCount()
+
+	settleNow(full.service, full.id)
+	full.requireOwed(true, "after the settlement whose block id does not fit")
+	block, _ := anchorBlockAndClear(t, full.service, "comments", anchoredStageComment)
+	if orphaned := loadCommentAnchor(t, full.service, anchoredStageComment).Orphaned; orphaned || block != "typed" {
+		t.Errorf("after the settlement the comment on the shown words names the block %q, and is orphaned: %t; want it on the block typed", block, orphaned)
 	}
 }
 

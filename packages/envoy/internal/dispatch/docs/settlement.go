@@ -490,6 +490,13 @@ func (s *Service) committedTree(ctx context.Context, tx pgx.Tx, artifactID strin
 			return nil, fmt.Errorf("apply the queued updates of %s to its stored document: %w", artifactID, err)
 		}
 	}
+	guarded, err := cuts.guarded()
+	if err != nil {
+		return nil, err
+	}
+	if err := restoreGuardedScratch(doc, guarded); err != nil {
+		return nil, fmt.Errorf("judge the guarded part of the stored document of %s: %w", artifactID, err)
+	}
 	return treeOf(doc)
 }
 
