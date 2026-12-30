@@ -90,6 +90,7 @@ $$;
 
 -- Each legacy gap holds unless it is measured and one covered work range of its epoch contains it.
 -- A new measured observation holds where it has the earliest gap_to for an uncovered copy.
+-- An unresolved delivery holds its copies until receipt coverage and durable proof both contain them.
 -- A new unmeasured observation holds until released.
 create or replace function ci_lane_gap_to() returns timestamptz language sql stable as $$
     with e as (
@@ -97,13 +98,19 @@ create or replace function ci_lane_gap_to() returns timestamptz language sql sta
         from (select distinct stream_epoch from ci_event_gaps) as d
     ), known as (
         select g.stream_epoch, g.gap_to, g.reason, int8multirange(int8range(g.first_seq, g.last_seq, '[]')) as copies,
-            coalesce(range_agg(int8range(g.first_seq, g.last_seq, '[]')) over (partition by g.stream_epoch
-                order by g.gap_to, g.id rows between unbounded preceding and 1 preceding), '{}') as tighter
+            coalesce(range_agg(int8range(g.first_seq, g.last_seq, '[]')) over earlier, '{}') as tighter,
+            coalesce(range_agg(int8range(g.first_seq, g.last_seq, '[]'))
+                filter (where g.reason = 'delivery_gap_absence_unconfirmed') over earlier, '{}') as tighter_unconfirmed
         from ci_event_gaps g where not g.unmeasured and g.first_seq <= g.last_seq
+        window earlier as (partition by g.stream_epoch order by g.gap_to, g.id rows between unbounded preceding and 1 preceding)
     )
     select max(t) from (
         select k.gap_to as t from known k join e using (stream_epoch)
-        where k.reason is not null and not isempty(k.copies - e.covered - k.tighter)
+        where k.reason is not null and not isempty(case
+            when k.reason = 'delivery_gap_absence_unconfirmed' then
+                k.copies - (e.covered * e.proved) - k.tighter_unconfirmed - (k.tighter - e.covered)
+            else k.copies - e.covered - k.tighter
+        end)
         union all
         select g.gap_to from ci_event_gaps g join e using (stream_epoch)
         where g.reason is not null and g.unmeasured

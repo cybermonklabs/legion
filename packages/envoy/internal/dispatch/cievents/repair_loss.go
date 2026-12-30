@@ -461,11 +461,11 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			}
 			continue
 		}
-		first := c.first
 		if !legacy {
-			// A range the durable's proofs contain names copies no consumer will apply, so it does
-			// not wait for the stream's first copy to pass it.
-			if !c.proved && (stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark)) {
+			// Proof can advance receipt coverage before the stream passes the range.
+			// Requests still need the same stream bounds as unproved ranges.
+			requestAllowed := stream.FirstSeq > uint64(c.last) && stream.LastSeq >= uint64(c.watermark)
+			if !c.proved && !requestAllowed {
 				continue
 			}
 			if !readCoverage {
@@ -480,7 +480,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			if err != nil {
 				return err
 			}
-			if !ready {
+			if !ready || !requestAllowed {
 				continue
 			}
 			applied := c.watermark <= c.last || stream.FirstSeq > uint64(c.watermark)
@@ -511,7 +511,6 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			if !applied {
 				continue
 			}
-			first = 1
 		} else if c.phase == "waiting" {
 			ready, err := s.legacyReceiptsReady(ctx, c, stream)
 			if err != nil {
@@ -521,7 +520,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				continue
 			}
 		}
-		page, err := s.receiptPage(ctx, c.epoch, first, c.last, c.after, scanLeft)
+		page, err := s.receiptPage(ctx, c.epoch, c.first, c.last, c.after, scanLeft)
 		if err != nil {
 			return err
 		}

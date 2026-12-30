@@ -286,16 +286,44 @@ func (c *copyRepairRig) requireOneReadOf(object int64, lost uint64) {
 	}
 }
 
-// TestTheRepairReadsAnOlderCopyLeftUnappliedAfterANewerCopyOfItsObjectCommitted pins INFRA-3663's
-// red-team case (a): two copies of one check run, the older one's commit failing every time. Once
-// both have come round five times each comes alone; the newer one commits, so the position's
-// greatest applied sequence passes the older one, which still waits in the durable. Then the older
-// copy leaves the stream, and the durable passes it: its deliveries show no jump, and no copy after
-// it is lost. The lane proves it lost from its fetch record, which the newer copy's commit did not
-// clear, and the repair reads the check run once. Until the older copy leaves, no loss is recorded.
-// Mutants: no fetch record (the repair reads nothing; fails); a record judged lost while the
-// durable still holds its copy (a loss range before the copy leaves; fails).
-func TestTheRepairReadsAnOlderCopyLeftUnappliedAfterANewerCopyOfItsObjectCommitted(t *testing.T) {
+func (c *copyRepairRig) requireProofWithoutRead(lost uint64) {
+	c.t.Helper()
+	want := fmt.Sprintf("%d..%d proved=true", lost, lost)
+	testwait.Until(c.t, fmt.Sprintf("the ledger to prove copy %d lost", lost), func() (string, bool) {
+		ranges := c.lossRanges()
+		return ranges, strings.Contains(ranges, want)
+	})
+	c.clock.set(time.Now().UTC())
+	c.step.Run(c.t.Context(), time.Now().Add(5*time.Second))
+	if got := c.paths(); len(got) != 0 {
+		c.t.Fatalf("the proof of copy %d sent reads %v before an authorized purge", lost, got)
+	}
+}
+
+func (c *copyRepairRig) publishedAt(seq uint64) time.Time {
+	c.t.Helper()
+	msg, err := c.js.GetMsg(cievidence.CopiesStream, seq)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return msg.Time
+}
+
+func (c *copyRepairRig) recordPurgeAt(copy uint64, published time.Time) {
+	c.t.Helper()
+	ctx := c.t.Context()
+	stream, err := c.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := c.pool.Exec(ctx, `insert into ci_event_gaps
+		(stream_epoch,first_seq,last_seq,gap_from,gap_to,operator_purge,unmeasured)
+		values ($1,$2,$2,$3,now(),true,false)`, envoybustest.StreamEpoch(stream.Created), int64(copy), published); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestAnOlderCopyLeftUnappliedNeedsSeparateRequestAuthority(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 125)
 	const object = 75001
@@ -306,6 +334,7 @@ func TestTheRepairReadsAnOlderCopyLeftUnappliedAfterANewerCopyOfItsObjectCommitt
 	receiptSeq := c.publishReceipt(newerReceipt)
 	c.set(runRead(object), http.StatusOK, c.seed(object).json())
 	stop := c.startFast()
+	olderPublished := c.publishedAt(older)
 	defer stop()
 	c.awaitApplied("the-newer-copy")
 	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
@@ -315,19 +344,12 @@ func TestTheRepairReadsAnOlderCopyLeftUnappliedAfterANewerCopyOfItsObjectCommitt
 	}
 	c.remove(older)
 	c.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, newer)
+	c.requireProofWithoutRead(older)
+	c.recordPurgeAt(older, olderPublished)
 	c.requireOneReadOf(object, older)
 }
 
-// TestTheRepairReadsACopyADeliveryLimitPassedWhileTheStreamStillHoldsIt pins #13897's reviewer
-// finding U2, case (b): a copy whose commit keeps failing waits in the durable while a later copy
-// commits. A delivery limit is set on the durable and removed again: the copy exhausts it, so the
-// durable drops it from its pending set, and after the limit is gone the durable is the same
-// consumer, never to deliver the copy again, though the stream still holds it. The durable reports
-// its acknowledgement floor past the dropped copy only at its next acknowledgement (nats-server
-// moves the stored floor only on an acknowledgement), so a third copy follows. The lane proves the
-// copy lost from its fetch record, and the repair reads its check run once.
-// Mutant: no fetch record (the repair reads nothing; fails).
-func TestTheRepairReadsACopyADeliveryLimitPassedWhileTheStreamStillHoldsIt(t *testing.T) {
+func TestACopyADeliveryLimitPassedNeedsSeparateRequestAuthority(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 126)
 	const object, later, last = 76001, 76002, 76003
@@ -356,6 +378,9 @@ func TestTheRepairReadsACopyADeliveryLimitPassedWhileTheStreamStillHoldsIt(t *te
 	if info := c.copyConsumer(); info.Config.MaxDeliver != -1 {
 		t.Fatalf("the copy durable keeps a delivery limit of %d, want none", info.Config.MaxDeliver)
 	}
+	c.requireProofWithoutRead(held)
+	c.recordPurgeAt(held, c.publishedAt(held))
+	c.remove(held)
 	c.requireOneReadOf(object, held)
 }
 
@@ -369,12 +394,14 @@ func TestTheRepairReadsACopyFetchedAndNeverAppliedThatExpires(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 127)
 	const object = 77001
+	stop := c.startFast()
+	defer stop()
+	c.copy("the-copy-before-expiry", object+1)
+	c.awaitApplied("the-copy-before-expiry")
 	c.failCommitOf("the-copy-that-expires")
 	receipt, lost := c.copy("the-copy-that-expires", object)
 	receiptSeq := c.publishReceipt(receipt)
 	c.set(runRead(object), http.StatusOK, c.seed(object).json())
-	stop := c.startFast()
-	defer stop()
 	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
 	c.awaitRedelivered(lost, 3)
 	c.setCopyMaxAge(time.Second)

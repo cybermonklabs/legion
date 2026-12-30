@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -283,8 +282,7 @@ func (e *receiptDatabaseError) Unwrap() error {
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, auth lossAuthority) (bool, error) {
 	o := d.object
 	var claimedTo int64
-	// A status receipt that names its status's version reads the REST status list first, which
-	// names each status's id, so one request settles it (readStatusListFirst).
+	// The first REST status page names numeric IDs for the statuses it holds.
 	var reader lanerepair.Reader
 	if o.Kind == contracts.GithubStatusKind && d.statusCreated != nil {
 		reader = readStatusListFirst
@@ -302,9 +300,8 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return claimed, err
 	}, reader)
-	// A read the pass's request budget refused before it was sent counts as no read: the first
-	// request, or the GraphQL read a status list without the context leads to.
-	if claimedTo != 0 && (!sent || errors.Is(err, githubreads.ErrBudgetSpent)) {
+	// A refused redirect does not release the claim once the initial request reached GitHub.
+	if claimedTo != 0 && !sent {
 		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo, false); releaseErr != nil {
 			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
 		}
@@ -396,22 +393,22 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	}
 	tag, err := tx.Exec(ctx, `with authorizing as materialized (
 			select l.id from ci_loss_recovery l
-			where not $11 and l.id = $18 and l.earliest_at = $19 and l.stream_epoch = $7 and l.phase = 'ready'
-				and $8 <= l.last_seq and ($8 >= l.first_seq or $14 = $15)
+			where not $11 and l.id = $17 and l.earliest_at = $18 and l.stream_epoch = $7 and l.phase = 'ready'
+				and $8 between l.first_seq and l.last_seq
 			for share of l
 		)
 		update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
 			and d.raw_stream = $14
-			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($16::timestamptz, coalesce($17::bigint, 0))
+			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($15::timestamptz, coalesce($16::bigint, 0))
 			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
 			and ($11 or exists (select from authorizing))
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
 				and prior.raw_stream = $14
-				and (prior.status_created_at, coalesce(prior.status_id, 0)) is not distinct from ($16::timestamptz, coalesce($17::bigint, 0))
+				and (prior.status_created_at, coalesce(prior.status_id, 0)) is not distinct from ($15::timestamptz, coalesce($16::bigint, 0))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
 			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason in ('no_handler', 'lock_conflict'))
 			and exists (select 1 from ci_receipt_uncovered u where
@@ -421,7 +418,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and u.raw_stream = $14
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
-		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
+		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(),
 		d.statusCreated, d.statusID, auth.id, auth.earliest)
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}

@@ -172,6 +172,16 @@ func (c *Client) buildREST() error {
 			}
 		}
 		if call == nil {
+			// The GraphQL sender pays for the initial request before calling Do.
+			// net/http creates a new request with a Response for each redirect.
+			if req.Response != nil {
+				if err := githubreads.Spend(req.Context()); err != nil {
+					if req.Body != nil {
+						_ = req.Body.Close()
+					}
+					return nil, err
+				}
+			}
 			return counted.RoundTrip(req)
 		}
 		if err := githubreads.Spend(call.caller); err != nil {

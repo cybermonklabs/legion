@@ -247,17 +247,13 @@ func TestAnAgeAlarmIsReleasedOnlyByACoveredDeliveryProofOfItsAnchor(t *testing.T
 	}
 }
 
-// B (design r8 4.3): an anchored alarm a #13897 build recorded at 6, then a replaced durable that
-// delivers from the stream's first copy, at fetched 5 with copy 5 applied and the stream holding
-// 1..30. The replacement's watch writes the guarded span 6..30 (no copy, one unknown-extent event)
-// and seeds the replacement's start: copy 5 at consumer sequence 0, with the applied copy's publish
-// time. Its first delivery, copy 9 at consumer sequence 1, proves 6..8 lost (3 copies). Before any
-// coverage the lane holds at the proof's end; under coverage of 6..8 the proof locates the anchor, so
-// the alarm is released and the lane holds at the guarded span's end; under coverage of 6..30 too, it
-// holds nothing.
+// An older writer and a current writer record age alarms anchored at 6 with different cutoffs.
+// A replacement durable that can deliver from the stream's first copy has applied through 5.
+// Its watch records the guarded span 6..30, and its first delivery, copy 9 at consumer
+// sequence 1, proves copies 6..8 lost. Coverage of 6..8 releases the current alarm but
+// keeps the guarded span. After coverage of 6..30, only the older alarm holds the lane.
 // Red on PR-α: PR-α's watch judges no delivery, so no proof of 6..8 exists (the controls fail).
-// Mutant: the replacement's row written as 6..6 while its capture stays 6..30 (the controls pass;
-// under coverage of 6..8 the lane holds nothing; fails).
+// Mutant: a replacement row shortened to 6..6 releases the guarded span too early.
 func TestAReplacementOverAnAnchoredAlarmHoldsTheLaneUntilItsSpanIsCovered(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -266,9 +262,11 @@ func TestAReplacementOverAnAnchoredAlarmHoldsTheLaneUntilItsSpanIsCovered(t *tes
 	l.watch(base, time.Time{})
 	published5 := base.Add(-time.Minute)
 	l.apply(5, published5)
-	alarmEnd := base.Add(time.Hour)
-	l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, counted_at, unmeasured, unapplied_from)
-		values (1, 6, 6, $1, $2, $2, true, 6)`, base, alarmEnd)
+	legacyAlarmEnd := base.Add(time.Hour)
+	currentAlarmEnd := legacyAlarmEnd.Add(30 * time.Minute)
+	l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, counted_at, unmeasured, unapplied_from, reason)
+		values (1, 6, 6, $1, $2, $2, true, 6, null),
+		       (1, 6, 6, $1, $3, $3, true, 6, 'oldest_uncommitted')`, base, legacyAlarmEnd, currentAlarmEnd)
 
 	replacedAt := base.Add(2 * time.Hour)
 	spanEnd := replacedAt.Add(time.Second)
@@ -303,8 +301,67 @@ func TestAReplacementOverAnAnchoredAlarmHoldsTheLaneUntilItsSpanIsCovered(t *tes
 		t.Errorf("under coverage of 6..8 the lane hold is %v, want the guarded span 6..30's end %s: the proof releases the alarm", end, spanEnd)
 	}
 	l.cover(1, 6, 30, published5, p9.Add(time.Minute))
-	if end := l.hold(); end != nil {
-		t.Errorf("under coverage of 6..8 and 6..30 the lane hold is %s, want none", end)
+	if end := l.hold(); end == nil || !end.Equal(legacyAlarmEnd) {
+		t.Errorf("under coverage of 6..8 and 6..30 the lane hold is %v, want the older alarm's end %s", end, legacyAlarmEnd)
+	}
+}
+
+func TestStatusWarningWaitsForExactAbsenceAndReceiptCoverage(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	base := w.at
+	cutoff := base.Add(3 * time.Minute)
+	const epoch = 101
+	l := laneObservationsOn(t, w.pool, bus.DispatchCICopiesPosition, ciStreamReading{
+		epoch: epoch, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+		firstSeq: 1, lastSeq: 5, ackFloor: 5, quiet: true,
+	})
+	l.watch(base, time.Time{})
+	l.apply(5, base)
+	w.status(w.sha, 100, "success", base.Add(time.Second))
+	if unionMarked(w, w.sha) {
+		t.Fatal("control: the status has a lane gap warning before any observation")
+	}
+
+	l.reading.quiet, l.reading.lastSeq = false, 8
+	l.reading.deliveries = []ciDelivery{
+		{seq: 5, consumerSeq: 1, published: base},
+		{seq: 8, consumerSeq: 2, published: cutoff},
+	}
+	// The broker returned no exact absence result for either skipped copy.
+	l.reading.confirmedAbsent = []uint64{}
+	l.watch(cutoff, time.Time{})
+	gaps := l.gaps(epoch)
+	if len(gaps) != 1 || gaps[0].kind() != "6..7 delivery_gap_absence_unconfirmed" || gaps[0].proved {
+		t.Fatalf("control: the watch recorded %+v, want one unresolved observation for copies 6..7", gaps)
+	}
+	if end := l.hold(); end == nil || !end.Equal(cutoff) || !unionMarked(w, w.sha) {
+		t.Fatalf("control: the unresolved observation set the cutoff to %v and warning to %t, want cutoff %s and a warning",
+			end, unionMarked(w, w.sha), cutoff)
+	}
+
+	earlier := cutoff.Add(-time.Minute)
+	l.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, reason)
+		values ($1, 6, 7, $2, $3, false, 'metadata_prefix')`, epoch, base, earlier)
+	l.cover(epoch, 6, 7, base, cutoff.Add(time.Minute))
+	requireWarning := func(label string) {
+		t.Helper()
+		if end := l.hold(); end == nil || !end.Equal(cutoff) || !unionMarked(w, w.sha) {
+			t.Errorf("%s: lane cutoff %v and warning %t, want cutoff %s and a warning", label, end, unionMarked(w, w.sha), cutoff)
+		}
+	}
+	requireWarning("receipt coverage with no absence proof")
+
+	l.insertProof(epoch+1, 6, 7, base, earlier)
+	l.cover(epoch+1, 6, 7, base, cutoff.Add(time.Minute))
+	requireWarning("proof in another epoch")
+
+	l.insertProof(epoch, 6, 6, base, earlier)
+	requireWarning("proof of only copy 6")
+
+	l.insertProof(epoch, 7, 7, base, earlier)
+	if end := l.hold(); end != nil || unionMarked(w, w.sha) {
+		t.Errorf("both copies proved absent and covered: lane cutoff %v and warning %t, want neither", end, unionMarked(w, w.sha))
 	}
 }
 
