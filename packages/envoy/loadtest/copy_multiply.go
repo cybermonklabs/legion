@@ -346,6 +346,13 @@ var copyWrittenAfter = map[string][]string{
 	"check_state_serials":           {"artifact_reviews"},
 }
 
+// copyReplicaIDs names, by table, the columns whose ids each replica holds under an id of its own,
+// beside a primary key that is one uuid.
+var copyReplicaIDs = map[string][]string{
+	"workflow_run_launches": {"binding_id"},
+	"workflow_task_imports": {"import_id"},
+}
+
 // copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
 // those that keep a table (KeptBy): the rename writes the rows of each table they write itself. The
 // scope marks tell a reader who kept a comment list that a row beside a comment changed, and nobody
@@ -946,9 +953,13 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 					return fmt.Errorf("uuid set of workflow_nodes: %w", err)
 				}
 			}
-			if table == "workflow_run_launches" {
-				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set select binding_id from workflow_run_launches on conflict do nothing`); err != nil {
-					return fmt.Errorf("uuid set of workflow_run_launches: %w", err)
+			for _, column := range copyReplicaIDs[table] {
+				if meta.column(column).Name == "" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.uuid_set select %[1]s from %[2]s where %[1]s is not null on conflict do nothing`,
+					quoteIdent(column), quoteIdent(table))); err != nil {
+					return fmt.Errorf("uuid set of %s.%s: %w", table, column, err)
 				}
 			}
 			if table == "events" {
@@ -1242,7 +1253,7 @@ func (meta *copyTableMeta) column(name string) copyColumn {
 }
 
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
-	if c.Generated || c.UDT == "xid8" {
+	if c.Generated || c.UDT == "xid8" && table != "check_state_pull_scope_owed" {
 		return "", false
 	}
 	col := "t." + quoteIdent(c.Name)
@@ -1389,6 +1400,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 				expr = fmt.Sprintf("coalesce(rm.c%d, %s)", i, expr)
 			}
 		}
+		if meta.Name == "workflow_run_reports" && c.Name == "rating_reason" {
+			expr = copyRatingReason(expr)
+		}
 		if v, ok := copyTextVectors[meta.Name]; ok && c.Name == v.column {
 			for i, rc := range remapped {
 				if rc.Name == v.of {
@@ -1435,6 +1449,13 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 		return stmt + fmt.Sprintf(" on conflict (%s) do nothing", quotedList(meta.PK))
 	}
 	return stmt + fmt.Sprintf(" on conflict (%s) do update set %s", quotedList(meta.PK), strings.Join(sets, ", "))
+}
+
+// copyRatingReason holds a rating's reason, which grows with its replica's issue keys, to the most
+// characters the server takes. It cuts the start, since an issue key cut at its end names another
+// issue.
+func copyRatingReason(expr string) string {
+	return fmt.Sprintf("right(%s, %d)", expr, contracts.PlanReasonMax)
 }
 
 // copyKeywordVectorSQL is the vector of a replica's keyword row, narrowed as textversions narrows it
