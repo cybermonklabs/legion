@@ -4,6 +4,9 @@ body: |-
   private still waits for, asks before it makes a private project public, and names a refusal in one
   line. The project's pages, its issue pages and its document pages show "Going private" or "Private"
   beside the project's name, and an open page changes the word by itself.
+  The event `project.access_changed` has the new `change` `private_switch`: the switch of a private
+  project began again or ended. Only those who see the project get it, and no page of anybody else
+  reads its content again for it.
 time: 2026-12-30T11:00:00Z
 custom:
   Issue: INFRA-9504

@@ -7,6 +7,7 @@ import type {
   MessageDeliveryEventPayload,
   NodeChangedEventPayload,
   NodeChangedPageEventPayload,
+  ProjectAccessChangedEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
@@ -195,6 +196,10 @@ export function pullRequestCloseLine(
   ];
 }
 
+export function accessChangeWords(change: ProjectAccessChangedEventPayload["change"]): string {
+  return change === "private_switch" ? "switch to private moved on" : change.replace("_", " ");
+}
+
 export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
   const recorder = actorKind === "user" ? "a person" : "a session";
   return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
@@ -259,7 +264,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "references.published":
       return `References published from version ${event.payload.version}`;
     case "project.access_changed":
-      return `Access changed: ${event.payload.change.replace("_", " ")}`;
+      return `Access changed: ${accessChangeWords(event.payload.change)}`;
     case "access_group.changed":
       return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.controller_changed":

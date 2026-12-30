@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `ProjectAccessChangedEventPayload` has the `change` `private_switch`: the switch of a private project began again or ended, and nobody lost the project by it.
+time: 2026-12-30T20:00:00Z
+custom:
+  Issue: INFRA-9504

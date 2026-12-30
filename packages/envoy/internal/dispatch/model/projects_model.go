@@ -181,7 +181,8 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project, which change it was,
+// visibility, access list or Slack channels, or a step of its switch to private, committed. It
+// names the project, which change it was,
 // the project's visibility as the write left it and its delivery-rank revision, and nothing else:
 // every reader of the project's events reads it - the event log, the live socket's events view and
 // the bus, credentials without the person scope included - so it carries no email, group name or
@@ -215,6 +216,9 @@ const (
 	AccessGroupRemoved      = "group_removed"
 	// AccessSlackChannelsChanged is a write of the project's Slack channels.
 	AccessSlackChannelsChanged = "slack_channels"
+	// AccessPrivateSwitchChanged is a step of the switch of a project that was private before the
+	// write and stays so: the switch began again, or it ended. It takes the project from nobody.
+	AccessPrivateSwitchChanged = "private_switch"
 )
 
 // The Change of an AccessGroupEventPayload.

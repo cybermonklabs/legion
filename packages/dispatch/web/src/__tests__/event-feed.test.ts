@@ -2227,6 +2227,30 @@ test("a project access change refreshes only that project's access panel", () =>
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
 });
 
+test("a step of a private project's switch reads its access again and drops nothing", () => {
+  const queryClient = new QueryClient();
+  const changed = ["project-access", "PROJ"];
+  const others = [
+    ["project-access", "OTHER"],
+    ["projects"],
+    ["issues", { project: "PROJ" }],
+    ["issue", "PROJ-1"],
+  ];
+  for (const queryKey of [changed, ...others]) {
+    queryClient.setQueryData(queryKey, { held: true });
+  }
+  const step = {
+    ...eventsByType["project.access_changed"],
+    payload: { change: "private_switch", project: "PROJ", visibility: "private" },
+  } as DispatchEvent;
+  refreshQueries(queryClient, eventRefreshTargets(step, "alice"));
+  expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
+  for (const queryKey of others) {
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryData<{ held: boolean }>(queryKey)).toEqual({ held: true });
+  }
+});
+
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });

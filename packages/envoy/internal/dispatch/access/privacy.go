@@ -38,7 +38,11 @@ type ProjectPrivacy struct {
 // Explained reports whether the project's own switches say why it is private or public and why its
 // key stands. Only such a project may lose its key.
 func (p ProjectPrivacy) Explained() bool {
-	return p.Exists && !p.Lost && p.Private == (p.NewestState == switchPreparing || p.NewestState == switchCommitted)
+	return p.Exists && !p.Lost && p.Private == p.switchedPrivate()
+}
+
+func (p ProjectPrivacy) switchedPrivate() bool {
+	return p.NewestState == switchPreparing || p.NewestState == switchCommitted
 }
 
 const projectPrivacySQL = `
@@ -156,6 +160,10 @@ var restorer = model.Actor{Kind: "system", ID: "dispatch-private-projects"}
 // whose switch is still missing, can only make the project private once more.
 //
 // The historical row keeps its state, and a newer preparing row asks the stores again.
+//
+// Its event is a step of the switch (model.AccessPrivateSwitchChanged) where the project was private
+// by a switch already. It is a change of the visibility where the project was public, and where the
+// project was private by no switch: no event has told the readers who lost it yet.
 func RestorePrivate(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPrivacy, admins []string) (Restored, error) {
 	if err := lockProject(ctx, tx, lost.Project); err != nil {
 		return Restored{}, err
@@ -181,8 +189,12 @@ func RestorePrivate(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost Lost
 	if err := lost.restoreSwitches(ctx, tx, now); err != nil {
 		return Restored{}, err
 	}
+	change := model.AccessVisibilityChanged
+	if now.switchedPrivate() {
+		change = model.AccessPrivateSwitchChanged
+	}
 	if now.Private {
-		_, restored.Event, err = appendProjectChange(ctx, tx, ev, lost.Project, model.AccessVisibilityChanged, "", restorer)
+		_, restored.Event, err = appendProjectChange(ctx, tx, ev, lost.Project, change, "", restorer)
 	} else {
 		_, restored.Event, err = writeVisibility(ctx, tx, ev, lost.Project, model.ProjectPrivate, restorer)
 	}

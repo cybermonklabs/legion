@@ -246,6 +246,26 @@ test("both event views explain attribution moves and keep retained events readab
   }
 });
 
+test.each([
+  ["visibility", "visibility"],
+  ["person_added", "person added"],
+  ["private_switch", "switch to private moved on"],
+])("both event views name the access change %s in words", (change, words) => {
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 4,
+    issue_key: null,
+    notify: false,
+    payload: { change, project: "CORE", visibility: "private" },
+    project: "CORE",
+    seq: 0,
+    type: "project.access_changed",
+  } as DispatchEvent;
+  expect(eventDescription(event)).toEqual([`Access changed: ${words}`]);
+  expect(activityDescription(event)).toEqual([`changed access: ${words}`]);
+});
+
 test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
   const closed = {
     ...closedPullRequest,

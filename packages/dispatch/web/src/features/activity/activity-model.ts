@@ -3,6 +3,7 @@ import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/disp
 import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {
+  accessChangeWords,
   blockInvalidDescription,
   checkStateSentence,
   nodeChangeSentence,
@@ -111,7 +112,7 @@ function describe(
     case "references.published":
       return `published references from version ${event.payload.version}`;
     case "project.access_changed":
-      return `changed access: ${event.payload.change.replace("_", " ")}`;
+      return `changed access: ${accessChangeWords(event.payload.change)}`;
     case "access_group.changed":
       return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":

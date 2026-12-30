@@ -4,7 +4,9 @@ package conversations_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"sync"
@@ -409,4 +411,142 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			t.Errorf("the page of a reader of VAULT got no event of the loss: %s", keeps.frames)
 		}
 	})
+}
+
+func (rig *lostProjectRig) exec(t *testing.T, statement string, arguments ...any) {
+	t.Helper()
+	if _, err := rig.Database.Pool.Exec(t.Context(), statement, arguments...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+func (rig *lostProjectRig) newestSwitch(t *testing.T) (revision int64) {
+	t.Helper()
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select revision from project_privacy_preparations where project_key = 'VAULT' order by revision desc limit 1
+	`).Scan(&revision); err != nil {
+		t.Fatalf("read VAULT's newest switch: %v", err)
+	}
+	return revision
+}
+
+func (rig *lostProjectRig) restoreVault(t *testing.T, revision int64, state string, want access.Restoration) {
+	t.Helper()
+	rig.write(t, "restore VAULT", func(tx pgx.Tx, broker *events.Broker, _ model.Actor) error {
+		restored, err := access.RestorePrivate(t.Context(), tx, broker, access.LostPrivacy{Project: "VAULT", Revision: revision, State: state}, nil)
+		if err == nil && restored.Did != want {
+			t.Errorf("the restore did %d, want %d", restored.Did, want)
+		}
+		return err
+	})
+}
+
+func (page *feedPage) accessChanges(t *testing.T) (changes []string) {
+	t.Helper()
+	for _, event := range page.events {
+		if event.Type != access.ProjectChanged {
+			continue
+		}
+		var payload model.ProjectAccessEventPayload
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode %s: %v", event.Payload, err)
+		}
+		changes = append(changes, payload.Change)
+	}
+	return changes
+}
+
+func TestOnlyAWriteThatHidesTheProjectTellsThePageToReadAgain(t *testing.T) {
+	t.Parallel()
+	errNothingWritten := errors.New("the switch did not move on")
+	hidden := func(t *testing.T, rig *lostProjectRig) { rig.hideVault(t) }
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, *lostProjectRig)
+		step    func(*testing.T, *lostProjectRig)
+		change  string
+		told    int
+	}{
+		{name: "the switch begins again", prepare: hidden, change: "private_switch", step: func(t *testing.T, rig *lostProjectRig) {
+			revision := rig.newestSwitch(t)
+			rig.write(t, "begin VAULT's switch again", func(tx pgx.Tx, broker *events.Broker, _ model.Actor) error {
+				_, changed, err := access.RestartSwitch(t.Context(), tx, broker, "VAULT", revision, "preparing")
+				if err == nil && !changed {
+					return errNothingWritten
+				}
+				return err
+			})
+		}},
+		{name: "the switch ends", prepare: hidden, change: "private_switch", step: func(t *testing.T, rig *lostProjectRig) {
+			revision := rig.newestSwitch(t)
+			rig.exec(t, `insert into project_privacy_acks (project_key, revision, store, held, acked_at) values ('VAULT', $1, 'sessions', 'held', now())`, revision)
+			rig.write(t, "end VAULT's switch", func(tx pgx.Tx, broker *events.Broker, _ model.Actor) error {
+				ended, err := access.FinishSwitch(t.Context(), tx, "VAULT", revision, access.SwitchConditions{
+					Events: broker, Stores: []string{"sessions"},
+					Checks:  []access.SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) { return "", nil }},
+					Confirm: func(context.Context) (bool, error) { return true, nil },
+				})
+				if err == nil && !ended.Finished {
+					return errNothingWritten
+				}
+				return err
+			})
+		}},
+		{name: "a restore finds the project private", prepare: hidden, change: "private_switch", step: func(t *testing.T, rig *lostProjectRig) {
+			rig.restoreVault(t, rig.newestSwitch(t)+1, "committed", access.PrivacyRestored)
+		}},
+		{name: "a restore takes a public project back to private", change: "visibility", told: 1,
+			prepare: func(t *testing.T, rig *lostProjectRig) {
+				rig.hideVault(t)
+				rig.exec(t, `update projects set visibility = 'public' where key = 'VAULT'`)
+			},
+			step: func(t *testing.T, rig *lostProjectRig) {
+				rig.restoreVault(t, rig.newestSwitch(t), "preparing", access.PrivacyRestored)
+			}},
+		{name: "a restore finds a project that a statement alone hid", change: "visibility", told: 1,
+			prepare: func(*testing.T, *lostProjectRig) {},
+			step: func(t *testing.T, rig *lostProjectRig) {
+				rig.exec(t, `update projects set visibility = 'private' where key = 'VAULT'`)
+				rig.restoreVault(t, 0, "", access.PrivacyRecorded)
+			}},
+	} {
+		for _, away := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: "/while the page is open", true: "/while the page is away"}[away], func(t *testing.T) {
+				t.Parallel()
+				rig := newLostProjectRig(t, false)
+				tc.prepare(t, rig)
+				since := apitest.EventHead(t, rig.Database)
+				if away {
+					tc.step(t, rig)
+				}
+				reader, keeps := rig.open(t, bob), rig.open(t, "alice")
+				for _, page := range []*feedPage{reader, keeps} {
+					if away {
+						page.subscribe(t, &since)
+						continue
+					}
+					page.subscribe(t, nil)
+					page.forget()
+				}
+				if !away {
+					tc.step(t, rig)
+				}
+				last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+				reader.through(t, last)
+				keeps.through(t, last)
+				ends := tc.told
+				if away {
+					ends = 0
+				}
+				if reader.ends != ends || reader.rereads != tc.told || reader.names("VAULT") {
+					t.Errorf("bob's subscription ended %d times, told the page %d times to read again and named VAULT: %t, want %d, %d and never: %s",
+						reader.ends, reader.rereads, reader.names("VAULT"), ends, tc.told, reader.frames)
+				}
+				if changes := keeps.accessChanges(t); keeps.ends != 0 || keeps.rereads != 0 || !slices.Equal(changes, []string{tc.change}) {
+					t.Errorf("alice's subscription ended %d times, told the page %d times to read again and got the changes %q, want neither and %q",
+						keeps.ends, keeps.rereads, changes, tc.change)
+				}
+			})
+		}
+	}
 }

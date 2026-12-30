@@ -119,7 +119,7 @@ func FinishSwitch(ctx context.Context, tx pgx.Tx, key string, revision int64, co
 	if err := addSwitch(ctx, tx, key, switchCommitted, restorer); err != nil {
 		return result, err
 	}
-	_, result.Event, err = appendProjectChange(ctx, tx, conditions.Events, key, model.AccessVisibilityChanged, "", restorer)
+	_, result.Event, err = appendProjectChange(ctx, tx, conditions.Events, key, model.AccessPrivateSwitchChanged, "", restorer)
 	result.Finished = err == nil
 	return result, err
 }
@@ -141,6 +141,6 @@ func RestartSwitch(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string
 	if err := addSwitch(ctx, tx, key, switchPreparing, restorer); err != nil {
 		return model.Event{}, false, err
 	}
-	_, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", restorer)
+	_, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessPrivateSwitchChanged, "", restorer)
 	return event, err == nil, err
 }
