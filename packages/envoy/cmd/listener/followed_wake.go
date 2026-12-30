@@ -236,7 +236,7 @@ func judgedForOneMessage(err error, canRetry bool) bool {
 	if unsent := asUnsentWake(err); unsent != nil {
 		return !unsent.waits || !canRetry
 	}
-	return errors.Is(err, errFollowerMayNotRead) || errors.Is(err, errPrivateProjectsUnknown) || errors.Is(err, errSessionUnjudged)
+	return errors.Is(err, errPrivateProjectsUnknown) || errors.Is(err, errSessionUnjudged)
 }
 
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest, lane string) followedWakesEnd {
