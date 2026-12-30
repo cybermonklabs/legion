@@ -387,6 +387,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	}
 	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}, KeyThumbprint: edge.caller.JKT()}
 	c := newCauseCaseOn(t, url, causeRigConfig{})
+	c.register(t, s, "the first registration on the answering listener, which finds the consumer the edge listener created", wantFullPath)
 	c.keep(t, s)
 	r := &filterRewriteRow{causeCase: c, writer: writer, s: s, store: openSessionStore(t, url), standIn: startSessionStandIn(t, url, s.id, answerDone)}
 	r.window = writer.window(t, s.id)

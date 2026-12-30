@@ -125,7 +125,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, natsconn.PromptReconnect(o.redialWait), nats.IgnoreAuthErrorAbort())
+		settings = append(settings, natsconn.PromptReconnect(o.redialWait))
 	}
 	if o.refusedSubscriptions {
 		settings = append(settings, refusedSubscriptions())
