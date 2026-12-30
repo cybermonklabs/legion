@@ -14,7 +14,7 @@ import (
 
 func TestManagingParentRefusesResumeAcrossAnUnmarkedOldStop(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -67,7 +67,7 @@ func TestManagingParentRefusesResumeAcrossAnUnmarkedOldStop(t *testing.T) {
 
 func TestManagingParentResumeRequiresTheChildsDependenciesToBeDone(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -80,17 +80,17 @@ func TestManagingParentResumeRequiresTheChildsDependenciesToBeDone(t *testing.T)
 	before := childStatusSnapshotOf(t, rig, child)
 	requireChildStatusRefusal(t, patch.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "open dependency")
 	requireChildStatusUnchanged(t, rig, before, child)
-	setChildStatusAsPerson(t, rig, blocker, "done")
+	testserver.SetChildStatusAsPerson(t, rig, blocker, "done")
 	apitest.RequireTaken(t, "the parent resumes the eligible child", patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 }
 
 func TestManagingParentCannotResumeItsEarlierControllerStop(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
-	rig.PublishRoles(t, parent, testserver.ArchitectOf(childStatusController))
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusController))
 	child := rig.Issue(t, nil, parent, "in_progress")
-	caller := rig.ProvenSession(t, childStatusController)
+	caller := rig.ProvenSession(t, apitest.ChildStatusController)
 	park := childStatusRoutes[0]
 	apitest.RequireTaken(t, "the caller with both permissions stops the child", park.Write(t, rig, caller, child, "backlog", false), http.StatusOK)
 	otherParent := rig.Issue(t, []string{"legion"}, "", "in_progress")
