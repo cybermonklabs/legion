@@ -176,7 +176,7 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-const SearchTextsNearest = "search_texts_nearest"
+const SearchTextsNearest = "search_texts_nearest_first"
 
 var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsNearest + `\(.*?)'([a-z_]+)'`)
 
