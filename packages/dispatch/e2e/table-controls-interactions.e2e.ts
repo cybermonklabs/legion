@@ -3305,12 +3305,12 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await page.setViewportSize({ height: 900, width: 1440 });
-  const issue = await createIssue({ project: "CORE", title: "Mirror lag with a long reply" });
-  const reply = Array.from({ length: 40 }, (_, line) => `Line ${line + 1} of the report.`).join(
+  const issue = await createIssue({ project: "CORE", title: "Mirror lag with a long comment" });
+  const report = Array.from({ length: 40 }, (_, line) => `Line ${line + 1} of the report.`).join(
     "\n\n"
   );
   for (const word of ["first", "second", "third"]) {
-    await seedCommentThread(issue.key, `Is the ${word} mirror caught up?`, reply);
+    await seedCommentThread(issue.key, `Is the ${word} mirror caught up?\n\n${report}`, "It is.");
   }
   await page.goto("/");
   const dismissable = page
