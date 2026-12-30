@@ -248,6 +248,14 @@ The three share one module, which pins their dependency versions, and one image;
   Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
+- `envoybus.DispatchSessions` shares the role client's connection and reply-probe implementation, on a connection of its own, for the session endpoints and presence reads.
+  Each call ends at its caller's deadline or five seconds, whichever is first, including every group of a named-presence read together.
+  A presence read is bounded outside nats.go's connection lock, with an earlier read deadline so a missing right remains a refusal rather than a timeout.
+  Its last access state survives an outage, and its startup check reopens only the connection whose presence read was refused, since sign-in fixes that connection's rights.
+  A Resolve with no readable answer may have acted; every other failed read is unavailable, never an empty result.
+  `envoybus.Publisher` stores a caller's publication id unchanged across subject forms and records a direct Send's origin only for a nonduplicate acknowledgement.
+  Neither client has a production caller in Dispatch.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.

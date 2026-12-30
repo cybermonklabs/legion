@@ -19,6 +19,17 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "DispatchPostEventID", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge", "KeptAttemptMsgID",
+		"ConnectDispatchSessions", "ConnectPublisher",
+		"DispatchSessions", "DispatchSessions.AwaitReplies", "DispatchSessions.CheckPresence", "DispatchSessions.Close", "DispatchSessions.EverySession", "DispatchSessions.Follows", "DispatchSessions.Present", "DispatchSessions.PresenceState", "DispatchSessions.PresenceWasConfirmed", "DispatchSessions.Read", "DispatchSessions.ReplyState", "DispatchSessions.Resolve", "DispatchSessions.Roles", "DispatchSessions.Successors", "DispatchSessions.Unfollow", "DispatchSessions.WasConfirmed",
+		"DirectSendAttempt", "DirectSendAttempt.Attempt", "DirectSendAttempt.Message", "DirectSendAttempt.Session",
+		"DirectSendPublication", "DirectSendPublication.Epoch", "DirectSendPublication.EventID", "DirectSendPublication.StreamID",
+		"ErrBadRequest", "ErrBadRequest.Error", "ErrBadRequest.Words",
+		"ErrMayHaveActed", "ErrMayHaveActed.Err", "ErrMayHaveActed.Error", "ErrMayHaveActed.Unwrap",
+		"ErrUnavailable", "ErrUnavailable.Err", "ErrUnavailable.Error", "ErrUnavailable.Reason", "ErrUnavailable.RetryAfter", "ErrUnavailable.Unwrap",
+		"ErrNoPublicationID", "ErrWindowDeadline", "ErrNotAcknowledged", "ErrPublishUnconfirmed", "ErrPublishDenied", "ErrPublicationRefused", "ErrNotCaptured", "ErrStreamFull", "ErrUnacknowledged",
+		"Publisher", "Publisher.Close", "Publisher.PublishDirectSend", "Publisher.PublishStoredAck", "Publisher.RecordDirectSendOrigin",
+		"PublisherClocks", "PublisherClocks.Acknowledgement", "PublisherClocks.KeepPeriod", "PublisherClocks.Window",
+		"StoredAck", "StoredAck.Duplicate", "StoredAck.Resent", "StoredAck.Sequence",
 		"PrivateProjects", "PrivateProjects.AwaitConnected", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
 		"PrivateProjectsSync", "PrivateProjectsSync.Compared", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PrivateProjectsSync.Unexplained",
 		"ProjectPrivacy", "ProjectPrivacy.Explained", "ProjectPrivacy.Newest", "ProjectPrivacy.NewestState", "PublishDedupePrefix",

@@ -66,7 +66,7 @@ func (d *DirectSends) Publisher() *Publisher { return &Publisher{client: d.clien
 // Publish stores item as the listener stores the direct Send send under epoch, and answers its
 // sequence and whether the stream already held it.
 func (d *DirectSends) Publish(ctx context.Context, item listenerwire.Envelope, send listenerwire.DirectSend, epoch string) (sequence uint64, duplicate bool, err error) {
-	ack, err := d.client.PublishEnrolledDirectSend(ctx, item, send, epoch)
+	ack, err := d.client.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), send, epoch)
 	return ack.Sequence, ack.Duplicate, err
 }
 

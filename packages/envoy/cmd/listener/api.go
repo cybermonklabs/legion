@@ -790,7 +790,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if epoch != "" {
 				var err error
-				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
+				original, err = d.client.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), *send, epoch)
 				return original, err
 			}
 			if body.IdempotencyKey != "" {

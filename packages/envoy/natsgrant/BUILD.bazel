@@ -51,6 +51,7 @@ go_test(
         "consumer_names_grant_test.go",
         "daemon_denies_test.go",
         "daemon_scope_live_test.go",
+        "direct_send_origin_test.go",
         "dispatch_ci_grant_test.go",
         "dispatch_endpoints_live_test.go",
         "dispatch_endpoints_test.go",
