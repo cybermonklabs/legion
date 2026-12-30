@@ -943,6 +943,9 @@ func TestARefusedStartEndsWhatMadeItsRestartReplaceTheConsumer(t *testing.T) {
 // ones unconfirmed, and the session's row moves meanwhile. The restart leaves the consumer its old filter,
 // so the next one makes it again from its floor, and the message comes. Controls: a correction after a
 // refused update, and one that gets time of its own after an update with no answer, each lose the message.
+// The adoption can have changed the consumer under a registration that this listener keeps, so the next
+// heartbeat registers in full. Control: a restart that forgets a registration only for a consumer that it
+// made, or after a call with no answer, keeps it where the update is refused.
 func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -993,8 +996,13 @@ func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
 				r.follows(t, "notifications.dispatch.issue.HELDLATER.>")
 				return row.fails(r)
 			})
+			registrations := &r.deps.consumers.registrations
+			registrations.finish(landedCreateSession, registrations.begin(landedCreateSession), &keptRegistration{})
 			if failed := r.restart(t); failed.pull != nil || failed.outcome != relayRetry || passed == 0 {
 				t.Fatalf("the plant did not take: the restart = %+v after message %d was passed, want a retry", failed, passed)
+			}
+			if kept, _ := registrations.get(landedCreateSession); kept != nil {
+				t.Error("the listener keeps the session's registration after the adoption, want the next heartbeat registered in full")
 			}
 			next := r.restart(t)
 			if next.pull == nil {

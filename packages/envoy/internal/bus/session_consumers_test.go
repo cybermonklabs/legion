@@ -1334,6 +1334,31 @@ func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T
 	}
 }
 
+// A read by name takes no lock, so an update of the consumer's filter can be out meanwhile. Where the
+// consumer is gone, the read says so and leaves the mark of that update, by which the next one is sent
+// also where the consumer already shows its filter. Control: a read that clears the mark, as Info does.
+func TestAReadByNameKeepsTheMarkOfAnUnansweredUpdate(t *testing.T) {
+	t.Parallel()
+	const session = "ses_read_by_name"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	owner, consumers := sessionConsumersThrough(t, uri, uri)
+	if _, err := consumers.Ensure(ctx, session, twoFollows, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	name, sent := fixedName(t, session), SessionConsumerFilters(SessionOwnSubjects(session), twoFollows[1:])
+	consumers.setFilterUnanswered(name, unansweredFilter{filters: sent})
+	if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
+		t.Fatalf("delete the consumer: %v", err)
+	}
+	if info, err := consumers.InfoByName(ctx, name); !errors.Is(err, ErrSessionConsumerNotFound) {
+		t.Fatalf("the read of a consumer that is gone = %+v, %v; want ErrSessionConsumerNotFound", info, err)
+	}
+	if left := consumers.filterUnanswered(name).filters; !slices.Equal(left, sent) {
+		t.Errorf("after the read the update marked as unanswered has the filters %q, want %q", left, sent)
+	}
+}
+
 func TestAFilterUpdateIsSentOnceForAChangeAndNeverForARepeat(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"fixed", "fresh"} {

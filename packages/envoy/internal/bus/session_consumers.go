@@ -384,10 +384,10 @@ type SessionConsumerStart struct {
 }
 
 // GapFloor is the floor that Gap was judged from. Where a restart keeps a consumer that was made again
-// meanwhile, by another process or, since the gain's list, by another call of this listener, it is the
-// floor of the consumer that the restart read first, whose messages the session was owed, and AckFloor is
-// the new consumer's own. Everywhere else the two are the same, also once OnItsStream has moved such a
-// start to another stream, where the first consumer's floor names other messages.
+// meanwhile, it is the floor of the consumer before that one, whose messages the session was owed: the
+// one that the restart read first or, after a gain, the one on the list. AckFloor is the new consumer's
+// own. Everywhere else the two are the same, also once OnItsStream has moved such a start to another
+// stream, where the first consumer's floor names other messages.
 func (start SessionConsumerStart) GapFloor() uint64 {
 	if start.MadeAgain {
 		return start.readFloor
@@ -1167,11 +1167,15 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 	return s.info(ctx, name)
 }
 
-// InfoByName reads the consumer name alone. With fresh names Info goes through the session's record, and
-// finishes or gives up a replacement that another process left open there; this read leaves the record as
-// it is.
+// InfoByName reads the consumer called name and changes nothing: neither the session's record nor this
+// listener's mark of an unanswered filter update. Info can change both, so a caller that does not hold the
+// session's lock reads by name.
 func (s *SessionConsumers) InfoByName(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	return s.info(ctx, name)
+	info, err := s.client.consumerInfo(ctx, name)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
+	}
+	return info, err
 }
 
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
