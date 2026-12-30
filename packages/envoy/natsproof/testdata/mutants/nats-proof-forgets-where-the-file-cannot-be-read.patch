@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatDifferStayNamedWhereTheFileCannotBeRead
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -135,7 +135,7 @@
+@@ -136,7 +136,7 @@
  			now, err := hub.File(ctx)
  			if err != nil {
  				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
