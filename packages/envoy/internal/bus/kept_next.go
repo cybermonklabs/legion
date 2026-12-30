@@ -32,7 +32,7 @@ func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMess
 	if at.Sequence == 0 {
 		return StoredMessage{}, false, nil
 	}
-	stored, err := c.StoredMessageAt(ctx, KeptTopicPrefix+">", at.Sequence)
+	stored, err := c.StoredMessageAt(ctx, KeptFilter(), at.Sequence)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredMessage{}, false, nil
 	}
@@ -88,7 +88,7 @@ func (c *Client) StreamLeader(ctx context.Context) (StreamLeader, error) {
 // NewestKeptPosition is the newest kept message, or the zero position where the stream's leader
 // lists none, and that leader, as it stood before the message was read.
 func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, StreamLeader, error) {
-	end, err := c.storedEnd(ctx, storedRead{subject: KeptTopicPrefix + ">", read: "end"})
+	end, err := c.storedEnd(ctx, storedRead{subject: KeptFilter(), read: "end"})
 	return KeptPosition{Sequence: end.seq, Stored: end.time}, end.leader, err
 }
 
@@ -120,7 +120,7 @@ func (c *Client) NextKeptOfAnyRole(ctx context.Context, seq uint64) (StoredMessa
 	if c.keptSearch != nil {
 		try = readTry{turn: c.keptSearch}
 	}
-	return c.nextStoredMessage(ctx, KeptTopicPrefix+">", seq, try)
+	return c.nextStoredMessage(ctx, KeptFilter(), seq, try)
 }
 
 // ErrKeptSearchFar is what NextKeptMessageWithin answers in place of a search past its limit.
@@ -172,7 +172,7 @@ func (c *Client) NextKeptMessageWithin(ctx context.Context, subject string, afte
 	endOf, ends := subject, ctx
 	newest, err := c.LastStoredMessage(ends, endOf)
 	if errors.Is(err, ErrUnreadableSubject) {
-		unread, endOf, ends = err, KeptTopicPrefix+">", unowned
+		unread, endOf, ends = err, KeptFilter(), unowned
 		newest, err = c.LastStoredMessage(ends, endOf)
 	}
 	if err != nil {

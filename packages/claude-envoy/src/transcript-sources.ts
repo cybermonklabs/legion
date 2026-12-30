@@ -82,17 +82,15 @@ export async function keepTranscriptSources(start: TranscriptStart): Promise<voi
     return { complete: false, sessions: [] }
   })
   const sources = sessions.filter((id) => id !== session && !kept?.sessions.includes(id))
-  const told = kept?.sessions[0] === session && sources.length === 0
-  if (!told || (kept.complete && !complete)) {
-    const file = keptFile(transcript)
-    await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    const handle = await open(file, "a", 0o600)
-    try {
-      await handle.writeFile(`${JSON.stringify({ session, complete, sources })}\n`)
-      await handle.datasync()
-    } finally {
-      await handle.close()
-    }
+  const told = kept?.sessions[0] === session && sources.length === 0 && (!kept.complete || complete)
+  const file = keptFile(transcript)
+  if (!told) await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  const handle = await open(file, told ? "r+" : "a", 0o600)
+  try {
+    if (!told) await handle.writeFile(`${JSON.stringify({ session, complete, sources })}\n`)
+    await handle.datasync()
+  } finally {
+    await handle.close()
   }
   if (failure !== undefined) throw failure
 }

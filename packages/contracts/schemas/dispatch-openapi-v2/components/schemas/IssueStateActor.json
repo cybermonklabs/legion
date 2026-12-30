@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "act": {
+      "$ref": "#/components/schemas/IssueStateActorAct"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "origin": {
+      "$ref": "#/components/schemas/IssueStateActorOrigin"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "proven": {
+      "type": "boolean"
+    },
+    "service": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

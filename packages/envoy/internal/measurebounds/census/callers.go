@@ -68,7 +68,7 @@ var wrapperTypes = []struct{ pkg, recv string }{
 }
 
 var leftAlone = []struct{ pkg, function, reason string }{
-	{"internal/bus", "bind", "the durable bind's Subscribe, one of R3's five: it answers at its bound, not at the drop"},
+	{"internal/bus", "deliveryAddress", "the durable bind's lookup, one of R3's five: it answers at its bound, not at the drop"},
 	{"internal/bus", "purgeLegacyRoleMessages", streamEnsure},
 	{"internal/bus", "migrateLegacyConsumerFilters", streamEnsure},
 	{"internal/bus", "ensureStreamWithConfig", streamEnsure},

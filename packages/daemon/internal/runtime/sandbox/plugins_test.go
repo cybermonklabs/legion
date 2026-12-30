@@ -441,6 +441,10 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 	}
 	script = strings.Replace(script, "/usr/local/bin/npm ", shellQuote(npm)+" ", 1)
 	script = strings.ReplaceAll(script, claudeCodePin+"/", strings.ReplaceAll(pin, "'", `'\''`)+"/")
+	script = strings.ReplaceAll(script, runtimeDirLines(claudeRuntimeDir), runtimeDirLines(filepath.Join(dir, "runtime")))
+	if strings.Contains(script, claudeRuntimeDir) {
+		t.Fatalf("the start script still names %s, which this run would make on the machine that runs the test:\n%s", claudeRuntimeDir, script)
+	}
 	for _, seed := range seedCache {
 		seed(t, run.cache)
 	}
@@ -1114,3 +1118,36 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 }
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+
+func TestTheClaudeRuntimeDirectoryIsMadeExactlyPrivate(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no /bin/sh in this environment")
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700|os.ModeSetgid); err != nil {
+		t.Fatalf("set the set-group-id bit that a Kubernetes volume with an fsGroup carries: %v", err)
+	}
+	if info, err := os.Stat(parent); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skipf("this filesystem drops the set-group-id bit on %s, so the test cannot pose the question", parent)
+	}
+	dir := filepath.Join(parent, "claude-run")
+	for _, round := range []string{"made by these lines", "already there, group-readable"} {
+		cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", "set -eu\n"+runtimeDirLines(dir))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: run the lines that make the mod socket's base: %v\n%s", round, err, out)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", round, err)
+		}
+		if mode := info.Mode(); mode.Perm() != 0o700 || mode&os.ModeSetgid != 0 {
+			t.Errorf("%s: the mod socket's base %s is mode %v, want exactly 0700: the plugin refuses a base that is anyone else's or open to anyone else", round, dir, mode)
+		}
+		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

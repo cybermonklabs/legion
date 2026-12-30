@@ -255,11 +255,22 @@ class JsonArrayBudget {
     this.charge(bytes);
     return true;
   }
+
+  tryGrow(bytes: number): boolean {
+    if (this.#bytes + bytes > this.#limit) return false;
+    this.#bytes += bytes;
+    return true;
+  }
 }
 
 export class HistoryFrames {
   readonly #budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes);
   readonly #frames: AgentStreamFrame[] = [];
+  readonly #described: {
+    readonly at: number;
+    readonly frame: AgentStreamFrame;
+    readonly bytes: number;
+  }[] = [];
   readonly #tail: readonly AgentStreamFrame[] | undefined;
   first: OrderedHistoryEntry | undefined;
   cut = false;
@@ -275,10 +286,18 @@ export class HistoryFrames {
     return this.#frames.length === 0 ? undefined : this.#budget.remaining;
   }
 
-  tryAdd(entry: OrderedHistoryEntry, frame: AgentStreamFrame, bytes = jsonBytes(frame)): boolean {
+  tryAdd(
+    entry: OrderedHistoryEntry,
+    frame: AgentStreamFrame,
+    bytes = jsonBytes(frame),
+    described?: { readonly frame: AgentStreamFrame; readonly bytes: number }
+  ): boolean {
     if (!this.#budget.tryAdd(bytes)) {
       this.cut = true;
       return false;
+    }
+    if (described !== undefined) {
+      this.#described.push({ ...described, at: this.#frames.length });
     }
     this.#frames.push(frame);
     this.first = entry;
@@ -286,16 +305,62 @@ export class HistoryFrames {
   }
 
   finish(): AgentStreamFrame[] {
+    for (const { at, bytes, frame } of this.#described) {
+      const plain = this.#frames[at];
+      if (plain !== undefined && this.#budget.tryGrow(bytes - jsonBytes(plain))) {
+        this.#frames[at] = frame;
+      }
+    }
     this.#frames.reverse();
     if (this.#tail !== undefined) this.#frames.push(...this.#tail);
     return this.#frames;
   }
 }
 
+function describedPart(part: AgentStreamPart): boolean {
+  return (
+    part.type === "tool-call" &&
+    (part.kind !== undefined ||
+      part.status !== undefined ||
+      part.startedAt !== undefined ||
+      part.view !== undefined)
+  );
+}
+
+function withoutToolDescription(part: AgentStreamPart): AgentStreamPart {
+  if (part.type !== "tool-call") return part;
+  const { argsText, title, toolCallId, toolName } = part;
+  return {
+    argsText,
+    toolCallId,
+    toolName,
+    type: "tool-call",
+    ...(title !== undefined && { title }),
+  };
+}
+
+export function agentStreamFrameWithoutTools(frame: AgentStreamFrame): AgentStreamFrame {
+  if (frame.kind === "tool-result") {
+    const { endedAt, status, view, ...held } = frame.result;
+    if (endedAt === undefined && status === undefined && view === undefined) return frame;
+    return { ...frame, result: held };
+  }
+  if (frame.kind !== "message" || !frame.message.parts.some(describedPart)) return frame;
+  const parts = frame.message.parts.map(withoutToolDescription);
+  return { ...frame, message: { ...frame.message, parts } };
+}
+
 function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
   const bytes = jsonBytes(frame);
-  if (bytes <= MAX_HISTORY_FRAME_BYTES || frame.kind !== "message") {
-    return { frame, bytes };
+  if (bytes <= MAX_HISTORY_FRAME_BYTES) return { frame, bytes };
+  const plain = agentStreamFrameWithoutTools(frame);
+  if (frame.kind !== "message") {
+    return plain === frame ? { frame, bytes } : { bytes: jsonBytes(plain), frame: plain };
+  }
+  const bare = plain.kind === "message" ? plain.message.parts : frame.message.parts;
+  const plainBytes = jsonBytes(plain);
+  if (plainBytes <= MAX_HISTORY_FRAME_BYTES) {
+    return { bytes: plainBytes, frame: plain };
   }
   const marker = { type: "text", text: AGENT_STREAM_TRUNCATION_SUFFIX } as const;
   const parts: AgentStreamPart[] = [];
@@ -303,7 +368,7 @@ function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; by
   const emptyBytes = jsonBytes(clipped);
   const budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes - emptyBytes);
   budget.charge(jsonBytes(marker));
-  for (const part of frame.message.parts) {
+  for (const part of bare) {
     if (!budget.tryAdd(jsonBytes(part))) break;
     parts.push(part);
   }
@@ -437,12 +502,18 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
       kept.cut = true;
       break;
     }
-    const { frame, bytes } = fitHistoryFrame(body);
-    if (bytes > MAX_HISTORY_FRAME_BYTES) {
+    const fit = fitHistoryFrame(body);
+    if (fit.bytes > MAX_HISTORY_FRAME_BYTES) {
       kept.first = entry;
       continue;
     }
-    if (!kept.tryAdd(entry, frame, bytes)) break;
+    const plain = agentStreamFrameWithoutTools(fit.frame);
+    if (plain === fit.frame) {
+      if (!kept.tryAdd(entry, fit.frame, fit.bytes)) break;
+      continue;
+    }
+    const described = { bytes: fit.bytes, frame: fit.frame };
+    if (!kept.tryAdd(entry, plain, jsonBytes(plain), described)) break;
   }
   return {
     kind: "history",

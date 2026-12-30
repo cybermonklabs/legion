@@ -67,7 +67,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
@@ -255,6 +255,7 @@ func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }
 
+// WithConsumerNames selects how session consumers are named, including session-consumer reads on a service connection.
 func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
 }
@@ -377,7 +378,8 @@ type recoverableSubscription struct {
 	subject                   string
 	queue                     string
 	handler                   nats.MsgHandler
-	opts                      []nats.SubOpt
+	consumer                  PushConsumer
+	own                       *natsconn.OwnDeliveries
 	active                    *nats.Subscription
 	subscribed                *nats.Subscription
 	binding                   chan struct{}
@@ -401,18 +403,17 @@ type Client struct {
 	windowClock                 clock.Clock
 	ciDeliveries                sync.Map
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
-	afterInstall                func(*nats.Conn)
-	beforeFailedRelease         func()
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
+	sessionConsumers            atomic.Pointer[SessionConsumers]
 	deleteFinished              atomic.Pointer[func(sessionID string)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
@@ -728,7 +729,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
-		lifeEndGate:                 opts.lifeEndGate,
+		testHooks:                   opts.testHooks,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		watchRead:                   opts.watchRead,
 		beforeStoredSend:            opts.beforeStoredSend,
@@ -1156,12 +1157,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 	c.connectedConn.Store(nil)
 }
 
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
-}
-
 func (c *Client) log() *slog.Logger {
 	if c == nil {
 		return followsDefault
@@ -1317,20 +1312,19 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
-// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
-// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
-// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
-// replaces its own.
-func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+// Subscribe hands handler every message that consumer delivered, whatever headers it has: only a
+// message that the consumer did not deliver can be a request of the server's. It never creates the
+// consumer, and the client subscribes again on each connection that replaces its own.
+func (c *Client) Subscribe(consumer PushConsumer, handler nats.MsgHandler) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
 	return c.registerSubscription(recoverableSubscription{
 		transport: jetStreamSubscription,
-		subject:   subject,
+		subject:   consumer.FilterSubject,
 		handler:   handler,
-		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
+		consumer:  consumer,
+		own:       c.ownDeliveries(consumer.Stream, consumer.Name),
 	}, conn, js)
 }
 
@@ -1448,9 +1442,7 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
-	if c.beforeFailedRelease != nil {
-		c.beforeFailedRelease()
-	}
+	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[transport]
 	c.awaitBindLocked(subscription)
@@ -1484,9 +1476,11 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
-		eventline.APIError("bind", "CONSUMER.INFO", err)
-		return sub, err
+		address, err := deliveryAddress(registration.consumer, js)
+		if err != nil {
+			return nil, err
+		}
+		return conn.Subscribe(address, ownMessages(registration.own, conn, registration.handler))
 	}
 	var sub *nats.Subscription
 	var err error
