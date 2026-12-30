@@ -390,7 +390,9 @@ type commitCheckKey struct{}
 // CommitChecked commits tx and calls check with only the database's COMMIT left to send: after every
 // BeforeCommit step, and after Commit cleared the connection. Both send statements, and what check
 // compares can change while they run. An error rolls the transaction back, and CommitChecked
-// returns it as a *BeforeCommitError. A tx that no Pool tracks takes no BeforeCommit step.
+// returns it as a *BeforeCommitError. A tx that no Pool tracks takes no BeforeCommit step. Only on a
+// pool that closes its connection on an ended context (closeWhenContextEnds) can pgx send something
+// between check and COMMIT: the close of a prepared statement that failed.
 func CommitChecked(ctx context.Context, tx pgx.Tx, check func() error) error {
 	checked := context.WithValue(ctx, commitCheckKey{}, check)
 	if _, tracked := tx.(*trackedTx); tracked {

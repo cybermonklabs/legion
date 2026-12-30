@@ -213,8 +213,6 @@ type SubscriberForTest = Subscriber
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
-type SubscriptionRemovedPayloadForTest = SubscriptionRemovedPayload
-
 var UnsubscribeRequestsForTest = UnsubscribeRequests
 
 type UserAgentStatesForTest = UserAgentStates

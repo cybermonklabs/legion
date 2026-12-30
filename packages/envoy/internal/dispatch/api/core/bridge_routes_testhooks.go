@@ -232,8 +232,6 @@ func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
 
-var RequestWithViewerForTest = RequestWithViewer
-
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
 func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
@@ -284,8 +282,6 @@ var SocketMountsForTest = SocketMounts
 const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
-
-type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
 
