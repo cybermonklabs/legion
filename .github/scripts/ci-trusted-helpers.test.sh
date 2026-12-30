@@ -76,6 +76,8 @@ mkdir -p "$origin/bazel/casecap"
 printf 'print("the proposed capture ran", flush=True)\nraise SystemExit(1)\n' > "$origin/$driver"
 printf 'echo "the proposed workflow helper ran"\nexit 1\n' > "$origin/$inventory_helper"
 head=$(commit 'the proposed inventory helper')
+printf 'echo "the proposed inventory dispatcher ran"\nexit 0\n' > "$origin/$inventory_dispatcher"
+untrusted_bootstrap_head=$(commit 'replace only the proposed pre-adoption dispatcher')
 
 git -C "$origin" checkout -q main
 printf '2.0.0\n' > "$origin/.bazelversion"
@@ -146,6 +148,7 @@ adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new
 git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
 partial_merge=$(merge_of "$partial_base" "$head" 14)
 adopted_merge=$(merge_of "$adopted_base" "$adopted_head" 15)
+untrusted_bootstrap_merge=$(merge_of "$new_base" "$untrusted_bootstrap_head" 16)
 
 job_steps=(
   'Find the comparison base'
@@ -283,6 +286,14 @@ check "the tested base's helpers run on the proposed source" "$(contains "$(<"$w
 check "an entirely pre-adoption base leaves no workflow artifact" \
   "$(is "$([[ -e "$work/current/temp/bun-inventory-artifact" ]] && echo present || echo absent)" absent)"
 check "the root holds the tested base" "$(is "$(root_commit current)" "$new_base")"
+
+echo "case: the proposed dispatcher cannot replace the pre-adoption bootstrap"
+run_job untrusted-bootstrap 16 "$new_base" "$untrusted_bootstrap_merge" required
+check "the job fails before the candidate dispatcher can run" "$(is "$(<"$work/untrusted-bootstrap/status")" 1)"
+check "the dispatcher mismatch has its own failure" \
+  "$(contains "$(<"$work/untrusted-bootstrap/output")" 'Bun inventory bootstrap dispatcher does not match')"
+check "the job stops at capture" \
+  "$(is "$(<"$work/untrusted-bootstrap/last-step")" 'Capture Bun registrations against the comparison base')"
 
 echo "case: the merge commit's first parent is outside the target branch"
 run_job outside 8 "$new_base" "$outside_merge"

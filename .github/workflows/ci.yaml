@@ -395,8 +395,10 @@ jobs:
           set -euo pipefail
           dispatcher=.github/scripts/ci-bun-inventory.sh
           revision=${LEGION_BASE_SHA:?Missing CI comparison base}
+          bootstrap_sha=
           mode=$(git ls-tree --format='%(objectmode)' "$revision" -- "$dispatcher")
           if [[ -z $mode ]]; then
+            bootstrap_sha=6fac42b54f47f321e19e4c4d2dd944cf1d7696753320f05c8d55f306fe918cb4
             revision=${GITHUB_WORKFLOW_SHA:?Missing workflow commit}
             mode=$(git ls-tree --format='%(objectmode)' "$revision" -- "$dispatcher")
           fi
@@ -404,6 +406,13 @@ jobs:
           script=$(mktemp "$RUNNER_TEMP/ci-bun-inventory.XXXXXXXX")
           trap 'rm -f -- "$script"' EXIT
           git show "$revision:$dispatcher" > "$script"
+          if [[ -n $bootstrap_sha ]]; then
+            digest=$(sha256sum -- "$script")
+            if [[ ${digest%% *} != "$bootstrap_sha" ]]; then
+              echo '::error::The Bun inventory bootstrap dispatcher does not match the workflow pin.'
+              exit 1
+            fi
+          fi
           bash "$script"
 
       - name: Check test inventory against the comparison base
