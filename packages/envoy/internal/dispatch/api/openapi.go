@@ -370,7 +370,8 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
-		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
+		nullable := p.Field.Tag.Get("nullable")
+		if p.PropertySchema != nil && (nullable == "false" || nullable == "v1" && e.version != core.ApiV1) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
 		openAPIAllowNullEnum(p.PropertySchema)
