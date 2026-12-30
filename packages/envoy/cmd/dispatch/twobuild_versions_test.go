@@ -387,6 +387,16 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 	}
 }
 
+func requireSuccessesNameTheirCaller(t *testing.T, build string, reading versionManifest) {
+	t.Helper()
+	for _, read := range reading.reads {
+		answer := reading.answers[read.key()]
+		if callers := answer.header.Values(addedCallerHeader); answer.status < http.StatusBadRequest && (len(callers) != 1 || callers[0] == "") {
+			t.Errorf("the %s answers the signed-in read %s with %d and the callers %q, want one", build, read, answer.status, callers)
+		}
+	}
+}
+
 func atTheCut(t *testing.T, target string, cut asof.Cut) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
@@ -885,6 +895,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
+	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
@@ -1342,6 +1353,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		if group.reader == previousSide {
 			previousReading, currentReading = readerReading, writerReading
 		}
+		requireSuccessesNameTheirCaller(t, currentSide.name, currentReading)
 		lines, additions := previousReading.differences(currentReading, acrossBuilds)
 		for _, line := range lines {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)

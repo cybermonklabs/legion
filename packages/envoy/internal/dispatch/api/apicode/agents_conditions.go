@@ -1,6 +1,10 @@
 package apicode
 
 var (
+	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
+	// answer the database has not stored: the page is read from the rows the roster's store
+	// keeps, which are older, and is refused rather than answered from an older roster.
+	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// UnsubscribeRequestMissing is an {event_id} of PUT
 	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
 	// unknown, of another session, or not an unsubscribe request.

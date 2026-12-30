@@ -1140,7 +1140,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 		parameter := &openapi31.Parameter{
 			Name:   field.Key,
 			In:     openapi31.ParameterInQuery,
-			Schema: openAPIQueryFieldSchema(field, route.List),
+			Schema: openAPIQueryFieldSchema(field, route.List, route.Position),
 		}
 		if field.Required {
 			parameter.WithRequired(true)
@@ -1157,7 +1157,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 	return parameters, nil
 }
 
-func openAPIQueryFieldSchema(field QueryField, bounds listBounds) map[string]any {
+func openAPIQueryFieldSchema(field QueryField, bounds ListBounds, position PositionField) map[string]any {
 	switch field.Kind {
 	case QueryLimit:
 		least, fallback, most := bounds.Limits()
@@ -1167,7 +1167,11 @@ func openAPIQueryFieldSchema(field QueryField, bounds listBounds) map[string]any
 		}
 		return schema
 	case QueryOffset:
-		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
+		schema := map[string]any{"type": "integer", "minimum": 0, "default": 0}
+		if position.Moves {
+			schema["maximum"] = 0
+		}
+		return schema
 	case QuerySortValue:
 		values := make([]string, 0, 2*len(field.Enum))
 		for _, sortable := range field.Enum {
@@ -1482,6 +1486,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 			fmt.Sprintf("%d", entry.Status), openapi31.ResponseOrReference{Response: response})
 	}
 	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
+		Headers: openAPIAnswerHeaders(),
 		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
 	}).WithDescription(DefaultRefusalDescription)})
 	return responses, nil
@@ -1508,7 +1513,14 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 	if err != nil {
 		return nil, err
 	}
-	return openAPIResponse(object)
+	response, err := openAPIResponse(object)
+	if err != nil {
+		return nil, err
+	}
+	headers := openAPIAnswerHeaders()
+	maps.Copy(headers, response.Headers)
+	response.Headers = headers
+	return response, nil
 }
 
 // StatusResponse is the response object of one status as JSON, from its entry, the schema of
@@ -1657,6 +1669,14 @@ func AdviceSchema(advices []map[string]any) map[string]any {
 		arms = append(arms, arm)
 	}
 	return map[string]any{"anyOf": arms}
+}
+
+const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
+
+func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
+	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
+	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}
 }
 
 func AdvisedV1(payload, advice map[string]any) map[string]any {

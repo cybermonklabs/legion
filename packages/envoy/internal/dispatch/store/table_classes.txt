@@ -20,7 +20,11 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
+agent_activity open content
+agent_activity_fill server content
 agent_read_tokens none issues
+agent_roster owned content
+agent_roster_state none content
 agent_tokens server issues
 answer_agreements project content
 applied_deliveries server repositories
@@ -396,6 +400,8 @@ user_agent_read owned content
 user_agent_reply_read owned content
 user_agent_state owned content
 user_agent_thread_dismissed owned content
+user_agent_unread owned content
+user_agent_unread_fill server content
 user_ask_snooze project content
 user_document_reads owned content
 user_issue_state project content

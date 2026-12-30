@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func loggedPayloads(t *testing.T, body []byte, id string) []map[string]any {
@@ -241,19 +242,39 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(database.Pool) })
+	testwait.Receive(t, "the server's boot mark before selecting the shared horizon", served.bootMark)
+	shared := events.NewHorizon(database.Pool)
+	served.eventHorizon = shared
+	if served.horizon() != shared {
+		t.Fatal("the fallback-pool fixture did not select its shared request pool horizon")
+	}
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDH", "name": "The log on the shared pool"}, "alice")
 	settleServed(t, served)
 	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASDI", "name": "Written after the cut"}, "alice")
+	settleServed(t, served)
+
+	var atTheCut, afterTheCut []int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(id order by id) filter (where created_at <= $1), '{}'::bigint[]),
+		       coalesce(array_agg(id order by id) filter (where created_at > $1), '{}'::bigint[])
+		from events
+	`, cut.Time()).Scan(&atTheCut, &afterTheCut); err != nil || len(atTheCut) == 0 || len(afterTheCut) == 0 {
+		t.Fatalf("read the fixture's events at and after the cut: %v, %v, %v; want both", atTheCut, afterTheCut, err)
+	}
 
 	page := documentRead(t, handler, withAsOf(t, "/api/v1/events/log?after=0", cut))
 	if page.status != http.StatusOK || page.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("GET /api/v1/events/log as of the cut on the shared pool: status=%d %s=%q body=%s", page.status,
 			contracts.DispatchAsOfHeader, page.header.Get(contracts.DispatchAsOfHeader), abbreviateAnswer(page.body))
 	}
-	if ids := loggedEventIDs(t, page.body); len(ids) == 0 {
-		t.Errorf("GET /api/v1/events/log as of the cut on the shared pool holds no event, want the events at the cut")
+	if ids := loggedEventIDs(t, page.body); !slices.Equal(ids, atTheCut) {
+		t.Errorf("GET /api/v1/events/log as of the cut on the shared pool holds %v, want exactly %v and none of the later events %v", ids, atTheCut, afterTheCut)
+	}
+	present := documentRead(t, handler, "/api/v1/events/log?after="+strconv.FormatInt(slices.Max(atTheCut), 10))
+	if ids := loggedEventIDs(t, present.body); present.status != http.StatusOK || !slices.Equal(ids, afterTheCut) {
+		t.Errorf("the present log after the cut's newest event answers %d with %v, want 200 with %v", present.status, ids, afterTheCut)
 	}
 }
 

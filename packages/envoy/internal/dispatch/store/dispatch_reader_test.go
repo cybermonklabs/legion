@@ -114,6 +114,27 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.verdict",
 }
 
+var readerAgentListColumns = []string{
+	"agent_activity.last_activity",
+	"agent_activity.open_asks",
+	"agent_activity.session_id",
+	"agent_activity_fill.session_id",
+	"agent_activity_fill.singleton",
+	"agent_roster.last_seen",
+	"agent_roster.session",
+	"agent_roster.session_id",
+	"agent_roster.state",
+	"agent_roster_state.sent_at",
+	"agent_roster_state.sessions",
+	"agent_roster_state.singleton",
+	"user_agent_unread.login",
+	"user_agent_unread.session_id",
+	"user_agent_unread.unread",
+	"user_agent_unread_fill.login",
+	"user_agent_unread_fill.session_id",
+	"user_agent_unread_fill.singleton",
+}
+
 var readerSearchColumns = []string{
 	"related_checks.cross_project_drop_reason",
 	"related_checks.cross_project_dropped",
@@ -356,10 +377,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	want := slices.Concat(readerSearchColumns, readerIssueListColumns, readerColumnsBeforeTheCutover)
+	want := slices.Concat(readerAgentListColumns, readerSearchColumns, readerIssueListColumns, readerColumnsBeforeTheCutover)
 	slices.Sort(want)
 	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
-		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
+		t.Errorf("reader cannot read %v at the cutover, want %v; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -417,7 +438,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := slices.Concat(readerRunReportColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
+			wantUnread := slices.Concat(readerRunReportColumns, readerAgentListColumns, readerIssueListColumns, readerColumnsBeforeTheCutover, readerTaskWorkflowColumnsBeforeTheAdditiveGrant, []string{
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",
