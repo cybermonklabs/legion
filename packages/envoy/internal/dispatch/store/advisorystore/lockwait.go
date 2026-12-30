@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // DefaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
@@ -205,7 +208,7 @@ func RefreshLiftedPrepares(config *pgx.ConnConfig) {
 	next := config.OnPgError
 	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
 		keep := next == nil || next(conn, pgErr)
-		return keep && (pgErr.Code != "0A000" || !runsLiftedPrepare(conn))
+		return keep && (!sqlstate.Of(pgErr.Code).Is(pgerrcode.FeatureNotSupported) || !runsLiftedPrepare(conn))
 	}
 }
 
