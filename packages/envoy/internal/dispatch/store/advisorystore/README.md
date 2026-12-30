@@ -161,7 +161,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 ## How callers take their rows
 
-A take that waits (`Take.waits`: neither a try nor a take that a statement embeds) lifts the role's default `statement_timeout` for its wait alone, and keeps a bound that its transaction or its session set of its own (`lockwait.go`), so a holder that rightly holds a lock past the default fails no waiter.
+A take that waits (`Take.waits`: neither a try nor a take that a statement embeds) lifts the role's default `statement_timeout` for its wait alone, and keeps a bound that its transaction or its session set of its own, unless that bound equals the default the connection recorded, which reads as no bound (`lockwait.go`), so a holder that rightly holds a lock past the default fails no waiter.
 So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of a head write (through `lockHeadWrite`, which queues it in one batch after the write's shared `repository-default-branch` take), of a held head (through `lockHeadLinkReadOf`) and of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' decision step (`decision-step`, which `Boot` and a run by hand wait for, and `decision-restore`, which a run by hand waits for, where a tick tries both), its room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise), its project's documents (`project-artifacts`, through `LockProjectArtifacts`), its conditional edit queue (`conditional-edit-queue`, through `lockConditionalEditQueue`) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 
@@ -169,13 +169,13 @@ Two of docs' waits lift the default the same way through `store`'s `QueueLockWai
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 
-- `search-coverage-counts`: the counts loop's fold and its recount, the recount that fills empty counts among them, each take it inside a transaction of its own (`embedqueue`), so the fold or the recount ahead of a take holds the lock through its whole transaction.
+- `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
 ## Timing a take in a batch
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 `cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
-A take sent on its own, including a standalone try or a statement that embeds a take, is timed by the client, from its send to its answer.
+A try, or a statement that embeds a take, sent on its own is timed by the client, from its send to its answer.
 A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
