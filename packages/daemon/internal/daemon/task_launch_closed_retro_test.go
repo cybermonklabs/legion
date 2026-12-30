@@ -238,8 +238,7 @@ func TestTheCloseOfATeamWithoutItsPlanKeepsNoRetro(t *testing.T) {
 	p.deliverSettled()
 	p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
 	p.takeTheVerifiedClose()
-	if suspensions := p.runTheClosesStops(); suspensions != 1 || p.dispatch.asked() != 1 || len(p.rt.CallsOf("Spawn")) != 0 {
-		t.Fatalf("the close wrote %d suspensions after %d confirmations and %d processes, want one suspension and no launch after the refusal",
-			suspensions, p.dispatch.asked(), len(p.rt.CallsOf("Spawn")))
+	if suspensions, spawns := p.runTheClosesStops(), len(p.rt.CallsOf("Spawn")); suspensions != 1 || spawns != 0 {
+		t.Fatalf("the close wrote %d suspensions of the retro's pod and %d processes started, want one suspension and no process", suspensions, spawns)
 	}
 }

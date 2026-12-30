@@ -84,6 +84,34 @@ func (d *pacedLaunchDispatch) IssueEvent(context.Context, string, int64) (json.R
 	return d.event, d.event != nil, nil
 }
 
+func (d *pacedLaunchDispatch) IssueRow(ctx context.Context, issue string) (dispatch.Issue, error) {
+	shown, err := d.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	row := dispatch.Issue{Key: shown.Issue, Project: shown.Project, Title: "Build the fixture", Status: shown.Status, Rank: "A",
+		HandedOver: shown.Labeled, LastSeq: shown.Revision, ResolvedRepo: pacedLaunchRepo}
+	if shown.Parent != nil {
+		row.Parent = &shown.Parent.Issue
+	}
+	return row, nil
+}
+
+func (d *pacedLaunchDispatch) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	page := dispatch.EventPage{Last: d.snapshot.Revision}
+	if d.event != nil && after < d.snapshot.Revision {
+		page.Events = []json.RawMessage{d.event}
+	}
+	return page, nil
+}
+
+func (d *pacedLaunchDispatch) EventsAfter(ctx context.Context, issue string, after int64) ([]json.RawMessage, error) {
+	page, err := d.EventsPage(ctx, issue, after)
+	return page.Events, err
+}
+
 func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, sent report.Binding) (report.Confirmation, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -712,6 +712,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		if adopted != "" {
+			// The recorded session opens the send of the kept delivery, so its text is written first.
 			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
 				return err
 			}
