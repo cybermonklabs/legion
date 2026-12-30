@@ -919,7 +919,7 @@ async function openMarginAskReads(
   };
   await page.goto(`/issues/${issueKey}/spec`);
   await narrowStart();
-  return { expectNoWholeRead, expectWholeRead, narrowStart, traffic };
+  return { attachAskReads, expectNoWholeRead, expectWholeRead, narrowStart, traffic };
 }
 
 test.describe("margin ask reads", () => {
@@ -1030,12 +1030,12 @@ test.describe("margin ask reads", () => {
       dismissed: [pinnedItemMarker(conversationItemId("ask", foreign.id))],
     });
 
-    await page.route(
-      issueAskReads(issue.key).whole,
-      (route) =>
-        route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } }),
-      { times: 1 }
-    );
+    const whole = issueAskReads(issue.key).whole;
+    let refusedReads = 0;
+    await page.route(whole, async (route) => {
+      await route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } });
+      refusedReads += 1;
+    });
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
     const margin = page.getByRole("complementary", { name: "Review margin" });
     await capture.expectNoWholeRead("Comments fetched the pinned ask", async () => {
@@ -1047,16 +1047,19 @@ test.describe("margin ask reads", () => {
     const failure = margin
       .getByRole("alert")
       .filter({ hasText: "Could not load this issue's asks." });
-    await pinned.click();
-    await capture.expectNoWholeRead(
-      "Pinned makes one issue ask read before Retry",
-      async () => {
+    try {
+      await expectNothingLater(page, capture.traffic, async () => {
+        await pinned.click();
         await expect(pinned).toHaveAttribute("aria-selected", "true");
         await expect(failure).toBeVisible();
         await expect(margin.getByText("No pinned items.")).toHaveCount(0);
-      },
-      1
-    );
+        await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
+      });
+    } finally {
+      await capture.attachAskReads("issue asks refused before Pinned Retry");
+      await page.unroute(whole);
+    }
+    expect(refusedReads).toBeGreaterThan(0);
     await capture.expectWholeRead([...questions, foreign.question], async () => {
       await failure.getByRole("button", { name: "Retry" }).click();
       await expect(failure).toHaveCount(0);
@@ -1076,7 +1079,7 @@ test.describe("margin ask reads", () => {
         await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
         await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
       },
-      2
+      refusedReads + 1
     );
   });
 });
