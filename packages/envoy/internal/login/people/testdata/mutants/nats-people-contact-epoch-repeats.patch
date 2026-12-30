@@ -3,12 +3,12 @@
 # must fail: TestContactEpochChangesOnceAtLossAndRecovery
 --- a/packages/envoy/internal/login/people/store.go
 +++ b/packages/envoy/internal/login/people/store.go
-@@ -224,7 +224,7 @@
+@@ -216,7 +216,7 @@
  	err := logindb.InTx(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
  		var epoch int64
  		err := tx.QueryRow(ctx, `select epoch + 1 from `+s.table()+`
--			where not lost and signed_record is not null and `+contact+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
-+			where signed_record is not null and `+contact+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
+-			where not lost and signed_record is not null and `+s.contact()+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
++			where signed_record is not null and `+s.contact()+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
  		if errors.Is(err, pgx.ErrNoRows) {
  			return false, nil
  		}

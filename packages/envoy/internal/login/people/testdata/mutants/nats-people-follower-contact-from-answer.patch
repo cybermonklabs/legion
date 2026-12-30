@@ -3,8 +3,11 @@
 # must fail: TestTheFollowersContactCountsFromTheSend
 --- a/packages/envoy/internal/login/people/follower.go
 +++ b/packages/envoy/internal/login/people/follower.go
-@@ -68,3 +68,4 @@
+@@ -74,6 +74,7 @@
+ 	}
  	storing, cancel := f.Clock.WithTimeout(ctx, storeLasts)
  	defer cancel()
 +	pending.SentAt = time.Now()
- 	return f.Store.Apply(storing, pending, answer, f.Keys)
+ 	applied, err := f.Store.Apply(storing, pending, answer, f.Keys)
+ 	f.Metrics.contactAt(applied.ContactAt)
+ 	return applied, err

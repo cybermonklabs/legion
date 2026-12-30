@@ -1,0 +1,13 @@
+# nats-people-metrics-own-answers-only: the exported contact is of answers to this process alone, not what the database holds.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/alarm
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -86,7 +86,6 @@
+ 		return Pending{}, err
+ 	}
+ 	pending, err := f.Store.BeginRead(reading)
+-	f.Metrics.contactAt(pending.ContactAt)
+ 	return pending, err
+ }
+ 

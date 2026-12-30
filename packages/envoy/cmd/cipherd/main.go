@@ -638,7 +638,7 @@ func main() {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
-		startDispatchFollower(ctx, newDispatchFollower(cfg.NATS, login, projectClient, cut), login)
+		startDispatchFollower(ctx, newDispatchFollower(cfg.NATS, login, projectClient, cut, registry), login)
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,

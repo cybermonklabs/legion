@@ -3,12 +3,12 @@
 # must fail: TestApplyCommitsRightsPositionContactAndCutsTogether/state
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
-@@ -164,7 +164,7 @@
- 				epoch = epoch + (lost or coalesce(contact_at <= clock_timestamp() - `+contactLasts+`, false))::int, lost = false,
+@@ -168,7 +168,7 @@
  				fresh_after = null, pending_cuts = pending_cuts || $4::bigint[]
- 			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)`,
--			verdict.Record.String(), verdict.Body, pending.SentAt, cuts)
-+			verdict.Record.String(), verdict.Body, time.Now(), cuts)
+ 			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)
+ 			returning `+s.contact(),
+-			verdict.Record.String(), verdict.Body, pending.SentAt, cuts).Scan(&contact)
++			verdict.Record.String(), verdict.Body, time.Now(), cuts).Scan(&contact)
  		switch {
- 		case err != nil:
- 			return false, fmt.Errorf("people: store Dispatch's access list: %w", err)
+ 		case errors.Is(err, pgx.ErrNoRows):
+ 			return false, ErrOldRequest

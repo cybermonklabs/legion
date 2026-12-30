@@ -3,6 +3,7 @@ package people
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -16,13 +17,15 @@ const (
 )
 
 // Follower asks Dispatch for its access list by Ask, one question at a time, and has Store apply each
-// answer that Keys verify. Every process of the login runs one over the same database.
+// answer that Keys verify. Every process of the login runs one over the same database. An error of Ask
+// that wraps a Cause counts under it in Metrics, and any other as NoAnswer.
 type Follower struct {
-	Store Store
-	Keys  accesswire.Keys
-	Ask   func(ctx context.Context, question accesswire.Question) (accesswire.Answer, error)
-	Clock clock.Clock
-	Log   *slog.Logger
+	Store   Store
+	Keys    accesswire.Keys
+	Ask     func(ctx context.Context, question accesswire.Question) (accesswire.Answer, error)
+	Clock   clock.Clock
+	Log     *slog.Logger
+	Metrics *Metrics
 
 	failing, contradicted bool
 }
@@ -43,6 +46,7 @@ func (f *Follower) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		f.Metrics.count(applied.Outcome, err)
 		f.tell(applied.Outcome, err)
 		wait := applied.Wait
 		if err != nil {
@@ -63,11 +67,16 @@ func (f *Follower) round(ctx context.Context) (Applied, error) {
 	defer cancel()
 	answer, err := f.Ask(asking, pending.Question)
 	if err != nil {
+		if _, known := errors.AsType[Cause](err); !known {
+			err = fmt.Errorf("%w: %w", NoAnswer, err)
+		}
 		return Applied{}, err
 	}
 	storing, cancel := f.Clock.WithTimeout(ctx, storeLasts)
 	defer cancel()
-	return f.Store.Apply(storing, pending, answer, f.Keys)
+	applied, err := f.Store.Apply(storing, pending, answer, f.Keys)
+	f.Metrics.contactAt(applied.ContactAt)
+	return applied, err
 }
 
 func (f *Follower) begin(ctx context.Context) (Pending, error) {
@@ -76,7 +85,9 @@ func (f *Follower) begin(ctx context.Context) (Pending, error) {
 	if err := f.Store.ResumeCuts(reading); err != nil {
 		return Pending{}, err
 	}
-	return f.Store.BeginRead(reading)
+	pending, err := f.Store.BeginRead(reading)
+	f.Metrics.contactAt(pending.ContactAt)
+	return pending, err
 }
 
 func (f *Follower) expire(ctx context.Context) error {

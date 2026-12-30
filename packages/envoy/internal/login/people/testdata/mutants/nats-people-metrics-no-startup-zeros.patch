@@ -1,0 +1,19 @@
+# nats-people-metrics-no-startup-zeros: the counts of answers and failures are absent until their first round.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/counts
+--- a/packages/envoy/internal/login/people/metrics.go
++++ b/packages/envoy/internal/login/people/metrics.go
+@@ -69,13 +69,6 @@
+ 		contact: registry.NewGauge("broker_nats_access_list_contact_timestamp_seconds",
+ 			"When the question was sent that Dispatch's newest usable answer is to, by the clock of the login's database, as sign-ins count it: with the cut of connections on, no answer whose cuts have not begun. 0 before the first."),
+ 	}
+-	for _, outcome := range []accesswire.Outcome{accesswire.Current, accesswire.Renumbered, accesswire.NewList, accesswire.ListMissing,
+-		accesswire.Late, accesswire.Contradicts, accesswire.Unknown} {
+-		m.answers.Declare([2]string{"outcome", string(outcome)})
+-	}
+-	for _, cause := range []Cause{Locked, Unavailable, NoAnswer, BadAnswer, IdentityRefused, Database, CutsNotBegun} {
+-		m.failures.Declare([2]string{"cause", string(cause)})
+-	}
+ 	return m
+ }
+ 

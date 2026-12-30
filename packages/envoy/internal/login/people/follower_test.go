@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,12 +23,13 @@ type answering func(accesswire.Question) (accesswire.Answer, error)
 
 type followed struct {
 	applying
-	clock   *clocktest.Fake
-	asked   chan accesswire.Question
-	answers chan answering
-	log     *logtest.Recorder
-	stop    context.CancelFunc
-	ended   chan struct{}
+	clock    *clocktest.Fake
+	asked    chan accesswire.Question
+	answers  chan answering
+	log      *logtest.Recorder
+	registry *metrics.Registry
+	stop     context.CancelFunc
+	ended    chan struct{}
 }
 
 func follow(t *testing.T, a applying) *followed {
@@ -35,9 +37,9 @@ func follow(t *testing.T, a applying) *followed {
 	ctx, stop := context.WithCancel(context.Background())
 	f := &followed{
 		applying: a, clock: clocktest.New(time.Unix(1_800_000_000, 0)), asked: make(chan accesswire.Question, 64),
-		answers: make(chan answering), log: &logtest.Recorder{}, stop: stop, ended: make(chan struct{}),
+		answers: make(chan answering), log: &logtest.Recorder{}, registry: metrics.New(), stop: stop, ended: make(chan struct{}),
 	}
-	follower := &people.Follower{Store: a.store, Keys: a.keys, Clock: f.clock, Log: slog.New(f.log), Ask: func(asking context.Context, question accesswire.Question) (accesswire.Answer, error) {
+	follower := &people.Follower{Store: a.store, Keys: a.keys, Clock: f.clock, Log: slog.New(f.log), Metrics: people.NewMetrics(f.registry), Ask: func(asking context.Context, question accesswire.Question) (accesswire.Answer, error) {
 		f.asked <- question
 		select {
 		case answer := <-f.answers:
