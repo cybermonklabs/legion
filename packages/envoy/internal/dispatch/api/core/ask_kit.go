@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -57,12 +56,20 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
-func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) {
-	NoteActorSession(r, session, supplied)
+func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	return k.writeAsSession(r, caller, session, supplied)
 }
 
-func (k AskKit) ChargeActing(r *http.Request, session string) {
-	accesslog.NoteActingSession(r.Context(), session)
+func (k AskKit) ChargeActing(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	return k.actThroughSession(r, caller, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
