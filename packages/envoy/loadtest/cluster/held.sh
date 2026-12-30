@@ -171,7 +171,7 @@ snapshot_adopt() {
 }
 
 cmd_snapshot() {
-  parse "namespace run private-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
+  parse "namespace run private-projects public-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
   positional 0 "no positional arguments"
   local name=${OPT[name]:-} said
   if [ -n "${OPT[delete]:-}" ]; then
@@ -325,11 +325,15 @@ held_wait() {
 }
 
 held_words() {
-  local word last="" words=()
+  local word hide="" words=()
   for word; do
-    [ "$last" != --private-projects ] || word="(not printed)"
+    case $word in
+      --private-projects) hide=1 ;;
+      --private-projects=*) word="--private-projects=(not printed)" hide=1 ;;
+      --*) hide="" ;;
+      *) [ -z "$hide" ] || word="(not printed)" ;;
+    esac
     words+=("$word")
-    last=$word
   done
   printf '%s\n' "${words[*]}"
 }
@@ -375,7 +379,7 @@ held_window_options() {
   for ((i = 1; i < ${#words[@]}; i += 2)); do
     flag=${words[i]#--}
     [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas " == *" $flag "* && $flag != db-reading ]] ||
-      die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
+      die "tenfold: window ${words[0]} takes no ${words[i]%%=*}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
     case $flag in
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
@@ -696,7 +700,7 @@ held_take_over() {
   ensure_daemons
   held_postgres_private
   put_loadgen
-  [ "$(state '.steps.copy.ended_at != null and .steps.copy.passed_over != true')" != true ] || held_copy_check
+  [ "$(state '[.steps.copy, .steps.start] | any(.ended_at != null and .passed_over != true)')" != true ] || held_copy_check
   [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
   for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||
@@ -719,7 +723,10 @@ cmd_next() {
     down) [[ "${inner[*]}" =~ ^down(\ --discard-copy)?$ ]] || die "next: down takes no argument but --discard-copy" ;;
     window) valid step "${inner[1]:-}" || die "next: window needs a NAME of letters, digits, '.', '_' and '-'" ;;
     restore | copy | snapshot | start | replay-mix) ;;
-    *) die "next: '${inner[0]:-}' is no command of a held tenfold: give repeat, go-on, window, restore, copy, snapshot, start, replay-mix, release or down after --" ;;
+    *)
+      a=${inner[0]:-}
+      die "next: '${a%%=*}' is no command of a held tenfold: give repeat, go-on, window, restore, copy, snapshot, start, replay-mix, release or down after --"
+      ;;
   esac
   use_run
   [ -f "$RUN_DIR/held" ] || die "next: tenfold holds run $RUN only where its log says HOLD, and it does not now; nothing was given to it"

@@ -492,6 +492,20 @@ migrate_said() {
   fi
   echo "$status" >"$at.exit"
 }
+# loadgen copy's answer where FAKE_COPY_PROJECTS names the projects that the copy's database holds.
+public_projects_fake() {
+  local closed
+  [ -n "${FAKE_COPY_PROJECTS:-}" ] || return 0
+  if [[ $1 != *" -public-projects /work/public-projects.json "* ]]; then
+    echo "loadgen copy: -public-projects FILE is required on production's data" >&2
+    return 1
+  fi
+  closed=$(jq --arg held "$FAKE_COPY_PROJECTS" '($held | split(",")) - .public_projects | length' "$FAKE_DIR/runner/work/public-projects.json") || return 1
+  [ "$closed" = 0 ] || {
+    echo "loadgen copy: projects of this copy that are not public in production, as read at 2026-12-19T03:00:00Z: $closed; delete this copy and take a newer recovery point" >&2
+    return 1
+  }
+}
 job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 case $verb in
   get)
@@ -1201,6 +1215,7 @@ case $verb in
           echo 'loadgen copy: copy-id is not a complete copy in public.loadtest_copy_progress (a foreign or unfinished copy)' >&2
           exit 1
         fi
+        public_projects_fake "$c" || exit 1
         if [ -n "${FAKE_SCRUB_PROJECTS:-}" ]; then
           if [[ $c != *'-private-projects "$2"'* ]] ||
             [ "$(tr ',' '\n' <<<"${cmd[-1]}" | sort -u)" != "$(tr ',' '\n' <<<"$FAKE_SCRUB_PROJECTS" | sort -u)" ]; then
@@ -1338,6 +1353,11 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        if [[ $c == *"/work/loadgen copy -make-rank-copy "* || $c == *"# copy-multiply"* ]]; then
+          mkdir -p "$FAKE_DIR/runner"
+          rm -f -- "$FAKE_DIR/runner/refused-${cmd[4]}"
+          public_projects_fake "$c" || : >"$FAKE_DIR/runner/refused-${cmd[4]}"
+        fi
         if [ "${cmd[5]:-} ${cmd[6]:-}" = "/work/loadgen run" ]; then
           jq -nc '$ARGS.positional' --args -- "${cmd[@]:4}" >>"$FAKE_DIR/runner-argv.jsonl"
         fi
@@ -1555,6 +1575,7 @@ case $verb in
       *"to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"*) echo f
         ;;
       *"public.loadtest_replay_ids"*) cat "$FAKE_DIR/replay-ids" ;;
+      *"select exists (select from projects)"*) echo "${FAKE_HOLDS_PROJECTS:-f}" ;;
       *"datname = 'dispatch_seed'"*) if [ -f "$FAKE_DIR/seeded" ]; then echo 1; else echo 0; fi ;;
       *"rename to dispatch_seed"*) : >"$FAKE_DIR/seeded" ;;
       *"datname = 'dispatch_replay'"*) if [ -f "$FAKE_DIR/replay-template" ]; then echo 1; else echo 0; fi ;;
@@ -1740,6 +1761,11 @@ case $verb in
             echo 'cat: /work/logs: No such file or directory' >&2
             exit 1
           fi
+        fi
+        refused=${c#cat /work/logs/}
+        if [ -e "$FAKE_DIR/runner/refused-${refused%.rc}" ]; then
+          echo 1
+          exit 0
         fi
         # FAKE_RC_FAIL_JOB=NAME: the runner job NAME records exit status 1.
         if [ -n "${FAKE_RC_FAIL_JOB:-}" ] && [ "$c" = "cat /work/logs/$FAKE_RC_FAIL_JOB.rc" ]; then
@@ -3033,7 +3059,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags tree-fill-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags tree-fill-refusals scrub-identity-run-job "
 check_part_end() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
   marked_processes_gone term >/dev/null || true
@@ -4918,8 +4944,15 @@ pass "a refused target never starts Dispatch: with a refusing guard no kubectl c
 }
 
 readonly copy_recovery=2026-12-01T04:00:00Z copy_build_start=2026-12-01T05:00:00Z
+public_projects_at() {
+  local at=$1
+  shift
+  jq -n --argjson at "$at" '{read_at: ($at | todateiso8601), public_projects: $ARGS.positional}' --args "$@"
+}
+readonly public_projects=$tmp/public-projects.json
+public_projects_at "$(date +%s)" ACME BETA LATER >"$public_projects"
 # shellcheck disable=SC2054 # ACME,BETA is one --private-projects flag value, not two elements
-copy_args=(--multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start")
+copy_args=(--multiple 10 --private-projects ACME,BETA --public-projects "$public_projects" --recovery-point "$copy_recovery" --build-start "$copy_build_start")
 readonly -a pod_dsn_env=("DSN_HOST=postgres.$ns.svc" DSN_PORT=5432 DSN_USER=dispatch "DSN_PASSWORD=$cloudsql_pw"
   DSN_SSLMODE=disable DSN_INSTANCE=postgres)
 readonly restore_bucket=example-dump-bucket restore_prefix=dumps/2026-12-19T03:00:00Z/
@@ -5404,6 +5437,7 @@ replay_mix_setup() {
   ((RC == 0)) || fail "replay-mix setup: up --database cloudsql exited $RC: $(cat "$tmp/out")"
   run=$(jq -r .data.run "$fake/lock.json")
   run_dir=$LOADTEST_CLUSTER_ROOT/$run
+  identity_state '.checked_copy = "copy-20261201T040000Z-m10"'
   base=$(wc -l <"$fake/kubectl.log")
 }
 
@@ -6341,7 +6375,7 @@ local mixfile=$tmp/run-job-mix.json
   printf '"}\n'
 } >"$mixfile"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -6371,7 +6405,7 @@ echo '{"day": "2026-12-01", "source": "a test", "lines": ["chat"]}' >"$chatfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["gateway"]}' >"$gwfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": [{"message": "mw"}]}' >"$mwfile"
 run_cluster run-job --name lt-20261203t010101-ef56 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 \
-  -- tenfold --mix "$mixfile" --chat-sample "$chatfile" --gateway-sample "$gwfile" --merge-window-sample "$mwfile" --github-fake sample --dump-bucket example-dump-bucket
+  -- tenfold --public-projects "$public_projects" --mix "$mixfile" --chat-sample "$chatfile" --gateway-sample "$gwfile" --merge-window-sample "$mwfile" --github-fake sample --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job -- tenfold --chat-sample --gateway-sample --merge-window-sample exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job with the samples did not print valid YAML: $(cat "$tmp/out")"
 cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -6404,7 +6438,7 @@ jq -e --arg p "$mountdir/github-fake-graphql-costs/${costs##*/}" '
     and ($pod.containers[0].volumeMounts | any(.name == "run-job-files" and .readOnly == true))
     and ($pod.volumes[0].configMap.items | any(.key == "github-fake-graphql-costs" and .path == ("github-fake-graphql-costs/" + ($p | split("/") | last))))' \
   "$tmp/out" >/dev/null || fail "run-job did not mount and forward GraphQL costs under their flag and original base name"
-local -a all_files=(tenfold)
+local -a all_files=(tenfold --public-projects "$public_projects")
 local all_input=$tmp/all-file-input.json
 printf '%s\n' '{"day":"2026-11-30","source":"test","lines":["timing"]}' >"$all_input"
 for flag in "${file_flags[@]}"; do
@@ -6597,18 +6631,23 @@ run_cluster down --namespace "$ns"
 pass "start --reuse-copy rejects malformed copy IDs before checks and refuses foreign or unfinished copies without starting Dispatch"
 }
 
-part_tenfold() {
+tenfold_case() {
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$1
+  export FAKE_FAST_SLEEP=$replay_fast_sleep
+  export "${pod_dsn_env[@]}"
+  mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
+  dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 --private-projects "ACME,BETA" --public-projects "$public_projects")
+  fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+  fake_args=(--github-fake sample --github-fake-image "$fimg"
+    --merge-window-no-record "the test's merge window worker has no record of the day"
+    --webhook-no-record "the test's day holds no delivery")
+}
 
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold
-export FAKE_FAST_SLEEP=$replay_fast_sleep
-export "${pod_dsn_env[@]}"
-local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
-local fimg fake_args dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 --private-projects "ACME,BETA")
-fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
-fake_args=(--github-fake sample --github-fake-image "$fimg"
-  --merge-window-no-record "the test's merge window worker has no record of the day"
-  --webhook-no-record "the test's day holds no delivery")
+part_tenfold_refusals() {
+
+local mix_args dump_args fimg fake_args
+tenfold_case "$tmp/root-tenfold-refusals"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${mix_args[@]}"
 { ((RC != 0)) && grep -qF -- "--github-fake" "$tmp/out"; } ||
   fail "tenfold on production's data without --github-fake did not refuse naming --github-fake: exit $RC: $(cat "$tmp/out")"
@@ -6640,23 +6679,30 @@ local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1
 jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "dispatch-scratch"},
   status: {hard: {"requests.storage": "7032Gi"}, used: {"requests.storage": "0"}}}]}' >"$tmp/quota-tenfold.json"
 FAKE_QUOTA_JSON=$tmp/quota-tenfold.json run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
-  --private-projects ACME,BETA "${fake_args[@]}" "${big_args[@]}"
+  --private-projects ACME,BETA --public-projects "$public_projects" "${fake_args[@]}" "${big_args[@]}"
 { ((RC != 0)) && grep -qF "up: the run's claims (data-postgres-0 6426Gi, nats-js-nats-0 214Gi, nats-js-nats-1 214Gi, nats-js-nats-2 214Gi, the restore Job's stage 20Gi: 7088Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 0Gi used, 7032Gi free; nothing was created; its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
   fail "tenfold took hub claims for a 14 h window and its restore's stage that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 export FAKE_LOADGEN_FAIL=schedule-check
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
-  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}" --schedule "$replay_schedule_file" --schedule-start-minute 39
+  --private-projects ACME,BETA --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}" --schedule "$replay_schedule_file" --schedule-start-minute 39
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF "tenfold: loadgen schedule-check refused --schedule '$replay_schedule_file'; nothing was started: fake loadgen: schedule-check failed" "$tmp/out"; } ||
   fail "tenfold went on past its loadgen's refusal of the schedule: exit $RC: $(tail -n 3 "$tmp/out")"
 grep -qxF -- "schedule-check -schedule $replay_schedule_file -schedule-start-minute 39 -duration 2m -mix $replay_mix_file -mix-hour peak" "$fake/loadgen.log" ||
   fail "tenfold did not give loadgen schedule-check the run's schedule, window, mix and hour: $(grep '^schedule-check' "$fake/loadgen.log")"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold created something or took the lock before loadgen schedule-check refused its schedule"
+pass "tenfold refuses production's data without --github-fake before external work, requires the webhook rates or their no-record reason with the fake, and leaves --merges-per-day optional; its refusals come before anything is created, loadgen schedule-check's of the schedule among them"
+}
+
+part_tenfold() {
+
+local mix_args dump_args fimg fake_args
+tenfold_case "$tmp/root-tenfold"
 local before=0 from
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
-  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}" --accept-dump "$restore_snapshot" --accept-dump-reason "the first run's dump"
+  --private-projects ACME,BETA --public-projects "$public_projects" "${fake_args[@]}" "${mix_args[@]}" --accept-dump "$restore_snapshot" --accept-dump-reason "the first run's dump"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
 grep -qF -- " -copy-id" "$fake/runner-starts" && grep -qF -- " -accept-dump $restore_snapshot -accept-dump-reason 'the first run'\\''s dump'" "$fake/runner-starts" ||
   fail "tenfold's multiply does not take the accepted dump: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
@@ -6708,9 +6754,13 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
   fail "tenfold ran loadgen judge; the judge runs in the issue pod, not in the Job"
 grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
+pass "tenfold runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge"
+}
 
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-cloudsql
+part_tenfold_cloudsql() {
+
+local mix_args dump_args fimg fake_args scheduled_start
+tenfold_case "$tmp/root-tenfold-cloudsql"
 export "${dsn_sentinel_env[@]}"
 started=$EPOCHSECONDS
 LOADTEST_JOB_DEADLINE_SECONDS=216000 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${fake_args[@]}" "${mix_args[@]}" \
@@ -6737,7 +6787,7 @@ grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects 
   fail "tenfold's multiply on the outside database lacks -multiple 10, -recovery-point and -build-start: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "tenfold on a database outside the pod ran loadgen pod-cpu"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --database cloudsql did not run down"
-pass "tenfold refuses production's data without --github-fake before external work, requires the webhook rates or their no-record reason with the fake, and leaves --merges-per-day optional; it runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge; on a database outside the pod it restores nothing; its refusals come before anything is created, loadgen schedule-check's of the schedule among them; its measured run carries -schedule and -schedule-start-minute only when --schedule is given, with the schedule's bytes copied into the step, after loadgen replay-plan checked the schedule against the new copy's record; in a run-job Job its multiply ends before the Job's deadline by the time the steps after it may take, the replay's window among them"
+pass "tenfold on a database outside the pod restores nothing; its measured run carries -schedule and -schedule-start-minute only when --schedule is given, with the schedule's bytes copied into the step, after loadgen replay-plan checked the schedule against the new copy's record; in a run-job Job its multiply ends before the Job's deadline by the time the steps after it may take, the replay's window among them"
 }
 
 part_tenfold_github_fake() {
@@ -7040,13 +7090,13 @@ local reuse5=$tmp/tenfold-reuse-copy-m5.json phase_args=(--background-multiple 1
 jq '. + {multiple: 5}' "$reuse_file" >"$reuse5"
 for bad in "$reuse_file|tenfold: --reuse-copy '$reuse_file' records no multiple, which --background-multiple is held to" \
   "$reuse5|tenfold: --background-multiple 10 is above the copy's multiple 5 (--reuse-copy '$reuse5')"; do
-  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "${bad%%|*}" --private-projects ACME,BETA "${phase_args[@]}" \
+  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "${bad%%|*}" --private-projects ACME,BETA --public-projects "$public_projects" "${phase_args[@]}" \
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold --reuse-copy took a phase it cannot hold to the copy's multiple: $(tail -n 3 "$tmp/out")"
   no_create || fail "tenfold created something before refusing a phase above the reused copy's multiple"
 done
 export FAKE_LOADGEN_FAIL=replay-plan
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" --private-projects ACME,BETA \
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" --reuse-copy "$reuse_file" --private-projects ACME,BETA --public-projects "$public_projects" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfr --schedule "$replay_schedule_file"
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF "tenfold: loadgen replay-plan -source mix refused --schedule '$replay_schedule_file' with the copy's record $reuse_file; nothing was started: fake loadgen: replay-plan failed" "$tmp/out"; } ||
@@ -7055,7 +7105,7 @@ grep -qxF -- "replay-plan -source mix -schedule $replay_schedule_file -schedule-
   fail "tenfold --reuse-copy did not give loadgen replay-plan the reused copy's record: $(grep '^replay-plan' "$fake/loadgen.log")"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy created something or took the lock before loadgen replay-plan refused its schedule"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" "${fake_args[@]}" \
-  --reuse-copy "$reuse_file" --private-projects ACME,BETA \
+  --reuse-copy "$reuse_file" --private-projects ACME,BETA --public-projects "$public_projects" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
@@ -8910,7 +8960,8 @@ pass "all's synopsis in cluster.sh --help names each of up's flags that all refu
 
 part_run_job_files_sum() {
 
-local image mix=$tmp/sum-mix.json chat=$tmp/sum-chat.json schedule=$tmp/sum-schedule.json total
+local image mix=$tmp/sum-mix.json chat=$tmp/sum-chat.json schedule=$tmp/sum-schedule.json total public_bytes
+public_bytes=$(wc -c <"$public_projects")
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 reset_fake
 head -c 600000 /dev/zero | tr '\0' x >"$mix"
@@ -8921,20 +8972,20 @@ run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --act
 grep -qF "the files the cluster.sh args name are 1200000 bytes together (--mix '$mix' 600000 bytes, --reuse-copy '$chat' 600000 bytes), over the 1 MiB (1048576 bytes)" "$tmp/out" ||
   fail "run-job's refusal of files over 1 MiB together does not name each file and the sum: $(cat "$tmp/out")"
 head -c 524288 /dev/zero | tr '\0' x >"$mix"
-head -c 524288 /dev/zero | tr '\0' x >"$chat"
+head -c $((524288 - public_bytes)) /dev/zero | tr '\0' x >"$chat"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --dump-bucket example-dump-bucket
 ((RC == 0)) || fail "run-job refused files of exactly 1048576 bytes together: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
-[ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the two files' 1048576 bytes: $total"
+[ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the files' 1048576 bytes: $total"
 printf x >"$schedule"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 { ((RC != 0)) && grep -qF '1048577 bytes together' "$tmp/out" && grep -qF -- "--schedule '$schedule' 1 bytes" "$tmp/out"; } ||
   fail "run-job omitted the schedule from the combined 1 MiB bound"
-head -c 524287 /dev/zero | tr '\0' x >"$chat"
+head -c $((524287 - public_bytes)) /dev/zero | tr '\0' x >"$chat"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
-  -- tenfold --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
+  -- tenfold --public-projects "$public_projects" --mix "$mix" --reuse-copy "$chat" --schedule "$schedule"
 ((RC == 0)) || fail "run-job refused an exact 1 MiB total including the schedule: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
 [ "$total" = 1048576 ] || fail "run-job lost bytes from the exact-limit files including the schedule: $total"

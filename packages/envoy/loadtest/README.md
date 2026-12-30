@@ -230,7 +230,9 @@ Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` to reuse a finished copy (`start`, `tenfold`); a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
-Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy`, `snapshot`, `copy --resume` and `tenfold` also hold a finished copy to the projects that are private today, which `--private-projects` names.
+Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy`, `snapshot`, `copy --resume` and `tenfold` also hold a finished copy to its `--private-projects`: `none`, or the keys of the projects switched to private since the recovery point.
+The digests cover neither what the scrub calls in Dispatch's own packages, above all the document reader, nor the migrations, whose check and enum words the scrub keeps.
+Before another image reuses a copy, compare both between the two commits; where they differ in what the scrub uses, restore the dump afresh and scrub it again.
 A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
@@ -264,6 +266,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 2. Set `mix_file` to the mix JSON, export `LEGION_ISSUE` for the lock and pin the Job, Dispatch, listener and any `--nats-image` image by digest. `run-job` prints `tenfold`'s manifest, whose ConfigMap holds local inputs and the sample fields `loadgen sample-filter` keeps for the stand-in.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`; `--seed` replaces the restore with synthetic data.
+   `--private-projects none` says that no project is private beyond those that the restored database marks private, which the copy finds by itself, and that you checked that none was switched to private since the recovery point; for one that was, restore from a newer recovery point, since `run-job` refuses a key.
    On a dump, a step that fails after the load keeps the copy and prints a line that starts `HOLD:`; `cluster.sh next` repeats that step, goes on or ends the run, and `--take-over` gives the held copy to a new Job.
    When the NATS image or volume differs from *state.json*, take-over's `bus` step checks quota with the old claims freed, stops the copy and unfinished window's clients, and replaces the hub and claims through `up`'s apply.
    A changed listener image or a run made with one listener also runs the step, applying both listeners before the hold; matching recorded settings skip it.
@@ -279,7 +282,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
      --active-deadline-seconds "$deadline_seconds" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
-     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --dump-stage-gib 500 --private-projects "$private_keys" \
+     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --dump-stage-gib 500 --private-projects none \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple 10 --registered-session-multiple 1 --mix-hour peak --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
