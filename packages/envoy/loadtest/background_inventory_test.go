@@ -47,17 +47,19 @@ var serverStartLoops = map[string]string{
 	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":            "search index build",
 	"startStoreLoops: api.RunIndexRetirement":                            "index retirement",
 	"startStoreLoops: schemanodes.Installer.Run":                         "schema installer",
-	"startStoreLoops: api.RunEmbeddingProjectKeyFill":                    "embedding project-key fill",
 	"startStoreLoops: api.RunMeaningVectorsFill":                         "meaning vectors fill",
 	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":       "meaning vector index build",
 	"startStoreLoops: api.RunMeaningVectorPrewarm":                       "meaning vector prewarm",
 	"startStoreLoops: api.RunSearchItemsWorker":                          "search items worker",
 	"startStoreLoops: api.RunFileTextExtractor":                          "file text extractor",
-	"startStoreLoops: api.RunSearchWordCountsFill":                       "search items fill",
-	"startStoreLoops: api.RunPriorityMembersFill":                        "priority members fill",
-	"startStoreLoops: api.RunIssueResolvedFill":                          "issue_resolved fill",
-	"startStoreLoops: api.RunPriorityMembersFieldsFill":                  "priority members fields fill",
-	"startStoreLoops: api.RunPriorityMembersOrderFill":                   "priority members order fill",
+	"startStoreLoops: api.RunSearchWordCountsFill":                       "search word counts walk",
+	"startStoreLoops: api.RunBM25CountsFill":                             "BM25 counts fill",
+	"startStoreLoops: api.RunSearchIndexCompaction":                      "search index compaction",
+	"startStoreLoops: sampler.Run":                                       "database sampler",
+	"startStoreLoops: sizes.Run":                                         "table sizes",
+	"startStoreLoops: sizes.RunOn":                                       "table sizes",
+	"startLateBackgroundLoops: api.RunDeliveryResume":                    "delivery resume",
+	"serve: embedqueue.RunReport":                                        "search coverage report",
 	"startStoreLoops: mergewindow.RunJournalPrune":                       "merge window journal prune",
 	"startStoreLoops: documentService.RunSettlementResumption":           "settlement resumption",
 	"startStoreLoops: runRoomSync":                                       "room sync",
@@ -143,13 +145,15 @@ var serverLeaseLoops = map[string]string{
 	"delivery reconcile":                   "delivery reconcile",
 	"maintenance sweep":                    "maintenance sweep",
 	"process registry prune":               "registry prune",
-	"embeddings project key fill":          "embedding project-key fill",
 	"meaning vectors fill":                 "meaning vectors fill",
-	"search items fill":                    "search items fill",
 	"text tree fill":                       "display tree fill",
 	"check states":                         "check states settler",
 	"boot repairs":                         "boot repairs",
 	"Legion facts":                         "Legion facts",
+	"BM25 counts fill":                     "BM25 counts fill",
+	"search word counts walk":              "search word counts walk",
+	"search coverage report":               "search coverage report",
+	"delivery resume":                      "delivery resume",
 }
 
 func serverLeases(dir string) (map[string][]string, error) {
@@ -161,28 +165,43 @@ func serverLeases(dir string) (map[string][]string, error) {
 	leases := map[string][]string{}
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok || err != nil {
+			spec, ok := node.(*ast.ValueSpec)
+			if !ok || err != nil || len(spec.Names) != 1 || spec.Names[0].Name != "jobs" || len(spec.Values) != 1 {
 				return err == nil
 			}
-			if fn, named := call.Fun.(*ast.Ident); !named || fn.Name != "reserve" {
+			table, ok := spec.Values[0].(*ast.CompositeLit)
+			if !ok {
 				return true
 			}
-			p := fset.Position(call.Pos())
-			at := filepath.Base(p.Filename) + ":" + strconv.Itoa(p.Line)
-			var lit *ast.BasicLit
-			if len(call.Args) == 1 {
-				lit, _ = call.Args[0].(*ast.BasicLit)
+			for _, element := range table.Elts {
+				p := fset.Position(element.Pos())
+				at := filepath.Base(p.Filename) + ":" + strconv.Itoa(p.Line)
+				entry, keyed := element.(*ast.KeyValueExpr)
+				var job *ast.CompositeLit
+				if keyed {
+					job, _ = entry.Value.(*ast.CompositeLit)
+				}
+				if job == nil || len(job.Elts) != 4 {
+					err = fmt.Errorf("%s: a row of jobs is not a job with its name, roles, lease callers and duties", at)
+					return false
+				}
+				callers, listed := job.Elts[2].(*ast.CompositeLit)
+				if !listed {
+					continue
+				}
+				for _, caller := range callers.Elts {
+					lit, literal := caller.(*ast.BasicLit)
+					if !literal || lit.Kind != token.STRING {
+						err = fmt.Errorf("%s: jobs names a lease caller by something other than a string literal", at)
+						return false
+					}
+					var name string
+					if name, err = strconv.Unquote(lit.Value); err != nil {
+						return false
+					}
+					leases[name] = append(leases[name], at)
+				}
 			}
-			if lit == nil || lit.Kind != token.STRING {
-				err = fmt.Errorf("%s: reserve takes a lease named by something other than one string literal", at)
-				return false
-			}
-			var name string
-			if name, err = strconv.Unquote(lit.Value); err != nil {
-				return false
-			}
-			leases[name] = append(leases[name], at)
 			return true
 		})
 	}

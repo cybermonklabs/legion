@@ -188,7 +188,7 @@ func documentCompactionReads(t *testing.T) []string {
 					}
 				case key.Name == "Read":
 					ast.Inspect(kv.Value, func(m ast.Node) bool {
-						if id, ok := m.(*ast.Ident); ok && id.Name == "docsCompactionNote" {
+						if id, ok := m.(*ast.Ident); ok && id.Name == "DocsCompactionNote" {
 							notes = true
 						}
 						return true
@@ -219,7 +219,7 @@ func TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction(t
 	t.Parallel()
 	patterns := documentCompactionReads(t)
 	if len(patterns) == 0 {
-		t.Fatal("read no route whose read class names docsCompactionNote: the server marks a compaction-queuing read elsewhere now")
+		t.Fatal("read no route whose read class names core.DocsCompactionNote: the server marks a compaction-queuing read elsewhere now")
 	}
 	if !slices.Contains(patterns, phaseDocumentRead) {
 		t.Errorf("step 1 reads each owed document at GET %s, which is no route whose read queues the document's compaction (%v)", phaseDocumentRead, patterns)

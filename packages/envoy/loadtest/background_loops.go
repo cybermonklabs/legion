@@ -438,14 +438,14 @@ var backgroundOutLoops = []backgroundOut{
 	{"commit stamps", "carries each commit's stamp to this process's live deliveries, in memory (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},
 	{"database time shares", "logs each caller's share of this process's database time once a minute has ended, from counters in memory (internal/dispatch/accesslog/shares.go's Shares.Run); per-process state, which no write owes work"},
 	{"embedding keep-warm", "sends one short query after this process's embedding host has been idle for its configured interval, which any call to that host restarts " +
-		"(internal/dispatch/embed/keepwarm.go's KeepWarm, cmd/dispatch/embedder.go's startKeepWarm); it owes no stored work and its calls do not grow with the data or load. " +
+		"(internal/dispatch/embed/keepwarm.go's KeepWarm, cmd/dispatch/startup_http.go's prepareServer); it owes no stored work and its calls do not grow with the data or load. " +
 		"The copy leaves its interval unset because stub-embed's answer times do not depend on host idle time"},
 	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go's startPush, cmd/dispatch/settings_push.go's collectPushSettings), as production's settings and the copy's do, " +
 		"and owes a push only to a browser push_subscriptions holds (internal/dispatch/push/deliveries.go's Sender.reconcile); the copy omits push_subscriptions (copyRules) and the replay writes none (mixBodyGens), so the copy owes it no delivery"},
-	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/artifacts.go's server.storeArtifact), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, " +
+	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/core/artifacts.go's Server.storeArtifact), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, " +
 		"whose failed reads back off up to a day (internal/dispatch/store/file_text.go's Store.ExtractFileTexts), and the copy carries none of them (copyRules' file_text)"},
 	{"GitHub reads copy", "this process's copy of the GitHub read attempts, loaded again at each record (cmd/dispatch/startup_github_loops.go's startGitHubLoops); per-process state"},
-	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/github_snippet_eviction.go's server.runGitHubSnippetEvictions); per-process memory"},
+	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/github/github_snippet_eviction.go's Server.RunGitHubSnippetEvictions); per-process memory"},
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"service token discovery", "a boot pass with retries that reads the service token issuers (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
 	{"ClickHouse event store", "applies the event store's ClickHouse migrations, retrying until they apply, and then keeps the store's copy of each project's visibility and repositories current at each project change and every minute " +
@@ -454,18 +454,18 @@ var backgroundOutLoops = []backgroundOut{
 	{"index retirement", "drops the indexes the release retires once the process serves, trying again each minute until none stands, and then stops (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/index_retirement.go's RunIndexRetirement): only a release that retires an index owes it work"},
 	{"meaning vector index build", "builds each project's meaning vector partition and indexes once (internal/dispatch/api/meaning_vectors_indexes.go's RunMeaningVectorIndexBuild): only a new project owes it a build"},
 	{"meaning vector prewarm", "reads into shared buffers each meaning graph the database does not record warm, with the relations and rows its scope names, a pass each minute once the meaning_vectors fill is done, in each process with an embedder " +
-		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/meaning_vectors_residency.go's RunMeaningVectorPrewarm); it reads a recorded graph again only once the graph's file node changes, as at a build or a rebuild, and a write that adds to a graph keeps its file node, so the load owes it no read"},
-	{"embedding project-key fill", "a boot fill that stops once its progress row says done; both embedding writes set the key from then on (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
+		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/core/meaning_vectors_residency.go's RunMeaningVectorPrewarm); it reads a recorded graph again only once the graph's file node changes, as at a build or a rebuild, and a write that adds to a graph keeps its file node, so the load owes it no read"},
 	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
-	{"search items fill", "a boot fill of the items stored before the triggers, which stops once its record says done, and after it, on its goroutine, the BM25 counts fill of the long items with no counts " +
-		"or with counts of another fingerprint, which starts once the process serves and stops once its own record says done " +
-		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search_items.go's RunBM25CountsFill), and then the search word counts walk, which counts the rows of each project on the counts' list, " +
-		"each project once from the migration that made the counts, and looks for a listed project every minute (internal/dispatch/api/search_items.go's RunSearchWordCountsFill); " +
-		"the worker drains what writes queue, and the triggers on search_items write the counts of each item a write stores and each project's word counts"},
-	{"priority members fill", "a boot fill of the rows written before the triggers, which stops once priority_members_fill.done reads true (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
-	{"issue_resolved fill", "a boot fill of the issues stored before the triggers (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
-	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
-	{"priority members order fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
+	{"BM25 counts fill", "a boot fill of the long items with no counts or with counts of another fingerprint, which starts once the process serves and stops once its own record says done " +
+		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search_items.go's RunBM25CountsFill); the triggers on search_items write the counts of each item a write stores"},
+	{"search word counts walk", "counts the rows of each project on the counts' list, each project once from the migration that made the counts, and looks for a listed project every minute " +
+		"(internal/dispatch/api/search_items.go's RunSearchWordCountsFill); the triggers on search_items write each project's word counts"},
+	{"search index compaction", "joins the segments that spilled writes leave in the bm25 indexes of search_items, a step at a time (internal/dispatch/api/search_index_compaction.go's RunSearchIndexCompaction): " +
+		"the measured writes make its work as they run, and no table records what it owes"},
+	{"database sampler", "reads the database's state for the process's own series at an interval (internal/dispatch/store/db_sampler.go's DBSampler.Run); no write owes it an item"},
+	{"table sizes", "reads each table's and index's size for the process's own series at an interval (internal/dispatch/store/db_sizes.go's DBSizes.RunOn); no write owes it an item"},
+	{"search coverage report", "writes the search coverage counts to the log each interval, from one worker (internal/dispatch/embedqueue/report.go's RunReport); no write owes it an item"},
+	{"delivery resume", "settles the deliveries that a stopped process left, a leased pass each interval (internal/dispatch/api/maintenance.go's RunDeliveryResume)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go's startTextTreeFill); a write of this build stores its tree"},
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go's startStoreLoops); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go's startBootRepairs)"},

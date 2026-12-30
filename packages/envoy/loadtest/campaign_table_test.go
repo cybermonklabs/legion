@@ -64,18 +64,15 @@ func TestShapeTableRefusesAMissingFieldOrAnUnknownValueByName(t *testing.T) {
 		{"a dispatch_env setting the graph builds' memory", func(m map[string]any) {
 			testTableShapeAt(m, 0)["dispatch_env"] = map[string]any{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": "8GB"}
 		}, []string{"prod-32", "DISPATCH_MEANING_GRAPH_BUILD_MEMORY"}},
-		{"a dispatch_env naming the gauge", func(m map[string]any) {
-			testTableShapeAt(m, 2)["dispatch_env"] = map[string]any{"DISPATCH_DATABASE_GAUGE": "example-project:us-west1:x"}
-		}, []string{"alone-32", "DISPATCH_DATABASE_GAUGE"}},
 		{"a dispatch_env that names no vector arms", func(m map[string]any) {
 			testTableShapeAt(m, 1)["dispatch_env"] = map[string]any{}
 		}, []string{"large-48", "DISPATCH_MEANING_VECTOR_ARMS"}},
 		{"a dispatch_env with the vector arms off", func(m map[string]any) {
 			testTableShapeAt(m, 3)["dispatch_env"] = map[string]any{"DISPATCH_MEANING_VECTOR_ARMS": "off"}
 		}, []string{"n4-48", "DISPATCH_MEANING_VECTOR_ARMS"}},
-		{"a restart setting the upkeep's tables", func(m map[string]any) {
-			testTableShapeAt(m, 0)["restarts"] = []any{"restart:DISPATCH_INDEX_UPKEEP_TABLES=public.meaning_vectors"}
-		}, []string{"prod-32", "DISPATCH_INDEX_UPKEEP_TABLES"}},
+		{"a restart setting the graph builds' workers", func(m map[string]any) {
+			testTableShapeAt(m, 0)["restarts"] = []any{"restart:DISPATCH_MEANING_GRAPH_BUILD_WORKERS=2"}
+		}, []string{"prod-32", "DISPATCH_MEANING_GRAPH_BUILD_WORKERS"}},
 		{"a tier whose memory the campaign does not know", func(m map[string]any) {
 			testTableShapeAt(m, 5)["tier"] = "db-perf-optimized-N-6"
 		}, []string{"ep-32-cache", "db-perf-optimized-N-6", "memory"}},

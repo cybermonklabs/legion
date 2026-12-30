@@ -418,7 +418,8 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 func (f *Fake) repositoryObject(full string) *graphQLObject {
 	return objectOf("Repository", fields{
 		"nameWithOwner":    scalar(full),
-		"databaseId":       scalar(repositoryPayload(full)["id"]),
+		"databaseId":       scalar(f.repositoryID(full)),
+		"fullDatabaseId":   scalar(strconv.FormatInt(f.repositoryID(full), 10)),
 		"visibility":       scalar("PUBLIC"),
 		"isPrivate":        scalar(false),
 		"defaultBranchRef": object(func() *graphQLObject { return f.refObject(full, defaultBranch) }),
@@ -595,6 +596,7 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		})
 	}
 	return objectOf("PullRequest", fields{
+		"fullDatabaseId":    scalar(strconv.FormatInt(facts.id, 10)),
 		"number":            scalar(number),
 		"state":             scalar(state),
 		"title":             scalar(facts.title),
@@ -604,8 +606,9 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"lastEditedAt":      scalar(nil),
 		"mergedAt":          scalar(merged),
 		"headRefOid":        scalar(head),
-		"headRefName":       scalar("head-" + strconv.Itoa(number)),
+		"headRefName":       scalar(headBranch(number)),
 		"baseRefName":       scalar("main"),
+		"baseRefOid":        scalar(f.branchSHA(full, defaultBranch)),
 		"isCrossRepository": scalar(false),
 		"isDraft":           scalar(false),
 		"mergeable":         scalar("MERGEABLE"),
@@ -624,6 +627,12 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"repository": object(func() *graphQLObject { return f.repositoryObject(full) }),
 		"author":     object(func() *graphQLObject { return userObject(author) }),
 		"labels":     connection("LabelConnection", func() []*graphQLObject { return labels }, func() *graphQLObject { return objectOf("Label", fields{"name": scalar("label")}) }, nil),
+		"reviewRequests": connection("ReviewRequestConnection", func() []*graphQLObject {
+			if ReviewCount(head) > 0 {
+				return nil
+			}
+			return []*graphQLObject{reviewRequestObject()}
+		}, reviewRequestObject, nil),
 		"latestOpinionatedReviews": connection("PullRequestReviewConnection", func() []*graphQLObject {
 			reviews := make([]*graphQLObject, ReviewCount(head))
 			for i := range reviews {
@@ -648,6 +657,8 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 			func() *graphQLObject { return f.pullRequestCommitObject(full, head) }, nil),
 	})
 }
+
+func reviewRequestObject() *graphQLObject { return objectOf("ReviewRequest", fields{}) }
 
 func (f *Fake) testMergeObject(full string, number int, head string) *graphQLObject {
 	base := f.branchSHA(full, defaultBranch)

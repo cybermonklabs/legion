@@ -11655,8 +11655,6 @@ for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--pre
   "--production-env dispatch_x=1|--production-env 'dispatch_x=1' is not NAME=VALUE" \
   "--production-env DISPATCH_A=1 --production-env DISPATCH_A=2|--production-env names DISPATCH_A twice" \
   "--dispatch-env DISPATCH_A=1 --production-env DISPATCH_A=2|--dispatch-env and --production-env both name DISPATCH_A" \
-  "--database-gauge-project Example_Project|--database-gauge-project 'Example_Project' is not a Google project id" \
-  "--database-gauge-project example-project --production-env DISPATCH_DATABASE_GAUGE=a:b:c|--database-gauge-project composes DISPATCH_DATABASE_GAUGE" \
   "--graph-bound issue=5100|--graph-bound 'issue=5100' is not KIND>N or KIND>=N" "--graph-bound Issue>5100|--graph-bound 'Issue>5100' is not KIND>N or KIND>=N" \
   "--graph-bound issue>-1|--graph-bound 'issue>-1' is not KIND>N or KIND>=N" "--graph-wait 1h|shape takes no --graph-wait" \
   "--prewarm-at 30s|--prewarm-at belongs to --prewarm" "--flag effective_cache_size=100GB|keeps Cloud SQL's default effective_cache_size" \
@@ -12035,19 +12033,18 @@ pass "a stop step may carry server settings (stop:NAME=VALUE): after a step with
 }
 
 readonly production_settings=(DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS
-  DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_DATABASE_GAUGE DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_MEANING_PREWARM_SESSIONS)
+  DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE DISPATCH_MEANING_PREWARM_SESSIONS)
 readonly production_flags=(--production-env DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB --production-env DISPATCH_MEANING_GRAPH_BUILD_CPUS=6
   --production-env DISPATCH_MEANING_GRAPH_BUILD_WORKERS=0 --production-env 'DISPATCH_INDEX_UPKEEP_TABLES=public.meaning_vectors_p_*'
-  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3 --database-gauge-project example-project)
+  --production-env DISPATCH_MEANING_PREWARM_SCOPE=graphs --production-env DISPATCH_MEANING_PREWARM_SESSIONS=3)
 
 part_shape_production_env() {
 
-local run_dir first serves gauge pair want f
+local run_dir first serves pair want f
 export FAKE_BUILD_SETTINGS="${production_settings[*]}"
 shape_prewarm_run "$tmp/root-shape-production" "" restart:DISPATCH_MEANING_PREWARM_SESSIONS=3 "${production_flags[@]}"
-gauge=example-project:us-west1:$inst
-want=$(jq -cn --arg g "$gauge" '{DISPATCH_MEANING_GRAPH_BUILD_MEMORY: "96GB", DISPATCH_MEANING_GRAPH_BUILD_CPUS: "6", DISPATCH_MEANING_GRAPH_BUILD_WORKERS: "0",
-  DISPATCH_INDEX_UPKEEP_TABLES: "public.meaning_vectors_p_*", DISPATCH_MEANING_PREWARM_SCOPE: "graphs", DISPATCH_MEANING_PREWARM_SESSIONS: "3", DISPATCH_DATABASE_GAUGE: $g}')
+want=$(jq -cn '{DISPATCH_MEANING_GRAPH_BUILD_MEMORY: "96GB", DISPATCH_MEANING_GRAPH_BUILD_CPUS: "6", DISPATCH_MEANING_GRAPH_BUILD_WORKERS: "0",
+  DISPATCH_INDEX_UPKEEP_TABLES: "public.meaning_vectors_p_*", DISPATCH_MEANING_PREWARM_SCOPE: "graphs", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}')
 first=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b ')
 serves=$(kline 'scale deployment dispatch --replicas 1')
 in_order "first-start=$first" "serves=$serves"
@@ -12064,10 +12061,9 @@ done
   fail "the restart step did not carry DISPATCH_MEANING_PREWARM_SESSIONS=3: $(grep -F 'set env deployment/dispatch' "$fake/kubectl.log")"
 grep -qF "$run_dir/steps/shape/final-metrics-" "$fake/upkeep-runs" 2>/dev/null ||
   fail "loadgen upkeep-lines did not read the Dispatch pods' logs of the run's steps: $(cat "$fake/upkeep-runs" 2>/dev/null)"
-jq -e '.index_upkeep | .in_build == true and .tables_set == true and .gauge_set == true and .rebuilder_started == true and .logs > 0
-  and (has("gauge_not_set") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-  fail "shape.json does not carry upkeep-lines' summary of the index upkeep, in the build, its tables and gauge set: $(jq -c .index_upkeep "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-pass "shape sets each --production-env and the clone's DISPATCH_DATABASE_GAUGE (--database-gauge-project, the clone's region and name) on Dispatch before its first start, where the build's envoy-dispatch settings lists the setting, records each in state.json and shape.json (production_env) with its value and whether it was set, and keeps them for each restart; shape.json carries loadgen upkeep-lines' summary of the index upkeep from the pods' logs of every step, with whether its tables and gauge were set"
+jq -e '.index_upkeep | .in_build == true and .tables_set == true and .rebuilder_started == true and .logs > 0' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not carry upkeep-lines' summary of the index upkeep, in the build, its tables set: $(jq -c .index_upkeep "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "shape sets each --production-env on Dispatch before its first start, where the build's envoy-dispatch settings lists the setting, records each in state.json and shape.json (production_env) with its value and whether it was set, and keeps them for each restart; shape.json carries loadgen upkeep-lines' summary of the index upkeep from the pods' logs of every step, with whether its tables were set"
 }
 
 part_shape_production_env_unlisted() {
@@ -12076,20 +12072,17 @@ local run_dir name
 export FAKE_BUILD_SETTINGS="DISPATCH_MEANING_GRAPH_BUILD_MEMORY DISPATCH_MEANING_GRAPH_BUILD_CPUS DISPATCH_MEANING_GRAPH_BUILD_WORKERS DISPATCH_INDEX_UPKEEP_TABLES DISPATCH_MEANING_PREWARM_SCOPE"
 shape_prewarm_run "$tmp/root-shape-production-unlisted" "" restart:DISPATCH_MEANING_PREWARM_SESSIONS=3 "${production_flags[@]}"
 unset FAKE_BUILD_SETTINGS
-! grep -E 'DISPATCH_DATABASE_GAUGE|DISPATCH_MEANING_PREWARM_SESSIONS' "$fake/kubectl.log" | grep -q . ||
-  fail "a build that lists neither DISPATCH_DATABASE_GAUGE nor DISPATCH_MEANING_PREWARM_SESSIONS was given one: $(grep -E 'DISPATCH_DATABASE_GAUGE|DISPATCH_MEANING_PREWARM_SESSIONS' "$fake/kubectl.log")"
+! grep -qF DISPATCH_MEANING_PREWARM_SESSIONS "$fake/kubectl.log" ||
+  fail "a build that lists no DISPATCH_MEANING_PREWARM_SESSIONS was given one: $(grep -F DISPATCH_MEANING_PREWARM_SESSIONS "$fake/kubectl.log")"
 [ -n "$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b DISPATCH_MEANING_GRAPH_BUILD_MEMORY=96GB')" ] ||
   fail "the servers' first start does not carry the settings the build lists: $(grep -F 'set env deployment/dispatch' "$fake/kubectl.log")"
-for name in DISPATCH_DATABASE_GAUGE DISPATCH_MEANING_PREWARM_SESSIONS; do
-  jq -e --arg n "$name" '.production_env[$n].set == false and (.production_env[$n].why | test("lists no " + $n + " among the [0-9]+ settings of its envoy-dispatch settings"))
-    and (.dispatch_env | has($n) | not) and .production_env.DISPATCH_MEANING_PREWARM_SCOPE == {value: "graphs", set: true}
-    and ([.prewarm_steps[].settings] == [{}])' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-    fail "shape.json does not record $name as not set and why, nor the restart without it: $(jq -c '{production_env, dispatch_env, prewarm_steps}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-  grep -qF "lists no $name among" "$tmp/out" || fail "the run's log does not say $name is not set and why: $(cat "$tmp/out")"
-done
-jq -e '.index_upkeep | .in_build == true and .gauge_set == false and (.gauge_not_set | test("lists no DISPATCH_DATABASE_GAUGE"))' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
-  fail "shape.json does not say the run set no DISPATCH_DATABASE_GAUGE and why: $(jq -c .index_upkeep "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-pass "at a build that does not list a --production-env setting, shape sets it on no start, a restart step's included, records it in shape.json as not set and why, and says why in its log; the index upkeep's summary says the run set no gauge"
+name=DISPATCH_MEANING_PREWARM_SESSIONS
+jq -e --arg n "$name" '.production_env[$n].set == false and (.production_env[$n].why | test("lists no " + $n + " among the [0-9]+ settings of its envoy-dispatch settings"))
+  and (.dispatch_env | has($n) | not) and .production_env.DISPATCH_MEANING_PREWARM_SCOPE == {value: "graphs", set: true}
+  and ([.prewarm_steps[].settings] == [{}])' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not record $name as not set and why, nor the restart without it: $(jq -c '{production_env, dispatch_env, prewarm_steps}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+grep -qF "lists no $name among" "$tmp/out" || fail "the run's log does not say $name is not set and why: $(cat "$tmp/out")"
+pass "at a build that does not list a --production-env setting, shape sets it on no start, a restart step's included, records it in shape.json as not set and why, and says why in its log"
 }
 
 part_shape_production_env_no_upkeep() {
