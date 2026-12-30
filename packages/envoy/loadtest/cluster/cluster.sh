@@ -4377,6 +4377,7 @@ read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
 enc() { printf %s "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'; }
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
+trap : TERM
 printf %s "postgres://$(enc "$DSN_USER"):$(enc "$DSN_PASSWORD")@$DSN_HOST:$DSN_PORT/${DSN_DBNAME:-dispatch}?sslmode=$DSN_SSLMODE" >"$f"
 PREFIX
 COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
@@ -4425,7 +4426,7 @@ copy_detached() {
   if "$COPY_RESUME" && runner_runs "$name"; then
     note "copy --resume: $desc still runs in the runner, so this waits for it and starts no second one"
   else
-    runner_start "$name" sh -c "$script" sh
+    runner_start "$name" setsid sh -c "$script" sh
   fi
   rc=$(runner_wait "$name" "$timeout")
   [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
@@ -4526,7 +4527,7 @@ dispatch_rank_check() {
 delete_dispatch_rank() {
   copy_is_ours "the ranking Dispatch dispatch-rank" ||
     die "copy: refusing to delete dispatch-rank in $NS: the lock does not give this run that Deployment (above)"
-  kube delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof --ignore-not-found --cascade=foreground >/dev/null ||
+  kube delete deployment/dispatch-rank service/dispatch-rank service/dispatch-rank-pprof --ignore-not-found --cascade=foreground >/dev/null ||
     die "copy: deleting dispatch-rank (its Deployment and Services) failed"
 }
 
@@ -4841,7 +4842,7 @@ runner_stop() {
   copy_is_ours "the runner job $1 in the runner pod" || guard=$?
   ((guard == 0)) || return "$guard"
   kube_for 300 exec "$RUNNER_POD" -c runner -- \
-    sh -c "pid=\$(cat \"/work/logs/\$1.pid\" 2>/dev/null); kill -${2:-TERM} \"\$pid\" 2>/dev/null; exit 0" sh "$1" >/dev/null ||
+    sh -c "pid=\$(cat \"/work/logs/\$1.pid\" 2>/dev/null); kill -${2:-TERM} \"-\$pid\" 2>/dev/null || kill -${2:-TERM} \"\$pid\" 2>/dev/null; exit 0" sh "$1" >/dev/null ||
     return 3
 }
 

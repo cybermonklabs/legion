@@ -847,6 +847,15 @@ case $verb in
     ;;
   auth) echo "${FAKE_SNAPSHOT_RIGHT:-yes}" ;;
   delete)
+    kind="" before=""
+    for word in "${@:3}"; do
+      case $before,$word in
+        -l,* | *,delete | *,-*) ;;
+        *,*/*) printf '%s\n' "$word" ;;
+        *) if [ -z "$kind" ]; then kind=$word; else printf '%s/%s\n' "$kind" "$word"; fi ;;
+      esac
+      before=$word
+    done >>"$FAKE_DIR/deleted"
     if [[ " $* " == *" delete volumesnapshots.snapshot.storage.k8s.io "* ]]; then
       rm -f -- "$FAKE_DIR/snapshot.${*: -1}.json"
       exit 0
@@ -2763,7 +2772,7 @@ split_pods() {
 }
 
 reset_fake() {
-  rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/loadgen.log" \
+  rm -f -- "$fake/lock.json" "$fake/applied.yaml" "$fake/created.yaml" "$fake/kubectl.log" "$fake/jq-argv.log" "$fake/seeded" "$fake/runner-starts" "$fake/runner-credentials" "$fake/loadgen.log" "$fake/deleted" \
     "$fake/runner-argv.jsonl" "$fake/plan-argv.jsonl" \
     "$fake/runner-stops" "$fake/runner-kills" "$fake/rc-polls" "$fake/rc-kill-polls" "$fake/df-seq" \
     "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
@@ -4259,6 +4268,72 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
       fi
     done
   )
+  (
+    stop_root=$tmp/copy-stop
+    mkdir -p "$stop_root/work"
+    cat >"$stop_root/work/loadgen" <<'LOADGEN'
+#!/bin/sh
+deaf=${0%/*}/deaf
+trap '[ -e "$deaf" ] && : >"$deaf.told" || { "$REAL_SLEEP" 0.5; : >"$0.ended"; exit 9; }' TERM
+printf '%s\n' "$$" >"$0.pid"
+while :; do "$REAL_SLEEP" 0.05; done
+LOADGEN
+    chmod +x "$stop_root/work/loadgen"
+    export REAL_SLEEP=$real_sleep DSN_USER=u DSN_PASSWORD=p DSN_HOST=h DSN_PORT=1 DSN_SSLMODE=disable
+    # shellcheck disable=SC2034,SC2016 # copy_script reads it, and $f is the runner's sh variable
+    COPY_TARGET='-dsn-file "$f"'
+    RUNNER_STOP_GRACE_SECONDS=45
+    # shellcheck disable=SC2317 # cluster.sh's functions call these by name
+    {
+      in_runner() {
+        local word words=()
+        while [ "$1" != -- ]; do shift; done
+        shift
+        for word; do
+          [ "$word" != sh ] || word=dash
+          words+=("${word//\/work/$stop_root/work}")
+        done
+        "${words[@]}"
+      }
+      runner_exec() { in_runner -- "$@"; }
+      kube() { in_runner "$@"; }
+      kube_for() { in_runner "$@"; }
+      kube_read() { in_runner "$@"; }
+      copy_is_ours() { :; }
+      runner_ended() { return 1; }
+      sleep() { "$real_sleep" 0.1; }
+      timer_now() {
+        NOW=0
+        [ ! -s "$stop_root/work/loadgen.pid" ] || NOW=100
+        case $1 in
+          *' sent') signals=$((signals + 1)) ;;
+          *) ((signals != 1)) || [ ! -e "$stop_root/work/deaf.told" ] || NOW=200 ;;
+        esac
+      }
+    }
+    for how in TERM KILL; do
+      rm -f -- "$stop_root/work/loadgen.pid" "$stop_root/work/loadgen.ended"
+      [ "$how" = TERM ] || : >"$stop_root/work/deaf"
+      rc=0 signals=0
+      (copy_detached copy-multiply 50 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "")") >"$unreach_out" 2>&1 || rc=$?
+      loadgen=$(<"$stop_root/work/loadgen.pid")
+      left="" stat=""
+      [ ! -e "/proc/$loadgen/stat" ] || read -r stat <"/proc/$loadgen/stat"
+      case ${stat##*) } in "" | Z*) ;; *) left=" loadgen" ;; esac
+      kill -KILL "$loadgen" 2>/dev/null || true
+      status=$(<"$stop_root/work/logs/copy-multiply.rc")
+      if [ "$how" = TERM ]; then
+        want=9
+        [ -e "$stop_root/work/loadgen.ended" ] || left+=" an-unfinished-stop"
+        [ -z "$(compgen -G "$stop_root/work/dsn.*")" ] || left+=" the-password's-file"
+      else
+        want=137
+      fi
+      { ((rc != 0)) && [ "$status" = "$want" ] && [ -z "$left" ]; } ||
+        fail "a copy job past its limit, ended by SIG$how, exited $rc, recorded status $status, not $want, and left:${left:- nothing}: $(cat "$unreach_out")"
+    done
+  )
+  pass "a copy job past its limit ends with its loadgen, whose status is recorded, and leaves no file with the password"
   rm -f -- "$fake/rc-polls"
   export FAKE_RUNNER_EXEC_FAIL=$unreach_fail
   rm -f -- "$fake/runner-stops" "$fake/runner-kills"
@@ -5001,10 +5076,11 @@ grep -q -- '-server http://dispatch-rank.loadtest-test.svc:8766' "$fake/rank-clo
 grep -q 'DSN_DBNAME=dispatch_rank' "$fake/rank-clone-runs" || fail "the source's ranking does not read dispatch_rank: $(cat "$fake/rank-clone-runs")"
 grep -q -- '-out /work/copy' "$fake/rank-clone-runs" || fail "the source's ranking does not write /work/copy: $(cat "$fake/rank-clone-runs")"
 grep -qE 'scale deployment dispatch-rank --replicas 0' "$fake/kubectl.log" || fail "copy did not scale dispatch-rank to 0"
-grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof' "$fake/kubectl.log" ||
-  fail "copy did not delete every object the ranking render made: $(grep 'delete deployment dispatch-rank' "$fake/kubectl.log" || echo none)"
-[ "$(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-rank-make,copy-rank-drop,copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
-  fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
+for n in deployment/dispatch-rank service/dispatch-rank service/dispatch-rank-pprof; do
+  grep -qxF "$n" "$fake/deleted" || fail "copy did not delete $n, which the ranking render made: $(paste -sd' ' "$fake/deleted")"
+done
+[ "$(grep -oE '^copy-[a-z-]+ setsid sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-rank-make,copy-rank-drop,copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
+  fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ setsid sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
   fail "the multiply call lacks -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point and -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE "/work/loadgen copy -target cloudsql .* -build-start $copy_build_start -title-check-accept session_titles\.title,loadtest_restore\.source\.record -index-allowance 12h -server-commit [0-9a-f]{40}( |$)" "$fake/runner-starts" ||
@@ -5123,7 +5199,7 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-image "$
 { ((RC == 1)) && grep -q '^copy-multiply ' "$fake/runner-starts"; } || fail "copy whose multiply failed exited $RC, not 1, or did not reach the multiply: $(cat "$tmp/out")"
 [ "$(grep -oE '^copy-(rank-[a-z]+|multiply) ' "$fake/runner-starts" | paste -sd, -)" = 'copy-rank-make ,copy-rank-drop ,copy-rank-drop ,copy-multiply ' ] ||
   fail "copy --resume did not drop the ranking copy that the first try left, before its multiply: $(grep -oE '^copy-[a-z-]+' "$fake/runner-starts" | paste -sd, -)"
-{ [ ! -f "$fake/rank-database" ] && [ -n "$(kube_after "$mark" 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof')" ]; } ||
+{ [ ! -f "$fake/rank-database" ] && [ -n "$(kube_after "$mark" 'delete deployment/dispatch-rank service/dispatch-rank service/dispatch-rank-pprof')" ]; } ||
   fail "copy --resume went on beside the unscrubbed ranking copy or its server"
 ! grep -q -- '-end-by' "$fake/runner-starts" || fail "a copy in no run-job Job passed the multiply -end-by: $(grep -- -end-by "$fake/runner-starts")"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
@@ -8275,7 +8351,7 @@ rank_output_private() {
 # rank_gone WHY: the copy's end removed what it applied of dispatch-rank and made, dropped and
 # multiplied nothing after it.
 rank_gone() {
-  [ -n "$(kube_after "$mark" 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof ')" ] ||
+  [ -n "$(kube_after "$mark" 'delete deployment/dispatch-rank service/dispatch-rank service/dispatch-rank-pprof ')" ] ||
     fail "$1: copy left the Deployment and Services of dispatch-rank"
   ! grep -qE '^copy-(rank-drop|multiply) ' "$fake/runner-starts" || fail "$1: copy went on to a later step"
 }
@@ -8295,7 +8371,7 @@ FAKE_RANK_CLONE_FAILS=$raw run_cluster copy --namespace "$ns" "${copy_args[@]}"
 grep -qxF '            - {name: DISPATCH_ROLES, value: "api,rooms"}' <<<"$(doc_of Deployment dispatch-rank)" ||
   fail "dispatch-rank of layout split does not run api,rooms alone: $(doc_of Deployment dispatch-rank | grep DISPATCH_ROLES || echo 'no DISPATCH_ROLES')"
 scale=$(kube_after "$mark" 'scale deployment dispatch-rank --replicas 1')
-delete=$(kube_after "${scale:-0}" 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof ')
+delete=$(kube_after "${scale:-0}" 'delete deployment/dispatch-rank service/dispatch-rank service/dispatch-rank-pprof ')
 { [ -n "$scale" ] && [ -n "$delete" ]; } || fail "copy whose source's ranking failed did not delete dispatch-rank after it had started it (scale ${scale:-none}, delete ${delete:-none})"
 rank_gone "a failed ranking"
 said=$(tail -n 1 "$tmp/out")
@@ -8347,7 +8423,7 @@ mv -- "$tmp/rank-lock.json" "$fake/lock.json"
   grep -qF "copy: dispatch-rank's private log could not be read (above), and it ends with its pod" "$tmp/out"; } ||
   fail "copy that lost the lock in a failed ranking exited $RC without the ranking's failure and the kept dispatch-rank: $(cat "$tmp/out")"
 scale=$(kube_after "$mark" 'scale deployment dispatch-rank --replicas 1')
-[ -z "$(kube_after "${scale:-0}" 'delete deployment dispatch-rank ')" ] || fail "copy deleted a dispatch-rank the lock no longer gives it"
+[ -z "$(kube_after "${scale:-0}" 'delete deployment/dispatch-rank ')" ] || fail "copy deleted a dispatch-rank the lock no longer gives it"
 pass "a copy that has lost the lock when its ranking fails deletes no dispatch-rank and still ends with the ranking's failure"
 
 rm -f -- "$fake/applied.yaml"
