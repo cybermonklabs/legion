@@ -27,14 +27,15 @@ import (
 // lock while it holds the document's room. Here a transaction takes the copy lock, and once the
 // settlement holds the document's room it asks for that room, on each path, once with every block
 // of the document identified and once with a block the settlement stamps with an id: both
-// transactions commit, neither answers 40P01, the room does not fail, the stored tree is the live
-// room's, and a browser in the room receives the stamped id in exactly one update. Awareness can
-// pass held document frames, so it cannot fence this count. A later document edit cannot pass them:
-// ygo keeps document messages behind earlier held messages in the peer's ordered queue. Reading
-// that edit's update at the browser therefore fences every earlier document update, even one
-// store-before-delivery held. No sync request follows the initial sync, whose replies could carry
-// the id too. A settlement that waited for the copy lock under its room would deadlock with that
-// transaction; one that restarted without its stamp, or failed its room, would leave either wrong.
+// transactions commit, neither answers 40P01, the room does not fail, the document gains one
+// version, the stored tree is the live room's, and a browser in the room receives the stamped id in
+// exactly one update. Awareness can pass held document frames, so it cannot fence this count. A
+// later document edit cannot pass them: ygo keeps document messages behind earlier held messages in
+// the peer's ordered queue. Reading that edit's update at the browser therefore fences every
+// earlier document update, even one store-before-delivery held. No sync request follows the initial
+// sync, whose replies could carry the id too. A settlement that waited for the copy lock under its
+// room would deadlock with that transaction; one that restarted without its stamp, or failed its
+// room, would leave either wrong.
 func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -99,46 +100,12 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 				}
 				browser.RecordUpdates()
 				generation := roomGeneration(t, service, document)
+				versions, _ := documentRowCounts(t, service, document)
 				before := liveRoomTree(t, service, document)
 				if repairs := pmdoc.BlockIDRepairCount(before); (repairs > 0) != stamped {
 					t.Fatalf("the room has %d blocks to stamp, want some: %t", repairs, stamped)
 				}
-
-				holder, err := service.store.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the copy lock's holder: %v", err)
-				}
-				defer func() { _ = holder.Rollback(context.Background()) }()
-				if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
-					t.Fatalf("take DOC's copy lock: %v", err)
-				}
-
-				locked, proceed := make(chan struct{}), make(chan struct{})
-				release := sync.OnceFunc(func() { close(proceed) })
-				testcleanup.Add(t, release)
-				var first sync.Once
-				service.afterSettleLock = func(room string) {
-					if room == document {
-						first.Do(func() {
-							close(locked)
-							<-proceed
-						})
-					}
-				}
-				settled := make(chan settleOutcome, 1)
-				go func() { settled <- service.settleRoomWithin(context.Background(), document, generation, false) }()
-				testwait.Receive(t, "the settlement to hold the document's room", locked)
-
-				held := make(chan error, 1)
-				go func() {
-					_, err := advisorystore.LockDocumentRoom(document, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, holder)
-					if err == nil {
-						err = holder.Commit(ctx)
-					}
-					held <- err
-				}()
-				waitForLockWait(t, ctx, service.store, waitingOn(advisorystore.LockDocumentRoom(document, advisorystore.Exclusive, advisorystore.Transaction)), held)
-				release()
+				settled, held := settleBesideACopyLockHolder(t, service, document, generation)
 
 				outcomes := map[string]error{
 					"the holder of the copy lock, waiting for the room": testwait.Receive(t, "the holder to take the room and commit", held),
@@ -154,6 +121,9 @@ func TestASettlementThatNeedsTheCopyLockUnderItsRoomNeverWaitsForIt(t *testing.T
 				}
 				if service.roomFailed(document) {
 					t.Error("the settlement failed the document's room")
+				}
+				if got, _ := documentRowCounts(t, service, document); got != versions+1 {
+					t.Errorf("the settlement left %d versions, want %d: the restart that takes the copy lock first stores one", got, versions+1)
 				}
 				if t.Failed() {
 					return
@@ -386,6 +356,145 @@ func TestARestartedSettlementStopsShortOnItsOwnState(t *testing.T) {
 	if outcome := attempt.again().stoppedShort(errors.New("begin document transaction: refused")); outcome.next != settleEnded || outcome.err != nil {
 		t.Fatalf("the restart of a removed document's settlement stopped with next %v and error %v, want it ended", outcome.next, outcome.err)
 	}
+}
+
+// A settlement that meets its project's copy lock held when it needs that lock under its room stores
+// the block ids it gave alone, lets go of the room, and starts again. Here a removal of the document
+// waits for the document's owner while that first attempt stores its ids, and takes the owner as the
+// first attempt commits, so the restart waits for the owner behind it. The removal's close of the
+// room, which holds the owner while it waits for the room to be free, returns at once and leaves no
+// room resident; the removal commits, the restart ends on it with no version stored, and the
+// deleting process's close returns. A restart that kept the first attempt's room would wait for the
+// owner while the close waited its whole minute for that room, and the close would fail.
+func TestARestartForTheCopyLockNeverHoldsTheCloseOfItsRemovedDocument(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	service.settle = time.Hour
+	ctx := testwait.Context(t)
+	document := documentWithARemovedOpenAsk(t, service, "Context\n", "Typed while no one was connected.")
+	generation := roomGeneration(t, service, document)
+	versions, _ := documentRowCounts(t, service, document)
+	committing, proceed := make(chan struct{}), make(chan struct{})
+	notify := sync.OnceFunc(func() { close(committing) })
+	resume := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, resume)
+	service.beforeSettleCommit = func(room string) {
+		if room == document {
+			notify()
+			<-proceed
+		}
+	}
+
+	settled, held := settleBesideACopyLockHolder(t, service, document, generation)
+	testwait.Receive(t, "the first attempt to store its block ids alone", committing)
+	removal, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the removal: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = removal.Rollback(context.Background()) })
+	owned := make(chan error, 1)
+	go func() {
+		_, _, err := lockArtifactOwner(ctx, removal, document)
+		owned <- err
+	}()
+	waitForOwnerLockWaiters(t, service, 2)
+	resume()
+	if err := testwait.Receive(t, "the removal to take the document's owner as the first attempt commits", owned); err != nil {
+		t.Fatalf("take the document's owner for its removal: %v", err)
+	}
+	if err := testwait.Receive(t, "the holder to take the room and commit", held); err != nil {
+		t.Fatalf("the holder of the copy lock failed: %v", err)
+	}
+	waitForOwnerLockWaiters(t, service, 1)
+
+	if err := LockDocumentRoom(ctx, removal, document); err != nil {
+		t.Fatalf("take the room's lock for the removal: %v", err)
+	}
+	if _, err := removal.Exec(ctx, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+	`, document); err != nil {
+		t.Fatalf("remove the document: %v", err)
+	}
+	owner, _, err := lockArtifactOwner(ctx, removal, document)
+	if err != nil || !owner.Removed {
+		t.Fatalf("the removal reads the document's owner as %+v (%v), want it removed", owner, err)
+	}
+	if err := service.closeDeletedRoomLocked(ctx, removal, document, owner, nil); err != nil {
+		t.Fatalf("close the room of the document removed during its settlement: %v", err)
+	}
+	if service.srv.GetDoc(document) != nil {
+		t.Error("the removed document's room is still resident after its close")
+	}
+	if err := removal.Commit(ctx); err != nil {
+		t.Fatalf("commit the removal: %v", err)
+	}
+	if outcome := testwait.Receive(t, "the settlement to end", settled); outcome.next != settleEnded || outcome.err != nil {
+		t.Errorf("the settlement ended with next %v and error %v, want it ended on the removal", outcome.next, outcome.err)
+	}
+	if got, _ := documentRowCounts(t, service, document); got != versions {
+		t.Errorf("the settlement left %d versions, want the %d before it: its first attempt stores the ids alone and its restart ends on the removal", got, versions)
+	}
+	if err := service.CloseDeletedRoom(ctx, document); err != nil {
+		t.Errorf("the deleting process's close of the removed document answered %v, want it closed", err)
+	}
+}
+
+func documentWithARemovedOpenAsk(t *testing.T, service *Service, kept, typed string) string {
+	t.Helper()
+	document := createProjectDocument(t, service.store, "# Asking")
+	seedServiceText(t, service, document, kept+"\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n")
+	settleCurrentGeneration(t, service, document)
+	if open := openAsksUnder(t, service, "region"); len(open) != 1 {
+		t.Fatalf("the settled document holds open asks %v at its block, want one", open)
+	}
+	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:len(tree.Children)-1]
+		return tree
+	})
+	editAsPeer(t, service, document, appendUnidentifiedBlocks(t, typed+"\n"))
+	if pmdoc.BlockIDRepairCount(liveRoomTree(t, service, document)) == 0 {
+		t.Fatal("the room has no block to stamp, want the typed one, whose id the first attempt stores alone")
+	}
+	return document
+}
+
+func settleBesideACopyLockHolder(t *testing.T, service *Service, document string, generation uint64) (settled <-chan settleOutcome, held <-chan error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copy lock's holder: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
+		t.Fatalf("take DOC's copy lock: %v", err)
+	}
+	locked, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, release)
+	var first sync.Once
+	service.afterSettleLock = func(room string) {
+		if room == document {
+			first.Do(func() {
+				close(locked)
+				<-proceed
+			})
+		}
+	}
+	ended := make(chan settleOutcome, 1)
+	go func() { ended <- service.settleRoomWithin(context.Background(), document, generation, false) }()
+	testwait.Receive(t, "the settlement to hold the document's room", locked)
+	committed := make(chan error, 1)
+	go func() {
+		_, err := advisorystore.LockDocumentRoom(document, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, holder)
+		if err == nil {
+			err = holder.Commit(ctx)
+		}
+		committed <- err
+	}()
+	waitForLockWait(t, ctx, service.store, waitingOn(advisorystore.LockDocumentRoom(document, advisorystore.Exclusive, advisorystore.Transaction)), committed)
+	release()
+	return ended, committed
 }
 
 func settlementsPendingOf(t *testing.T, service *Service, document string) int {

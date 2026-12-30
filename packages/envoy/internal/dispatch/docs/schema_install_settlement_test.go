@@ -214,6 +214,46 @@ func TestASettlementThatStoresItsStampAloneNeverWaitsForTheCloseOfItsRemovedDocu
 	}
 }
 
+// A settlement that starts again once its project's copy lock refused it under its room pins the
+// block schema served as the restart starts. Here the schema served as the first attempt starts
+// gives a callout the kind "note" by default and no title, and a schema that moves the kind's
+// default to "warning" and gives the title "Draft" is installed as the first attempt stores its block
+// ids alone: the restart stores one version, whose callouts carry the installed schema's title. A
+// restart that kept the first attempt's schema would find that an install moved a default under its
+// version, and would store none.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARestartForTheCopyLockSettlesUnderTheSchemaServedAsItStarts(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+	service, _ := newTestService(t)
+	service.settle = time.Hour
+	document := documentWithARemovedOpenAsk(t, service, calloutsDocument, typedOnAPage)
+	generation := roomGeneration(t, service, document)
+	versions, _ := documentRowCounts(t, service, document)
+	installCalloutDefaults(t, "note", nil)
+	var commits atomic.Int32
+	service.beforeSettleCommit = func(room string) {
+		if room == document && commits.Add(1) == 1 {
+			installCalloutDefaults(t, "warning", "Draft")
+		}
+	}
+
+	settled, held := settleBesideACopyLockHolder(t, service, document, generation)
+
+	if err := testwait.Receive(t, "the holder to take the room and commit", held); err != nil {
+		t.Errorf("the holder of the copy lock failed: %v", err)
+	}
+	if outcome := testwait.Receive(t, "the settlement to end", settled); outcome.next != settleEnded || outcome.err != nil {
+		t.Errorf("the settlement ended with next %v and error %v, want it settled", outcome.next, outcome.err)
+	}
+	if got, _ := documentRowCounts(t, service, document); got != versions+1 {
+		t.Fatalf("the settlement left %d versions, want %d: its first attempt stores the ids alone and its restart one version", got, versions+1)
+	}
+	if stored := latestVersionMarkdown(t, service, document); strings.Count(stored, ` title="Draft"`) != 2 || strings.Count(stored, typedOnAPage) != 1 {
+		t.Errorf("the restart stored %q, want the typed text and both callouts with the installed schema's title", stored)
+	}
+}
+
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnOvertakenSettlementThatAlreadySentItsWritesStoresNone(t *testing.T) {
 	useCalloutKindUncreatable(t)
