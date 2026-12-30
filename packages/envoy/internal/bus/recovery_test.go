@@ -285,7 +285,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	publisher := testnats.Connect(t, uri)
 	defer publisher.Close()
 
-	if client.CoreSubOK() {
+	if client.CoreSubOK("notifications.team.core-sub-ok") {
 		t.Fatal("CoreSubOK is true before SubscribeCore")
 	}
 	var received atomic.Int32
@@ -294,12 +294,12 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if err != nil {
 		t.Fatalf("subscribe core: %v", err)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is false after SubscribeCore")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the client to bind a replacement core subscription", client.CoreSubOK)
+	waitFor(t, "the client to bind a replacement core subscription", func() bool { return client.CoreSubOK(subject) })
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
