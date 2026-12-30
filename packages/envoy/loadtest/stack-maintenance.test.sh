@@ -327,9 +327,11 @@ case "$*" in
   'get configmap dispatch-loadtest-lock --ignore-not-found -o json')
     printf '{"data":{"run":"%s"}}\n' "$MAINTENANCE_RUN"
     ;;
-  'exec postgres-0 -c postgres -- psql '*)
-    shift 6
-    setsid env PGHOST=127.0.0.1 "PGPORT=$MAINTENANCE_PGPORT" "PGPASSFILE=$MAINTENANCE_PGPASS" "$PGBIN/psql" "$@"
+  'exec -i postgres-0 -c postgres -- sh -c '*' loadtest-exec-start '* | 'exec postgres-0 -c postgres -- sh -c '*' loadtest-exec-look '*)
+    [ "$2" != -i ] || set -- exec "${@:3}"
+    shift 5
+    exec env PGHOST=127.0.0.1 "PGPORT=$MAINTENANCE_PGPORT" "PGPASSFILE=$MAINTENANCE_PGPASS" "PATH=$PGBIN:$PATH" \
+      "$1" "$2" "${3/'/work /tmp /dev/shm'/"$MAINTENANCE_POD"}" "${@:4}"
     ;;
   'exec postgres-0 -c postgres -- env PGOPTIONS='*' psql '*)
     shift 5
@@ -353,12 +355,13 @@ server_psql() {
 
 cluster_checks() {
   export PATH=$case_dir/bin:$PATH MAINTENANCE_RUN=lt-20261226t000000-abcd
-  export MAINTENANCE_PGPORT=$postgres_port MAINTENANCE_PGPASS=$case_dir/dispatch.pgpass
+  export MAINTENANCE_PGPORT=$postgres_port MAINTENANCE_PGPASS=$case_dir/dispatch.pgpass MAINTENANCE_POD=$case_dir/pod
+  mkdir -p -- "$MAINTENANCE_POD"
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   # shellcheck disable=SC1091
   source "$loadtest/cluster/cluster.sh"
-  # shellcheck disable=SC2034 # cluster.sh reads NS and RUN.
-  NS=maintenance RUN=$MAINTENANCE_RUN
+  # shellcheck disable=SC2034 # cluster.sh reads NS, RUN and EXEC_LOOK_SECONDS.
+  NS=maintenance RUN=$MAINTENANCE_RUN EXEC_LOOK_SECONDS=1
   local status setting session
   psql_write "$test_db" "create table public.maintenance_probe (value integer) with (autovacuum_enabled = false);
     insert into public.maintenance_probe select generate_series(1, 16)" >/dev/null
@@ -384,8 +387,8 @@ cluster_checks() {
   release_blocker
 
   session=$(psql_maintenance "$test_db" "select current_setting('statement_timeout'), source from pg_settings where name = 'statement_timeout'")
-  [ "$session" = $'SET\n5min|session' ] || fail "the cluster maintenance session reads '$session', not copy_exec's 300 s bound"
-  printf 'cluster maintenance session: statement_timeout|source = %s (COPY_EXEC_SECONDS=%s)\n' "${session#SET$'\n'}" "$COPY_EXEC_SECONDS"
+  [ "$session" = $'SET\n1h|session' ] || fail "the cluster maintenance session reads '$session', not PG_MAINTENANCE_SECONDS' 3600 s bound"
+  printf 'cluster maintenance session: statement_timeout|source = %s (PG_MAINTENANCE_SECONDS=%s)\n' "${session#SET$'\n'}" "$PG_MAINTENANCE_SECONDS"
 
   start_blocker
   psql_maintenance "$test_db" 'vacuum analyze' >"$case_dir/success.log" 2>&1 7>&- &
@@ -399,14 +402,16 @@ cluster_checks() {
   printf 'cluster psql_maintenance VACUUM finished after release: exit 0\n'
 
   start_blocker
-  COPY_EXEC_SECONDS=4 psql_maintenance "$test_db" 'vacuum analyze' >"$case_dir/bound.log" 2>&1 7>&- &
+  PG_MAINTENANCE_SECONDS=4 psql_maintenance "$test_db" 'vacuum analyze' >"$case_dir/bound.log" 2>&1 7>&- &
   prepare_pid=$!
   await_maintenance_blocked
   status=0
   wait "$prepare_pid" || status=$?
   prepare_pid=
-  ((status != 0)) || fail 'cluster psql_maintenance outlived its 4 s exec bound'
-  printf 'cluster psql_maintenance under a 4 s exec bound: exit %s\n' "$status"
+  ((status != 0)) || fail 'cluster psql_maintenance outlived its 4 s statement bound'
+  grep -q 'ERROR:  canceling statement due to statement timeout' "$case_dir/bound.log" ||
+    fail 'cluster psql_maintenance did not end at its 4 s statement bound'
+  printf 'cluster psql_maintenance under a 4 s statement bound: exit %s\n' "$status"
   await_backend_gone_under_lock
   release_blocker
 
@@ -422,12 +427,17 @@ cluster_checks() {
   printf "session of the server's role in %s: %s; pg_sleep(1) exit %s\n" "$test_db" "$setting" "$status"
 }
 
+prepared_cases() {
+  case_control
+  for mode in success sql-error cancel interrupt terminate; do case_prepared "$mode"; done
+}
+
 case ${1:-all} in
   all)
-    case_control
-    for mode in success sql-error cancel interrupt terminate; do case_prepared "$mode"; done
+    prepared_cases
     case_cluster
     ;;
+  prepared) prepared_cases ;;
   control) case_control ;;
   success | sql-error | cancel | interrupt | terminate) case_prepared "$1" ;;
   cluster) case_cluster ;;
