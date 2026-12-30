@@ -514,7 +514,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
 				continue
 			}
-			listed := RefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+			listed := RefusalCodes(mountedPolicy(route), routeFactsOf(route))
 			walkedRoutes++
 			if gated {
 				cell += " (gated)"

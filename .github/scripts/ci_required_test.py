@@ -175,7 +175,9 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
+        selector = SCRIPT.read_text().replace(
+            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
+        self.write('.github/scripts/ci-required.py', selector)
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -265,15 +267,15 @@ source file //scripts:BUILD
 source file //pkg:BUILD.bazel
 source file //pkg/nested:BUILD
 source file //scripts:BUILD
-sh_test rule //scripts:sub_architect_test
-sh_test rule //scripts:sub_architect_test_extra
+sh_test rule //scripts:known_failure
+sh_test rule //scripts:known_failure_extra
 sh_test rule //pkg/nested:unit_shard_2
 sh_test rule //:root_test
 sh_test rule //pkg/nested:unit
 ''')
         self.assertEqual(['//:root_test', '//pkg/nested:unit', '//pkg/nested:unit_shard_2',
-                          '//scripts:sub_architect_test_extra'], result.stdout.splitlines())
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+                          '//scripts:known_failure_extra'], result.stdout.splitlines())
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
@@ -344,7 +346,7 @@ sh_test rule //pkg/nested:unit
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'store', 'processes')]:
             self.write(package + '/BUILD.bazel')
             self.write(package + '/changed.go')
         self.write(model + '/BUILD.bazel')
@@ -362,6 +364,22 @@ go_test rule //{root}/store:store_test
                           '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
         self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
         self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
+
+    def test_a_change_of_the_api_core_alone_selects_the_fence_model(self):
+        root = 'packages/envoy/internal/dispatch'
+        model = root + '/legion/fencemodel'
+        target = f'//{model}:formal_model_dispatch_fence'
+        for package in (root + '/api/core', model):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(root + '/api/core/legion_fence.go')
+        head = self.commit()
+        rows = f'''source file //{root}/api/core:BUILD.bazel
+source file //{model}:BUILD.bazel
+service_test rule {target}
+'''
+        self.comparison(rows)
+        self.assertIn(target, self.select(head, rows).stdout.splitlines())
 
     def test_missing_fence_package_does_not_hide_ordinary_tests(self):
         package = 'packages/envoy/internal/dispatch/legion'
@@ -900,12 +918,12 @@ sh_test rule //pkg/new:moved
         self.write('scripts/BUILD', 'changed')
         head = self.commit()
         build = 'source file //scripts:BUILD\n'
-        rows = build + 'sh_test rule //scripts:sub_architect_test\nsh_test rule //scripts:manual\n'
+        rows = build + 'sh_test rule //scripts:known_failure\nsh_test rule //scripts:manual\n'
         tags = {'//scripts:manual': ['manual']}
         self.comparison(rows, tags)
         result = self.select(head, rows, tags=tags)
         self.assertEqual('', result.stdout)
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertEqual('', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
@@ -976,6 +994,8 @@ sh_test rule //pkg/new:moved
         self.assertEqual('source', tested['with']['path'])
         self.assertEqual(2, tested['with']['fetch-depth'])
         self.assertEqual('merge', merge['id'])
+        self.assertEqual('python3 -I .github/scripts/ci-merge.py choose', merge['run'])
+        self.assertEqual('source', merge['working-directory'])
         self.assertEqual("steps.merge.outputs.helper_ref != ''", helpers['if'])
         self.assertEqual('${{ steps.merge.outputs.helper_ref }}', helpers['with']['ref'])
         self.assertEqual('helpers', helpers['with']['path'])
@@ -985,9 +1005,17 @@ sh_test rule //pkg/new:moved
         self.assertEqual('source', plan['working-directory'])
         self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
-        self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
-        self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan', plan['run'])
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'}, prepare['outputs'])
+        self.assertIn('cat-file blob "$BASE:.github/$helper"', plan['run'])
+        self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE"', plan['run'])
+        chosen = {name: f'${{{{ steps.merge.outputs.{name} }}}}' for name in ('merge', 'base')}
+        self.assertEqual({'BASE': chosen['base'], 'MERGE': chosen['merge']},
+                         {name: plan['env'][name] for name in ('BASE', 'MERGE')})
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'} | chosen, prepare['outputs'])
+        base_step, = [step for step in ci['steps'] if step.get('name') == 'Find the comparison base']
+        self.assertEqual({'CI_MERGE': '${{ needs.prepare-packages.outputs.merge }}',
+                          'CI_MERGE_BASE': '${{ needs.prepare-packages.outputs.base }}'},
+                         {name: base_step['env'][name] for name in ('CI_MERGE', 'CI_MERGE_BASE')})
+        self.assertIn('pair=$(python3 -I .github/scripts/ci-merge.py checkout)', base_step['run'])
         self.assertEqual('prepare-packages', worker['needs'])
         self.assertEqual("github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''", worker['if'])
         self.assertEqual({'fail-fast': False, 'matrix': {'part': '${{ fromJSON(needs.prepare-packages.outputs.parts) }}'}},
@@ -1016,6 +1044,7 @@ sh_test rule //pkg/new:moved
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
         router = '.github/scripts/ci-package-parts.py'
         self.write(router, SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/scripts/ci-merge.py', SCRIPT.with_name('ci-merge.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
         self.write('packages/dispatch/BUILD.bazel')
         base = self.commit()
@@ -1027,7 +1056,7 @@ sh_test rule //pkg/new:moved
         self.git('checkout', '-q', '--detach', merge)
         output = self.root / 'output'
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
-                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9')
+                   GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_RUN_ATTEMPT='1')
         for change in ({'PR_HEAD': base}, {'GITHUB_SHA': proposed}, {'PR_NUMBER': '10'}, {}):
             result = subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env | change,
                                     capture_output=True, text=True)
@@ -1036,17 +1065,19 @@ sh_test rule //pkg/new:moved
                 self.assertFalse(output.exists())
             else:
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(f'helper_ref={base}\n', output.read_text())
+                self.assertEqual(f'merge={merge}\nbase={base}\nhelper_ref={base}\n', output.read_text())
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
         output.unlink()
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
-                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'BASE': base,
+                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1'})
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('.github/scripts/ci-merge.py', SCRIPT.with_name('ci-merge.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
         base = self.commit()
         self.write('.github/changelog-packages', 'packages/dispatch\n')
@@ -1054,13 +1085,13 @@ sh_test rule //pkg/new:moved
         merge = self.git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', proposed, '-m', 'merge')
         self.git('checkout', '-q', '--detach', merge)
         output = self.root / 'output'
-        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
+        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge, GITHUB_RUN_ATTEMPT='1',
                    GITHUB_REF='refs/pull/9/merge', PR_HEAD=proposed, PR_NUMBER='9', GITHUB_WORKSPACE=str(self.root))
         subprocess.run(['bash', '-c', verify['run']], cwd=self.root, env=env, check=True)
-        self.assertEqual(f'helper_ref={base}\n', output.read_text())
+        self.assertEqual(f'merge={merge}\nbase={base}\nhelper_ref={base}\n', output.read_text())
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
         subprocess.run(['bash', '-c', plan['run']], cwd=self.root, check=True,
-                       env=env | {'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+                       env=env | {'HELPER_REF': base, 'BASE': base, 'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1'})
         trusted, = self.root.glob('prepare-packages.*')
         self.assertEqual('packages/envoy\n', (trusted / 'changelog-packages').read_text())
 

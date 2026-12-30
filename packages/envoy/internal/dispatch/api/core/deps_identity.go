@@ -33,8 +33,4 @@ type IdentityDeps struct {
 
 	Standing identity.StandingReader
 	People   PeopleLocks
-	// BrokerTokenAdmitted is what a test process runs, with the request's context, when a request
-	// presenting a broker token passes its last credential check (brokerTokenActor). nil, which
-	// every deployment leaves it, runs nothing.
-	BrokerTokenAdmitted func(ctx context.Context)
 }
