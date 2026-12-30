@@ -175,7 +175,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	client := filepath.Join(t.TempDir(), "client.xml")
 	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML(backupPassword)), 0o600))
 	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
-	joined := time.Now()
+	joining := time.Now()
 	restorer.ready(t)
 	restorer.exec(t, "default", "", eventstoretest.CreateDatabase)
 	var names []string
@@ -210,17 +210,28 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		runs = append(runs, run)
 	}
 	before := bucket.names()
+	backupsBefore := strings.Fields(source.query(t, "default", "", "SELECT id FROM system.backups"))
 	var running sync.WaitGroup
 	for _, run := range runs {
 		running.Go(func() { run.out, run.err = runBackup(t, run.cmd) })
 	}
 	running.Wait()
 	made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
+	backups := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(source.query(t, "default", "", "SELECT id, name FROM system.backups")), "\n") {
+		if id, name, _ := strings.Cut(line, "\t"); !slices.Contains(backupsBefore, id) {
+			backups[id] = name
+		}
+	}
+	reported := regexp.MustCompile(`(?m)^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\tBACKUP_CREATED$`)
 	for _, run := range runs {
 		require.Error(t, run.err, "a later page %q fails the run: %s", run.page, run.out)
 		require.NotContains(t, run.out, "DELETE", "the run deletes nothing, whether the first page lists more backups than it keeps or just as many")
 		mine := slices.DeleteFunc(slices.Clone(made), func(n string) bool { return !strings.HasPrefix(n, run.prefix) })
 		require.Len(t, mine, 1, "the run wrote its backup before it read the listing")
+		ids := reported.FindAllStringSubmatch(run.out, -1)
+		require.Len(t, ids, 1, "the run reports one backup: %s", run.out)
+		require.Contains(t, backups[ids[0][1]], "/"+mine[0], "the backup the run reports is the object under its own prefix: %v", backups)
 	}
 	require.Len(t, made, len(runs), "the failing runs wrote one object each, and no other object")
 	require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page: %v", bucket.names())
@@ -229,7 +240,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 	synced := time.Now()
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
-	t.Logf("the second replica joined before the backups ran; SYSTEM SYNC DATABASE REPLICA then waited %s, %s after the join", time.Since(synced), time.Since(joined))
+	t.Logf("SYSTEM SYNC DATABASE REPLICA waited %s on the second replica, %s after its readiness wait began before the backups", time.Since(synced), time.Since(joining))
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
