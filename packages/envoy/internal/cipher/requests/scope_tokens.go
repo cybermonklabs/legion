@@ -309,9 +309,9 @@ func WithScopeTokenFence(ctx context.Context, holding func() bool) context.Conte
 	return context.WithValue(ctx, scopeTokenFenceKey{}, holding)
 }
 
-// fenced is whether a confirmation made under ctx that answered err ended in the proxy's handoff
-// check (WithScopeTokenFence).
-func fenced(ctx context.Context, err error) bool {
+// scopeTokenFenced is whether a confirmation made under ctx that answered err ended in the
+// proxy's handoff check (WithScopeTokenFence).
+func scopeTokenFenced(ctx context.Context, err error) bool {
 	holding, _ := ctx.Value(scopeTokenFenceKey{}).(func() bool)
 	return err != nil && holding != nil && holding()
 }
@@ -355,7 +355,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 	}
 
 	alive, err := confirm(ctx, token, held.installation())
-	if fenced(ctx, err) {
+	if scopeTokenFenced(ctx, err) {
 		return nil
 	}
 
@@ -386,7 +386,7 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	}
 	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
 		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
-		if fenced(ctx, err) {
+		if scopeTokenFenced(ctx, err) {
 			return alive, err
 		}
 		result := "ended"
