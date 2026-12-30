@@ -242,8 +242,38 @@ fn a_unit_that_reads_what_a_maker_removes_waits_for_it_where_the_plug_in_says_so
     }
 }
 
-/// `pack` needs `use`, and `use` reads where the plug-in says that `pack` writes: the two wait for each other, and the run
-/// decides `use` first, as one that only turned out to read from the other. The next run runs it, and it fails.
+/// `use` reads where `pack` may write, and `pack` needs `use`: `use` comes first whatever `pack` writes, so it does not
+/// wait for `pack`. Where nothing writes there and another unit runs, the status says that both hold, as the run keeps
+/// them; it said before that each waits for the other.
+#[test]
+fn a_unit_does_not_wait_for_a_writer_that_needs_it_while_another_one_runs() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let run = |name: &str| match name {
+        "free" => done(name, vec![Asked::Alone(file("in"))]),
+        "use" => done(name, vec![Asked::Alone(file("pack/x.txt"))]),
+        _ => {
+            scratch.write("pack/x.txt", "x");
+            done(name, Vec::new())
+        }
+    };
+    scratch.write("pack/x.txt", "x");
+    let pack = Unit { writes: vec!["pack/x.txt".into()], ..needs("pack", &["use"]) };
+    let mut plugin =
+        Closures::new(vec![unit("free"), unit("use"), pack], |_: Option<&str>, asked: &Question| yes(asked), run);
+    let settled = (0..3).any(|_| scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+    assert!(settled);
+    scratch.write("in", "2");
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+    assert!(matches!(said["free"], Now::Runs(_)), "{said:?}");
+    assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
+    assert!(matches!(said["pack"], Now::Holds(_)), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["use"], &ends["pack"]), (&KEPT, &KEPT), "{ends:?}");
+}
+
+/// `pack` needs `use`, and `use` reads where the plug-in says that `pack` writes: `use` can never come after `pack`, so
+/// it does not wait for it, and the run decides `use` first. The next run runs it, and it fails.
 #[test]
 fn a_unit_that_reads_where_a_maker_writes_that_needs_it_is_decided_first() {
     let scratch = Scratch::new();

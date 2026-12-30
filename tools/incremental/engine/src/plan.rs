@@ -112,6 +112,11 @@ impl Plan {
                 if self.is_settled(other) || !self.all[other].is_needed || self.made(no, other) {
                     continue;
                 }
+                // The plug-in says that the other one may write where this one reads, and it needs this one: it can never
+                // come first, and the two would wait for each other.
+                if wait == Wait::Said && self.needs_through(other, no)? {
+                    continue;
+                }
                 self.all[other].behind.push((no, wait));
                 *self.count(no, wait) += 1;
                 if wait != Wait::Needs {
@@ -130,6 +135,23 @@ impl Plan {
     /// Whether `no` was made by `maker`, or by what that made. It then has its end already.
     fn made(&self, no: No, maker: No) -> bool {
         std::iter::successors(self.all[no].maker, |no| self.all[*no].maker).any(|one| one == maker)
+    }
+
+    /// Whether `unit` needs `other`, itself or through what it needs.
+    fn needs_through(&self, unit: No, other: No) -> Result<bool> {
+        let (mut next, mut seen) = (vec![unit], BTreeSet::new());
+        while let Some(no) = next.pop() {
+            for need in &self.all[no].unit.needs {
+                let need = self.number(need)?;
+                if need == other {
+                    return Ok(true);
+                }
+                if seen.insert(need) {
+                    next.push(need);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether nothing waits for this one any more: it has its end, and so has each that it made, where that counts.
