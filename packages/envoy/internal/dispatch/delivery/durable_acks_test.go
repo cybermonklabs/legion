@@ -14,14 +14,15 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func durableAckLines(t *testing.T, lines *eventlinetest.Lines, durable string) []string {
@@ -90,7 +91,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		fmt.Sprintf("%d github ack 2", kept),
 		fmt.Sprintf("%d github ack 1", handled),
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 
 	if _, err := pool.Exec(ctx, "drop table delivery_owed_envelopes"); err != nil {
 		t.Fatalf("drop delivery_owed_envelopes: %v", err)
@@ -101,7 +102,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		"head_sha":         "7777777777777777777777777777777777777777",
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	})
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, append(want,
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, append(want,
 		fmt.Sprintf("%d github nak 1", lost),
 		fmt.Sprintf("%d github nak 2", lost),
 		fmt.Sprintf("%d github nak 3", lost),
@@ -162,7 +163,7 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 			for i, answer := range row.want {
 				want[i] = fmt.Sprintf("%d %s", merge, answer)
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 		})
 	}
 }
@@ -356,7 +357,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			for i, answer := range row.want {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			if row.terminalTimeline {
 				head := readHead(t, ctx, pool, "acme/widgets", 42)
 				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {
@@ -465,7 +466,7 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
 		t.Errorf("after the event was parked: %d gaps recorded, want one", gaps)
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, []string{
 		fmt.Sprintf("%d github nak 1", opened.Sequence),
 		fmt.Sprintf("%d github give_up 2", opened.Sequence),
 	})
@@ -520,7 +521,7 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 				for i, answer := range row.want {
 					want[i] = fmt.Sprintf("%d %s", event, answer)
 				}
-				awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+				awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			})
 		}
 	}
@@ -557,7 +558,7 @@ func TestAMalformedSettlementIsParkedOnlyOnceItsMarkIsStored(t *testing.T) {
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
 		t.Errorf("after the settlement's last delivery: %d gaps recorded, want one", gaps)
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, []string{
 		fmt.Sprintf("%d github nak 1", settlement),
 		fmt.Sprintf("%d github give_up 2", settlement),
 	})
@@ -577,7 +578,7 @@ func TestTheJobIntakeWritesALineForEachAcknowledgement(t *testing.T) {
 	jobs.ctx = ctx
 
 	wanted := jobConsumerConfig(tuningFor(t))
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
+	if _, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &wanted); err != nil {
 		t.Fatalf("create the job durable: %v", err)
 	}
 	sub, err := jobs.subscribe(wanted.DeliverSubject)
@@ -600,14 +601,14 @@ func TestTheJobIntakeWritesALineForEachAcknowledgement(t *testing.T) {
 	}
 	var info *natsgo.ConsumerInfo
 	waitFor(t, func() bool {
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, wanted.Durable)
+		info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, wanted.Durable)
 		return err == nil && info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
 	}, func() string {
 		return fmt.Sprintf("the job intake has not acknowledged the job message at %d: %+v, %v", stored.Sequence, info, err)
 	})
 
-	awaitDurableAckLines(t, lines, bus.DispatchJobDurable, []string{fmt.Sprintf("%d github ack 1", stored.Sequence)})
-	if got := durableAckLines(t, lines, bus.DispatchDeliveryDurable); len(got) != 0 {
+	awaitDurableAckLines(t, lines, consumernames.DispatchJobDurable, []string{fmt.Sprintf("%d github ack 1", stored.Sequence)})
+	if got := durableAckLines(t, lines, consumernames.DispatchDeliveryDurable); len(got) != 0 {
 		t.Fatalf("the job intake wrote lines naming the delivery durable: %q", got)
 	}
 }
@@ -665,7 +666,7 @@ func TestAnEventThatDoesNotDecodeWritesAGiveUpLine(t *testing.T) {
 				for i, answer := range row.want {
 					want[i] = fmt.Sprintf("%d %s", event, answer)
 				}
-				awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+				awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			})
 		}
 	}

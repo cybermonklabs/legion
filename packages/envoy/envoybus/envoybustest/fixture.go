@@ -6,7 +6,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus/addressedtest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -18,6 +20,7 @@ type (
 )
 
 const (
+	LastRead     = bustest.LastRead
 	NextRead     = bustest.NextRead
 	SequenceRead = bustest.SequenceRead
 )
@@ -137,4 +140,30 @@ func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) 
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
 	t.Helper()
 	bustest.RemoveBucket(t, js, name)
+}
+
+// AddressedReader is internal/bus/addressedtest.Reader: it proves what a reader with a delivery
+// address of its own does with stored messages.
+func AddressedReader(t *testing.T, grant natsgrant.Permissions, consumer string, start func(*Client, natsgo.MsgHandler) (stop func(), err error)) {
+	t.Helper()
+	addressedtest.Reader(t, grant, consumer, start)
+}
+
+func StartUnreadableCopies(t testing.TB, target, bucket string) *UnreadableReads {
+	t.Helper()
+	return bustest.StartUnreadableCopies(t, target, bucket)
+}
+
+func FanOutBatch(n int, outcome <-chan BatchOutcome) BatchSends {
+	return bustest.FanOutBatch(n, outcome)
+}
+
+func SetStreamAllowsBatches(t testing.TB, conn *natsgo.Conn, allowed bool) {
+	t.Helper()
+	bustest.SetStreamAllowsBatches(t, conn, allowed)
+}
+
+func SetStreamMaxMsgSize(t testing.TB, conn *natsgo.Conn, size int32) {
+	t.Helper()
+	bustest.SetStreamMaxMsgSize(t, conn, size)
 }

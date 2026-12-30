@@ -14,11 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // outboxMarkLock is the advisory lock the test's trigger holds an outbox's marks behind.
@@ -44,13 +45,13 @@ func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issu
 
 func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, event int64) map[string]int {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stored := map[string]int{}
 	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(bus.Stream, sequence)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			continue
 		}
@@ -58,7 +59,7 @@ func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, event int64) map
 			t.Fatal(err)
 		}
 		var item contracts.Envelope
-		if json.Unmarshal(message.Data, &item) == nil && item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(message.Subject, bus.DispatchTopicPrefix) {
+		if json.Unmarshal(message.Data, &item) == nil && item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(message.Subject, envoybustest.DispatchTopicPrefix) {
 			stored[message.Subject]++
 		}
 	}

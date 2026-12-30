@@ -12,12 +12,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.T) {
@@ -281,7 +282,7 @@ func TestAWindowSettlementThatBecomesEligibleWaitsForItsLegacyRead(t *testing.T)
 			in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo},
 				heldDurable: heldDurable{tuning: tuningFor(t)}}
 			msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
-				Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, in.tuning.headWriteMaxDeliveries)}
+				Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, in.tuning.headWriteMaxDeliveries)}
 			if end := in.windowNotRecorded(msg, err); end != deliverHandBack {
 				t.Fatalf("the newly eligible settlement ended with %v, want hand-back", end)
 			}
@@ -380,7 +381,7 @@ func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
 	tuning := tuningFor(t)
 	in := &Intake{heldDurable: heldDurable{tuning: tuning}}
 	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
-		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
+		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
 	moved := fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread)
 	if end := in.windowNotRecorded(msg, moved); end != deliverHandBack {
 		t.Errorf("the serving-mode move ended its last delivery with %v, want it handed back (%v)", end, deliverHandBack)

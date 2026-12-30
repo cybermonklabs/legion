@@ -16,8 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
@@ -32,7 +32,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 	seedA, pubA := testnats.User(t)
 	seedB, _ := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, pubA)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 
 	connectBoth := func(t *testing.T, env settingValues, boot bootConfig) {
 		t.Helper()
@@ -43,7 +43,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
-		publisher, err := bus.Connect(urls, append(pubOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
+		publisher, err := envoybustest.Connect(urls, append(pubOpts, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
 		if err != nil {
 			t.Fatalf("connect publisher: %v", err)
 		}
@@ -52,7 +52,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			if !publisher.Connected() {
 				return fmt.Sprintf("connected=%t log=%s", publisher.Connected(), pubLog.String()), false
 			}
-			_, err := publisher.JS().StreamInfo(bus.Stream)
+			_, err := publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
 		})
 
@@ -61,7 +61,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("relay options: %v", err)
 		}
-		relay, err := bus.Dial("dispatch-agent-stream", urls, env.lookup, append(relayOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(relayLog, nil))))...)
+		relay, err := envoybustest.Dial("dispatch-agent-stream", urls, env.lookup, append(relayOpts, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(relayLog, nil))))...)
 		if err != nil {
 			t.Fatalf("dial agent relay: %v", err)
 		}
@@ -96,7 +96,7 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("publisher options: %v", err)
 		}
-		publisher, err := bus.Connect([]string{natsURL}, append(pubOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
+		publisher, err := envoybustest.Connect([]string{natsURL}, append(pubOpts, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
 		if err != nil {
 			t.Fatalf("connect publisher in background: %v", err)
 		}
@@ -175,7 +175,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 	t.Run("seed read once", func(t *testing.T) {
 		seedA, pubA := testnats.User(t)
 		natsURL := testnats.StartNkeyAuthorized(t, pubA)
-		bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
+		envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
 		fifoPath := filepath.Join(t.TempDir(), "server-seed.fifo")
 		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
 			t.Fatalf("mkfifo: %v", err)
@@ -225,15 +225,15 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 				return account, false, issued, issued.Add(50 * time.Minute), nil
 			})
 		admin := hub.Admin(t)
-		testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
+		testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}})
 		js, err := admin.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+		if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 			t.Fatal(err)
 		}
-		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 			t.Fatal(err)
 		}
 		github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -253,12 +253,12 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.waitHealthy(t)
-		bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+		bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
 		if err != nil {
 			t.Fatal(err)
 		}
 		testwait.Until(t, "the private-projects writer to store its completion marker", func() (string, bool) {
-			_, err := bucket.Get(bus.PrivateProjectsSyncedKey)
+			_, err := bucket.Get(envoybustest.PrivateProjectsSyncedKey)
 			return fmt.Sprintf("completion marker: %v", err), err == nil
 		})
 	})
