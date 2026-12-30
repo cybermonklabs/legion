@@ -141,6 +141,7 @@ type failoverRecord struct {
 	Times         failoverTimes   `json:"times"`
 	Waited        time.Duration   `json:"waited_ns"`
 	Interrupted   string          `json:"interrupted,omitempty"`
+	Later         []laterFailure  `json:"later_failures,omitempty"`
 	JournalCut    int             `json:"journal_cut_lines"`
 	JournalError  string          `json:"journal_error,omitempty"`
 	Moments       failoverMoments `json:"moments"`
@@ -247,9 +248,15 @@ func (r *failoverRecord) judge() {
 		unjudged("the load offered requests until %s, and the servers' return and the load after it lasted until %s", clockText(r.Load.Window.End), clockText(r.Load.Asked))
 	}
 	if s := r.Load.Schedule; s != nil {
+		if r.Load.Window.EndedBy != windowEndedByDuration {
+			unjudged("the load ran for %s", s.ran(r.Load.Window))
+		}
 		if minutes := s.withoutWrites(r.Times.Started, r.Load.Asked); len(minutes) > 0 {
 			unjudged("the schedule offered less than one write in source minutes %s, so no write load ran through the failover and the load after it, whatever the server did", strings.Join(minutes, ", "))
 		}
+	}
+	for _, f := range r.Later {
+		unjudged("%s failed %d probes from %s to %s, after the failover's recovery and the load that followed it", f.Name, f.Failed, clockText(f.First), clockText(f.Last))
 	}
 	if r.Interrupted != "" {
 		unjudged("%s", r.Interrupted)

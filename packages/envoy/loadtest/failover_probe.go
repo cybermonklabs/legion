@@ -126,6 +126,7 @@ type probeConfig struct {
 	timeout      time.Duration
 	journal      *writeJournal
 	markerPrefix int64
+	written      *atomic.Int64
 }
 
 type databaseWatch struct {
@@ -226,7 +227,6 @@ func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
 			database.watch.add(sent, time.Now(), cfg.before, server, err)
 		}))
 	}
-	var written atomic.Int64
 	for i, server := range cfg.servers {
 		watch := &webWatch{webServer: server}
 		p.servers = append(p.servers, watch)
@@ -239,11 +239,43 @@ func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
 		}))
 		eachTick(ctx, &p.wg, cfg.writeEvery, bounded(func(ctx context.Context, sent time.Time) {
 			at := (i + int(turn.Add(1))*len(cfg.servers)) % len(cfg.issues)
-			body := mixActor(map[string]any{"body": markerTag(cfg.markerPrefix, written.Add(1)) + " a write probe of the failover run"}, failoverProbeSession)
+			body := mixActor(map[string]any{"body": markerTag(cfg.markerPrefix, cfg.written.Add(1)) + " a write probe of the failover run"}, failoverProbeSession)
 			watch.writes.add(sent, a.call(ctx, http.MethodPost, "/api/v1/issues/"+cfg.issues[at]+"/comments", who{}, body).ok())
 		}))
 	}
 	return p
+}
+
+type laterFailure struct {
+	Name   string    `json:"name"`
+	Failed int       `json:"failed_probes"`
+	First  time.Time `json:"first"`
+	Last   time.Time `json:"last"`
+}
+
+func (p *failoverProbes) failures(until time.Time) (failed []laterFailure) {
+	count := func(name string, probes []failoverProbe) {
+		f := laterFailure{Name: name}
+		for _, probe := range probes {
+			if probe.OK || (!until.IsZero() && probe.Sent.After(until)) {
+				continue
+			}
+			f.Failed++
+			if f.First.IsZero() || probe.Sent.Before(f.First) {
+				f.First = probe.Sent
+			}
+			f.Last = *later(&f.Last, &probe.Sent)
+		}
+		if f.Failed > 0 {
+			failed = append(failed, f)
+		}
+	}
+	count("the database at its own address", p.direct.without)
+	count("the database through the Auth Proxy", p.proxied.without)
+	for _, s := range p.servers {
+		count("web server "+s.name, slices.Concat(s.reads.answers, s.writes.answers))
+	}
+	return failed
 }
 
 type failoverEnd struct {

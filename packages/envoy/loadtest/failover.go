@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -157,6 +158,9 @@ Then it runs -failover-command, asks the database for a new connection and each 
 server for a read and a write until each has answered again, ends the load, and looks
 for the row of each write. The result is %s, its record %s.
 
+With -schedule among the load's flags the load is not ended: it runs its whole -duration,
+in which a probe that fails after the failover's recovery makes the run not judged.
+
 Exit status: 0 passed, %d failed, %d not judged; 1 and 2 refused before the load.`,
 		journalAcknowledgedFile, journalUnacknowledgedFile, failoverReportFile, failoverRecordFile, failoverExitFailed, failoverExitNotJudged))
 	var f failoverFlags
@@ -292,6 +296,7 @@ type failoverRun struct {
 	token   string
 	issues  []string
 	journal *writeJournal
+	later   *failoverProbes
 }
 
 func (f failoverFlags) run(ctx context.Context, load []string) error {
@@ -454,6 +459,12 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 	}()
 	warmup, _ := loadWarmup(load)
 	cut := r.failOver(ctx, loadEnded, warmup+r.lead)
+	if cut == nil {
+		r.record.Load.Asked = time.Now().UTC()
+		if r.later != nil {
+			cut = r.wholeWindow(ctx, loadEnded)
+		}
+	}
 	if cut != nil {
 		r.record.Interrupted = cut.why
 	}
@@ -461,9 +472,6 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 	if cut != nil && cut.over {
 		err = cut.err
 	} else {
-		if cut == nil {
-			r.record.Load.Asked = time.Now().UTC()
-		}
 		if err := os.WriteFile(windowEnd, nil, 0o600); err != nil {
 			r.lg.Printf("ending the load: %v", err)
 		}
@@ -477,6 +485,21 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 		r.record.Load.Error = err.Error()
 	}
 	r.readLoad(filepath.Join(loadFlag(load, "out"), "summary.json"))
+	if r.later != nil {
+		r.later.stop()
+		r.later.wg.Wait()
+		r.record.Later = r.later.failures(r.record.Load.Window.End)
+	}
+}
+
+func (r *failoverRun) wholeWindow(ctx context.Context, loadEnded <-chan error) *cutShort {
+	r.lg.Printf("the load goes on to the end of its schedule's window")
+	select {
+	case err := <-loadEnded:
+		return &cutShort{err: err, over: true}
+	case <-ctx.Done():
+		return &cutShort{err: ctx.Err()}
+	}
 }
 
 type cutShort struct {
@@ -485,8 +508,8 @@ type cutShort struct {
 	over bool
 }
 
-func (r *failoverRun) failOver(ctx context.Context, loadEnded <-chan error, lead time.Duration) *cutShort {
-	ctx, stop := context.WithCancel(ctx)
+func (r *failoverRun) failOver(run context.Context, loadEnded <-chan error, lead time.Duration) *cutShort {
+	ctx, stop := context.WithCancel(run)
 	defer stop()
 	pause := func(until <-chan struct{}, bound time.Duration, before string) *cutShort {
 		timer := time.NewTimer(bound)
@@ -517,9 +540,10 @@ func (r *failoverRun) failOver(ctx context.Context, loadEnded <-chan error, lead
 		return &cutShort{why: "the database refused a connection before the failover", err: err}
 	}
 	cfg := probeConfig{direct: r.direct, proxied: r.proxied, before: before, servers: r.servers, issues: r.issues, token: r.token,
-		every: r.probeEvery, writeEvery: r.writeProbeEvery, timeout: r.probeTimeout, journal: r.journal, markerPrefix: newMarkerNonce()}
-	if s := r.record.Load.Schedule; s != nil {
-		s.ProbeNonce = cfg.markerPrefix
+		every: r.probeEvery, writeEvery: r.writeProbeEvery, timeout: r.probeTimeout, journal: r.journal, markerPrefix: newMarkerNonce(), written: &atomic.Int64{}}
+	schedule := r.record.Load.Schedule
+	if schedule != nil {
+		schedule.ProbeNonce = cfg.markerPrefix
 	}
 	probes := startFailoverProbes(ctx, cfg)
 	times := failoverTimes{ServerBefore: before.Started, ProbeEvery: r.probeEvery, WriteProbeEvery: r.writeProbeEvery}
@@ -557,7 +581,11 @@ func (r *failoverRun) failOver(ctx context.Context, loadEnded <-chan error, lead
 	}
 	r.record.Waited = time.Since(times.Started)
 	r.lg.Printf("the wait for the failover ended after %s; the load goes on for %s", r.record.Waited.Round(time.Millisecond), r.tail)
-	return pause(nil, r.tail, "its last "+r.tail.String()+" were over")
+	cut := pause(nil, r.tail, "its last "+r.tail.String()+" were over")
+	if cut == nil && schedule != nil {
+		r.later = startFailoverProbes(run, cfg)
+	}
+	return cut
 }
 
 func (r *failoverRun) readLoad(path string) {
