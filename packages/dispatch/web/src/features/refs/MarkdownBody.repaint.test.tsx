@@ -1051,6 +1051,138 @@ for (const [body, kind, Body] of TITLED_LINKS) {
   });
 }
 
+for (const [body, Body] of PICTURE_BODIES) {
+  for (const [kind, shape] of Object.entries(PICTURE_KINDS)) {
+    test(`${body} keeps focus on the first of two links to an address around different ${kind} pictures when an edit changes only its title`, async () => {
+      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const destination = "https://example.com/a";
+      const file = (name: string) => (kind === "web" ? `${name}.png` : `${name}-png`);
+      const link = (name: string, title: string) =>
+        `[![${name}](${shape.address(file(name))})](${destination} "${title}")`;
+      const text = (title: string) =>
+        `Read ${link("north", title)} and ${link("south", "South")} now.`;
+      const view = mountPaint(text("North"), Body);
+      const links = () =>
+        Array.from(view.body.querySelectorAll<HTMLElement>(`a[href="${destination}"]`));
+      const shown = () =>
+        links().map((each) => [
+          each.getAttribute("title"),
+          shape.source(each.querySelector(shape.find)),
+        ]);
+      try {
+        await view.waitForPaint(0);
+        await waitFor(() =>
+          expect(shown()).toEqual([
+            ["North", file("north")],
+            ["South", file("south")],
+          ])
+        );
+        const was = links()[0];
+        was?.focus();
+        expect(document.activeElement).toBe(was);
+        await view.waitForPaint(view.rerender(text("East")));
+        await waitFor(() =>
+          expect(shown()).toEqual([
+            ["East", file("north")],
+            ["South", file("south")],
+          ])
+        );
+        expect(was?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(links()[0]);
+      } finally {
+        view.unmount();
+        summary.mockRestore();
+      }
+    });
+  }
+}
+
+const TITLED_REFERENCES = [
+  ["a reference link", "reference links", "chart"],
+  [
+    "a reference link around a Dispatch picture",
+    "reference links around a Dispatch picture",
+    "![chart](dispatch://CORE-1/artifact/a-png@v1)",
+  ],
+] as const;
+
+for (const [body, Body] of PICTURE_BODIES) {
+  for (const [kind, kinds, words] of TITLED_REFERENCES) {
+    const link = (title: string) => `[${words}](dispatch://CORE-1 "${title}")`;
+    const mountTitled = (markdown: string) => {
+      const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+      const view = mountPaint(markdown, Body);
+      const links = () =>
+        Array.from(
+          view.body.querySelectorAll<HTMLElement>('a[data-dispatch-ref="dispatch://CORE-1"]')
+        );
+      const titles = () => links().map((each) => each.getAttribute("title"));
+      const done = () => {
+        view.unmount();
+        summary.mockRestore();
+      };
+      return { done, links, titles, view };
+    };
+
+    test(`${body} keeps focus on ${kind} when an edit swaps it with one that differs only in its title`, async () => {
+      const { done, links, titles, view } = mountTitled(
+        `Read ${link("North")} and ${link("South")} now.`
+      );
+      try {
+        await view.waitForPaint(0);
+        await waitFor(() => expect(titles()).toEqual(["North", "South"]));
+        const was = links()[0];
+        was?.focus();
+        expect(document.activeElement).toBe(was);
+        await view.waitForPaint(view.rerender(`Read ${link("South")} and ${link("North")} now.`));
+        await waitFor(() => expect(titles()).toEqual(["South", "North"]));
+        expect(was?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(links()[1]);
+      } finally {
+        done();
+      }
+    });
+
+    if (Body !== MarkdownBody) continue;
+
+    test(`${body} keeps focus on the only such ${kind.slice(2)} when an edit changes only its title`, async () => {
+      const { done, links, titles, view } = mountTitled(`Read ${link("North")} now.`);
+      try {
+        await view.waitForPaint(0);
+        await waitFor(() => expect(titles()).toEqual(["North"]));
+        const was = links()[0];
+        was?.focus();
+        expect(document.activeElement).toBe(was);
+        await view.waitForPaint(view.rerender(`Read ${link("East")} now.`));
+        await waitFor(() => expect(titles()).toEqual(["East"]));
+        expect(was?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(links()[0]);
+      } finally {
+        done();
+      }
+    });
+
+    test(`${body} leaves the focus off when an edit changes only the title of the focused one of two ${kinds} that differ only in their title`, async () => {
+      const { done, links, titles, view } = mountTitled(
+        `Read ${link("North")} and ${link("South")} now.`
+      );
+      try {
+        await view.waitForPaint(0);
+        await waitFor(() => expect(titles()).toEqual(["North", "South"]));
+        const was = links()[0];
+        was?.focus();
+        expect(document.activeElement).toBe(was);
+        await view.waitForPaint(view.rerender(`Read ${link("East")} and ${link("South")} now.`));
+        await waitFor(() => expect(titles()).toEqual(["East", "South"]));
+        expect(was?.isConnected).toBe(false);
+        expect(document.activeElement).toBe(document.body);
+      } finally {
+        done();
+      }
+    });
+  }
+}
+
 test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {
   const text = (tail: string) =>
     `${list(300)}\n\nRead [a page elsewhere](https://example.com/a).${tail}`;

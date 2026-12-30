@@ -311,21 +311,20 @@ function focusKeys(node: Element): readonly string[] {
             held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
             held.getAttribute("alt"),
           ];
-  if (picture === null && reference === null) {
-    const address = [
-      ...kind,
-      node.getAttribute("href"),
-      node.getAttribute("type"),
-      wordsBeside(node, held),
-    ];
-    const link = JSON.stringify(address);
-    return [JSON.stringify([...address, node.getAttribute("title"), ...shows]), link];
-  }
-  const words =
-    picture === null
-      ? (referenceWords.get(node) ?? node.textContent)
-      : node.getAttribute("data-picture-caption");
-  return [JSON.stringify([...kind, words, ...shows]), JSON.stringify(kind)];
+  const plain = picture === null && reference === null;
+  const named = plain
+    ? [...kind, node.getAttribute("href"), node.getAttribute("type"), wordsBeside(node, held)]
+    : [
+        ...kind,
+        picture === null
+          ? (referenceWords.get(node) ?? node.textContent)
+          : node.getAttribute("data-picture-caption"),
+      ];
+  return [
+    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([...named, ...shows]),
+    JSON.stringify(plain ? named : kind),
+  ];
 }
 
 function focusMatches(
