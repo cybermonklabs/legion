@@ -447,7 +447,7 @@ fn where_units_read_each_other_a_unit_still_waits_where_the_plug_in_says_that_a_
 /// new answer to the same question before the run asks about `use` again.
 #[test]
 fn a_unit_is_decided_again_where_its_answer_came_to_rest_on_the_output_of_a_later_one() {
-    for others in [&[][..], &["also"]] {
+    for (others, settles) in [(&[][..], false), (&["also"][..], false), (&[][..], true), (&["also"][..], true)] {
         let scratch = Scratch::new();
         for (file, text) in [("which", "a"), ("in", "same"), ("fixed", "same")] {
             scratch.write(file, text);
@@ -476,12 +476,16 @@ fn a_unit_is_decided_again_where_its_answer_came_to_rest_on_the_output_of_a_late
         assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
         scratch.write("which", "b");
         scratch.write("in", "other");
+        // Where the edits are older than a tick when the run looks, the answer of the plug-in can have a layer that stays.
+        if settles {
+            sleep(Duration::from_millis(120));
+        }
         (plugin.takes, plugin.slowest) = (4, Some("slow".to_owned()));
         plugin.without_run.borrow_mut().clear();
         let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
         let was_kept = plugin.without_run.borrow().iter().any(|(_, one)| one.unit == "use" && one.end == KEPT);
         assert!(was_kept, "it was kept while `slow` ran, or this shows nothing: {ends:?}");
-        assert_eq!(scratch.read("out/use"), "other", "beside {others:?}: {ends:?}");
+        assert_eq!(scratch.read("out/use"), "other", "beside {others:?}, settled: {settles}: {ends:?}");
     }
 }
 
