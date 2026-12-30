@@ -2073,8 +2073,11 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		token  continuation.Token
 		total  int
 	}
+	var unchanged map[string]string
+	var unchangedIn string
 	firstPage := func(t *testing.T, login, path, query string) continued {
 		t.Helper()
+		unchanged = nil
 		resp := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?"+query+"&continuation=true", nil, login)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("the first page of %s?%s: status=%d body=%s", path, query, resp.Code, resp.Body.String())
@@ -2089,10 +2092,14 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	refused := func(t *testing.T, row int, label, login, target string, status int, code apicode.Code) {
 		t.Helper()
 		label = fmt.Sprintf("row %d, %s", row, label)
-		before := apitest.DatabaseFingerprint(t, database)
+		before := unchanged
+		if before == nil || unchangedIn != t.Name() {
+			before = apitest.DatabaseFingerprint(t, database)
+		}
 		resp := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 		requireListRefusal(t, label, resp, status, code)
-		apitest.AssertUnchanged(t, label, before, apitest.DatabaseFingerprint(t, database))
+		unchanged, unchangedIn = apitest.DatabaseFingerprint(t, database), t.Name()
+		apitest.AssertUnchanged(t, label, before, unchanged)
 		t.Logf("%s: GET %s as %s answered %d %s", label, target, login, resp.Code, apitest.ResponseCode(t, resp))
 	}
 	lists := map[string]continued{}
@@ -2197,6 +2204,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			refused(t, 7, "a past expiry re-encoded against its live row on "+route.name, member, target, http.StatusGone, apicode.PageTokenExpired)
 			apitest.ExpireContinuation(t, database, list.token.ID)
 			api.MaintenancePassForTest(ctx, database.Pool)
+			unchanged = nil
 			var rows, keyRows int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from issue_continuations where id = $1::uuid),
