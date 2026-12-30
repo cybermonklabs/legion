@@ -120,6 +120,11 @@ _APP = glob(
     exclude = ["web/dist/**"],
 ) + _CONFIG
 
+_TYPECHECK_DATA = _APP + glob([
+    "perf/**",
+    "scripts/**",
+])
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -163,15 +168,9 @@ bun_test(
     size = "small",
     srcs = _SOURCE_NAMES_TESTS,
     bun_args = ["./" + path for path in _SOURCE_NAMES_TESTS],
-    data = glob(
-        [
-            "**/*.ts",
-            "**/*.tsx",
-        ],
-        exclude = ["web/dist/**"] + _SOURCE_NAMES_TESTS,
-    ) + ["tsconfig.json"],
-    install = False,
+    data = [path for path in _TYPECHECK_DATA if path not in _SOURCE_NAMES_TESTS],
     script = None,
+    tools = ["node"],
 )
 
 [
@@ -188,10 +187,7 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _APP + glob([
-        "perf/**",
-        "scripts/**",
-    ]),
+    data = _TYPECHECK_DATA,
     tags = ["cpu:4"],
     tools = ["node"],
 )

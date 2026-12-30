@@ -1,35 +1,54 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { join, relative } from "node:path";
+import ts from "typescript";
 
-const root = join(import.meta.dir, "..");
-const typeScriptExtension = /\.(d\.ts|tsx|ts)$/;
+const root = realpathSync(join(import.meta.dir, ".."));
+const searches: Parameters<typeof ts.sys.readDirectory>[] = [];
+const matched: string[] = [];
+const { config } = ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile);
+ts.parseJsonConfigFileContent(
+  config,
+  {
+    ...ts.sys,
+    readDirectory: (...search: Parameters<typeof ts.sys.readDirectory>) => {
+      searches.push(search);
+      const files = ts.sys.readDirectory(...search);
+      matched.push(...files);
+      return files;
+    },
+  },
+  root
+);
 
-function typeScriptFiles(folder: string): string[] {
-  return readdirSync(folder).flatMap((name) => {
-    const path = join(folder, name);
-    if (statSync(path).isDirectory()) {
-      return ["node_modules", "dist"].includes(name) ? [] : typeScriptFiles(path);
-    }
-    return typeScriptExtension.test(name) ? [relative(root, path)] : [];
-  });
-}
-
-test("every entry of the tsconfig.json include list holds TypeScript files", () => {
-  const { include } = JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8")) as {
-    include: string[];
-  };
-  const files = typeScriptFiles(root);
-  const empty = include.filter(
-    (entry) => !files.some((file) => file === entry || file.startsWith(`${entry}/`))
+test("every entry of the tsconfig.json include list matches a TypeScript file", () => {
+  expect(searches).toHaveLength(1);
+  const [path, extensions, excludes] = searches[0] ?? [];
+  const empty = (config.include as string[]).filter(
+    (entry) => ts.sys.readDirectory(path ?? root, extensions, excludes, [entry]).length === 0
   );
   expect(empty).toEqual([]);
 });
 
-test("no folder holds one base name with two TypeScript extensions", () => {
-  const byBaseName = Map.groupBy(typeScriptFiles(root), (file) =>
-    file.replace(typeScriptExtension, "")
+test("tsgo checks every file that the tsconfig.json include list matches", () => {
+  expect(matched.length).toBeGreaterThan(0);
+  const listing = Bun.spawnSync(
+    [process.execPath, "x", "--no-install", "tsgo", "--noEmit", "--listFilesOnly"],
+    { cwd: root }
   );
-  const sameName = [...byBaseName.values()].filter((files) => files.length > 1);
-  expect(sameName).toEqual([]);
+  expect(listing.stderr.toString()).toBe("");
+  expect(listing.exitCode).toBe(0);
+  const checked = new Set(
+    listing.stdout
+      .toString()
+      .split("\n")
+      .filter((file) => file.startsWith("/"))
+      .map((file) => realpathSync(file))
+  );
+  const unchecked = matched
+    .filter((file) => !file.endsWith(ts.Extension.Json))
+    .map((file) => realpathSync(file))
+    .filter((file) => !checked.has(file))
+    .map((file) => relative(root, file));
+  expect(unchecked).toEqual([]);
 });
