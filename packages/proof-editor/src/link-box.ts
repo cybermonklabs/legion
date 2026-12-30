@@ -1,3 +1,4 @@
+import { createButton, createField } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
@@ -91,21 +92,17 @@ function linkBox(view: EditorView) {
   form.setAttribute("role", "dialog");
   form.setAttribute("aria-label", "Link address");
   form.setAttribute("aria-modal", "true");
-  const label = document.createElement("label");
-  label.textContent = "Address";
-  const input = document.createElement("input");
-  input.type = "text";
-  input.inputMode = "url";
-  input.setAttribute("autocomplete", "url");
-  input.required = true;
-  label.append(input);
-  const save = document.createElement("button");
-  save.type = "submit";
-  save.textContent = "Apply";
-  const cancel = document.createElement("button");
-  cancel.type = "button";
-  cancel.textContent = "Cancel";
-  form.append(label, save, cancel);
+  const field = createField(document, {
+    label: "Address",
+    inputMode: "url",
+    autocomplete: "url",
+    required: true,
+  });
+  field.root.classList.add("proof-link-field");
+  const { input } = field;
+  const save = createButton(document, { label: "Apply", look: "primary", type: "submit" });
+  const cancel = createButton(document, { label: "Cancel", look: "secondary" });
+  form.append(field.root, save, cancel);
   let open = false;
   function close(restore = true): void {
     if (!open) return;

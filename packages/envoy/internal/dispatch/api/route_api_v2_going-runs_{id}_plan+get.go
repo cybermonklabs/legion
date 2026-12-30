@@ -4,18 +4,19 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/going-runs/{id}/plan", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight:       sightOwn,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/going-runs/{id}/plan", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightOwnForAPI,
 		Description: "Read the latest stored plan of the caller's run. A missing run, another person's run, and an owned run with no plan return 404.",
-		Handler:     s.getGoingPlan, Resource: "plan", Kind: kindSingleton,
-		Read: readNoHistory, Shape: routeShape{Status: http.StatusOK, Response: goingplan.Plan{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
-		IDs: &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal,
+		Handler:     (&server{Server: s}).getGoingPlan, Resource: "plan", Kind: core.KindSingletonForAPI,
+		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingplan.Plan{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
+		IDs: &core.IdRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound}},
 	}
 })
