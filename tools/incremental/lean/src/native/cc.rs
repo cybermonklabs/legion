@@ -4,7 +4,8 @@
 //! compile (its `-###` output) with the shared libraries each loads, the headers in each directory that it searches outside
 //! the toolchain, and the macros that it predefines. A link's identity holds the driver, every program that it runs for
 //! the link with `collect2`'s linkers, and the files that the link reads outside the toolchain. The toolchain's own files
-//! are in its digest. Each is found once for a run, and once more before what a step made is recorded.
+//! are in its digest. Each is found once for a run, and once more after Lake has loaded the project where the run began before
+//! that, and before what a step made is recorded.
 //!
 //! A change that comes and is undone between two of these times is not seen, where the step ran in between: then what another
 //! C compiler made is kept. Only a program or a shared library is seen then, by its stamp ([`replaced`]). To close this, each
@@ -13,9 +14,9 @@
 //! Where a program or a file can not be told, there is no identity: the step runs each time and says why.
 
 use super::Tools;
-use crate::graph::side_by_side;
 use crate::project::hex;
 use crate::toolchain::{Stamp, stamp_of};
+use incremental::profile;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 
 type Res<T> = std::result::Result<T, String>;
 
@@ -119,6 +121,33 @@ pub(super) fn is_another(tools: &Tools, sysroot: &Path) -> bool {
     again(&now(), Arc::default(), tools, sysroot)
 }
 
+/// What the run went by before Lake had loaded the project, and what finds that once more.
+static BEFORE: Mutex<Option<(Arc<Found>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// Lake has loaded the project, which has these tools. What is asked from now on is found from nothing, as in a run that begins
+/// now, and so is what was asked before, beside the rest of the run.
+pub(super) fn loaded(tools: &Tools, sysroot: &Path) {
+    let anew = Arc::<Found>::default();
+    let before = std::mem::replace(&mut *locked(&NOW), anew.clone());
+    if locked(&before.asked).is_empty() {
+        return;
+    }
+    let (then, tools, sysroot) = (before.clone(), tools.clone(), sysroot.to_path_buf());
+    let find = move || {
+        again(&then, anew, &tools, &sysroot);
+        profile::event_at("the C tools are found once more");
+    };
+    *locked(&BEFORE) = Some((before, std::thread::spawn(find)));
+}
+
+/// Whether the tools are others than the run went by before that.
+pub(super) fn was_another(tools: &Tools, sysroot: &Path) -> bool {
+    let Some((before, finds)) = locked(&BEFORE).take() else { return false };
+    // Where that thread did not come to an answer, it is found here.
+    let _ = finds.join();
+    again(&before, now(), tools, sysroot)
+}
+
 fn stamp(file: &Path) {
     let here = here();
     let mut stamps = locked(&here.stamps);
@@ -134,29 +163,6 @@ pub(super) fn replaced() -> Option<PathBuf> {
     let now = now();
     let stamps = locked(&now.stamps);
     stamps.iter().find(|(file, then)| stamp_of(file) != *then).map(|(file, _)| file.clone())
-}
-
-/// The stamp of each file and directory outside the project of which an identity holds what is there, as it was before that
-/// was read.
-static READ: LazyLock<Mutex<HashMap<PathBuf, Option<Stamp>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn reads(path: &Path) {
-    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
-    read.entry(path.to_path_buf()).or_insert_with(|| stamp_of(path));
-}
-
-/// A file or directory that is not as it was when this process read it for an identity.
-pub(super) fn found_another() -> Option<PathBuf> {
-    let read = READ.lock().unwrap_or_else(PoisonError::into_inner);
-    let read: Vec<_> = read.iter().collect();
-    let is_other = side_by_side(read.len(), |at| stamp_of(read[at].0) != *read[at].1);
-    is_other.iter().position(|is_other| *is_other).map(|at| read[at].0.clone()).or_else(replaced)
-}
-
-/// Forgets all that this process found, for a run that begins once more.
-pub(super) fn forget() {
-    *locked(&NOW) = Arc::default();
-    READ.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -228,7 +234,6 @@ fn text(output: &Output) -> String {
 fn file_hash(file: &Path) -> Res<String> {
     let file = real(file);
     memo(format!("file {}", file.display()), || {
-        reads(&file);
         let mut from =
             std::fs::File::open(&file).map_err(|error| format!("failed to read '{}': {error}", file.display()))?;
         let (mut hash, mut chunk) = (Sha256::new(), vec![0u8; 1 << 20]);
@@ -303,11 +308,9 @@ fn tree_hash(dir: &Path) -> Res<String> {
     let dir = real(dir);
     memo(format!("tree {}", dir.display()), || {
         if !dir.is_dir() {
-            reads(&dir);
             return Ok(format!("no directory {}", dir.display()));
         }
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Res<()> {
-            reads(dir);
             let entries =
                 std::fs::read_dir(dir).map_err(|error| format!("failed to list '{}': {error}", dir.display()))?;
             for entry in entries.flatten() {
@@ -702,7 +705,6 @@ fn link_inputs_hash(argv: &[String], sysroot: &Path, input: &Path, cwd: &Path) -
         text.push_str(&format!("{}\t{}\n", file.display(), link_input_hash(file)?));
     }
     for dir in dirs.iter().filter(|dir| outside(dir)) {
-        reads(dir);
         if !dir.is_dir() {
             continue;
         }

@@ -104,6 +104,7 @@ type Loaded = (Project, Graph);
 
 fn load(lakeside: &Path, root: &Path, cache: &Path, sources: &Sources) -> Result<Loaded> {
     let project = Project::load(lakeside, root, cache)?;
+    leanplug::native::loaded(&project);
     let graph = Graph::find(&project, cache, sources)?;
     project.end_lakeside();
     profile::event_at("the project is loaded");
@@ -302,7 +303,6 @@ fn run(options: Options) -> Result<u8> {
             let opened = match opened {
                 Some(opened) => opened,
                 None => {
-                    leanplug::native::forget();
                     door::open();
                     Opened::new(World::new(root), &options.store)?
                 }

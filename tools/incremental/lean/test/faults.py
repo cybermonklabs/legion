@@ -272,8 +272,8 @@ FAULTS = {
         [("native.rs", "let is_another = project.native", 'let is_another = !crate::fault("late-tools") && project.native')],
     ),
     "guessed-tools": (
-        "a run goes on where a file that says what the C compiler is was written while Lake loaded the project",
-        [("plug.rs", "if let Some(path) = native::found_another() {", 'if let Some(path) = native::found_another().filter(|_| !crate::fault("guessed-tools")) {')],
+        "what the C compiler is is not found once more after Lake has loaded the project",
+        [("plug.rs", "if native::was_another(project) {", 'if !crate::fault("guessed-tools") && native::was_another(project) {')],
     ),
     "guessed-has": (
         "a run goes on where the source of a module came that Lake does not name",

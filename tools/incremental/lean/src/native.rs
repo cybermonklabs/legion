@@ -728,14 +728,17 @@ pub fn tools_found_again() -> u64 {
     cc::found_again()
 }
 
-/// A file or directory that is not as it was when this process read it to say what a C compiler or a linker is.
-pub fn found_another() -> Option<PathBuf> {
-    cc::found_another()
+/// Lake has loaded this project. What this process said until now of its C compiler and linker is found once more, from nothing
+/// and beside the rest of the run, for [`was_another`].
+pub fn loaded(project: &Project) {
+    if let Some(tools) = &project.native {
+        cc::loaded(tools, &project.sysroot);
+    }
 }
 
-/// Forgets what this process found of the C compiler and the linker, for a run that begins once more.
-pub fn forget() {
-    cc::forget();
+/// Whether a C compiler or linker is another one than this process said before Lake had loaded the project.
+pub fn was_another(project: &Project) -> bool {
+    project.native.as_ref().is_some_and(|tools| cc::was_another(tools, &project.sysroot))
 }
 
 /// Why the records of the steps that ended can not be kept, where that is so: a program of a C compiler or linker, or a

@@ -143,9 +143,10 @@ impl Guess {
     /// holds: then each answer that the plug-in gave until now is the one that it gives with that project.
     ///
     /// What rests on the project (the units, what each asks, `inputs`, whether it may be kept) is covered by the answer of
-    /// `lakeside` and by the graph, which has the text of each source. `toolchain` rests on the files of the toolchain, and
-    /// `native` on what the C compiler and the linker are, both as this process saw them on the disk. The engine looks at the
-    /// records below a module itself, since they are outputs of the units that it kept.
+    /// `lakeside` and by the graph, which has the text of each source. `toolchain` rests on the files of the toolchain as this
+    /// process saw them on the disk, and `native` on what the C compiler and the linker are, which is found once more after
+    /// the load ([`native::loaded`]). The engine looks at the records below a module itself, since they are outputs of the
+    /// units that it kept.
     pub fn is_wrong(&self, project: &Project, graph: &Graph) -> Option<String> {
         if self.0.project.said() != project.said() {
             return Some("Lake loads another project".to_owned());
@@ -157,8 +158,8 @@ impl Guess {
         if let Some(path) = self.0.project.toolchain_files.found_another() {
             return Some(changed(path));
         }
-        if let Some(path) = native::found_another() {
-            return Some(changed(&path));
+        if native::was_another(project) {
+            return Some("the C compiler or the linker is another one".to_owned());
         }
         let looked = self.0.looked.as_ref().map(locked)?;
         looked.iter().find_map(|looked| match looked {

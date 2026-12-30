@@ -501,6 +501,7 @@ struct Came {
     /// Whether it began with the project as the run before kept it, and whether that was another one.
     began: bool,
     started_over: bool,
+    cost: Cost,
 }
 
 /// Each file below these directories of the project, with its text and `@` for the directory of the project.
@@ -529,6 +530,9 @@ fn others<'a>(one: &'a BTreeMap<PathBuf, String>, two: &'a BTreeMap<PathBuf, Str
 fn settle() {
     std::thread::sleep(std::time::Duration::from_millis(100));
 }
+
+/// The start of a text for a path that becomes a link (`tests/programs/stand_in.rs`).
+const LINK: &str = "a link to ";
 
 /// What happens to a project while Lake loads it: each of these files gets this text.
 type Writes = Vec<(PathBuf, String)>;
@@ -585,7 +589,7 @@ impl Project {
         settle();
         let (holds, loading) = (self.holds(at), json!({"after": at, "write": writes, "fails": fails}).to_string());
         let more = [("INCREMENTAL_PROFILE", "1"), ("LOADING", &*loading), ("LEANPLUG_HOLDS", holds.to_str().unwrap())];
-        let (is_good, ran, _, [ends, said]) = self.try_with(&more);
+        let (is_good, ran, cost, [ends, said]) = self.try_with(&more);
         let profile = said.lines().find_map(|line| serde_json::from_str::<Value>(line).ok()).unwrap_or_default();
         let count = |name: &str| profile["profile"]["counts"][name].as_u64().unwrap_or(0) == 1;
         let came = Came {
@@ -595,6 +599,7 @@ impl Project {
             built: left(self, &["root/.lake"]),
             began: count("runs_that_began_with_a_guess"),
             started_over: count("runs_that_started_over"),
+            cost,
         };
         (came, said)
     }
@@ -814,6 +819,117 @@ mod a_project_that_changes_while_lake_loads_it {
         assert!(header.started_over && has_run, "the C code compiles again: {}", header.ends);
     }
 
+    /// What the C compiler is rests on what is not there too, and on where a path leads. `before` makes what is around the
+    /// project, `native` says what its native compiles use, and `now` is what comes while Lake loads the project, after the run
+    /// has decided all.
+    fn compiler(
+        name: &str,
+        before: impl Fn(&Project),
+        native: impl Fn(&Path) -> Value,
+        now: impl Fn(&Path) -> (PathBuf, String),
+    ) {
+        let built = |project: &Project| {
+            project.with_others();
+            before(project);
+            project.uses(&native(&project.0));
+            project.write_fast("-- two\n");
+            let (is_good, _, _, [ends, said]) = project.try_with(&[]);
+            assert!(is_good && ends.contains("ran "), "{name}: the C code of this one compiles: {ends}{said}");
+        };
+        let came = both_once(name, built, DECIDED, |project| vec![now(&project.0)]);
+        let has_run = came.ends.lines().any(|line| line.starts_with("ran "));
+        assert!(came.started_over && has_run, "{name}: the C code compiles again: {}", came.ends);
+    }
+
+    fn header(dir: PathBuf) -> (PathBuf, String) {
+        (dir.join("new.h"), "int new;\n".to_owned())
+    }
+
+    fn link(from: PathBuf, to: &str) -> (PathBuf, String) {
+        (from, format!("{LINK}{to}"))
+    }
+
+    fn as_it_is(_: &Path) -> Value {
+        json!({})
+    }
+
+    /// A directory in which the C compiler would look for headers is not there, and comes.
+    #[test]
+    fn by_headers_that_come() {
+        let native = |dir: &Path| json!({"cc_flags": ["-I", dir.join("gone")]});
+        compiler("headers-come", |_| (), native, |dir| header(dir.join("gone")));
+    }
+
+    /// The same where a variable names the directory.
+    #[test]
+    fn by_headers_that_come_where_a_variable_says() {
+        let native = |dir: &Path| json!({"env": [["CPATH", dir.join("gone")]]});
+        compiler("headers-variable", |_| (), native, |dir| header(dir.join("gone")));
+    }
+
+    /// A directory of headers is one that the C compiler has by another path, so it skips it, and becomes another one.
+    #[test]
+    fn by_headers_that_were_there_twice() {
+        let before = |project: &Project| symlink("one", project.0.join("now")).unwrap();
+        let native = |dir: &Path| json!({"cc_flags": ["-I", dir.join("one"), "-I", dir.join("now")]});
+        compiler("headers-twice", before, native, |dir| link(dir.join("now"), "two"));
+    }
+
+    /// The directory of headers is a link, which leads to another one.
+    #[test]
+    fn by_a_link_to_headers() {
+        let before = |project: &Project| {
+            fs::remove_dir(project.0.join("headers")).unwrap();
+            symlink("one", project.0.join("headers")).unwrap();
+        };
+        compiler("headers-link", before, as_it_is, |dir| link(dir.join("headers"), "two"));
+    }
+
+    /// The same where it led to a directory of the project, which is no part of what the C compiler is.
+    #[test]
+    fn by_a_link_that_led_into_the_project() {
+        let before = |project: &Project| {
+            fs::create_dir(project.0.join("root/headers")).unwrap();
+            symlink("root/headers", project.0.join("now")).unwrap();
+        };
+        let native = |dir: &Path| json!({"cc_flags": ["-I", dir.join("now")]});
+        compiler("headers-inside", before, native, |dir| link(dir.join("now"), "two"));
+    }
+
+    /// A header is a link through a link outside its directory, and that one leads elsewhere.
+    #[test]
+    fn by_a_link_behind_a_header() {
+        let before = |project: &Project| {
+            symlink("one", project.0.join("now")).unwrap();
+            symlink("../now/it.h", project.0.join("headers/it.h")).unwrap();
+        };
+        compiler("header-link", before, as_it_is, |dir| link(dir.join("now"), "two"));
+    }
+
+    /// Another C compiler of the same name comes into a directory that is earlier on `PATH`.
+    #[test]
+    fn by_an_earlier_c_compiler() {
+        compiler("cc-comes", |_| (), |_| json!({"cc": "cc"}), |dir| link(dir.join("early/cc"), "../other"));
+    }
+
+    /// An assembler comes where the C compiler looks for one first.
+    #[test]
+    fn by_an_assembler_that_comes() {
+        let native = |dir: &Path| json!({"cc_flags": [format!("-B{}", dir.join("tools").display())]});
+        compiler("as-comes", |_| (), native, |dir| link(dir.join("tools/as"), "../other"));
+    }
+
+    /// A library comes in a directory that the C compiler names to the linker only where it is there.
+    #[test]
+    fn by_a_library_that_comes() {
+        let before = |project: &Project| fs::write(project.0.join("one/libfoo.a"), "one").unwrap();
+        let native = |dir: &Path| {
+            let dirs = format!("{0}/gone:{0}/one", dir.display());
+            json!({"link_flags": ["-lfoo"], "env": [["LIBRARY_PATH", dirs]]})
+        };
+        compiler("library-comes", before, native, |dir| (dir.join("gone/libfoo.a"), "two".to_owned()));
+    }
+
     /// The files of a module that left the project go, but not those of one whose source is there, though Lake does not name it.
     #[test]
     fn by_a_source_that_lake_does_not_name() {
@@ -939,7 +1055,8 @@ mod a_run_that_was_broken_off {
 }
 
 /// The guess and what Lake loads rest on the same sources, and a run reads each of them once for both. What else a run reads,
-/// such as the programs that stand in for a C compiler, is the same with a small source and with a large one.
+/// such as the programs that stand in for a C compiler, is the same with a small source and with a large one. Those are read
+/// once more after the load where the run asked for them before, so Lake waits here until it has.
 #[test]
 fn a_run_that_begins_with_a_guess_reads_each_source_once() {
     let size: usize = 8 << 20;
@@ -950,10 +1067,9 @@ fn a_run_that_begins_with_a_guess_reads_each_source_once() {
         assert_eq!(project.run().0.len(), 5);
         // The first run after a compile reads its outputs, which here are copies of the source, and the next one knows them.
         [0, 1].map(|_| {
-            settle();
-            let (ran, cost) = project.run();
-            assert_eq!(ran, BTreeMap::new());
-            cost.read
+            let (came, said) = project.run_while(Some(DECIDED), &Vec::new(), false);
+            assert!(came.is_good && came.began && !came.started_over && came.ran.is_empty(), "{said}");
+            came.cost.read
         })
     });
     let ([after, more], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
