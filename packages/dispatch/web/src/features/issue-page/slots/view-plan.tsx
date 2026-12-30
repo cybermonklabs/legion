@@ -178,7 +178,13 @@ export function ViewPlanSlot({
           plan={plan}
           published={published}
           reads={reads}
-          renderRuns={(steps) => {
+          {...(request === undefined ? {} : { request })}
+          reveal={savedSteps || address.task !== undefined ? undefined : reveal}
+          root={view.root}
+          rootRow={view.rootRow}
+          stepsRead={stepsRead.data}
+        >
+          {(steps) => {
             if (!answered || (!steps && task === undefined && !fromSteps)) return null;
             const cards = view.root.children.flatMap((node) => {
               const document = documentOfNode(node.id, artifacts);
@@ -191,13 +197,10 @@ export function ViewPlanSlot({
                 <RunDetails
                   arrival={addressed ? arrival : undefined}
                   key={node.id}
-                  label={
-                    <>
-                      <span>Steps and runs</span> · {drawnLine(firstLineOf(nodeWords(node))) || id}
-                    </>
-                  }
+                  label="Steps and runs"
                   replaced={id === task && otherTask !== undefined}
                   taskId={id}
+                  taskLine={drawnLine(firstLineOf(nodeWords(node))) || id}
                 >
                   <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
                     <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
@@ -210,7 +213,7 @@ export function ViewPlanSlot({
             const showOther = addressedOther || (address.filter === "" && otherTasks.length > 0);
             if (cards.length === 0 && !showOther) return null;
             return (
-              <div className="mt-2.5 min-w-0 space-y-2">
+              <div className="mt-2 min-w-0 space-y-2">
                 {cards}
                 {showOther ? (
                   <RunDetails
@@ -238,12 +241,7 @@ export function ViewPlanSlot({
               </div>
             );
           }}
-          {...(request === undefined ? {} : { request })}
-          reveal={savedSteps || address.task !== undefined ? undefined : reveal}
-          root={view.root}
-          rootRow={view.rootRow}
-          stepsRead={stepsRead.data}
-        />
+        </PlanFilterBody>
       </div>
       {panels}
     </NoTooltips>
@@ -256,12 +254,14 @@ function RunDetails({
   label,
   replaced,
   taskId,
+  taskLine,
 }: {
   arrival: string | undefined;
   children: ReactNode;
-  label: ReactNode;
+  label: string;
   replaced: boolean;
   taskId?: string;
+  taskLine?: string;
 }): ReactNode {
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
     arrival === undefined ? null : "address"
@@ -284,7 +284,15 @@ function RunDetails({
       }}
       open={open}
     >
-      <summary className="w-fit cursor-pointer break-words text-sm font-medium">{label}</summary>
+      <summary className="w-fit cursor-pointer break-words text-sm font-medium">
+        {taskLine === undefined ? (
+          label
+        ) : (
+          <>
+            <span>{label}</span> · {taskLine}
+          </>
+        )}
+      </summary>
       {open ? children : null}
     </details>
   );

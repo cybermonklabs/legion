@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { AskOption } from "../web/src/api/types";
-import { setLiveSessions } from "./agents";
+import { setLiveSessions, toggleAgentGroup } from "./agents";
 import {
   answerAsk,
   createArtifactComment,
@@ -37,6 +37,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
+import { holdRequests } from "./held-press";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -193,6 +194,8 @@ async function releaseFocus(page: Page): Promise<void> {
     if (active instanceof HTMLElement) active.blur();
   });
 }
+
+const AGENT_READ = new RegExp(`/api/v1/me/agents/${THREAD_SESSION.session_id}/state$`);
 
 const ABSENT_READS = 6;
 
@@ -996,6 +999,45 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   );
 });
 
+for (const how of ["a drag, which focuses the agent", "a touch, which focuses nothing"] as const) {
+  test(`words selected in an agent by ${how}, are no longer selected when the agent goes to a folded group`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(WIDE);
+    await setLiveSessions([THREAD_SESSION]);
+    await seedProject();
+    await seedAgentThread({
+      body: "Which checks have you read?",
+      replies: ["Both hold: the mirror keeps **one lease per shard**."],
+    });
+    await page.goto("/agents");
+    await toggleAgentGroup(page, "active");
+    const read = await holdRequests(page, "PUT", AGENT_READ);
+    const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
+    await row.locator("[data-agent-toggle]").click();
+    const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
+    await expect(reply).toBeVisible();
+    await expect(row).toHaveAttribute("data-agent-section", "needs-you");
+    if (how.startsWith("a drag")) {
+      await dragOver(page, reply, "Both hold", ".");
+      await expect(row).toBeFocused();
+    } else {
+      await releaseFocus(page);
+      await selectAcross(reply, "Both hold", reply, ".");
+    }
+    expect(await barActions(page)).toEqual(["Quote replyq"]);
+
+    await read.release();
+    await expect(row).toHaveAttribute("data-agent-section", "active");
+    await expect(row).toBeHidden();
+    expect(
+      await page.evaluate(() => document.getSelection()?.isCollapsed ?? true),
+      "words in a row that is not drawn are selected"
+    ).toBe(true);
+    await expect(bar(page), "the bar stays though nothing is selected").toHaveCount(0);
+  });
+}
+
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
 test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
   page,
@@ -1041,13 +1083,20 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   );
   await expect(docked).toContainText("Replying to");
 
+  const read = await holdRequests(page, "PUT", AGENT_READ);
   await page.goto("/agents");
   const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
   await row.locator("[data-agent-toggle]").click();
   const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
   await expect(reply).toBeVisible();
   await releaseFocus(page);
-  await selectAcross(reply, "Both hold", reply, ".");
+  await expect(row).toHaveAttribute("data-agent-section", "needs-you");
+  await dragOver(page, reply, "Both hold", ".");
+  await read.release();
+  await expect(row, "the agent read on this page stays in Needs you").toHaveAttribute(
+    "data-agent-section",
+    "active"
+  );
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   const composer = row.locator("[data-agent-composer]");

@@ -1,7 +1,8 @@
 import { Button } from "@legion/design/ui";
-import { type ReactNode, type RefCallback, useCallback, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefCallback, useCallback } from "react";
 
-import { focusableIn, focusNoScroll, isIdle, ownStopOf } from "../../components/focus-place";
+import { focusableIn, isIdle, ownStopOf } from "../../components/focus-place";
+import { useHandOn } from "../../hooks/useFocusHandOff";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
@@ -46,29 +47,27 @@ function stopNear({ byKey, list, near }: RowLeft): HTMLElement | undefined {
 }
 
 function useRowFocusKept(): RefCallback<HTMLElement> {
-  const left = useRef<RowLeft | null>(null);
-  useLayoutEffect(() => {
-    if (left.current === null) return;
-    const row = left.current;
-    left.current = null;
-    const next =
-      document.querySelector<HTMLElement>(`[data-kept-write="${row.id}"] button`) ?? stopNear(row);
-    if (next !== undefined) focusNoScroll(next);
-  });
-  return useCallback((row: HTMLElement | null) => {
-    const id = row?.dataset.keptWrite;
-    if (row === null || id === undefined) return undefined;
-    return () => {
-      const { activeElement } = document;
-      if (activeElement === null || !row.contains(activeElement)) return;
-      left.current = {
-        byKey: activeElement.matches(":focus-visible"),
-        id,
-        list: row.closest("section"),
-        near: controlsNearestFirst(row),
+  const handOn = useHandOn<RowLeft>(
+    (row) =>
+      document.querySelector<HTMLElement>(`[data-kept-write="${row.id}"] button`) ?? stopNear(row)
+  );
+  return useCallback(
+    (row: HTMLElement | null) => {
+      const id = row?.dataset.keptWrite;
+      if (row === null || id === undefined) return undefined;
+      return () => {
+        const { activeElement } = document;
+        if (activeElement === null || !row.contains(activeElement)) return;
+        handOn({
+          byKey: activeElement.matches(":focus-visible"),
+          id,
+          list: row.closest("section"),
+          near: controlsNearestFirst(row),
+        });
       };
-    };
-  }, []);
+    },
+    [handOn]
+  );
 }
 
 function WriteList({
