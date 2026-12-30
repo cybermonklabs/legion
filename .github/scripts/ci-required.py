@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger].
 
-ci-required.py affected-larger FILE prints the larger tests among the affected targets that FILE names."""
+ci-required.py affected-larger FILE prints the larger tests among the affected targets that FILE names.
+ci-required.py dependants BASE_SHA TESTED_SHA, run the same way, prints the small tests whose graph reaches a changed package."""
 
 import json
 import os
@@ -371,6 +372,7 @@ def select(base, head, mode='required'):
         print(label)
 
 
+SMALL_TESTS = 'attr(size, "^small$", kind(".*_test rule$", {}))'
 LARGER_TESTS = 'attr(size, "^(medium|large|enormous)$", kind(".*_test rule$", {}))'
 MAIN_REPOSITORY = re.compile(r'^@@?(?=//)')
 EXTERNAL_LABEL = re.compile(r'@@?[\w.+~-]+//\S*')
@@ -385,6 +387,10 @@ def queryable(label):
 
 def label_set(labels):
     return 'set(' + ' '.join(f'"{label}"' for label in sorted(labels)) + ')'
+
+
+def package_set(packages):
+    return label_set(f'//{package}:*' for package in packages)
 
 
 def query_tests(query, *, cwd=None, bazel=None, wanted=None):
@@ -432,6 +438,32 @@ def affected_larger(path):
     return query_tests(LARGER_TESTS.format(label_set(wanted)), wanted=wanted)
 
 
+def required_dependants(base, head):
+    """The small tests not tagged manual, less KNOWN_FAILURES, whose own graph reaches a changed package:
+    the test rules among the transitive reverse dependencies of every target of each Bazel package that
+    owns a changed path. The required selection takes only the changed packages' own tests, so a test in
+    another package that depends on them (//packages/claude-envoy:typecheck on //packages/contracts) is
+    one of these. For a package that HEAD deletes, the reverse dependencies come from BASE, in
+    GITHUB_WORKSPACE, and only those that HEAD still holds as eligible tests count."""
+    before, packages, *_, new_tree = changed_inputs(base, head)[:7]
+    labels = set()
+    if packages:
+        labels = query_tests(SMALL_TESTS.format(f'rdeps(//..., {package_set(packages)})'))
+    deleted = before - packages
+    if deleted:
+        workspace = os.environ.get('GITHUB_WORKSPACE')
+        if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+            sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+        earlier = query_tests(SMALL_TESTS.format(f'rdeps(//..., {package_set(deleted)})'), cwd=workspace,
+                              bazel=os.environ.get('LEGION_TARGET_BAZEL'))
+        remaining = {label[2:].partition(':')[0] for label in earlier} & new_tree.keys()
+        if remaining:
+            labels |= earlier & query_tests(SMALL_TESTS.format(package_set(remaining)))
+    for label in sorted(labels & KNOWN_FAILURES):
+        print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
+    return labels - KNOWN_FAILURES
+
+
 def print_labels(name, labels):
     print(f'{name}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
@@ -441,6 +473,8 @@ def print_labels(name, labels):
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == 'affected-larger':
         print_labels('Affected larger', affected_larger(sys.argv[2]))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'dependants':
+        print_labels('Dependants', required_dependants(*sys.argv[2:]))
     elif len(sys.argv) != 3 and not (len(sys.argv) == 4 and sys.argv[3] in ('required', 'larger')):
         sys.exit(__doc__)
     else:

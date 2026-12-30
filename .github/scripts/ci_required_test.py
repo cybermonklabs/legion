@@ -1268,6 +1268,84 @@ class AffectedLargerTest(QueryFileFixture):
         self.assertGreater(len(query.encode()), 128 * 1024)
 
 
+class RequiredDependantsTest(QueryFileFixture):
+    SMALL = 'attr(size, "^small$", kind(".*_test rule$", {}))\n'
+
+    def library(self):
+        self.write('lib/BUILD.bazel')
+        self.write('lib/lib.go', 'package lib\n')
+        self.write('app/BUILD.bazel')
+        self.base = self.commit()
+        self.write('lib/lib.go', 'package lib // changed\n')
+        return self.commit()
+
+    def test_dependants_are_the_small_tests_whose_graph_reaches_a_changed_package(self):
+        head = self.library()
+        self.rows('head-rdeps', 'go_test rule //lib:lib_test\nsh_test rule //app:typecheck\n'
+                                'go_test rule @@//app/deep:deep_test\nsh_test rule //app:manual_test\n'
+                                'sh_test rule //app:tagged_test\nsh_test rule //scripts:known_failure',
+                  {'//app:manual_test': ['manual'], '//app:tagged_test': ['manual-review']})
+        result = self.required('dependants', self.base, head)
+        self.assertEqual(['//app/deep:deep_test', '//app:tagged_test', '//app:typecheck', '//lib:lib_test'],
+                         result.stdout.splitlines())
+        self.assertEqual([('head', self.SMALL.format('rdeps(//..., set("//lib:*"))'))], self.queries())
+        self.assertIn('Omitted from required check (fails on main): //scripts:known_failure', result.stderr)
+        self.assertIn('Dependants: 4 targets', result.stderr)
+
+    def test_the_dependants_of_a_deleted_package_come_from_the_base_and_must_still_resolve(self):
+        for path in ('gone/BUILD.bazel', 'gone/x.go', 'dead/BUILD.bazel', 'app/BUILD.bazel'):
+            self.write(path)
+        self.base = self.commit()
+        self.git('rm', '-rq', 'gone', 'dead')
+        head = self.commit()
+        workspace = self.root / 'base'
+        self.git('worktree', 'add', '-q', '--detach', str(workspace), self.base)
+        self.env['GITHUB_WORKSPACE'] = str(workspace)
+        self.rows('head-rdeps', 'sh_test rule //:root_test')
+        self.rows('base-rdeps', 'go_test rule //app:app_test\ngo_test rule //app:removed_test\n'
+                                'go_test rule //dead:dead_test\ngo_test rule //app:base_manual_test',
+                  {'//app:base_manual_test': ['manual']})
+        self.rows('head-set', 'go_test rule //app:app_test\ngo_test rule //app:other_test')
+        result = self.required('dependants', self.base, head)
+        self.assertEqual(['//:root_test', '//app:app_test'], result.stdout.splitlines())
+        self.assertEqual([('head', self.SMALL.format('rdeps(//..., set("//:*"))')),
+                          ('base', self.SMALL.format('rdeps(//..., set("//dead:*" "//gone:*"))')),
+                          ('head', self.SMALL.format('set("//app:*")'))], self.queries())
+        self.query_log.unlink()
+        for workspace in (None, self.root):
+            with self.subTest(workspace=workspace):
+                if workspace is None:
+                    self.env.pop('GITHUB_WORKSPACE')
+                else:
+                    self.env['GITHUB_WORKSPACE'] = str(workspace)
+                result = self.required('dependants', self.base, head, fails=True)
+                self.assertIn('GITHUB_WORKSPACE does not match the comparison base', result.stderr)
+
+    def test_a_failed_query_or_an_unexpected_result_fails(self):
+        head = self.library()
+        self.rows('head-rdeps', 'go_test rule //lib:lib_test')
+        self.required('dependants', self.base, head, fails=True, QUERY_STATUS='1')
+        for rows in ('go_library rule //lib:lib', 'go_test rule @@other//lib:lib_test', 'source file //lib:lib.go'):
+            with self.subTest(rows=rows):
+                self.rows('head-rdeps', rows)
+                result = self.required('dependants', self.base, head, fails=True)
+                self.assertIn('Unexpected Bazel result', result.stderr)
+
+    def test_a_change_that_no_package_owns_queries_nothing(self):
+        self.write('packages/envoy/BUILD.bazel')
+        self.base = self.commit()
+        self.write('packages/envoy/.changes/unreleased/entry.yaml', 'kind: fix\n')
+        result = self.required('dependants', self.base, self.commit())
+        self.assertEqual('', result.stdout)
+        self.assertEqual([], self.queries())
+
+    def test_dependants_need_the_tested_checkout_and_two_commits(self):
+        head = self.library()
+        self.required('dependants', self.base, 'HEAD', fails=True)
+        self.required('dependants', head, self.base, fails=True)
+        self.assertEqual([], self.queries())
+
+
 class SelectionGuardTest(RequiredFixture):
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
