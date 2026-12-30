@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `cmd/dispatch-migrate` is back, as it was before #16913 removed it, and the Envoy image carries it as
+  `/usr/local/bin/dispatch-migrate`. INFRA-9487 needs it to apply exactly the three historical Dispatch
+  mail migrations before the release that serves them (`--versions-file` with
+  20261230081835, 20261230085333 and 20261230085833). It is removed again once production custody
+  completes.
+time: 2026-12-30T18:16:01Z
+custom:
+  Issue: INFRA-9487
