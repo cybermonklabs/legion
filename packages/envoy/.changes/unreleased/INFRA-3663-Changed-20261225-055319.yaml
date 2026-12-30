@@ -24,11 +24,17 @@ body: |-
   merge-window view is stale once a status lies between the gap end it was read at and the current
   one, in either direction. A range whose coverage starts or stops clearing its gaps marks every
   open head owed. A delivery's receipt row keeps the lowest sequence any receipt of the delivery
-  names, also while the repair has claimed or answered it, and a loss range reads every uncovered receipt
-  that names a sequence at or before its last copy, once the copy intake has applied any copies
+  names, also while the repair has claimed or answered it, and a read settles the row once its copy
+  boundary reaches that sequence. The row also keeps the exact sequence of the delivery's copy
+  (`copy_seq`): the one the `copy_accepted` receipt names, or one a receipt without the
+  `receipt_first` mark names. A loss range reads every uncovered receipt whose exact copy lies in
+  the range, once the copy intake has applied any copies
   the stream retained past the range when it was recorded, by its committed position and the copy
   durable's acknowledgement floor, or the stream holds none of them any
-  more; a receipt whose own copy the stream still retains past that floor, or past more than 256
+  more. A receipt whose delivery has no accepted copy is never read, and once the copy intake can
+  no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and
+  `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. A
+  receipt whose own copy the stream still retains past that floor, or past more than 256
   copies of its repository and kind, is left to the copy intake, with no claim and no GitHub read,
   until that copy is gone. A receipt matched to a stored status context without case withholds that status, and a
   status receipt is settled only by an answer holding a status of the context created at or after

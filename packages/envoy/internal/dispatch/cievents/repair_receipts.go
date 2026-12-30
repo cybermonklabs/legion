@@ -93,8 +93,8 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
 			set raw_seq = least(ci_receipt_debts.raw_seq, excluded.raw_seq),
 				receipt_seq = case when excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
-				copy_seq = coalesce(least(nullif(coalesce(ci_receipt_debts.copy_seq, ci_receipt_debts.raw_seq), 0),
-					nullif(coalesce(excluded.copy_seq, excluded.raw_seq), 0)), 0),
+				copy_seq = coalesce(least(ci_receipt_exact_copy_seq(ci_receipt_debts.copy_seq, ci_receipt_debts.raw_seq),
+					ci_receipt_exact_copy_seq(excluded.copy_seq, excluded.raw_seq)), 0),
 				status_created_at = coalesce(ci_receipt_debts.status_created_at, excluded.status_created_at),
 				status_id = coalesce(ci_receipt_debts.status_id, excluded.status_id),
 				answered_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
@@ -105,11 +105,14 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 					and excluded.status_created_at is not null),
 				recovery_checked = ci_receipt_debts.recovery_checked
 					and not (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null)
-					and not (coalesce(ci_receipt_debts.copy_seq, -1) = 0 and coalesce(excluded.copy_seq, 0) > 0)
+					and not (coalesce(ci_receipt_debts.copy_seq, -1) = 0
+						and ci_receipt_exact_copy_seq(excluded.copy_seq, excluded.raw_seq) is not null)
 			where $14 and ci_receipt_debts.raw_stream = excluded.raw_stream
 				and (excluded.raw_seq < ci_receipt_debts.raw_seq
 					or (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null)
-					or (coalesce(excluded.copy_seq, 0) > 0 and ci_receipt_debts.copy_seq is distinct from excluded.copy_seq))`,
+					or (coalesce(excluded.copy_seq, 0) > 0 and ci_receipt_debts.copy_seq is distinct from excluded.copy_seq)
+					or (coalesce(ci_receipt_debts.copy_seq, -1) = 0
+						and ci_receipt_exact_copy_seq(excluded.copy_seq, excluded.raw_seq) is not null))`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
 		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream,
 		rawStream == cievidence.CopiesStream, statusCreated, statusID, copySeq)
