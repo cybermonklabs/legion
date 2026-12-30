@@ -1,17 +1,19 @@
-import { heapStats } from "bun:jsc";
 import { describe, expect, test } from "bun:test";
-import { Buffer } from "node:buffer";
-import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolKind,
 } from "@legion/contracts/agent-stream-tools";
-import { ROW_FIXED_BYTES } from "@legion/pi-shared/agent-stream";
 import type { AgentStreamToolOutcome } from "@legion/pi-shared/agent-stream-tools";
 import { type DefaultTreeAdapterMap, parse } from "parse5";
-import { latestPlan, planOfPhases } from "./agent-stream-work";
+import type { PlanIndexHeap } from "../test/plan-index-heap-probe";
+import { latestPlan } from "./agent-stream-work";
 import { askFormView, askFormViewOf } from "./ask-form-question";
 import { ompCallView, ompResultView, ompToolDescriber, ompToolKind } from "./omp-tool-kinds";
+
+const PLAN_INDEX_PROBE = fileURLToPath(
+  new URL("../test/plan-index-heap-probe.ts", import.meta.url)
+);
 
 function outcome(toolName: string, details: unknown, fields: Partial<AgentStreamToolOutcome> = {}) {
   return {
@@ -646,63 +648,19 @@ describe("an Oh My Pi result's view", () => {
   });
 });
 
-test("the plan index retains fixed facts per row for both small and large cold snapshots", async () => {
-  const count = 200;
-  const heapBytes = () => {
-    for (let pass = 0; pass < 3; pass += 1) Bun.gc(true);
-    return heapStats().heapSize;
-  };
-  const measure = async (chars: number, retainSnapshots = false) => {
-    const branch = Array.from({ length: count }, (_, index) =>
-      todoResult(`plan-${index}`, [
-        {
-          get content() {
-            const bytes = Buffer.alloc(chars, 0x70);
-            bytes.write(`${index}:`, "ascii");
-            return bytes.toString("latin1");
-          },
-          status: "completed",
-        },
-      ])
-    );
-    const render = () => {
-      const result = outcome("todo", { phases: [] }, { toolCallId: "plan-1" });
-      expect(ompResultView(result, () => branch)).toMatchObject({
-        kind: "plan",
-        plan: { entries: [] },
-        changes: [{ content: expect.stringMatching(/^0/), from: "completed" }],
-      });
-    };
-    const legacySnapshots = new WeakMap<object, ReturnType<typeof planOfPhases>>();
-    const before = heapBytes();
-    render();
-    if (retainSnapshots) {
-      for (const entry of branch) {
-        legacySnapshots.set(entry, planOfPhases(entry.message.details.phases));
-      }
-    }
-    await setImmediate();
-    const after = heapBytes();
-    render();
-    expect(branch).toHaveLength(count);
-    expect(
-      branch.filter((entry) => legacySnapshots.has(entry)).length,
-      "the legacy weak keys must still be reachable after collection"
-    ).toBe(retainSnapshots ? count : 0);
-    return after - before;
-  };
-  await measure(1);
-  const small = await measure(1);
-  const large = await measure(200_000);
-  const controlSmall = await measure(1, true);
-  const controlLarge = await measure(200_000, true);
-  const allowance = ROW_FIXED_BYTES * count;
-  const normal = large - small;
-  const legacy = controlLarge - controlSmall;
+test("the plan index retains fixed facts per row for both small and large cold snapshots", () => {
+  const child = Bun.spawnSync([process.execPath, "--no-install", PLAN_INDEX_PROBE], {
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  if (child.exitCode !== 0) {
+    throw new Error(`plan index heap probe exited ${child.exitCode}\n${child.stderr.toString()}`);
+  }
+  const { normal, legacy, allowance } = JSON.parse(child.stdout.toString()) as PlanIndexHeap;
   console.log("T6(d)", { normal, legacy, allowance });
   expect(legacy).toBeGreaterThan(allowance);
   expect(normal).toBeLessThanOrEqual(allowance);
-});
+}, 30_000);
 
 test("the describer gives a call its kind and view, and a result its view", () => {
   const describer = ompToolDescriber({ branch: noBranch });
