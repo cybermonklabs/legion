@@ -327,13 +327,28 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy;
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
-`start --reuse-copy` restarts a finished copy, given the `--private-projects` that it was scrubbed with.
+`start --reuse-copy` restarts a finished copy.
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.
 The digests cover neither what the scrub calls in Dispatch's own packages, above all the document reader, nor the migrations, whose check and enum words the scrub keeps.
 Before another image reuses a copy, compare both between the two commits; where they differ in what the scrub uses, restore the dump afresh and scrub it again.
-The copy records no private project's key, so each command that starts one again (`start`, `tenfold`, `shape` and `failover` with `--reuse-copy`) takes the list from its caller and refuses a copy that another list scrubbed.
+The scrub replaces the projects that were private at the recovery point.
+One that production closed later stands in the copy as it was written, so each command that makes a copy of production's data, starts one again or opens a window on it takes `--public-projects FILE`, and refuses a copy with a project that the file lacks.
+Read the file in production, where every project's row is visible to the login:
+
+```bash
+psql "$PRODUCTION_READ_DSN" -XAtq -v ON_ERROR_STOP=1 -f packages/envoy/loadtest/public-projects.sql >public-projects.json
+```
+
+It holds the time of the reading and the keys of the public projects, never a private one's, and is good for 24 hours; an older, future, empty or unreadable file is refused.
+A project that production made since the recovery point stops nothing, and a made-up seed needs no file.
+The refusal gives the number of closed projects, no key, and the command that deletes the copy: delete it and take a newer recovery point, whose dump marks them private. Nothing deletes a copy by itself.
+A project made by hand on the copy, as for `--create-project`, counts as closed unless its key is public in production.
+`derive` takes the file, since it keeps one more copy; `recall` takes none, since it starts no server, keeps no copy and reads an instance that a checked command made.
+When the scrub's rules change, take down each run that an older image opened, and start its campaign again with the new image: the check uses the `loadgen` that `up` put into the run.
+Take down each run that an older `cluster.sh` seeded, too: `step`, `series`, `soak` and `open-docs` reset it from `dispatch_seed` and mark it as made up.
+Load data by hand only into a new run: over data marked as made up, the check does not look at the database.
 One copy at a time works on a database: from before it looks for a census until it ends, it holds a lock there on a session of its own, `loadgen-copy <copy id>` in `pg_stat_activity`.
 A second one, with the same copy id or another, is refused at once with the name of that session.
 Postgres frees the lock when the copy ends or its process dies; a copy that loses the session stops, and can go on under its copy id.
@@ -406,6 +421,8 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
 The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
 Before each shared run, and again as of its replay's start, a campaign checks with `loadgen neighbour-hours` that the calibrated hour still stands for the other databases' load; `-neighbour-releases` names the releases that changed that load, and a shared run whose second reading is missing or does not hold is void.
+Before each copy, move and run on a dump, a campaign checks with `-public-projects` that every project of the copy is still public in production.
+Where the hour no longer stands, the shared run stays queued and the other runs go on; where the public projects' reading ends before a Job's planned last check, that Job is not made and the campaign exits 5 for `-resume -public-projects FILE`.
 Hand-run `cluster.sh recall` commands keep their existing forms.
 
 1. Fetch the day's mix with read-only telemetry access, not the workload API.
@@ -426,8 +443,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `run-job` prints `tenfold`'s manifest.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
-   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects`); `--seed` swaps in synthetic data.
-   `--private-projects none` says that no project is private beyond those that the restored database marks private, which the copy finds by itself, and that you checked that none was switched to private since the recovery point; for one that was, restore from a newer recovery point, since `run-job` refuses a key.
+   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
+   `--private-projects` takes `none` alone: the copy finds by itself the projects that the restored database marks private, and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    `<up's flags>` here stand for up's flags and the stub embedder's:
    `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal.
@@ -441,7 +458,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      --active-deadline-seconds "$deadline_seconds" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
-     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects none \
+     --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects none --public-projects public-projects.json \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
@@ -608,7 +625,7 @@ You give these inputs:
 
 | Input | Flag |
 | --- | --- |
-| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, the *copy.json* of that copy, and `none`, or the keys that the copy's own `--private-projects` named | `--instance`, `--reuse-copy`, `--private-projects` |
+| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, the *copy.json* of that copy, `none`, and the [public projects](#ten-times-run) of the last 24 hours | `--instance`, `--reuse-copy`, `--private-projects`, `--public-projects` |
 | The prefix of scratch instances' names, and production's database address, which is refused | `--instance-prefix`, `--prod-address` |
 | The deployment's scratch-instance tool | `--tool-configmap`, `--tool-key`, `--scratch-sql-image` |
 | The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
@@ -630,7 +647,7 @@ So the copy must hold no private project, as for every replay without `--probe`;
 
    ```bash
    packages/envoy/loadtest/cluster/cluster.sh failover --namespace "$test_namespace" \
-     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" --private-projects none \
+     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" --private-projects none --public-projects public-projects.json \
      --tool-configmap "$tool_configmap" --tool-key "$tool_key" --earlier-part "$part" --delete-after "$delete_after" --keep-earlier \
      --sql-proxy-image "$proxy_image" --sql-proxy-service-account "$proxy_account" --sql-proxy-admin-address "$admin_address" \
      --dispatch-commit "$dispatch_commit" --layout split --api-replicas 3 --worker-replicas 2 \
@@ -926,6 +943,7 @@ For the generator examples, run the local setup first to build its binary.
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
 | [GitHub latency sample](githubfake/github-latency.json) | Real GitHub read timings and check-run counts served by the GitHub fake. |
+| [Public projects](public-projects.sql) | The query on production that writes the file of `--public-projects` and `-public-projects`. |
 | [Commit trigger](commit-trigger.sql) | Event commit and editor marker-copy triggers for test databases; embedded in `loadgen`, printed by `loadgen trigger-sql`. |
 | [VM configuration example](vm/deployment.example.json) | Placeholder deployment configuration for the VM driver. |
 | [Cluster manifests](cluster/manifests/) | Kubernetes templates for the cluster copy. |
