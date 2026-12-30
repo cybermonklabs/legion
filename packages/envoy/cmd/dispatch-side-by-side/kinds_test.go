@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -173,7 +174,7 @@ func TestASideIsSentTheLongBodyAndItsCompressedAnswerIsRead(t *testing.T) {
 		_ = packed.Close()
 	}))
 	testcleanup.Add(t, served.Close)
-	oneSide := newSide(sidebyside.ComparisonBase)
+	oneSide := newSide(comparison.Base)
 	oneSide.servers = map[string]string{"": served.URL}
 	got, err := oneSide.send(t.Context(), newClient(), sidebyside.Request{Method: http.MethodPost, Target: "/", Body: []byte(`{"a":1}`),
 		Pad: &sidebyside.Pad{At: 1, Count: 3, Filler: " "}, Header: http.Header{"Accept-Encoding": {"gzip"}}}, "")

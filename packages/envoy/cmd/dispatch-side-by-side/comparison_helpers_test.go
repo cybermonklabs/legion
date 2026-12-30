@@ -9,23 +9,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 var runStart = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 
 func onePlainRequest() *comparer {
 	run := newComparer()
-	run.SetWindow(sidebyside.ComparisonBase, 0, sidebyside.ComparisonWindow{Started: runStart, Finished: runStart.Add(time.Second)})
-	run.SetWindow(sidebyside.ComparisonHead, 0, sidebyside.ComparisonWindow{Started: runStart.Add(2 * time.Second), Finished: runStart.Add(3 * time.Second)})
+	run.SetWindow(comparison.Base, 0, comparison.Window{Started: runStart, Finished: runStart.Add(time.Second)})
+	run.SetWindow(comparison.Head, 0, comparison.Window{Started: runStart.Add(2 * time.Second), Finished: runStart.Add(3 * time.Second)})
+	run.SetRequest("POST /asks", 0)
 	return run
 }
 
-func jsonAnswer(status int, body string) answer {
-	return answer{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body)}
+func jsonAnswer(status int, body string) comparison.Answer {
+	return comparison.Answer{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body)}
 }
 
-func namedOnly(t *testing.T, got []sidebyside.ComparisonDifference, want ...string) {
+func namedOnly(t *testing.T, got []comparison.Difference, want ...string) {
 	t.Helper()
 	var where []string
 	for _, found := range got {

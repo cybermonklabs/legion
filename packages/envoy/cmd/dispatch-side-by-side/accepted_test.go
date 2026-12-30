@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 // A place is the route a request goes to, a drive's Setup among them, or that route within one step.
@@ -38,10 +39,10 @@ func TestAnAcceptedDifferenceHoldsAtItsPlaceAlone(t *testing.T) {
 // within the request, so another row, or a second one, is still a difference.
 func TestAnAcceptedRowLetsTheHeadWriteThatOneRowMore(t *testing.T) {
 	t.Parallel()
-	shapes := map[string]sidebyside.ComparisonTable{"text_trees": {Name: "text_trees", Key: []string{"sum", "mode"}}}
+	shapes := map[string]comparison.Table{"text_trees": {Name: "text_trees", Key: []string{"sum", "mode"}}}
 	const approve, reject = `\x7b2274657874223a22417070726f76653f227d`, `\x7b2274657874223a2252656a6563743f227d`
-	tree := func(sum, tree, made string) sidebyside.ComparisonChange {
-		return sidebyside.ComparisonChange{Table: "text_trees", Op: "INSERT", Xact: "7", New: map[string]any{"sum": sum, "mode": json.Number("1"), "tree": tree, "created_at": made}}
+	tree := func(sum, tree, made string) comparison.Change {
+		return comparison.Change{Table: "text_trees", Op: "INSERT", Xact: "7", New: map[string]any{"sum": sum, "mode": json.Number("1"), "tree": tree, "created_at": made}}
 	}
 	const then, later = "2026-12-27T10:00:02.5+00:00", "2026-12-27T11:00:00+00:00"
 	entry := acceptance{Route: "PATCH /issues/{key}", Table: "text_trees", By: "https://dispatch/accepted",
@@ -51,28 +52,29 @@ func TestAnAcceptedRowLetsTheHeadWriteThatOneRowMore(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		entry      acceptance
-		base, head []sidebyside.ComparisonChange
+		base, head []comparison.Change
 		found      int
 		count      int
 	}{
-		{"the row", entry, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, then)}, 0, 1},
-		{"another row", entry, nil, []sidebyside.ComparisonChange{tree(`\x0b`, approve, then)}, 1, 0},
-		{"the row with another value", entry, nil, []sidebyside.ComparisonChange{tree(`\x0a`, reject, then)}, 1, 0},
-		{"the row and another", entry, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, then), tree(`\x0b`, approve, then)}, 1, 1},
-		{"the row twice", entry, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, then), tree(`\x0a`, approve, then)}, 1, 1},
-		{"the row made at another time", entry, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, later)}, 1, 0},
-		{"a value the entry does not give", short, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, then)}, 1, 0},
-		{"the row on the base alone", entry, []sidebyside.ComparisonChange{tree(`\x0a`, approve, "2026-12-27T10:00:00.5+00:00")}, nil, 1, 0},
+		{"the row", entry, nil, []comparison.Change{tree(`\x0a`, approve, then)}, 0, 1},
+		{"another row", entry, nil, []comparison.Change{tree(`\x0b`, approve, then)}, 1, 0},
+		{"the row with another value", entry, nil, []comparison.Change{tree(`\x0a`, reject, then)}, 1, 0},
+		{"the row and another", entry, nil, []comparison.Change{tree(`\x0a`, approve, then), tree(`\x0b`, approve, then)}, 1, 1},
+		{"the row twice", entry, nil, []comparison.Change{tree(`\x0a`, approve, then), tree(`\x0a`, approve, then)}, 1, 1},
+		{"the row made at another time", entry, nil, []comparison.Change{tree(`\x0a`, approve, later)}, 1, 0},
+		{"a value the entry does not give", short, nil, []comparison.Change{tree(`\x0a`, approve, then)}, 1, 0},
+		{"the row on the base alone", entry, []comparison.Change{tree(`\x0a`, approve, "2026-12-27T10:00:00.5+00:00")}, nil, 1, 0},
 	} {
 		run := onePlainRequest()
 		run.accepted, run.counted, run.here = []acceptance{tc.entry}, make([]int, 1), []int{0}
-		if got := run.Rows(0, shapes, tc.base, tc.head); len(got) != tc.found || run.counted[0] != tc.count {
+		if got := run.Rows(shapes, tc.base, tc.head); len(got) != tc.found || run.counted[0] != tc.count {
 			t.Errorf("%s: %d differences and %d rows let pass, want %d and %d: %+v", tc.name, len(got), run.counted[0], tc.found, tc.count, got)
 		}
 	}
 	run := onePlainRequest()
 	run.accepted, run.counted, run.here = []acceptance{entry}, make([]int, 1), []int{0}
-	if got := run.Rows(1, shapes, nil, []sidebyside.ComparisonChange{tree(`\x0a`, approve, then)}); len(got) != 1 || run.counted[0] != 0 {
+	run.SetRequest("PATCH /issues/{key}", 1)
+	if got := run.Rows(shapes, nil, []comparison.Change{tree(`\x0a`, approve, then)}); len(got) != 1 || run.counted[0] != 0 {
 		t.Fatal("a row without its request's measured head window was accepted")
 	}
 }
@@ -102,6 +104,7 @@ func TestASubjectsAcceptedDifferencesAreReadAndReportedWithTheirCounts(t *testin
 	}
 	log := newRunLog(nil)
 	log.Accepted = []int{3, 0}
+	log.Requests = []sidebyside.Request{{World: "writes", Mount: "PATCH /issues/{key}"}}
 	found := newReport(mounts, nil, log, of)
 	if exit, why := found.verdict(); exit != 0 || !strings.Contains(why, "3 differences that the subject accepts") {
 		t.Errorf("exit %d (%s), want 0 and the accepted differences counted", exit, why)

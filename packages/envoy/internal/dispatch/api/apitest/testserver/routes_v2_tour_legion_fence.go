@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-func init() { addTourSteps("legion-fence", legionFenceTourSteps) }
+func init() { AddTourSteps("legion-fence", legionFenceTourSteps) }
 
 func legionFenceTourSteps() []TourStep {
 	alice := TourPerson("alice")

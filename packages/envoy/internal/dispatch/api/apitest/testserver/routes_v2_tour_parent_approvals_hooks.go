@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-func init() { addTourSteps("parent-approvals", parentApprovalsTourSteps) }
+func init() { AddTourSteps("parent-approvals", parentApprovalsTourSteps) }
 
 func parentApprovalsTourSteps() []TourStep {
 	return []TourStep{

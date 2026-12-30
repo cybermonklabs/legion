@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func init() { addTourSteps("index", indexTourSteps) }
+func init() { AddTourSteps("index", indexTourSteps) }
 
 func indexTourSteps() []TourStep {
 	return []TourStep{

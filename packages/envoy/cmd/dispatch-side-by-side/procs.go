@@ -66,6 +66,13 @@ func checkout(ctx context.Context, root string) (commit, tree string, err error)
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
+	changed, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("read the changes of %s: %w", root, err)
+	}
+	if len(changed) > 0 {
+		return "", "", fmt.Errorf("the checkout at %s holds changes that are in no commit, and the report would name its commit: %s", root, strings.TrimSpace(string(changed)))
+	}
 	if commit, err = read("HEAD"); err != nil {
 		return "", "", err
 	}

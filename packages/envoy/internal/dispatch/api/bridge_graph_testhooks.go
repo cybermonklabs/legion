@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What the tests of graph alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 const ClosureSettingsForTest = closureSettings
 
 const CodeAskHoldsStateForTest = codeAskHoldsState
@@ -116,6 +113,8 @@ func NewMemberPanicForTest(f MemberPanicFieldsForTest) *memberPanic {
 var NoCheckGapForTest = noCheckGap
 
 var ReadLensesForTest = readLenses
+
+var ReferenceReadRoutesForTest = referenceReadRoutes
 
 const ReferenceReadsAtOnceForTest = referenceReadsAtOnce
 

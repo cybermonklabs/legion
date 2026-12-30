@@ -10,9 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
-func (s *sideServers) replay(ctx context.Context, rows []sidebyside.Change, shapes map[string]sidebyside.ComparisonTable) ([]string, error) {
+func (s *sideServers) replay(ctx context.Context, rows []sidebyside.Change, shapes map[string]comparison.Table) ([]string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin the replay: %w", err)
@@ -73,7 +74,7 @@ func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns
 	return found, nil
 }
 
-func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape sidebyside.ComparisonTable) (bool, error) {
+func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape comparison.Table) (bool, error) {
 	name := qualified(row.Table)
 	if row.Op == "TRUNCATE" {
 		_, err := tx.Exec(ctx, "truncate "+name)
@@ -122,7 +123,7 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
 }
 
-func (s *sideServers) sideImage(ctx context.Context, tx pgx.Tx, recorded json.RawMessage, inserted bool, columns tableColumns, shape sidebyside.ComparisonTable) (map[string]json.RawMessage, error) {
+func (s *sideServers) sideImage(ctx context.Context, tx pgx.Tx, recorded json.RawMessage, inserted bool, columns tableColumns, shape comparison.Table) (map[string]json.RawMessage, error) {
 	if recorded == nil {
 		return nil, nil
 	}
