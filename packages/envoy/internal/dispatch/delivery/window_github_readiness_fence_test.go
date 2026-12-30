@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -246,6 +247,55 @@ func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
 	}
 }
 
+// TestGitHubReadinessScopesADefaultBranchRulesetToTheDefaultBranch: active ruleset 71 includes
+// only the default branch (~DEFAULT_BRANCH), and its delivered witness requires ci-ok. GitHub's
+// effective rules hold nothing from ruleset 71. For the native task pull request #7 into release,
+// that is the right answer, so the census reads #7's rules and completes. The same answer for #7
+// into main, the default branch, misses the delivered rule, so the read stays incomplete.
+func TestGitHubReadinessScopesADefaultBranchRulesetToTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		branch string
+		read   bool
+	}{
+		{"release", true},
+		{"main", false},
+	} {
+		t.Run(row.branch, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			seedWindowRepository(t, ctx, r.pool)
+			seedLinkIssues(t, ctx, r.pool, 1)
+			if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{"acme/widgets"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `update pull_request_heads set base_ref = $1 where repo = 'acme/widgets' and number = 7`, row.branch); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `
+				insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work');
+				insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/widgets', 7, 'LINK-1', 'default/work')`); err != nil {
+				t.Fatal(err)
+			}
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-ok")); err != nil {
+				t.Fatal(err)
+			}
+			p := readinessTestPull("MERGEABLE", "base")
+			p["baseRefName"] = row.branch
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{}
+			fake.readinessRuleTime = func(string) {}
+			err := r.sweepGitHubReadiness(ctx)
+			rules := readGitHubReadinessTest(t, r)["rules"]
+			if read := err == nil && rules != nil; read != row.read {
+				t.Fatalf("the read of #7 into %s ended with %v and rules %v, want it read = %t", row.branch, err, rules, row.read)
+			}
+		})
+	}
+}
+
 // TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
 // events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
@@ -445,10 +495,11 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 // TestGitHubReadinessCompletesBesideACheckRecordWithNoApp: the CI record of #7's head holds a run
 // of its required check with no App id, as a check run GitHub sent without its App leaves, and the
 // rule names no App. GitHub's rollup shows run 7001 of that check by App 15368. A record that names
-// no App matches GitHub's run of any App, so a record of an earlier run leaves the rollup current,
-// the first complete read is recorded, and the window is read. A record of a later run with no App
-// id still holds the rollup behind: the read stays incomplete and the window reads "GitHub not
-// read yet".
+// no App matches only GitHub's run with the same run id, so a record of run 7001 leaves the rollup
+// current, the first complete read is recorded, and the window is read. A record of an earlier run
+// may come from another App whose run the rollup does not show, and a record of a later run is
+// newer than the rollup: each holds the rollup behind, the read stays incomplete and the window
+// reads "GitHub not read yet".
 func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -456,7 +507,8 @@ func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 		run      uint64
 		complete bool
 	}{
-		{"a record of an earlier run", 1, true},
+		{"a record of the same run", 7001, true},
+		{"a record of an earlier run", 1, false},
 		{"a record of a later run", 7002, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -492,6 +544,28 @@ func TestGitHubReadinessCompletesBesideACheckRecordWithNoApp(t *testing.T) {
 				t.Fatalf("the window's unread fact = %q, want it read = %t", snapshot.Unread, row.complete)
 			}
 		})
+	}
+}
+
+// TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp: the CI record holds failing run
+// 100 of lint with no App id. A rollup that shows only passing run 110 of App 22 is behind, because
+// run 100 can come from another App. The rollup that also shows run 100 with its failure has
+// caught up.
+func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.T) {
+	t.Parallel()
+	rules := &mergewindow.GitHubReadinessRules{Required: []string{"lint"}}
+	settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "lint", App: 22, Run: 110, State: "COMPLETED", Conclusion: "SUCCESS"}}}
+	if readinessChecksNotBehind(checks, rules, settlement) {
+		t.Error("a passing run of App 22 hid the missing failing run 100")
+	}
+	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 11, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
+	if !readinessChecksNotBehind(checks, rules, settlement) {
+		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
 
