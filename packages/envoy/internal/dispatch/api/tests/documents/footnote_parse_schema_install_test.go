@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -14,13 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// A document's footnote parse read after a schema install that respells a nested callout answers
-// the nested blocks the installed schema's rendering places, not the ones kept from before it.
+// A version stored before an install that respells a callout keeps its text. Its nested blocks stand
+// where that text has them, whatever the installed schema's rendering of it looks like.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *testing.T) {
+func TestAFootnoteParseAfterASchemaInstallPlacesTheNestedBlocksOfTheStoredText(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	tree, err := pmdoc.ParseRendering("- An item.\n\n  :::callout{#c1}\n  Inside the callout.\n  :::\n")
+	tree, err := pmdoc.ParseRendering("- An item.\n\n  :::callout{#c1}\n  Inside the callout.\n  :::\n\n  A line after it.\\\n  Its second line.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,9 +29,15 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := core.FootnoteParseOfForTest(t.Context(), markdown, "document", true)
-	if len(before.Nested) == 0 {
-		t.Fatalf("before the install the parse of %q places no nested block, so the row proves nothing", markdown)
+	want := core.FootnoteParseOfForTest(t.Context(), markdown, "document", true).Nested
+	var texts []string
+	for _, block := range want {
+		texts = append(texts, markdown[block[0]:block[1]])
+	}
+	for _, opening := range []string{":::callout", "A line after it."} {
+		if !slices.ContainsFunc(texts, func(text string) bool { return strings.HasPrefix(text, opening) }) {
+			t.Fatalf("before the install the parse of %q places %q, want a nested block that opens with %q", markdown, texts, opening)
+		}
 	}
 	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 		t.Fatalf("install the schema that makes callout's kind creatable: %v", err)
@@ -39,12 +46,11 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := core.NestedBlocksForTest(markdown, installed)
-	if slices.Equal(want, before.Nested) {
-		t.Fatalf("the install leaves the nested blocks of %q as they were, %v, so the row proves nothing", markdown, want)
+	if respelled, err := pmdoc.Render(installed); err != nil || respelled == markdown {
+		t.Fatalf("the installed schema renders %q as %q (%v), so the row proves nothing", markdown, respelled, err)
 	}
 	if got := core.FootnoteParseOfForTest(t.Context(), markdown, "document", true).Nested; !slices.Equal(got, want) {
-		t.Errorf("after the install the parse places the nested blocks %v, want the installed schema's %v", got, want)
+		t.Errorf("after the install the parse places the nested blocks %v, want where the stored text has them: %v", got, want)
 	}
 }
 
