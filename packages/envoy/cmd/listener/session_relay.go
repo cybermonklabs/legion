@@ -2771,7 +2771,7 @@ func (m *sessionRelays) edgeProjects(sessionID string) ([]string, frameVerdict) 
 		return nil, frameHolds()
 	}
 	if m.sessions != nil {
-		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entry.Projects) {
+		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entryScope(entry).mail().receives) {
 			return nil, frameGivesBack()
 		}
 	}
