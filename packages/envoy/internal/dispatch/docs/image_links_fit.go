@@ -103,7 +103,7 @@ func (s *Service) dropBatchImageLinks(ctx context.Context, op *liveOperation, wr
 		return err
 	}
 	before := renderedTree{tree: linked, markdown: write.before}
-	if write.repaired {
+	if write.outsideSchema {
 		before.tree = nil
 	}
 	previous, fitted, err := op.dropImageLinks(ctx, s, refused, before, made.rendered, nil, write.working)
@@ -147,7 +147,7 @@ func (s *Service) dropBatchImageLinks(ctx context.Context, op *liveOperation, wr
 	outcome.UnguardedBlocks = write.outcome.UnguardedBlocks
 	outcome.Written = answered.readBack(fitted.document, fitted.markdown, fitted.offsets)
 	write.batch, write.valid, write.written, write.outcome, write.excused = answered, valid, fitted, outcome, judged.excused
-	made.rendered, made.contentChanged = fitted, write.before != fitted.markdown
+	made.rendered, made.contentChanged = fitted, write.outsideSchema || write.before != fitted.markdown
 	return nil
 }
 

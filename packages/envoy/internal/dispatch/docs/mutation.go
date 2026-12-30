@@ -313,7 +313,7 @@ func (s *Service) runLiveOperationBatch(ctx context.Context, op *liveOperation, 
 		}
 		if err != nil {
 			return writtenOperation{}, s.qualifyPlacementRetries(ctx, op.tx, op.write.artifactID, opts.refuse.retryBefore, opts.refuse, actor, func() (string, error) {
-				return opts.refuse.before, nil
+				return opts.refuse.before, opts.refuse.unread
 			}, func() (*crdt.Doc, error) { return s.writeStateDocument(op.write) }, err)
 		}
 		if totalsErr != nil {
@@ -2228,9 +2228,10 @@ type batchWrite struct {
 	excused         []pmdoc.StoredMisread
 	stamped         []stampedAsk
 	tableChecks     []batchTableAnchor
-	repaired        bool
+	outsideSchema   bool
 	whole           bool
 	retryBefore     *pmdoc.Node
+	unread          error
 	attributes      *pmdoc.Node
 	priorAttributes *pmdoc.Node
 }
@@ -2292,7 +2293,7 @@ func (s *Service) judgeBatch(ctx context.Context, artifactID string, write *batc
 		return err
 	}
 	batch := write.batch
-	if batch.before == batch.after {
+	if batch.before == batch.after && !write.outsideSchema {
 		s.registerStampedAskBlocks(ctx, artifactID, write.stamped)
 		return nil
 	}
@@ -2300,16 +2301,19 @@ func (s *Service) judgeBatch(ctx context.Context, artifactID string, write *batc
 		before: write.before, after: write.written.markdown,
 		beforeLayout: write.from, afterLayout: write.written.layout,
 		unchanged: write.before == write.written.markdown, anchors: write.anchors,
-		serverState: func() bool { return batch.tree.EqualOutsideServerState(batch.beforeTree) },
+		serverState: func() bool { return !write.outsideSchema && batch.tree.EqualOutsideServerState(batch.beforeTree) },
 	}); err != nil {
 		return err
 	}
 	if write.before != write.written.markdown {
 		verdict := write.stored
 		if write.cause != "" {
-			before, err := batch.beforeTree.Whole()
-			if err != nil {
-				return err
+			var before *pmdoc.Node
+			if !write.outsideSchema {
+				var err error
+				if before, err = batch.beforeTree.Whole(); err != nil {
+					return err
+				}
 			}
 			after, err := batch.tree.Whole()
 			if err != nil {
@@ -2372,7 +2376,7 @@ func (s *Service) refuseSparseWrittenTree(ctx context.Context, artifactID string
 	}
 	prior := write.batch.beforeTree
 	priorAttributes := write.priorAttributes
-	if write.repaired {
+	if write.outsideSchema {
 		prior, priorAttributes = nil, nil
 	}
 	checks := checkBlockNodesSparse(write.batch.tree)
@@ -2483,6 +2487,13 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 				return writtenOperation{}, fillErr
 			}
 			judgment.retryBefore, _ = start.doc.Whole()
+			if repaired {
+				read, readErr := treeInTransaction(txn)
+				if readErr != nil && !errors.Is(readErr, ErrDocOutsideSchema) {
+					return writtenOperation{}, readErr
+				}
+				judgment.retryBefore, judgment.unread = read.Node(), readErr
+			}
 		}
 		return writtenOperation{}, err
 	}
@@ -2569,15 +2580,23 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	rendered.token, rendered.state = after, versionStateIn(txn)
 	judgment.batch, judgment.valid = batch, valid
 	judgment.before, judgment.from = sparse.markdown, sparse.layout
-	judgment.written, judgment.stamped, judgment.repaired = *rendered, stamped, outsideSchema
+	judgment.written, judgment.stamped, judgment.outsideSchema = *rendered, stamped, outsideSchema
 	judgment.anchors = anchorWatch{beforeSum: beforeSum(), afterSum: afterSum(), summed: true}
-	if before != after {
+	prior := sparse.doc
+	switch {
+	case outsideSchema:
+		prior = pmdoc.WholeDocument(nil)
+		judgment.before, judgment.from, judgment.anchors.beforeSum = "", nil, 0
+		judgment.cause = wholeCauseOutsideSchema
+	case before != after:
 		judgment.stored, judgment.cause = rendered.layout.StoredVerdictFromBlocks(sparse.layout, sparse.doc, batch.tree)
-		if judgment.cause != "" {
-			if err := sparse.fillAll(); err != nil {
-				return writtenOperation{}, err
-			}
+	}
+	if judgment.cause != "" {
+		if err := sparse.fillAll(); err != nil {
+			return writtenOperation{}, err
 		}
+	}
+	if before != after {
 		answer.Written = batch.readBack(batch.tree, rendered.markdown, rendered.offsets)
 	}
 	judgment.attributes, _ = rendered.layout.TypedAttributesTree()
@@ -2599,13 +2618,13 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		rendered.tree = complete
 	}
 	judgment.written = *rendered
-	if write.readAskBlocks == nil && len(write.updates) == 0 {
+	if write.readAskBlocks == nil && len(write.updates) == 0 && !outsideSchema {
 		write.readAskBlocks = renderedAskBlockIDs(sparse.doc, held)
 	}
 	judgment.outcome = answer
 	return writtenOperation{
-		rendered: *rendered, contentChanged: sparse.markdown != rendered.markdown,
-		added: addedAskBlockIDsSparse(sparse.doc, batch.tree), touched: touched,
+		rendered: *rendered, contentChanged: outsideSchema || judgment.before != rendered.markdown,
+		added: addedAskBlockIDsSparse(prior, batch.tree), touched: touched,
 	}, nil
 }
 

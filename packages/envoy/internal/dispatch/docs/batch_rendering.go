@@ -7,6 +7,7 @@ import (
 )
 
 const wholeCauseNoRendering = "no held rendering"
+const wholeCauseOutsideSchema = "a typed block without an id"
 
 func (w *liveWrite) spliceInto() (*layoutRendering, string) {
 	var held *layoutRendering
