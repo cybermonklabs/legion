@@ -69,6 +69,10 @@ for (const key of ["Space", "Enter"]) {
     await expect(page.getByLabel("Last action")).toHaveText("Assign");
     await expect(trigger).toBeFocused();
     await page.keyboard.down(key);
+    await page.keyboard.down("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up("Shift");
+    await page.keyboard.down(key);
     await page.keyboard.up(key);
     await nextFrames(page);
     await expect(menu).toBeHidden();
