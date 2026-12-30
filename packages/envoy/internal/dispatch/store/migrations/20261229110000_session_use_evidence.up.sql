@@ -1,4 +1,8 @@
-set local lock_timeout = '3s';
+set local lock_timeout = '500ms';
+lock table public.agent_sessions,
+  public.project_privacy_preparations,
+  public.session_history_complete
+  in access exclusive mode nowait;
 
 alter table public.agent_sessions
   add column session_use_times jsonb,
