@@ -129,6 +129,10 @@ check "authorization-callout-private.golden reads as authorization-callout-priva
 echo "case: a layout render, which opens with accounts {, is refused as at the base"
 for golden in authorization-containment.golden authorization-first-hold.golden authorization-first-hold-private.golden; do
   check "$golden is refused at its accounts block" "$layout" "$(reading <"${goldens[$golden]}")"
+  check "$golden with an envoy-file entry is refused at the same line" "$layout" "$({
+    cat "${goldens[$golden]}"
+    echo 'server_metadata: {"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}'
+  } | reading)"
 done
 
 echo "case: a callout render with another line in the timeout line's place is refused there"
@@ -202,8 +206,17 @@ $keys, "envoy-login-level-9223372036854775808"
 $keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
 
-echo "case: a render whose server_metadata line is not one level's alone is refused there"
 metadata='server_metadata: {"envoy-login-level": "1"}'
+echo "case: a render that names its file beside its level reads as it reads without that name"
+for level in 0 1; do
+  file=$([ "$level" = 0 ] && echo example-config || echo example.config-2)
+  check "authorization-login-level-$level.golden with an envoy-file entry of $file reads as without it" \
+    "$(reading <"${goldens[authorization-login-level-$level.golden]}")" \
+    "$(varied "authorization-login-level-$level.golden" "server_metadata: {\"envoy-login-level\": \"$level\"}" \
+      "server_metadata: {\"envoy-login-level\": \"$level\", \"envoy-file\": \"$file e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}" | reading)"
+done
+
+echo "case: a render whose server_metadata line is not one level's, or one level's and one file's, is refused there"
 while IFS= read -r changed; do
   check "authorization-login-level-1.golden with $changed is refused at line 22" \
     "$(refused_at 22 "$changed" "follows its authorization block")" \
@@ -216,9 +229,24 @@ server_metadata: {"envoy-login-level": "x"}
 server_metadata: {"envoy-login-level": ""}
 server_metadata: {"login-level": "1"}
 server_metadata: {"envoy-login-level": "1", "region": "example"}
+server_metadata: {"envoy-login-level": "1", "region": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "Example-Config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example..config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example.-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8550"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "region": "example"}
+server_metadata: {"envoy-login-level": "0", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
 server_metadata: {}
 server_metadata: {"envoy-login-level": "1"
 EOF
+long="server_metadata: {\"envoy-login-level\": \"1\", \"envoy-file\": \"$(printf 'a%.0s' {1..254}) e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}"
+check "authorization-login-level-1.golden with a ConfigMap's name of 254 characters is refused at line 22" \
+  "$(refused_at 22 "$long" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$long" | reading)"
 check "authorization-login-level-1.golden with its server_metadata line twice is refused at line 23" \
   "$(refused_at 23 "$metadata" "follows its authorization block")" \
   "$(varied authorization-login-level-1.golden "$metadata" "$metadata" "$metadata" | reading)"
