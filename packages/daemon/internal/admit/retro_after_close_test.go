@@ -163,7 +163,7 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			before := len(stepWrites(t, pool, root))
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-				Title: root, Rank: "A", HandedOver: true}, engine)
+				StatusChanged: true, Title: root, Rank: "A", HandedOver: true}, engine)
 			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
 				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
 			}
@@ -233,7 +233,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 			now = now.Add(10 * time.Minute)
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",
-				Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
+				StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
 			if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 				t.Fatalf("%s after a person's todo = tree %s, generation %d; want it a root of its own at generation 2", child, got.Tree, got.Generation)
 			}
