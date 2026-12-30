@@ -8,7 +8,8 @@ body: |-
   The auth service's new setting `BROKER_NATS_OWN_ACCOUNT_KINDS` names the kinds of program that have
   left `$G` for accounts of their own, with a space between them, and `session` for every session. Unset,
   everybody stays in `$G`. A word that is no such kind stops the start, and so does a listener kind or
-  Dispatch without `session`. At a server without the step the setting changes nothing.
+  Dispatch without `session`, or `topology` without `jsread`. At a server without the step the setting
+  changes nothing.
 
   One `jsread` entry admits a reader user for each account that holds stores, `jsread-mailboxes`,
   `jsread-roleleases`, `jsread-rolesuccession` and `jsread-store` beside `service`.

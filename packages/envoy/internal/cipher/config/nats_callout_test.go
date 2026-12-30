@@ -299,10 +299,12 @@ func TestNATSCalloutSettings(t *testing.T) {
 		}
 	})
 	senders := []string{"listener", "webhook-listener", "edge-listener", "dispatch"}
-	starts := []string{"daemon", "session daemon", "session " + strings.Join(senders, " "), "session daemon " + strings.Join(senders, " ")}
+	starts := []string{"daemon", "session daemon", "session " + strings.Join(senders, " "), "session daemon " + strings.Join(senders, " "), "jsread", "jsread topology", "topology daemon jsread"}
 	refused := map[string]struct{ value, names string }{
 		"a word that is no kind":    {"session sessions", `"sessions"`},
 		"a comma between two words": {"session,daemon", `"session,daemon"`},
+		"topology alone":            {"topology", "topology without jsread"},
+		"topology and the sessions": {"session topology", "topology without jsread"},
 	}
 	for _, sender := range senders {
 		starts = append(starts, "session "+sender, sender+" daemon session")

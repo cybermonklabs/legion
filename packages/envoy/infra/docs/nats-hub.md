@@ -1938,7 +1938,9 @@ The way there, each step after the one before it has ended on every server or ev
 4. Name the listener kinds and Dispatch. The auth service does not start with one of them named and `session` missing: whoever hears a message that no store keeps changes over before whoever sends it.
 
 `daemon` can be named at any time after step 2. A daemon that is named before the listeners does not hear `notifications.github.repository_cache` until they are named too, and reads the repository again after its own time limits.
-The other kinds do not depend on each other. Name `topology` before the provisioning job creates a store that has an account of its own.
+Name `jsread` before `topology`, and `topology` before the provisioning job creates a store that has an account of its own.
+The auth service does not start with `topology` named and `jsread` missing: a reader in `$G` does not reach the stores that the job then makes.
+The other kinds do not depend on each other.
 
 The way back is the same in the other direction: take the listener kinds and Dispatch out of the setting, then `session`, and only then the step off the hub, since nothing in `$G` reaches the stores in the other accounts.
 A session on the path `native` signs in only while the setting names the sessions, every listener kind and Dispatch, so ask first how many there are: `envoy-broker native-sessions` prints the number, and the way back waits until it is 0.

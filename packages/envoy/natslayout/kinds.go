@@ -35,7 +35,9 @@ func (k Kinds) NativeReady() bool {
 // ParseKinds reads a value of KindsVariable, no words for no kind. Each word is KindSession or a
 // natsgrant kind with an account of its own at the session step; any other is refused, naming it.
 // Whoever hears a message that no store keeps changes over before whoever sends it, so a listener
-// or Dispatch without the sessions is refused. It judges the setting alone, so a program that
+// or Dispatch without the sessions is refused. The readers change over before the provisioning job,
+// so topology without jsread is refused: from then on the job makes its new stores in accounts that
+// a reader in the global account does not reach. It judges the setting alone, so a program that
 // started with a value starts with it again.
 func ParseKinds(setting string) (Kinds, error) {
 	known := changingKinds()
@@ -50,6 +52,9 @@ func ParseKinds(setting string) (Kinds, error) {
 		if k.Has(sender) && !k.Has(KindSession) {
 			return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: it would hear nothing more of what %s sends", KindsVariable, sender, KindSession, sender)
 		}
+	}
+	if k.Has(natsgrant.KindTopology) && !k.Has(natsgrant.KindJSRead) {
+		return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: a reader in %s reaches no store that %s makes in an account of its own", KindsVariable, natsgrant.KindTopology, natsgrant.KindJSRead, GlobalAccount, natsgrant.KindTopology)
 	}
 	return k, nil
 }
