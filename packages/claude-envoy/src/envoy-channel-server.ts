@@ -142,8 +142,6 @@ import {
   MOD_PLUGIN_NAME,
   type ModContentBlock,
   type ModEvent,
-  type ModRowAttribution,
-  type ModRowAttributionAnswer,
   type ModSessionEndReason,
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
@@ -361,6 +359,7 @@ interface ChannelNotificationOf<Block> {
   readonly inputUuid?: string
   readonly repeats?: string
   readonly cameByMove?: true
+  readonly mayWrite?: () => Promise<void>
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -396,7 +395,7 @@ export function terminalNotifier(
 ): ChannelNotifier {
   return {
     notification: async (
-      { content, blocks, eventId, dispatchMessageId, status },
+      { content, blocks, eventId, dispatchMessageId, mayWrite, status },
       _relayDeliveryKey,
       checkRecipient,
     ) => {
@@ -421,6 +420,7 @@ export function terminalNotifier(
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(mayWrite === undefined ? {} : { mayWrite }),
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
       const { end } = answer
@@ -2292,21 +2292,6 @@ async function flushThroughRedials(
   } finally {
     clearInterval(watch)
     signal?.removeEventListener("abort", check)
-  }
-}
-
-export async function attributeModRow(
-  row: ModRowAttribution,
-  host: {
-    readonly attribute: (row: ModRowAttribution) => Promise<string | undefined>
-    readonly warn: (text: string) => void
-  },
-): Promise<ModRowAttributionAnswer> {
-  try {
-    return { saved: (await host.attribute(row)) !== undefined }
-  } catch (error) {
-    host.warn(`could not save which message a person's row carries — ${messageFor(error)}`)
-    return { saved: false, ...(row.phase === "before-write" ? { ended: true } : {}) }
   }
 }
 
@@ -5250,11 +5235,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: claudeRuntimeId,
     env: process.env,
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-    attribute: (row) =>
-      attributeModRow(row, {
-        attribute: (arrived) => claude.attributeRow(arrived),
-        warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-      }),
+    attribute: (row) => claude.attributeRow(row),
   }).then(
     (link) => {
       modLink = link
