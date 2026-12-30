@@ -521,35 +521,66 @@ func TestARereadOfUnchangedRoomsQueuesNothing(t *testing.T) {
 	requireDue(true, "after the issue closed")
 }
 
+type longSettlements struct {
+	work    roomWork
+	waiting func() (string, bool)
+	end     func()
+}
+
 func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 	t.Parallel()
 	const settlements = 8
 	for _, test := range []struct {
 		name   string
 		behind int
-		hold   func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork
+		hold   func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) longSettlements
 	}{
 		{name: "eight read-only changes wait and more rooms are behind than the queue holds", behind: roomWorkLimit + 128,
-			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
+			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) longSettlements {
 				t.Helper()
 				writeIssueClosed(t, service.store, "DOC-2", true)
-				for _, room := range rooms {
+				var mu sync.Mutex
+				waits := map[string]bool{}
+				service.awaitingSettlement = func(room string) {
+					mu.Lock()
+					defer mu.Unlock()
+					waits[room] = true
+				}
+				ends := make([]func(), len(rooms))
+				for index, room := range rooms {
+					settles := &settlement{over: make(chan struct{})}
 					state := service.lockState(room)
 					state.settling++
+					state.settlementRunning = settles
 					service.unlockState(room, state)
-					testcleanup.Add(t, func() {
+					ends[index] = sync.OnceFunc(func() {
 						state.mu.Lock()
 						state.settling--
+						state.settlementRunning = nil
 						service.unlockState(room, state)
+						close(settles.over)
 					})
+					testcleanup.Add(t, ends[index])
 					if err := lockDocumentRoom(context.Background(), settlement, room); err != nil {
 						t.Fatalf("hold document %s as its settlement does: %v", room, err)
 					}
 				}
-				return roomWork{read: issueRead{at: time.Now()}}
+				return longSettlements{
+					work: roomWork{read: issueRead{at: time.Now()}},
+					waiting: func() (string, bool) {
+						mu.Lock()
+						defer mu.Unlock()
+						return fmt.Sprintf("%d rooms wait for their settlement", len(waits)), len(waits) == len(rooms)
+					},
+					end: func() {
+						for _, end := range ends {
+							end()
+						}
+					},
+				}
 			}},
 		{name: "eight removals wait", behind: 1,
-			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
+			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) longSettlements {
 				t.Helper()
 				for _, room := range rooms {
 					markDocumentDeleted(t, service.store, "DOC-2", room)
@@ -557,7 +588,15 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 				if err := store.LockOwner(context.Background(), settlement, store.IssueOwner("DOC-2")); err != nil {
 					t.Fatalf("hold the documents' issue as a settlement does: %v", err)
 				}
-				return roomWork{removed: true}
+				return longSettlements{
+					work: roomWork{removed: true},
+					waiting: func() (string, bool) {
+						inLine, inMemory := service.store.Pool.WritersWaitingForTest()
+						return fmt.Sprintf("%d removals are in Postgres's line and %d wait in memory", inLine, inMemory),
+							inLine == 1 && inMemory == len(rooms)-1
+					},
+					end: func() {},
+				}
 			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -603,11 +642,11 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 				t.Fatalf("begin the settlements' transaction: %v", err)
 			}
 			testcleanup.Add(t, func() { _ = settlement.Rollback(ctx) })
-			waiting := test.hold(t, service, settlement, held)
+			long := test.hold(t, service, settlement, held)
 			for _, room := range held {
-				service.roomReread.put(roomWorkKey{room: room}, waiting)
+				service.roomReread.put(roomWorkKey{room: room}, long.work)
 			}
-			storetest.WaitForLockWaiters(t, settlement, 6)
+			testwait.Until(t, "the work of each held room to wait for its settlement", long.waiting)
 
 			committed, before := fake.Now(), len(statements.Statements())
 			if _, err := database.Pool.Exec(ctx, `
@@ -650,6 +689,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			if err := settlement.Rollback(ctx); err != nil {
 				t.Fatalf("end the settlements: %v", err)
 			}
+			long.end()
 			testwait.Eventually(t, "the held rooms to close once their settlements ended", func() bool {
 				return !slices.ContainsFunc(held, func(room string) bool { return service.srv.GetDoc(room) != nil })
 			})

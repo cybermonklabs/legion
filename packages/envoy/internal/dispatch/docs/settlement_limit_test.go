@@ -1070,11 +1070,11 @@ func loadsAgainOnceTheDatabaseAnswers(t *testing.T, row silentDatabase) {
 		return
 	}
 
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + l.document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	row.comesBack(t, func(doc *crdt.Doc) *docstest.Peer {
-		again := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, l.document, doc)
-		if _, err := again.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
-			t.Fatalf("connect the browser again: %v", err)
+		again := docstest.Dial(t, socketURL(server.URL, l.document), http.Header{"X-Dispatch-User": []string{"alice"}}, l.document, doc)
+		scope, err := again.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
+		if err != nil || scope != "read-write" {
+			t.Fatalf("the browser that connects again was granted %q (%v), want read-write", scope, err)
 		}
 		return again
 	}, alice, kept)
