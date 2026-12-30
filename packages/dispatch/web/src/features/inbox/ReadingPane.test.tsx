@@ -1750,7 +1750,7 @@ test("the column's card hands on through the list's hand-on writes, so the list 
     await user.click(await screen.findByRole("button", { name: "More actions" }));
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^bob/ }));
+    await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     await waitFor(() => expect(handOnsOut.at(-1)).toEqual(["ask-a"]));
   } finally {

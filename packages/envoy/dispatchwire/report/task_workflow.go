@@ -77,7 +77,8 @@ type TaskLaunchQuery struct {
 
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
-	Eligible bool `json:"eligible"`
+	Eligible bool           `json:"eligible"`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the launch's task text was saved and first read. It never holds the text."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.
