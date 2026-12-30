@@ -309,6 +309,7 @@ go_test(
         "search_origins_test.go",
         "served_schema_test.go",
         "span_escape_test.go",
+        "staged_manifest_bytes_hooks_test.go",
         "staged_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",

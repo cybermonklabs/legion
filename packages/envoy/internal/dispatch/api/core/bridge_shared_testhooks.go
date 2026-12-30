@@ -476,8 +476,6 @@ var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
-const GoingActionsPathForTest = goingActionsPath
-
 const GoingCataloguePathForTest = GoingCataloguePath
 
 type GoingEventForTest = GoingEvent
