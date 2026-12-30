@@ -2,6 +2,8 @@ import { Button } from "@legion/design/ui";
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
+import { useTooltips } from "../../components/tooltips";
+import { dangerText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import {
@@ -62,6 +64,8 @@ export function AskThreadDisclosure({
     toggle,
   });
   const unsentReply = useUnsentReply(ask);
+  const tooltips = useTooltips();
+  const messageId = useId();
   if (thread.isError) {
     const message =
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
@@ -69,6 +73,7 @@ export function AskThreadDisclosure({
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <div className={LINE}>
           <Button
+            aria-describedby={tooltips ? undefined : messageId}
             aria-expanded="false"
             onClick={() => {
               retried();
@@ -81,6 +86,11 @@ export function AskThreadDisclosure({
             Replies unavailable — retry
           </Button>
         </div>
+        {tooltips ? null : (
+          <p className={`mt-1 text-sm break-words ${dangerText}`} id={messageId}>
+            {message}
+          </p>
+        )}
       </QuoteRecoveryPlace>
     );
   }
