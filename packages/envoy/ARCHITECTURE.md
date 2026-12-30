@@ -308,7 +308,18 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
-  No route lists one.
+
+- A project's stored order (`deliveryrank.ReadProjectOrder`) counts the issues of that project and of public projects alone, as lenders of a rank and as blockers, so it tells nothing of another private project.
+  Whether an issue may start still depends on every blocker.
+  An issue write computes the order from all of those issues, whatever its caller sees (`store.OwnerReadsProjectOrderInputs`), so every writer leaves the same order.
+  That rule only reads: a second one (`store.OwnerRecordsProjectOrder`) covers the write of the revision and of the project's event.
+  A write locks the revision of each project that its search of the links found, whatever the project's visibility, in key order, because a visibility switch that commits while the write waits changes which of them count the issue.
+  A switch or a delivery searches again once it holds them, and where the set grew it gives back every revision before it waits for the larger set, so it holds none while it waits for a lower one.
+  The search refuses every isolation but READ COMMITTED with SQLSTATE `55000`, also where nothing competes, because a fixed snapshot misses a link that another write commits meanwhile.
+  The trigger on `projects` raises, in the switch's own transaction, the revision of each project that counts the switched issues while they are public, so a switch by SQL cannot change an order that keeps its revision.
+  It runs once for a statement, so one `UPDATE` of several projects takes one set of locks.
+  A hand-written transaction that goes on after a switch still holds those revisions and can meet a deadlock (`40P01`), and PostgreSQL then rolls back one of the two transactions whole.
+  The publisher decides by revision and not by keys: an order that is back at its earlier keys goes out again at its newer revision, since a reader can have read another order in between.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.

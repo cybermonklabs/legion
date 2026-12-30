@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  A project's delivery-rank order, which `GET /api/v2/projects/{key}/rank-order` answers and a
+  `project.updated` event carries as `rank_order`, now counts only the issues of the project itself and
+  of public projects. An issue of another private project no longer lifts an issue in it or breaks a tie.
+  Whether an issue may start still depends on every blocker.
+  A switch of a project between public and private, by SQL too, now advances not only that project's
+  revision but also the revision of each project whose order counts its issues while it is public.
+  An order event can now repeat the keys of the one before it at a newer revision, so a reader keeps the
+  order with the newest revision.
+  In Dispatch's event pages and live stream, a person limited to their projects gets that event without
+  `rank_order`, and its `withheld` names the field.
+  The database now refuses a switch by SQL at any isolation but READ COMMITTED with SQLSTATE `55000`, also
+  where no other write competes. Switch one project in a transaction, or several with one `UPDATE`.
+  A transaction that goes on after a switch can meet a deadlock with another write, and PostgreSQL then
+  rolls back one of the two transactions whole with SQLSTATE `40P01`.
+time: 2026-12-30T00:15:00Z
+custom:
+  Issue: INFRA-10020
