@@ -7,9 +7,11 @@ depends_on:
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
+  dispatch-pmdoc: build
   dispatch-search: build
   dispatch-store: build
   dispatch-text: build
+  envoy: build
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingplan
