@@ -46,7 +46,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A record past its bound stores its whole run list compressed (`packed_runs`) and chooses no run to drop, since a further re-run, a skipped job, a higher count or a missing source can make a replaced run current again, with its own result and link.
   A list that takes more than 4 MiB unpacked is never packed or read, so that one record cannot take a reader's memory: its record is refused at the bound.
   It then says `runs_whole` false and holds a suite that never completes, so an earlier listener settles nothing and an earlier Dispatch takes no CI result from a list they cannot read; it is not marked overflowed, since a listener refuses each delivery to such a record and answers it as taken.
-  The merge window is the exception: where CI events do not serve Dispatch, it reads the newest run of each check name, which such a record still holds.
+  Two readers are the exception, since such a record still holds the newest run of each check name: the merge window, where CI events do not serve Dispatch, and the copy that Dispatch keeps of a merged commit's runs.
   A record that an earlier listener wrote back without the list, or dropped runs from, keeps that suite until a listing brings the runs, since otherwise the next write here would let that listener settle what is left.
   Every write is held to the record's bound, a settlement's claim and Dispatch's hold too: one that would pass it marks the record overflowed, since a refusal that left no mark would be tried again at each pass, and only a write that adds nothing to a record past its bound still lands.
 
