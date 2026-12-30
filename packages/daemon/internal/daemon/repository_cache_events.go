@@ -32,6 +32,27 @@ func pruneRepositoryCacheEvents[Key comparable](events map[Key]repositoryCacheEv
 	})
 }
 
+// A value learned from a GitHub event orders against reads by when the event happened. GitHub can
+// answer a read from before a change for up to repositoryCacheEventWindow, so a read is taken to
+// describe the repository as of that long before it started.
+func repositoryCacheReadAsOf(started time.Time) time.Time {
+	return started.Add(-repositoryCacheEventWindow)
+}
+
+// repositoryCacheValue is the value an event named: at is when the event happened, by the listener's
+// clock, and until is when this daemon forgets it.
+type repositoryCacheValue[V any] struct {
+	value V
+	at    time.Time
+	until time.Time
+}
+
+func pruneRepositoryCacheValues[Key comparable, V any](values map[Key]repositoryCacheValue[V], cutoff time.Time) {
+	maps.DeleteFunc(values, func(_ Key, value repositoryCacheValue[V]) bool {
+		return !cutoff.Before(value.until)
+	})
+}
+
 func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
 	if w.roleFiles == nil && w.defaultBranches == nil {
 		return

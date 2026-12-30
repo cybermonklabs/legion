@@ -30,6 +30,7 @@ type defaultBranches struct {
 	read    map[string]defaultBranchRead
 	pending map[string]*pendingDefaultBranch
 	events  map[defaultBranchEventKey]repositoryCacheEvent
+	changed map[uint64]repositoryCacheValue[ghbranch.Repository]
 }
 
 type defaultBranchRead struct {
@@ -37,6 +38,7 @@ type defaultBranchRead struct {
 	at         time.Time
 	recheckAt  time.Time
 	holdUntil  time.Time
+	asOf       time.Time
 }
 
 type defaultBranchEventKey struct {
@@ -56,7 +58,7 @@ func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI st
 	return &defaultBranches{
 		tokens: tokens, repos: repos, githubAPI: githubAPI, ttl: ttl, now: now,
 		read: map[string]defaultBranchRead{}, pending: map[string]*pendingDefaultBranch{},
-		events: map[defaultBranchEventKey]repositoryCacheEvent{},
+		events: map[defaultBranchEventKey]repositoryCacheEvent{}, changed: map[uint64]repositoryCacheValue[ghbranch.Repository]{},
 	}
 }
 
@@ -88,7 +90,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	if d.pending[key] == waiting {
 		delete(d.pending, key)
 		if err == nil && !waiting.invalidatedIDs[repository.ID] {
-			d.remember(key, repository, waiting.started, kept.holdUntil)
+			repository = d.remember(key, repository, waiting.started, kept.holdUntil)
 		}
 	}
 	var held *limitedRead
@@ -131,26 +133,59 @@ func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (gh
 	if d.pending[key] == waiting {
 		delete(d.pending, key)
 		if err == nil && !waiting.invalidatedIDs[repository.ID] {
-			d.remember(key, repository, waiting.started, d.read[key].holdUntil)
+			repository = d.remember(key, repository, waiting.started, d.read[key].holdUntil)
 		}
 	}
 	return repository, err
 }
 
-// remember runs with d.mu held.
-func (d *defaultBranches) remember(key string, repository ghbranch.Repository, started, holdUntil time.Time) {
+// remember runs with d.mu held and returns the answer it keeps: a repository event's newer value
+// takes the place of a read that could be older than it.
+func (d *defaultBranches) remember(key string, repository ghbranch.Repository, started, holdUntil time.Time) ghbranch.Repository {
 	now := d.now()
+	asOf := repositoryCacheReadAsOf(started)
+	if changed, ok := d.changed[repository.ID]; ok && changed.at.After(asOf) {
+		d.read[key] = defaultBranchRead{repository: changed.value, at: now, holdUntil: holdUntil, asOf: changed.at}
+		return changed.value
+	}
 	event := d.events[defaultBranchEventKey{name: key}]
 	for _, alias := range []defaultBranchEventKey{{name: strings.ToLower(repository.Name.String())}, {id: repository.ID}} {
 		if candidate := d.events[alias]; candidate.until.After(event.until) {
 			event = candidate
 		}
 	}
-	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil}
+	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, asOf: asOf}
 	if event.needsRecheck(started, repository.DefaultBranch) {
 		kept.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
 	d.read[key] = kept
+	return repository
+}
+
+// changedTo records a repository's name and default branch after a repository event, at the time
+// of the event. It replaces each kept answer for that repository that is older than the event.
+func (d *defaultBranches) changedTo(repository ghbranch.Repository, at time.Time) {
+	key := strings.ToLower(repository.Name.String())
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	cutoff := now
+	for _, waiting := range d.pending {
+		if waiting.started.Before(cutoff) {
+			cutoff = waiting.started
+		}
+	}
+	pruneRepositoryCacheValues(d.changed, cutoff)
+	if last, ok := d.changed[repository.ID]; ok && !at.After(last.at) {
+		return
+	}
+	d.changed[repository.ID] = repositoryCacheValue[ghbranch.Repository]{value: repository, at: at, until: now.Add(repositoryCacheEventWindow)}
+	for name, kept := range d.read {
+		if (name == key || strings.EqualFold(kept.repository.Name.String(), key) || kept.repository.ID == repository.ID) && at.After(kept.asOf) {
+			kept.repository, kept.asOf = repository, at
+			d.read[name] = kept
+		}
+	}
 }
 
 func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repository, until time.Time) {

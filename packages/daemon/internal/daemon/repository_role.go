@@ -48,6 +48,7 @@ type repositoryRoles struct {
 	listings map[repositoryRoleBranch]roleListing
 	heads    map[repositoryRoleBranch]*repositoryRoleHead
 	pushes   map[repositoryRoleBranch]repositoryCacheEvent
+	pushed   map[repositoryRoleBranch]repositoryCacheValue[string]
 }
 
 type repositoryRoleBranch struct {
@@ -61,6 +62,7 @@ type repositoryRoleHead struct {
 	expires     time.Time
 	err         error
 	provisional bool
+	asOf        time.Time
 }
 
 type roleListing struct {
@@ -89,7 +91,8 @@ func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI st
 	defaultRepo func(ctx context.Context, project string) (string, error), now func() time.Time, log *slog.Logger) *repositoryRoles {
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
 		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, listings: map[repositoryRoleBranch]roleListing{},
-		heads: map[repositoryRoleBranch]*repositoryRoleHead{}, pushes: map[repositoryRoleBranch]repositoryCacheEvent{}}
+		heads: map[repositoryRoleBranch]*repositoryRoleHead{}, pushes: map[repositoryRoleBranch]repositoryCacheEvent{},
+		pushed: map[repositoryRoleBranch]repositoryCacheValue[string]{}}
 }
 
 func (r *repositoryRoles) branchKey(repo ghrepo.Repository, branch string) repositoryRoleBranch {
@@ -131,7 +134,12 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	}
 	r.mu.Lock()
 	now := r.now()
-	loading.provisional = event.needsRecheck(started, commit)
+	loading.asOf = repositoryCacheReadAsOf(started)
+	if pushed, ok := r.pushed[key]; ok && err == nil && pushed.at.After(loading.asOf) {
+		commit, loading.asOf = pushed.value, pushed.at
+	} else {
+		loading.provisional = event.needsRecheck(started, commit)
+	}
 	loading.commit, loading.err = commit, err
 	loading.expires = now.Add(repositoryRoleHeadMaxAge)
 	if loading.provisional {
@@ -157,6 +165,23 @@ func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string) 
 	r.pushes[key] = event
 	delete(r.heads, key)
 	r.mu.Unlock()
+}
+
+// pushedHead records the commit a push left the branch at, at the time of the push. It replaces a
+// kept head that is older than the push, and a read in flight takes it if the read could be older.
+func (r *repositoryRoles) pushedHead(repo ghrepo.Repository, branch, commit string, at time.Time) {
+	key := repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	pruneRepositoryCacheValues(r.pushed, now)
+	if last, ok := r.pushed[key]; ok && !at.After(last.at) {
+		return
+	}
+	r.pushed[key] = repositoryCacheValue[string]{value: commit, at: at, until: now.Add(repositoryCacheEventWindow)}
+	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && at.After(kept.asOf) {
+		r.heads[key] = &repositoryRoleHead{commit: commit, expires: kept.expires, asOf: at}
+	}
 }
 
 func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
