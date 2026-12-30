@@ -28,6 +28,8 @@ The three share one module, which pins their dependency versions, and one image;
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
+  Those three internal Cipher packages import no package of Dispatch.
 
 - `envoy-admin` reports session mail and asks the read service to give handled mail again.
   It reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -566,13 +566,13 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 		"a-worker-token"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	other := apitest.LiveNamedToken(caller.Jkt)
-	other.Session, other.Projects, other.Scope = core.LegionDaemonSessionPrefixForTest+"OTH", []string{"OTH"}, ciphertoken.ScopeLegionStatus
+	other.Session, other.Projects, other.Scope = core.LegionDaemonSessionPrefixForTest+"OTH", []string{"OTH"}, cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(otherDaemonToken, other)
 	unscoped := testserver.LiveDaemonToken(caller.Jkt)
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedDaemonToken, unscoped)
 	role := apitest.LiveNamedToken(caller.Jkt)
-	role.Scope = ciphertoken.ScopeLegionStatus
+	role.Scope = cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(roleToken, role)
 	rig.Broker.Says(workerToken, apitest.LiveNamedToken(caller.Jkt))
 	write := func(token, version string, body map[string]any) *httptest.ResponseRecorder {

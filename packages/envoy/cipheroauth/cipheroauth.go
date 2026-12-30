@@ -12,6 +12,7 @@ func Refuses(status int) bool { return oauthrefusal.Refuses(status) }
 type (
 	Run   = oauthwire.Run
 	CIRun = oauthwire.CIRun
+	Actor = oauthwire.Actor
 )
 
 const (
@@ -32,6 +33,8 @@ const (
 	ProjectScopePerson         = oauthwire.ProjectScopePerson
 	ProjectScopeReadPerson     = oauthwire.ProjectScopeReadPerson
 	ProjectScopeNone           = oauthwire.ProjectScopeNone
+	ProjectScopeDelegated      = oauthwire.ProjectScopeDelegated
+	ProjectScopeReadNamed      = oauthwire.ProjectScopeReadNamed
 	ProjectScopeResults        = oauthwire.ProjectScopeResults
 	ProjectScopePublic         = oauthwire.ProjectScopePublic
 	ProjectScopeDeploys        = oauthwire.ProjectScopeDeploys
@@ -42,6 +45,8 @@ const (
 )
 
 func ParseCIRun(run CIRun) (Run, error) { return oauthwire.ParseCIRun(run) }
+
+func BaseProjectScope(word string) string { return oauthwire.BaseProjectScope(word) }
 
 func ResultPrincipal(repository, workflow string) string {
 	return oauthwire.ResultPrincipal(repository, workflow)

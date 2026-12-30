@@ -15,10 +15,11 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -335,7 +336,7 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 			answer, path := apitest.LiveNamedTokenAt(caller.Jkt, opened), core.LiveSocketPatternForTest
 			if socket.document {
 				rig.CreateSpec(t)
-				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+				answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 				path = "/ws/doc/" + rig.ArtifactID
 			}
 			rig.Broker.Says(token, answer)

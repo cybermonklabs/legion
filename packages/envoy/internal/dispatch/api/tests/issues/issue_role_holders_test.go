@@ -17,7 +17,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -380,7 +380,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	const daemonToken, roleToken, unscopedDaemonToken = "a-daemon-token", "a-role-token-holding-legion-status", "a-daemon-token-holding-no-legion-status"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	role := apitest.LiveNamedToken(caller.Jkt)
-	role.Scope = ciphertoken.ScopeLegionStatus
+	role.Scope = cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(roleToken, role)
 	unscoped := testserver.LiveDaemonToken(caller.Jkt)
 	unscoped.Scope = "dispatch.write"
