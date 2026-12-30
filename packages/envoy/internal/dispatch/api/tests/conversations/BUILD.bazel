@@ -22,6 +22,7 @@ go_test(
         "agents_test.go",
         "attribute_text_trees_test.go",
         "broadcast_repeat_test.go",
+        "broadcast_request_key_test.go",
         "broadcasts_test.go",
         "comment_actions_id_input_test.go",
         "comment_address_bound_test.go",
@@ -231,7 +232,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
-        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -240,6 +240,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -253,7 +254,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()

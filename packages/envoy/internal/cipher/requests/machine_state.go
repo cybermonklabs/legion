@@ -115,14 +115,14 @@ var (
 	ErrTargetRepositoriesRefused = fmt.Errorf("%w: a token minted ahead of the request cannot be cut to repositories", ErrTargetRefused)
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is longer
-	// than 128 characters, is a name the token exchange refuses (exchange.ValidSession: not
-	// printable, whitespace, '*' or '>', or the broker's person-pod prefix), or is a name Envoy's
-	// listener refuses as the target of the broker's receipt (contracts.ServiceSendTarget: a '.',
-	// takeover, or a task subagent address), refused before it is ever stored or forwarded to
-	// Envoy's wake. An unprintable character, such as the format character U+202E or U+200B,
-	// writes nothing visible and can change how a log viewer shows the name the refusal line
-	// records.
-	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix + "; and " + contracts.ServiceSendTargetRule)
+	// than 128 characters, or is a name exchange.ReceiptSession refuses: one the token exchange
+	// refuses (not printable, whitespace, '*' or '>'), one Envoy's listener refuses as the target
+	// of the broker's receipt (a '.', takeover, or a task subagent address), or, as a request's own
+	// name, one opening the broker's person-pod prefix. It is refused before it is ever stored or
+	// forwarded to Envoy's wake. An unprintable character, such as the format character U+202E or
+	// U+200B, writes nothing visible and can change how a log viewer shows the name the refusal
+	// line records.
+	ErrSessionIDInvalid       = errors.New("session id must be at most 128 characters and usable as a session: " + exchange.SessionRule + ", and does not open " + oauthwire.PersonPodSessionPrefix + "; and " + exchange.ReceiptSessionRule)
 	ErrActionSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
@@ -200,11 +200,10 @@ func IsRefusal(err error) bool {
 const maxSessionIDLength = 128
 
 // ValidSessionID reports whether sessionID is acceptable to store: empty (unset), or at most
-// maxSessionIDLength runes, a name the token exchange takes (exchange.ValidSession), and a name
-// Envoy's listener takes as the target of the broker's receipt (contracts.ServiceSendTarget), the
-// rule an enrollment's session is held to too.
+// maxSessionIDLength runes, opening no person-pod prefix, and a name exchange.ReceiptSession takes,
+// the rule an enrollment's session is held to too.
 func ValidSessionID(sessionID string) bool {
-	return sessionID == "" || (exchange.ValidSession(sessionID) && contracts.ServiceSendTarget(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
+	return sessionID == "" || (!exchange.PersonPodNamed(sessionID) && exchange.ReceiptSession(sessionID) && (len(sessionID) <= maxSessionIDLength || utf8.RuneCountInString(sessionID) <= maxSessionIDLength))
 }
 
 // DisplaySessionID is a stored session name as an answer or a log line shows it: as it is where
@@ -328,11 +327,10 @@ type TypeMinter struct {
 }
 
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
-// secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
-// the mint, a value minted for a check that no pod's proxy took (HandedValues), or a proxy's read
-// that failed after the mint. It is never handed a scope's token (scope_tokens.go), which other
-// releases hand out. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a session's release or a
+// proxy's read that failed after the mint. It is never handed a scope's token (scope_tokens.go),
+// which other releases hand out. form is the value form of the GitHub profile the name is served
+// as, which says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
 // name of any other type. It runs to a bound of its own whatever ctx does, logs what the upstream
 // did not confirm, and answers nothing, since nothing the release answers depends on it.
@@ -488,13 +486,6 @@ type Machine struct {
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse. A
 	// scope's token (scopeTokens) is never given back, since other releases hand it out.
 	GiveBacks map[string]GiveBack
-	// AirlockPod is this pod's airlock proxy (proxy.Server), which a session's release hands each
-	// value it minted for a check that must mint, as the first value generation of the grant on
-	// this pod (HandedValues), and asks whether it already holds a generation of the grant, which
-	// answers the check with no mint at all. nil is a broker with no proxy port: such a release
-	// gives the value it minted back. The hand-off is memory of this process alone, so it never
-	// reaches another pod, which mints its own value at its own first call.
-	AirlockPod AirlockPod
 	// ScopeTokenReleases counts each release a scope's token served (scope_tokens.go), by the
 	// profile and the outcome: hit for a release served the token this machine held, miss for one
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
@@ -2397,18 +2388,29 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 // and logs one grant-log line per request once tx has committed, since one audit row was written
 // per request. It answers how many requests it ended. Its callers are ExpirePending, whose
 // transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
+//
+// A session name stored before the broker held every writer to exchange.ReceiptSession can be a
+// name Envoy's listener refuses as a target (contracts.ServiceSendTarget). No new wake is recorded
+// for it, on either of the broker's paths, and one line (unwakeableSessionMessage) says so once tx
+// has committed. A wake recorded before stays, and is sent on the path it was recorded with. A
+// broker that records no wakes (wake.Wakes.Recording) reads no owed wake and logs no such line.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
 		return 0, err
 	}
-	if m.Wakes != nil {
+	var unwakeable []endedRequestWake
+	if m.Wakes != nil && m.Wakes.Recording() {
 		owed, err := endedRequestWakes(ctx, tx, ended)
 		if err != nil {
 			return 0, err
 		}
 		for _, w := range owed {
+			if !contracts.ServiceSendTarget(w.SessionID) {
+				unwakeable = append(unwakeable, w)
+				continue
+			}
 			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, *end.DecidedAt); err != nil {
 				return 0, err
 			}
@@ -2420,8 +2422,15 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 	for _, r := range ended {
 		store.LogGrantEvent(m.logger(), endedRequestLogEvent(end, r.EnrollmentID, r.ID))
 	}
+	for _, w := range unwakeable {
+		m.logger().Warn(unwakeableSessionMessage, "request", w.RequestID, "session", DisplaySessionID(w.SessionID), "state", end.State)
+	}
 	return len(ended), nil
 }
+
+// unwakeableSessionMessage is logged, at WARN, once for each request endPending ends whose session
+// is a name Envoy's listener refuses as the target of the broker's receipt.
+const unwakeableSessionMessage = "broker: an ended request's session is a name Envoy's listener refuses as the target of the broker's receipt, so no wake is recorded for it"
 
 // ApplyPageDecision decides a pending agent_secret record as the person signed in to the broker's
 // own approval page under session (approval.Page.decide, its one caller), whose login decides it.

@@ -682,6 +682,23 @@ func TestRunnerConsumerSelectsMixedCaseAndDottedRepositories(t *testing.T) {
 	}
 }
 
+func TestRunnerConsumerWaitsLongerAfterEachFailedPull(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{
+		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
+		1600 * time.Millisecond, 3200 * time.Millisecond, 5 * time.Second, 5 * time.Second,
+	}
+	var got []time.Duration
+	var wait time.Duration
+	for range want {
+		wait = mergebot.PullBackoffForTest.Next(wait)
+		got = append(got, wait)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the waits after failed pulls in a row = %v, want %v", got, want)
+	}
+}
+
 // An idle pull ends with no message, and the reader pulls again.
 func TestRunnerConsumerRunSurvivesIdlePulls(t *testing.T) {
 	r := newRunnerConsumerRig(t)

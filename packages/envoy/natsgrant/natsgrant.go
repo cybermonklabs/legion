@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -117,8 +117,8 @@ func ConsumerRepairs() []string {
 // It subscribes the listener's own reply prefix of each store account (ListenerAccountReplyPrefix),
 // whose words are storeWords: natslayout.StoreAccountWords, which this package cannot call, since
 // natslayout imports it. It names each word and never the prefix above them, because the role
-// service answers a listener there too, and a listener whose own projects differ from its entry has
-// to be refused those answers.
+// service's replies to a listener lie below that prefix too (native.RoleServiceReplyPrefix), and a
+// listener whose own projects differ from its entry has to be refused those replies.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 // Listener, the listener variants built on it and Dispatch, whose user the listener beside it
@@ -598,6 +598,10 @@ func DispatchOutboxInbox(machineID string) string {
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //
+// Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
+// project's Legion records. NATS cannot require its first project token to equal the record's own,
+// so the publisher must enforce that equality.
+//
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
@@ -609,6 +613,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	listener.Subscribe = append(listener.Subscribe, accountReplies(machineID, storeWords)...)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -720,7 +725,6 @@ func Daemon() Permissions {
 			githubRateLane,
 		},
 		Subscribe: []string{
-			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			listenerwire.GitHubRepositoryCacheSubject,
 			inboxes,
 		},
@@ -919,8 +923,9 @@ func CaptureRead() Permissions {
 }
 
 // CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
-// credential allows. nats-server closes a connection when its user ends.
-const CalloutUserLife = 900 * time.Second
+// credential allows. nats-server closes a connection when its user ends, so a service's keeper logs
+// in again before then; natscred.LoginLife holds the one value both read.
+const CalloutUserLife = natscred.LoginLife
 
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
 // account that serves the request.

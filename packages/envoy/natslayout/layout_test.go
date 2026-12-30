@@ -1126,11 +1126,13 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.deadletter.r.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 }
 
-// Each protected family whose writer sits in FANOUT or ROLE crosses at each step from the account
-// that holds its stream into its writers' accounts alone, the expiry notices into CLIENTS and ROLE
-// both: the holder exports it once, as a same-name service whose one response carries the stored
+// Each protected family whose writer sits in FANOUT or ROLE, and the notice lane, crosses at each
+// step from the account that holds its stream into its writers' accounts alone, the expiry notices
+// into CLIENTS and ROLE both, the notice lane into CLIENTS and neither of its other writers'
+// accounts: the holder exports it once, as a same-name service whose one response carries the stored
 // publish's acknowledgement, to exactly those accounts; each of them imports it from the holder
 // under its own name; and no other import or export of any account carries a subject of it. Every
 // fixture input leaves the crossings as the bare declaration has them.

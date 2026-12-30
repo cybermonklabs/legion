@@ -9,22 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TestASaveKeepsItsBlockTextsOnceTheTableTakesTheStoresName: a later release gives the table
-// document_block_texts the name and the column that the view document_block_text_store has now. The
-// save of this release writes through that name, so it still records a block's first
-// text, its change, its removal and its return.
-func TestASaveKeepsItsBlockTextsOnceTheTableTakesTheStoresName(t *testing.T) {
+// TestASaveKeepsItsBlockTextsOnceTheColumnHasItsLaterName: a later release gives the column text of
+// document_block_texts the name that it has in the view document_block_text_store now. The save of
+// this release writes through the view, so it still records a block's first text, its change, its
+// removal and its return.
+func TestASaveKeepsItsBlockTextsOnceTheColumnHasItsLaterName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
-	for _, statement := range []string{
-		`drop view document_block_text_store`,
-		`alter table document_block_texts rename to document_block_text_store`,
-		`alter table document_block_text_store rename column text to kept_text`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	if _, err := tx.Exec(ctx, `alter table document_block_texts rename column text to kept_text`); err != nil {
+		t.Fatalf("give the column its later name: %v", err)
 	}
 	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "notes-md")
 	save := func(version int, parts ...part) {
