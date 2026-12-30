@@ -159,6 +159,11 @@
       "bun": "./src/host/records.ts",
       "default": "./dist/host/records.js"
     },
+    "./host/records-native": {
+      "types": "./src/host/records-native.ts",
+      "bun": "./src/host/records-native.ts",
+      "default": "./dist/host/records-native.js"
+    },
     "./host/identity": {
       "types": "./src/host/identity.ts",
       "bun": "./src/host/identity.ts",
@@ -184,10 +189,60 @@
       "bun": "./src/host/record-delivery.ts",
       "default": "./dist/host/record-delivery.js"
     },
+    "./host/record-runtime": {
+      "types": "./src/host/record-runtime.ts",
+      "bun": "./src/host/record-runtime.ts",
+      "default": "./dist/host/record-runtime.js"
+    },
     "./host/records-outage": {
       "types": "./src/host/records-outage.ts",
       "bun": "./src/host/records-outage.ts",
       "default": "./dist/host/records-outage.js"
+    },
+    "./host/session-inbox": {
+      "types": "./src/host/session-inbox.ts",
+      "bun": "./src/host/session-inbox.ts",
+      "default": "./dist/host/session-inbox.js"
+    },
+    "./host/session-mail-host": {
+      "types": "./src/host/session-mail-host.ts",
+      "bun": "./src/host/session-mail-host.ts",
+      "default": "./dist/host/session-mail-host.js"
+    },
+    "./host/session-mail-news": {
+      "types": "./src/host/session-mail-news.ts",
+      "bun": "./src/host/session-mail-news.ts",
+      "default": "./dist/host/session-mail-news.js"
+    },
+    "./host/session-outage": {
+      "types": "./src/host/session-outage.ts",
+      "bun": "./src/host/session-outage.ts",
+      "default": "./dist/host/session-outage.js"
+    },
+    "./host/session-registry": {
+      "types": "./src/host/session-registry.ts",
+      "bun": "./src/host/session-registry.ts",
+      "default": "./dist/host/session-registry.js"
+    },
+    "./host/native-registry": {
+      "types": "./src/host/native-registry.ts",
+      "bun": "./src/host/native-registry.ts",
+      "default": "./dist/host/native-registry.js"
+    },
+    "./host/listener-role-name": {
+      "types": "./src/host/listener-role-name.ts",
+      "bun": "./src/host/listener-role-name.ts",
+      "default": "./dist/host/listener-role-name.js"
+    },
+    "./host/session-transport": {
+      "types": "./src/host/session-transport.ts",
+      "bun": "./src/host/session-transport.ts",
+      "default": "./dist/host/session-transport.js"
+    },
+    "./host/transport-path": {
+      "types": "./src/host/transport-path.ts",
+      "bun": "./src/host/transport-path.ts",
+      "default": "./dist/host/transport-path.js"
     },
     "./host/dispatch-answer": {
       "types": "./src/host/dispatch-answer.ts",
@@ -203,6 +258,16 @@
       "types": "./src/host/card-correlation.ts",
       "bun": "./src/host/card-correlation.ts",
       "default": "./dist/host/card-correlation.js"
+    },
+    "./native/broker-sign-in": {
+      "types": "./src/native/broker-sign-in.ts",
+      "bun": "./src/native/broker-sign-in.ts",
+      "default": "./dist/native/broker-sign-in.js"
+    },
+    "./native/clock": {
+      "types": "./src/native/clock.ts",
+      "bun": "./src/native/clock.ts",
+      "default": "./dist/native/clock.js"
     },
     "./test/host-records-conformance": {
       "types": "./src/host/records-conformance.ts",
@@ -350,6 +415,10 @@
       "types": "./test/nats-server.ts",
       "bun": "./test/nats-server.ts"
     },
+    "./test/path-token": {
+      "types": "./test/native/path-token.ts",
+      "bun": "./test/native/path-token.ts"
+    },
     "./test/pattern-analysis": {
       "types": "./test/pattern-analysis.ts",
       "bun": "./test/pattern-analysis.ts"
@@ -415,10 +484,15 @@
       "types": "./src/transport.ts",
       "bun": "./src/transport.ts",
       "default": "./dist/transport.js"
+    },
+    "./server-clock": {
+      "types": "./src/server-clock.ts",
+      "bun": "./src/server-clock.ts",
+      "default": "./dist/server-clock.js"
     }
   },
   "scripts": {
-    "build": "bun build src/actor-text.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/frame-json.ts src/host/records.ts src/host/identity.ts src/host/frame-identity.ts src/host/follows.ts src/host/saved-follows.ts src/host/record-delivery.ts src/host/records-outage.ts src/host/dispatch-answer.ts src/host/legacy-takeover.ts src/host/card-correlation.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/launcher-client.ts src/listener-relay.ts src/lost-answer.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/registration-lane.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/session-settings.ts src/shell-quote.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/trade-failure.ts src/transport.ts src/dispatch-commands/check.ts src/dispatch-commands/context.ts src/dispatch-commands/decision-blocks.ts src/dispatch-commands/document-targets.ts src/dispatch-commands/links.ts src/dispatch-owner.ts --root src --outdir dist --target bun --format esm",
+    "build": "bun build src/actor-text.ts src/bearer.ts src/broker-credential.ts src/consumer-delivery.ts src/delivery.ts src/delivery-ledger.ts src/dispatch-cli.ts src/dispatch-command.ts src/dispatch-config.ts src/dispatch-cwd.ts src/dispatch-execute.ts src/dispatch-first.ts src/dispatch-http.ts src/dispatch-picture-tools.ts src/dispatch-pictures.ts src/dispatch-session-directory.ts src/dispatch-session-state.ts src/dispatch-subscribe.ts src/envoy-config.ts src/envoy-settings.ts src/errors.ts src/excerpt.ts src/frame-json.ts src/host/records.ts src/host/records-native.ts src/host/identity.ts src/host/frame-identity.ts src/host/follows.ts src/host/saved-follows.ts src/host/record-delivery.ts src/host/record-runtime.ts src/host/session-inbox.ts src/host/session-mail-host.ts src/host/session-mail-news.ts src/host/session-outage.ts src/host/session-registry.ts src/host/native-registry.ts src/host/listener-role-name.ts src/host/session-transport.ts src/host/transport-path.ts src/host/records-outage.ts src/host/dispatch-answer.ts src/host/legacy-takeover.ts src/host/card-correlation.ts src/native/broker-sign-in.ts src/native/clock.ts src/inbound-card.ts src/inbound-connection.ts src/inbound-outage.ts src/json-line-record.ts src/launcher-client.ts src/listener-relay.ts src/lost-answer.ts src/machine.ts src/nats-connection.ts src/nats-credential.ts src/process-ancestry.ts src/process-exit.ts src/process-group.ts src/registration-lane.ts src/relay-frame.ts src/relay-registration.ts src/secret-file.ts src/session-answers.ts src/server-clock.ts src/session-settings.ts src/shell-quote.ts src/slack-post.ts src/stale-asks.ts src/stream-topics.ts src/tmux-place.ts src/tmux-place-cache.ts src/tmux-server.ts src/tool-contract.ts src/trade-failure.ts src/transport.ts src/dispatch-commands/check.ts src/dispatch-commands/context.ts src/dispatch-commands/decision-blocks.ts src/dispatch-commands/document-targets.ts src/dispatch-commands/links.ts src/dispatch-owner.ts --root src --outdir dist --target bun --format esm",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "test": "bun run test:main && bun run test:long",
     "test:main": "bun test --timeout 45000 --path-ignore-patterns src/__tests__/broker-credential-signins.test.ts --path-ignore-patterns src/__tests__/dispatch-write-outcomes.test.ts",
