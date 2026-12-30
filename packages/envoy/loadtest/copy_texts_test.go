@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // TestTheTextsStepWritesEachReplicasTextsOnce stops a copy at multiple 3 after its first table and
@@ -195,4 +198,59 @@ func TestTheSpansOfALongTextOfBareKeysTakeOnePass(t *testing.T) {
 	if took := time.Since(began); took > 3*time.Second {
 		t.Errorf("the spans of a text of %d bytes took %s, want under 3 s", len(body), took)
 	}
+}
+
+func spansByReferenceAt(x *copyRemapper, body string) []copySpan {
+	located, err := mentions.Mentions(body, text.Origins{}, x)
+	if err != nil {
+		return nil
+	}
+	var spans []copySpan
+	at := 0
+	for _, loc := range located {
+		if loc.Offset < at {
+			continue
+		}
+		span := text.ReferenceAt(body, loc.Offset)
+		if span == "" && loc.IssueKey != "" && strings.HasPrefix(body[loc.Offset:], loc.IssueKey) {
+			span = loc.IssueKey
+		}
+		if span == "" || x.remapSpan(span, 1) == span {
+			continue
+		}
+		spans = append(spans, copySpan{at: loc.Offset, text: span})
+		at = loc.Offset + len(span)
+	}
+	return spans
+}
+
+func TestTheOldAndTheNewSpansAgree(t *testing.T) {
+	t.Parallel()
+	x := &copyRemapper{issues: map[string][]string{"TXT-1": {"", "TXT-11"}, "TXT-2": {"", "TXT-12"}}}
+	parts := []string{"TXT-1", "TXT-2", "TXT-9", "dispatch://", "dispatch://TXT-1", "dispatch://TXT-2/spec", "dispatch://TXT-1/artifact/plan@v2#b-r1", "dispatch://agent/abc-1", "https://", "http://", "https://[::1]:80/", "https://example.com/TXT-1", "http://example.com/dispatch://TXT-1",
+		"[w](", "![c](", "[@Bob](", "[@O'Neil](", ")", "(", "](", "[", "]", "`", "```\n", "\n", " ", ".", ",", "*", "_", "~", "|", "<", ">", "\"", "'", "@", "/", "#b-r1", "://", "dispatch", "http", "é", "\u00a0", "x"}
+	random := rand.New(rand.NewPCG(9502, 7159))
+	texts, places := 0, 0
+	for range 400000 {
+		var body strings.Builder
+		for range 1 + random.IntN(12) {
+			body.WriteString(parts[random.IntN(len(parts))])
+		}
+		before, after := spansByReferenceAt(x, body.String()), x.spans(body.String())
+		if !slices.Equal(before, after) {
+			t.Fatalf("%q: before %+v, after %+v", body.String(), before, after)
+		}
+		if len(after) > 0 {
+			texts++
+		}
+		places += len(after)
+	}
+	t.Logf("AGREE: %d places in %d of 400000 texts", places, texts)
+	long := strings.Repeat("| TXT-1 | the words of one table row |\n", 8000)
+	began := time.Now()
+	n := len(spansByReferenceAt(x, long))
+	old := time.Since(began)
+	began = time.Now()
+	m := len(x.spans(long))
+	t.Logf("LONG: before %d spans in %s, after %d in %s", n, old, m, time.Since(began))
 }
