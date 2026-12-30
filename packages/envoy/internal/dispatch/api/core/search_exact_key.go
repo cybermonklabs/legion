@@ -74,7 +74,10 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 		return displaymodel.SearchResponse{}, false, err
 	}
 	var readable bool
-	if err := tx.QueryRow(ctx, searchKeyProjectReadableSQL, projects, access.VisibilityArgument(parameters.Viewer)).Scan(&readable); err != nil || !readable {
+	stop := AuthTimeOf(ctx).Span()
+	err = tx.QueryRow(ctx, searchKeyProjectReadableSQL, projects, access.VisibilityArgument(parameters.Viewer)).Scan(&readable)
+	stop()
+	if err != nil || !readable {
 		return displaymodel.SearchResponse{}, false, err
 	}
 	parameters.noteShape(ctx, SearchShapeIssueKey)

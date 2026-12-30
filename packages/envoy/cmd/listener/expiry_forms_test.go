@@ -95,6 +95,16 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 	}
 }
 
+func registerWithTokenFor(access *privateRig, project string, members ...*expiryRig) {
+	for _, member := range members {
+		token := access.namedToken(member.sessionID, project)
+		member.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
+			t.Helper()
+			return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
+		}
+	}
+}
+
 func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t *testing.T) {
 	t.Parallel()
 	const follow, other = "notifications.dispatch.record.PRIV.PRIV-1.>", "notifications.dispatch.record.PRIV.PRIV-2.>"
@@ -102,13 +112,7 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	follower, elsewhere, tokenless := rig.as(expiryFollower), rig.as(expiryNamed), rig.as("ses_expiry_tokenless")
-	for _, member := range []*expiryRig{follower, elsewhere} {
-		token := access.namedToken(member.sessionID, "PRIV")
-		member.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
-			t.Helper()
-			return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
-		}
-	}
+	registerWithTokenFor(access, "PRIV", follower, elsewhere)
 	tokenless.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		return access.callShared(t, http.MethodPost, "/v1/interests/subscribe", body)
@@ -131,8 +135,11 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 func TestAPrivateIssueEventThatExpiresIsALossToAStoppedFollowerWhoseTopicNamesNoProject(t *testing.T) {
 	t.Parallel()
 	const everything = "ses_expiry_everything"
-	rig := expiryRigOn(t, expiryRelay(t))
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
+	access.relays.setOwned(false)
+	rig := expiryRigOn(t, access.relayRig)
 	keyWild, all, elsewhere := rig.as(expiryFollower), rig.as(everything), rig.as(expiryNamed)
+	registerWithTokenFor(access, "PRIV", keyWild, all, elsewhere)
 	keyWild.join(t, expiryFollower, issueKeyWild)
 	all.join(t, everything, issueWild)
 	elsewhere.join(t, expiryNamed, issueKeyWildElse)

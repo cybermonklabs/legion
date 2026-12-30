@@ -259,25 +259,12 @@ type lagStandIn struct {
 	uncounted bool
 }
 
-func (s *lagStandIn) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := s.JetStream.Stream(ctx, name)
-	if err != nil {
-		return nil, err
+func (s *lagStandIn) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	if s.info != nil {
+		return nil, s.info
 	}
-	return lagStandInStream{Stream: stream, standIn: s}, nil
-}
-
-type lagStandInStream struct {
-	jetstream.Stream
-	standIn *lagStandIn
-}
-
-func (s lagStandInStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
-	if s.standIn.info != nil {
-		return nil, s.standIn.info
-	}
-	consumer, err := s.Stream.Consumer(ctx, name)
-	if err != nil || !s.standIn.uncounted {
+	consumer, err := s.JetStream.Consumer(ctx, stream, name)
+	if err != nil || !s.uncounted {
 		return consumer, err
 	}
 	return uncountedConsumer{Consumer: consumer}, nil
