@@ -48,12 +48,16 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved. The display trees it holds are the ones the server's fill stores for the copy's
 // texts, and no other. It copies the newest of copySchemas, which holds each table and column that
-// a rule names.
+// a rule names. The source's server stops before the planting, since the settlement of a document
+// deletes rows of it. Before the copy each marker is read back from a private row, and no row that
+// the copy's rule of private words counts as public holds one, since such a row keeps the word in
+// every table.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
 	database := openPersonAnswersSchema(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 
 	const (
 		marker      = "PrivateSentinel7159Alpha"
@@ -152,6 +156,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyTestPost(t, handler, "/api/v1/artifacts/"+privArtID+"/approval-requests", fmt.Sprintf(`{"summary":"Approve %s"}`, marker))
+
+	stop()
+	if owing := countTable(t, ctx, database.Pool, "doc_settlements_pending"); owing != 0 {
+		t.Fatalf("the stopped server left %d documents owing a settlement, which would delete rows that the test plants", owing)
+	}
 
 	origVec := make([]float32, stubEmbedDimension)
 	origVec[0] = 1.0
@@ -302,6 +311,16 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	for _, table := range slices.Sorted(maps.Keys(valueTuples)) {
 		if valueTuples[table] == 0 {
 			t.Errorf("%s: no private node got a value tuple, so the test checks none of its values", table)
+		}
+	}
+	wantPlantedRowsPrivate(t, ctx, database, owned, privateKeys, marker)
+	for _, p := range plantedCols {
+		if p.held == "" {
+			continue
+		}
+		var holding int
+		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s and (%s)", quoteIdent(p.table), owned.privateWhere(p.table, "t", 0), p.held), privateKeys).Scan(&holding); err != nil || holding == 0 {
+			t.Errorf("%s.%s: no private row holds what the test planted there, so the copy would pass without testing it (%s): %v", p.table, p.column, p.held, err)
 		}
 	}
 	if t.Failed() {
@@ -893,14 +912,15 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	}
 }
 
-// TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject asks the command bar two questions, one in
+// TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject asks the command bar three questions, two in
 // the public project PUBGO and one under no project, each stored as the server stores a run: its
 // going_requests row; its interaction node, with its words, its end and its source, and the value
-// tuples of its words and its source; and three frames of its answer in going_events. A run is read
-// by its author alone, so after the private scrub, with no private project, neither question's
-// words nor any frame of its answer holds what was written, each question keeps its byte length,
-// and each run's node and its source tuple still name the source by which the hour's sweep removes
-// a run (graphstore.SourceGoingRequests).
+// tuples of its words and its source; and three frames of its answer, each a going_events row and a
+// value tuple. One run of PUBGO is swept, as an hour old run is: its node is gone, its request and
+// its events are deleted, and its tuples stay. A run is read by its author alone, so after the
+// private scrub, with no private project, no row of any table holds what was written, each question
+// keeps its byte length wherever it stands, and each run's node and its source tuple still name the
+// source by which the hour's sweep removes a run (graphstore.SourceGoingRequests).
 func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -910,14 +930,19 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	questions := map[string]string{}
-	for _, project := range []string{"PUBGO", ""} {
+	swept := map[string]bool{}
+	for _, asked := range []struct {
+		project string
+		swept   bool
+	}{{project: "PUBGO"}, {project: ""}, {project: "PUBGO", swept: true}} {
+		project := asked.project
 		question, answer := "Where does "+marker+" ship from in "+project+"?", "It ships from "+marker+"."
 		var run string
 		if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}'::jsonb, $1, $2, now() + interval '1 hour') returning id::text`, project, question).Scan(&run); err != nil {
 			t.Fatalf("ask under the project %q: %v", project, err)
 		}
-		questions[run] = question
+		questions[run], swept[run] = question, asked.swept
 		for _, stmt := range []struct {
 			sql  string
 			args []any
@@ -933,9 +958,23 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 				($1::uuid, 1, 'item', jsonb_build_object('kind', 'comment', 'text', $2::text)),
 				($1::uuid, 2, 'text', jsonb_build_object('text', $2::text)),
 				($1::uuid, 3, 'end', jsonb_build_object('state', 'done'))`, []any{run, answer}},
+			{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				select 'interaction', e.request_id::text, 'frame', 'value', ` + graphstore.FrameValueSQL("e.sequence", "e.name", "e.data") + `,
+					e.created_at, '{"kind":"system","id":"going"}', 0, true
+				from going_events e where e.request_id = $1::uuid`, []any{run}},
 		} {
 			if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 				t.Fatalf("store the run %s (%s): %v", run, stmt.sql, err)
+			}
+		}
+		if asked.swept {
+			for _, stmt := range []string{
+				`update graph_nodes set state = 'gone' where kind = 'interaction' and id = $1`,
+				`delete from going_requests where id::text = $1`,
+			} {
+				if _, err := database.Pool.Exec(ctx, stmt, run); err != nil {
+					t.Fatalf("sweep the run %s (%s): %v", run, stmt, err)
+				}
 			}
 		}
 	}
@@ -943,14 +982,42 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 	if _, _, err := scrubPrivateData(ctx, database, nil, 17, nil); err != nil {
 		t.Fatalf("scrubPrivateData: %v", err)
 	}
+	table := ""
+	for _, line := range strings.Split(dumpDataAsCopy(t, ctx, database), "\n") {
+		if strings.HasPrefix(line, "COPY ") {
+			table = line
+		}
+		if strings.Contains(strings.ToLower(line), lower) {
+			t.Errorf("a row holds %s after the scrub: %s => %s", marker, table, line)
+		}
+	}
 	for run, question := range questions {
-		var words, source, sourceTuple string
+		var nodeWords, wordsTuple, source, sourceTuple string
+		var frameTuples int
+		if err := database.Pool.QueryRow(ctx, `select coalesce(n.attributes->>'words', ''), coalesce(n.attributes->>'source', ''),
+				coalesce((select t.to_id from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id and t.kind = 'words'), ''),
+				coalesce((select t.to_id from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id and t.kind = 'source'), ''),
+				(select count(*) from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id and t.kind = 'frame')
+			from graph_nodes n where n.kind = 'interaction' and n.id = $1`, run).Scan(&nodeWords, &source, &wordsTuple, &sourceTuple, &frameTuples); err != nil {
+			t.Fatalf("read the node of the run %s after the scrub: %v", run, err)
+		}
+		if len(nodeWords) != len(question) || len(wordsTuple) != len(question) {
+			t.Errorf("the run %s holds the words %q in its node and %q in its tuple after the scrub, want %d bytes in each", run, nodeWords, wordsTuple, len(question))
+		}
+		if frameTuples != 3 {
+			t.Errorf("the run %s holds %d frame tuples after the scrub, want its 3", run, frameTuples)
+		}
+		if source != graphstore.SourceGoingRequests || sourceTuple != graphstore.SourceGoingRequests {
+			t.Errorf("the run %s names the source %q in its node and %q in its tuple after the scrub, want %s, which the hour's sweep reads", run, source, sourceTuple, graphstore.SourceGoingRequests)
+		}
+		if swept[run] {
+			continue
+		}
+		var words string
 		var frames []string
 		if err := database.Pool.QueryRow(ctx, `select r.words,
-				coalesce((select array_agg(e.data::text order by e.sequence) from going_events e where e.request_id = r.id), '{}'),
-				coalesce((select n.attributes->>'source' from graph_nodes n where n.kind = 'interaction' and n.id = r.id::text), ''),
-				coalesce((select t.to_id from graph_tuples t where t.from_kind = 'interaction' and t.from_id = r.id::text and t.kind = 'source'), '')
-			from going_requests r where r.id = $1::uuid`, run).Scan(&words, &frames, &source, &sourceTuple); err != nil {
+				coalesce((select array_agg(e.data::text order by e.sequence) from going_events e where e.request_id = r.id), '{}')
+			from going_requests r where r.id = $1::uuid`, run).Scan(&words, &frames); err != nil {
 			t.Fatalf("read the run %s after the scrub: %v", run, err)
 		}
 		if strings.Contains(strings.ToLower(words), lower) || len(words) != len(question) {
@@ -963,9 +1030,6 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 			if strings.Contains(strings.ToLower(frame), lower) {
 				t.Errorf("a frame of the run %s holds %s after the scrub: %s", run, marker, frame)
 			}
-		}
-		if source != graphstore.SourceGoingRequests || sourceTuple != graphstore.SourceGoingRequests {
-			t.Errorf("the run %s names the source %q in its node and %q in its tuple after the scrub, want %s, which the hour's sweep reads", run, source, sourceTuple, graphstore.SourceGoingRequests)
 		}
 	}
 }
