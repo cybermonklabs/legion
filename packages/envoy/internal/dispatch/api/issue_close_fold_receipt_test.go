@@ -91,7 +91,7 @@ func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(
 // request, and a person's ordinary close names none.
 func TestTheCloseReadNamesTheRequestOfAVerifiedCloseAndNoneForAnOrdinaryClose(t *testing.T) {
 	t.Parallel()
-	readClose := func(t *testing.T, rig closeRig) map[string]any {
+	readClose := func(t *testing.T, rig verifiedCloseRig) map[string]any {
 		t.Helper()
 		route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.issue + "/close"}}
 		return decodeBody[map[string]any](t, wantStatus(t, "read the close of "+rig.issue,

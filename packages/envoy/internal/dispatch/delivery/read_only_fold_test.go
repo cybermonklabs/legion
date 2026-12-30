@@ -36,7 +36,6 @@ var answeredReads = []string{
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
 	"Branches.PrefetchDefaultBranchCommit",
-	"Branches.ObserveCommitOnBranch",
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",

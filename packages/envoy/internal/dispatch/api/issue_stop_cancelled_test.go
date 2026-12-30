@@ -49,7 +49,7 @@ func newFoldRig(t *testing.T) foldRig {
 	f.grandchild = rig.issueIn(t, legionOtherProject, f.child, "in_progress", "legion")
 	f.closedGrand = rig.issueIn(t, legionOtherProject, f.child, "done")
 	f.outsider = rig.issueIn(t, legionOtherProject, "", "in_progress", "legion")
-	proof := closeRig{routeTour: &routeTour{handler: rig.handler, database: rig.database, served: rig.served}, issue: f.child}
+	proof := verifiedCloseRig{routeTour: &routeTour{handler: rig.handler, database: rig.database, served: rig.served}, issue: f.child}
 	proof.approveVerification(t, checkStatesBlock("remaining-check", ciCheckOrdinary, "The command exits successfully."))
 	proof.protectedMerge(t, 71)
 	// The source's sequence is driven past every recipient's, as in the backlog cases: where the

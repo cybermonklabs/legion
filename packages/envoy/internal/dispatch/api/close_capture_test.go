@@ -1,0 +1,240 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type closeSnapshotMutation struct {
+	armed atomic.Bool
+	fired atomic.Bool
+	then  func()
+}
+
+type closeSnapshotMutationKey struct{}
+
+func (m *closeSnapshotMutation) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "close_candidates as (") && m.armed.CompareAndSwap(true, false) {
+		return context.WithValue(ctx, closeSnapshotMutationKey{}, true)
+	}
+	return ctx
+}
+
+func (m *closeSnapshotMutation) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(closeSnapshotMutationKey{}) != nil && data.Err == nil {
+		m.then()
+		m.fired.Store(true)
+	}
+}
+
+func TestACloseUsesCapturedMergeContainment(t *testing.T) {
+	t.Parallel()
+	const (
+		first  = "ad1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+		second = "ad2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+		passed = "ad3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
+		failed = "ad4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+	)
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			mutation := &closeSnapshotMutation{}
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind())
+			options.store, options.tracer = storetest.Open(t), mutation
+			handler, _, _, served := newRegisteredTestServer(t, options)
+			database := options.store
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A close reads containment and branch placement together").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 11, first, issue, "main", first)
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 12, second, issue, "main", second)
+			closeCheckResult(t, handler, issue, "k1", "pass", passed)
+			closeCheckResult(t, handler, issue, "k1", "fail", failed)
+			writeBranchAnswer(t, database, closeCheckRepo, "main", passed, true)
+			writeBranchAnswer(t, database, closeCheckRepo, "main", failed, false)
+			seedExec(t, database, "set the result ancestry of both candidate merges", `
+				insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+				values ($1, $2, $4, true, now()), ($1, $2, $5, true, now()),
+				       ($1, $3, $4, false, now()), ($1, $3, $5, true, now())
+				on conflict (repo, commit_sha, merge_sha) do update set holds = excluded.holds
+			`, closeCheckRepo, passed, failed, first, second)
+			if got := checkOf(t, readResults(t, handler, issue), "k1").PassStands.Answer; got != model.PassStandsYes {
+				t.Fatalf("before the close k1 = %s, want yes", got)
+			}
+			mutation.then = func() {
+				closeHolds(t, database, closeCheckRepo, first, second, true)
+				seedExec(t, database, "the failure also holds the containing merge", `
+					update commit_holds set holds = true where repo = $1 and commit_sha = $2 and merge_sha = $3
+				`, closeCheckRepo, failed, first)
+			}
+			var confirmations atomic.Int64
+			served.closeConfirming = func(context.Context, string) func() {
+				if confirmations.Add(1) == 1 {
+					writeBranchAnswer(t, database, closeCheckRepo, "main", failed, true)
+					mutation.armed.Store(true)
+				}
+				return nil
+			}
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, closeCheckNotPassing, "k1 (unknown, pass_and_fail)")
+			if !mutation.fired.Load() || confirmations.Load() < 2 {
+				t.Fatalf("mutation fired=%t, confirmations=%d; want the captured refusal to cause a reread", mutation.fired.Load(), confirmations.Load())
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestARefusalFreezesItsBranchObservationBeforeFill(t *testing.T) {
+	t.Parallel()
+	const (
+		head   = "ae1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+		passed = "ae2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+	)
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			hook := &branchReadHook{sha: passed}
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind([2]string{"main", passed}))
+			options.store, options.tracer = storetest.Open(t), hook
+			handler, _, _, _ := newRegisteredTestServer(t, options)
+			database := options.store
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A fill cannot replace the live refusal's observation").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 12, head, issue, "main", head)
+			closeCheckResult(t, handler, issue, "k1", "pass", passed)
+			writeBranchAnswer(t, database, closeCheckRepo, "main", passed, false)
+			seedExec(t, database, "the pass holds the merge", `
+				insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())
+				on conflict (repo, commit_sha, merge_sha) do update set holds = true
+			`, closeCheckRepo, passed, head)
+			hook.then = func() {
+				seedExec(t, database, "expire the negative answer after the live lookup", `
+					update branch_commits set checked_at = now() - interval '6 minutes' where repo = $1 and branch = 'main' and sha = $2
+				`, closeCheckRepo, passed)
+			}
+			hook.armed.Store(true)
+			requireTaken(t, "the close after its negative observation expired", closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			if !hook.fired.Load() {
+				t.Fatal("the live read never looked up the negative branch answer")
+			}
+		})
+	}
+}
+
+func TestAStoredLandingSetDoesNotSpendAnAttemptPerLanding(t *testing.T) {
+	t.Parallel()
+	runCloseCases(t, []closeCase{{name: "three_stored_landings", want: byPath(closeTaken.atOnce(), closeTaken.atOnce(), closeTaken), build: closeLinkedLandingsRig(3, true)}})
+}
+
+func TestARecoveredDefaultBranchPrecedesAMemoizedFailure(t *testing.T) {
+	t.Parallel()
+	options, counter := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind())
+	_, _, _, served := newRegisteredTestServer(t, options)
+	branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.resultsGitHub(), nil, closeCheckRepo, served.resultsNow())
+	if branch != "main" || read != delivery.RepositoryReadable {
+		t.Fatalf("warm the process cache: %q, %s", branch, read)
+	}
+	before := len(counter.Requests())
+	facts := &liveFacts{server: served, request: &closeRequest{closeAnswers: &closeAnswers{defaults: map[string]defaultBranchAnswer{
+		strings.ToLower(closeCheckRepo): {read: delivery.RepositoryReadFailed},
+	}}}}
+	branch, read = facts.DefaultBranch(t.Context(), closeCheckRepo)
+	if branch != "main" || read != delivery.RepositoryReadable {
+		t.Errorf("a reread beside the recovered cache = %q, %s; want main, readable", branch, read)
+	}
+	if got := len(counter.Requests()) - before; got != 0 {
+		t.Errorf("the reread made %d GitHub requests, want none", got)
+	}
+}
+
+func TestACapturedCloseViewDecidesAsCapturedAfterLaterWrites(t *testing.T) {
+	t.Parallel()
+	const (
+		merge  = "a01f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+		passed = "a02f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+	)
+	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind())
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A captured view decides as it was captured").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+	closeCheckResult(t, handler, issue, "k1", "pass", passed)
+	writeBranchAnswer(t, database, closeCheckRepo, "main", passed, true)
+	seedExec(t, database, "the pass holds the merge", `
+		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())
+		on conflict (repo, commit_sha, merge_sha) do update set holds = true
+	`, closeCheckRepo, passed, merge)
+
+	ctx := store.WithoutBeforeCommit(withCloseRequest(t.Context()))
+	_, reader, err := closeDifferentialLive(ctx, served, issue)
+	if err != nil {
+		t.Fatalf("the live read: %v", err)
+	}
+	read := &closeCheckRead{copies: closeCopiesOf(reader)}
+	if read.run, err = served.closeRunOf(ctx, reader); err != nil {
+		t.Fatalf("the close's run: %v", err)
+	}
+	capture := func() *closeView {
+		view, err := served.captureCloseView(ctx, served.deps.Store.Pool, issue, read, read.run.queries(nil, read.copies))
+		if err != nil {
+			t.Fatalf("capture the close's view: %v", err)
+		}
+		return view
+	}
+	decide := func(view *closeView) storedDecision {
+		decided, err := served.decideFromStorage(ctx, issue, read, view, false, read.remote(ctx), nil)
+		if err != nil {
+			t.Fatalf("decide over the view: %v", err)
+		}
+		return decided
+	}
+	view := capture()
+	before := decide(view)
+	if before.answers["k1"] != model.PassStandsYes || before.misses.any() {
+		t.Fatalf("the captured view decides %v with misses %+v, want k1 yes with none", before.answers, before.misses)
+	}
+	inputs, err := view.inputsOf(issue, false)
+	if err != nil {
+		t.Fatalf("the captured inputs: %v", err)
+	}
+	repo := strings.ToLower(closeCheckRepo)
+
+	writeBranchAnswer(t, database, closeCheckRepo, "main", passed, false)
+	closeCheckResult(t, handler, issue, "k1", "fail", passed)
+	seedExec(t, database, "gate the project's Verification", `update projects set gated_steps = '{verification}' where key = 'CLOSE'`)
+	seedExec(t, database, "store a CI checks map for the repository", `
+		with stored as (
+			insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps) values ($1, 'c0', 'b0', 15368, '{}') returning id
+		)
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq) select $1, id, 'c0', 1 from stored
+	`, repo)
+
+	if after := decide(view); !after.decidesAs(before) {
+		t.Errorf("after later writes the captured view decides %v (%v) with misses %+v, want %v (%v)",
+			after.answers, after.reasons, after.misses, before.answers, before.reasons)
+	}
+	if got, err := view.inputsOf(issue, false); err != nil || !got.equal(inputs) {
+		t.Errorf("after later writes the captured inputs are %+v, %v; want %+v", got, err, inputs)
+	}
+	if _, mapped := view.stored.maps[repo]; mapped || view.inputs.approvalRequired {
+		t.Errorf("after later writes the captured view holds the CI map %t and an approval requirement %t, want neither", mapped, view.inputs.approvalRequired)
+	}
+	fresh := capture()
+	if decide(fresh).answers["k1"] == model.PassStandsYes {
+		t.Error("a capture after the writes still passes k1, so the writes changed no decision")
+	}
+	if got, err := fresh.inputsOf(issue, false); err != nil || got.equal(inputs) {
+		t.Errorf("a capture after the writes holds the inputs %+v, %v; want other results than %+v", got, err, inputs)
+	}
+	if _, mapped := fresh.stored.maps[repo]; !mapped || !fresh.inputs.approvalRequired {
+		t.Errorf("a capture after the writes holds the CI map %t and an approval requirement %t, want both", mapped, fresh.inputs.approvalRequired)
+	}
+}

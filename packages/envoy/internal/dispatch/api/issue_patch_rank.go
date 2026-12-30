@@ -29,6 +29,7 @@ type closeLockRetry struct {
 }
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	ctx = withCloseRequest(ctx)
 	retry := &closeLockRetry{}
 	if call.close != nil {
 		call.closeRetry = retry
@@ -38,27 +39,32 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			retry.stop()
 		}
 	}()
-	for changed := 0; changed < closeCheckAttempts && ctx.Err() == nil && (retry.ctx == nil || retry.ctx.Err() == nil); {
-		written, err := s.writeIssueWithRank(ctx, call)
-		switch {
-		case errors.Is(err, errCloseLocksContended):
-			delay := s.clock().NewTimer(closeLockRetryDelay)
-			select {
-			case <-delay.C():
-			case <-retry.ctx.Done():
+	var written issueWriteResult
+	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts, newCloseWindowCounts(),
+		func(ctx context.Context, _ string, read *closeCheckRead) error {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if retry.ctx != nil && retry.ctx.Err() != nil {
+					return closeCheckInputsChanged(call.key)
+				}
+				var err error
+				call.closeRead = read
+				written, err = s.writeIssueWithRank(ctx, call)
+				if !errors.Is(err, errCloseLocksContended) {
+					return err
+				}
+				delay := s.clock().NewTimer(closeLockRetryDelay)
+				select {
+				case <-delay.C():
+				case <-retry.ctx.Done():
+				}
+				delay.Stop()
+				read = nil
 			}
-			delay.Stop()
-		case errors.Is(err, errStaleCloseChecks):
-			changed++
-		default:
-			return written, err
-		}
-		call.closeRead = nil
-	}
-	if err := ctx.Err(); err != nil {
-		return issueWriteResult{}, err
-	}
-	return issueWriteResult{}, closeCheckInputsChanged(call.key)
+		})
+	return written, err
 }
 
 func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {

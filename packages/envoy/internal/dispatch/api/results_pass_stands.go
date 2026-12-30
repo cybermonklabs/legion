@@ -332,7 +332,10 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 	var pass, fail string
 	var roles passRoles
 	for _, result := range results {
-		if result.CommitSHA != first.CommitSHA || standingCommit(result) != model.CommitAtBasis {
+		if result.CommitSHA != first.CommitSHA {
+			continue
+		}
+		if standingCommit(result) != model.CommitAtBasis {
 			continue
 		}
 		if result.Verdict == "pass" {

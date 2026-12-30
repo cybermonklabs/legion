@@ -24,7 +24,7 @@ const (
 )
 
 type inclusionCloseRig struct {
-	closeRig
+	verifiedCloseRig
 	compares      atomic.Int32
 	answer        atomic.Value
 	finalizedHead atomic.Value
@@ -66,7 +66,7 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 	caller := newBrokerCaller(t)
 	token := "a-close-daemon-token-" + project
 	tour.brokerSays(token, liveDaemonTokenOf(caller.jkt, project))
-	rig.closeRig = closeRig{routeTour: tour, project: project, daemon: tourCaller{Token: token, Broker: caller}}
+	rig.verifiedCloseRig = verifiedCloseRig{routeTour: tour, project: project, daemon: tourCaller{Token: token, Broker: caller}}
 	return rig
 }
 
@@ -94,7 +94,7 @@ func (rig *inclusionCloseRig) setupReport(t *testing.T, repo, reported, head, me
 	}
 	writeKnownMergeOnBase(t, rig.database, repo, number, head, rig.issue, "main", merge)
 	// A protected merge delivers only from a head proven to be in the repository
-	// (workflowstore.taskPullRepositoryProof), as closeRig.protectedMerge records.
+	// (workflowstore.taskPullRepositoryProof), as verifiedCloseRig.protectedMerge records.
 	verifyFixturePullRepository(t, rig.database, repo, number)
 	rig.finalizedHead.Store(head)
 	rig.setRepositoryID(t, repo, map[string]int64{closeRepo: inclusionRepoID, inclusionRepo: inclusionRepoID + 1}[repo])
