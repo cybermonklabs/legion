@@ -68,8 +68,6 @@ type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
 
-var IssueSubscriberBaseForTest = issueSubscriberBase
-
 type LensFindingForTest = lensFinding
 
 type LensInvokedForTest = lensInvoked

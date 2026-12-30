@@ -3,13 +3,14 @@ package documents
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func documentSubscriberBase(project, slug string) string {
-	return "notifications.dispatch.document." + project + "." + slug
+func documentSubject(project, slug string) core.EventSubject {
+	return func(typ string) string { return contracts.DispatchDocumentSubject(project, slug, typ) }
 }
 
 func (s *Server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -17,7 +18,7 @@ func (s *Server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}
@@ -41,5 +42,5 @@ func (s *Server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	s.UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 }

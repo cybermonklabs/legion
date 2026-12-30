@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -57,8 +56,6 @@ var ServerListSessionAnswersForTest = func(apiMoveServer *server, arg0 http.Resp
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
-
-func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 

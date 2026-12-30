@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -238,7 +237,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")
 			if listener != nil {
 				listener.Mu.Lock()
-				listener.Interests[pathSession] = []string{issues.IssueSubscriberBaseForTest(issue.Key) + ".>"}
+				listener.Interests[pathSession] = []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")}
 				listener.Mu.Unlock()
 			}
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)

@@ -3,6 +3,8 @@
 package issues
 
 import (
+	"net/http"
+
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -283,6 +285,12 @@ var RankProjectListingsV1ForTest = rankProjectListingsV1
 var ReadIssueKeysForTest = readIssueKeys
 
 const RecoveryPointReadForTest = RecoveryPointRead
+
+var ServerConfiguredNewIssueForTest = (*Server).configuredNewIssue
+
+func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWriter, r *http.Request) {
+	return v.deleteNewIssueSettings
+}
 
 var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
 

@@ -59,7 +59,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 			strings.Join(model.GatedStepsKnown, ", ")))
 		return
 	}
-	gates, err := validDesignGates(r, *input.Gates)
+	gates, err := DesignGatesOf(*input.Gates, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -93,12 +93,6 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	stored.Issue, stored.Gates = issue, gates
 	core.WriteJSON(w, http.StatusOK, stored)
-}
-
-func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]core.IssueDesignGate, error) {
-	return DesignGatesOf(published, func(field string, values ...string) {
-		apiform.WarnLoneCR(r.Context(), field, values...)
-	})
 }
 
 func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {

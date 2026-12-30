@@ -268,8 +268,8 @@ string's content.
      `decision` showed an open ask.
      The person's editor deleted ACME-12's open block: the edits route and an upload refuse a
      write that drops a block an open ask points at, so the block was taken out of the live
-     document through a browser's socket, as removeBlockAsABrowserDoes
-     (api/tests/asks/ask_block_edit_settlement_test.go) does, by the helper program w1blockpeer below:
+     document through a browser's socket, as apitest.RemoveBlockAsABrowserDoes
+     (api/apitest/ask_block_edit_settlement.go) does, by the helper program w1blockpeer below:
        w1blockpeer http://127.0.0.1:14733 <ACME-12 spec> decision smoke
      and GET /api/v1/asks/<that ask> was read until it showed state resolved, resolution kind
      retracted by system document-settlement ("removed from the document in version 3").
@@ -389,8 +389,8 @@ The helper programs, which lived only under $CAP:
   so the room holds the update, and closes the socket, whose last-peer departure settles the
   document.
 
-  listener, a stand-in for the Envoy listener that answers the three requests sessionListener
-  (api/tests/conversations/messages_test.go) answers, with <S3> in place of its s1, and prints each request:
+  listener, a stand-in for the Envoy listener that answers the three requests apitest.SessionListener
+  (api/apitest/messages.go) answers, with <S3> in place of its s1, and prints each request:
     record := fmt.Sprintf(`{"session_id":%q,"title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}`, session)
     GET /v1/registry/<session>  -> 200 record
     GET /v1/sessions            -> 200 [record]

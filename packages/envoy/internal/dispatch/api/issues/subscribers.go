@@ -5,24 +5,22 @@ import (
 
 	"net/http"
 
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func issueSubscriberBase(key string) string {
-	return strings.TrimSuffix(contracts.LegacyDispatchIssueSubject(key, ""), ".")
+func legacyIssueSubject(key string) core.EventSubject {
+	return func(typ string) string { return contracts.LegacyDispatchIssueSubject(key, typ) }
 }
 
-func issueSubscriberBases(project, key string) []string {
-	bases := []string{issueSubscriberBase(key)}
+func issueSubjects(project, key string) []core.EventSubject {
+	subjects := []core.EventSubject{legacyIssueSubject(key)}
 	if project != "" {
-		bases = append(bases, strings.TrimSuffix(contracts.DispatchIssueSubject(project, key, ""), "."))
+		subjects = append(subjects, func(typ string) string { return contracts.DispatchIssueSubject(project, key, typ) })
 	}
-	return bases
+	return subjects
 }
 
 func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +29,7 @@ func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
@@ -80,5 +78,5 @@ func (s *Server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }

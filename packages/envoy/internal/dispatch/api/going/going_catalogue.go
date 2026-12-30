@@ -108,7 +108,6 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
 		ByAction:      make(map[string]int, len(table)),
-		Version:       version,
 	}
 	awaiting := map[string]bool{}
 	for _, tool := range toolspec.DispatchTools {

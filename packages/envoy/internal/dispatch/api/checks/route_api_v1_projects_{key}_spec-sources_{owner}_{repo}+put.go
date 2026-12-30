@@ -5,7 +5,7 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -20,6 +20,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	GoingExempt: apiaccess.GoingWriteSpecSources,
 	WriteClass:  core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: specsource.SpecSource{}, Request: putSpecSourceInput{},
+		Status: http.StatusOK, Response: model.SpecSource{}, Request: putSpecSourceInput{},
 	},
 })

@@ -7,8 +7,6 @@ package documents
 
 type BlockSchemaReadForTest = blockSchemaRead
 
-var DocumentSubscriberBaseForTest = documentSubscriberBase
-
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots

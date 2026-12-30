@@ -197,6 +197,8 @@ var ServerRefuseStatusChangeKeyForTest = func(apiMoveServer *server, arg0 apiMov
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
+
 var ServerResolverOfForTest = (*server).resolverOf
 
 var ServerResumeDefinitionForTest = (*server).ResumeDefinition

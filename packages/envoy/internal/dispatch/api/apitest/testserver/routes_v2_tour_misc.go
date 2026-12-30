@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -80,7 +81,7 @@ func miscTourSteps() []TourStep {
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
 				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{issues.IssueSubscriberBaseForTest(issue.Key) + ".>"},
+					"session_id": answer.Session, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session},
@@ -100,7 +101,7 @@ func miscTourSteps() []TourStep {
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
 				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{issues.IssueSubscriberBaseForTest(issue.Key) + ".>"},
+					"session_id": answer.Session, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},

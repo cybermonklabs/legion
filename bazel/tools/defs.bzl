@@ -91,6 +91,13 @@ TOOLS = {
         "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
         "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
     }),
+    "codegraph": struct(
+        path = ["//bazel/tools:codegraph"],
+        data = [
+            "@codegraph_cli_checkout//:members.txt",
+            "@codegraph_cli_checkout//:store",
+        ],
+    ),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
