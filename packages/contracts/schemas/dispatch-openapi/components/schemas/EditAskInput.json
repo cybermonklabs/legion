@@ -10,6 +10,10 @@
         }
       ]
     },
+    "authored_question": {
+      "description": "New authored wording when question carries the rendered text for older servers.",
+      "type": "string"
+    },
     "delete_count": {
       "description": "For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing.",
       "minimum": 0,
@@ -34,10 +38,15 @@
       ]
     },
     "question": {
+      "description": "New wording. When authored_question is supplied, question carries the rendered text for older servers.",
       "type": [
         "null",
         "string"
       ]
+    },
+    "ref": {
+      "description": "Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document.",
+      "type": "string"
     },
     "urgency": {
       "type": [

@@ -5,6 +5,7 @@ import type {
   ArtifactUploadResponse,
   AskRead,
   CreateArtifactInput,
+  CreateAskInput,
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
@@ -83,25 +84,28 @@ async function localPicture(
   return { path, name: basename(absolute), file: Bun.file(absolute, { type }) };
 }
 
-export async function textWithPictures(
-  text: string,
+export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];
+
+export function withUploadedPictures(text: string, pictures: readonly UploadedPicture[]): string {
+  return withPictureLines(text, pictures.map(({ name, ref }) => pictureLine(name, ref)));
+}
+
+export async function uploadPictures(
   pictures: readonly LocalPicture[],
   owner: string,
   upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
   actor: Actor
-): Promise<string> {
-  if (pictures.length === 0) return text;
-  const lines: string[] = [];
-  const addresses: string[] = [];
+): Promise<UploadedPicture[]> {
+  const uploads: UploadedPicture[] = [];
   for (const picture of pictures) {
     let uploaded: ArtifactUploadResponse;
     try {
       uploaded = await upload({ name: picture.name, file: picture.file, actor });
     } catch (error) {
       const earlier =
-        addresses.length === 0
+        uploads.length === 0
           ? ""
-          : `; the pictures before it are uploaded (${addresses.join(", ")})`;
+          : `; the pictures before it are uploaded (${uploads.map(({ ref }) => ref).join(", ")})`;
       const landed =
         error instanceof DispatchWriteLandedError ||
         (error instanceof Error && error.cause instanceof DispatchWriteLandedError);
@@ -127,11 +131,10 @@ export async function textWithPictures(
           "again, which uploads it again."
       );
     }
-    const address = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;
-    addresses.push(address);
-    lines.push(pictureLine(picture.name, address));
+    const ref = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;
+    uploads.push({ name: picture.name, ref });
   }
-  return withPictureLines(text, lines);
+  return uploads;
 }
 
 const AGENT_ARTIFACT_REF = new RegExp(

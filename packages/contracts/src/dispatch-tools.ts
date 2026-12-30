@@ -1436,7 +1436,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
           `Write one question the person can answer from its text and anchor. ${ASK_QUESTION_CONTRACT} ` +
             "Measure first when you can. Include the result and how many items it covers. " +
             "For a request to act, state the risks and any safer alternative in the question, not in the options. " +
-            `${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} Appended references and images count toward the server limit. ` +
+            `${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} ` +
             "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
             "This list is not a delivery receipt. Unknown or missing does not mean nobody."
         ),
@@ -1481,6 +1481,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
+      ref: "dispatch://DSP-1/artifact/release-checklist",
       options: RELEASE_ASK_OPTIONS,
     },
     description:
@@ -1500,6 +1501,13 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .optional()
         .describe(`Replace the question. ${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE}`),
+      ref: z
+        .string()
+        .nullable()
+        .describe(
+          "Attach or replace the reference on an ask opened with dispatch ask. Use --clear-ref (null) to remove it, or omit both flags to keep it. For an ask block, edit the document."
+        )
+        .optional(),
       options: z
         .array(
           z.object({
@@ -1520,12 +1528,15 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       check: (value) => {
         const input = value as {
           readonly question?: unknown;
+          readonly ref?: unknown;
           readonly options?: unknown;
           readonly multiple?: unknown;
           readonly urgency?: unknown;
         };
         return (
           typeof input.question === "string" ||
+          typeof input.ref === "string" ||
+          input.ref === null ||
           Array.isArray(input.options) ||
           typeof input.multiple === "boolean" ||
           typeof input.urgency === "string"

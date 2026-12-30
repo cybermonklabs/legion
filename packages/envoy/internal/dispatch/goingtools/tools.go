@@ -132,14 +132,14 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
 			Members: map[string]Member{
 				"artifact": {To: "anchor.artifact", Joins: true},
-				"project":  pathNamed, "ref": pathNamed, "images": noPictures,
+				"project":  pathNamed, "images": noPictures,
 			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/asks",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
-			Members:   map[string]Member{"project": pathNamed, "ref": pathNamed, "images": noPictures},
+			Members:   map[string]Member{"project": pathNamed, "images": noPictures},
 		},
 	},
 	"dispatch_edit_ask": {{

@@ -2,7 +2,7 @@ import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
-import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
+import { shownPictures, uploadPictures, withUploadedPictures } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
 import { type CommandContext, optionalString, type SessionContext } from "./context";
@@ -54,13 +54,11 @@ export async function commandContext(
     if (owner?.kind !== "issue") throw new Error("issue is required");
     return owner.issue;
   };
-  const postWithPictures = (
-    text: string,
+  const uploadToOwner = (
     owner: string,
-    upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
-  ): Promise<string> =>
-    textWithPictures(
-      text,
+    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>
+  ) =>
+    uploadPictures(
       pictures,
       owner,
       (picture) =>
@@ -73,10 +71,10 @@ export async function commandContext(
         }),
       actor
     );
-  const writePictures = (to: Owner, text: string): Promise<string> =>
+  const uploadTo = (to: Owner) =>
     to.kind === "project"
-      ? postWithPictures(text, to.project, (upload) => client.projectArtifact(to.project, upload))
-      : postWithPictures(text, to.issue, (upload) => client.artifact(to.issue, upload));
+      ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload))
+      : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload));
   const { hostSession } = session;
   return {
     ...session,
@@ -86,8 +84,10 @@ export async function commandContext(
     documentOwner,
     resolveDocument,
     issue,
-    postWithPictures,
-    writePictures,
+    postWithPictures: async (text, owner, upload) =>
+      withUploadedPictures(text, await uploadToOwner(owner, upload)),
+    writePictures: async (to, text) => withUploadedPictures(text, await uploadTo(to)),
+    uploadPictures: uploadTo,
     shown: hostSession ? shownPictures(hostSession) : undefined,
   };
 }

@@ -27,7 +27,6 @@ import {
   optionalBoolean,
   optionalNumber,
   optionalString,
-  stringArg,
   type ToolArguments,
   type WhoamiOriginsFn,
 } from "./context";
@@ -96,11 +95,6 @@ const issueFreeTools: Readonly<Record<string, true>> = {
 function canonicalExternalIssueRef(value: string): string {
   const match = goTrimSpace(value).match(externalIssueRefPattern);
   return match ? `${canonicalRepo(match[1] ?? "", match[2] ?? "")}#${match[3]}` : value;
-}
-export function askQuestionWithRef(args: ToolArguments): string {
-  const question = stringArg(args, "question");
-  const ref = optionalString(args, "ref");
-  return ref === undefined || question.includes(ref) ? question : `${question}\n\nRef: ${ref}`;
 }
 
 const pictureSendingTools: Readonly<Record<string, true>> = {
@@ -473,7 +467,9 @@ export async function resolveOwnerArguments(
   context: OwnerContext,
   problems: string[]
 ): Promise<OwnerResolution> {
-  if (issueFreeTools[tool] === true) return { args: input, ref: null, owner: null };
+  if (issueFreeTools[tool] === true && tool !== "dispatch_edit_ask") {
+    return { args: input, ref: null, owner: null };
+  }
   const refArgument = input.ref;
   let ref: ParsedDispatchRef | null = null;
   let args = input;
@@ -498,7 +494,7 @@ export async function resolveOwnerArguments(
     if (ref === null) {
       problems.push(
         itemRefProblem(refText) ??
-          (tool === "dispatch_ask" && !refText.startsWith("dispatch://")
+          ((tool === "dispatch_ask" || tool === "dispatch_edit_ask") && !refText.startsWith("dispatch://")
             ? "ref must be a dispatch:// reference"
             : refGrammarProblem)
       );
@@ -507,6 +503,7 @@ export async function resolveOwnerArguments(
       if (inner !== undefined) problems.push(inner);
     }
   }
+  if (tool === "dispatch_edit_ask") return { args, ref: null, owner: null };
   const issueArgument = args.issue;
   const projectArgument = args.project;
   const artifactArgument = args.artifact;

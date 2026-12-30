@@ -3,8 +3,10 @@ package routes
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -33,14 +36,23 @@ type Owner struct {
 
 // CreateAskInput is a new ask.
 type CreateAskInput struct {
-	Question string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
-	Kind     string             `json:"kind"`
-	Options  []model.AskOption  `json:"options"`
-	Multiple *bool              `json:"multiple"`
-	Urgency  string             `json:"urgency"`
-	Anchor   *model.AnchorInput `json:"anchor"`
-	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
-	Actor    *model.Actor       `json:"actor"`
+	Question         string             `json:"question" required:"true" description:"Authored text, at most 1,000 UTF-16 code units. When authored_question is supplied, question carries the rendered text for older servers."`
+	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"Authored text, at most 1,000 UTF-16 code units, when question carries the rendered text for older servers. Dispatch adds the supplied reference and pictures to this text."`
+	Ref              string             `json:"ref,omitempty" description:"A Dispatch reference to attach to the question."`
+	Pictures         []AskPictureInput  `json:"pictures,omitempty" description:"Images uploaded before the ask, each named by its artifact version reference."`
+	Kind             string             `json:"kind"`
+	Options          []model.AskOption  `json:"options"`
+	Multiple         *bool              `json:"multiple"`
+	Urgency          string             `json:"urgency"`
+	Anchor           *model.AnchorInput `json:"anchor"`
+	AskedOf          *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
+	Actor            *model.Actor       `json:"actor"`
+}
+
+// AskPictureInput names an uploaded image and its caption.
+type AskPictureInput struct {
+	Name string `json:"name" required:"true"`
+	Ref  string `json:"ref" required:"true"`
 }
 
 // Create opens an ask on /api/v1.
@@ -84,7 +96,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		return refused(err)
 	}
 	h.Kit.ChargeWriter(r, session, input.Actor)
-	ask, err := NewAskOf(input, true)
+	ask, err := NewAskOf(input, true, false)
 	if err != nil {
 		return refused(err)
 	}
@@ -114,20 +126,42 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
-// NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
-// check of a request that is still to say its question: an empty one is not refused then.
-func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+// NewAskOf is the ask that a request opens, or why its form is refused. When a
+// capability check lacks the question or the uploaded pictures, it checks the wording it knows.
+func NewAskOf(input CreateAskInput, questionSent, picturesPending bool) (asking.NewAsk, error) {
+	question := input.Question
+	if input.AuthoredQuestion != nil {
+		question = *input.AuthoredQuestion
+		questionSent = true
+	}
 	ask := asking.NewAsk{
-		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
+		Question: lineending.ToLF(question),
+		Options:  linedOptions(input.Options),
+		Multiple: input.Multiple != nil && *input.Multiple,
 	}
 	var err error
 	if ask.Kind, err = askKind(input.Kind); err != nil {
 		return asking.NewAsk{}, err
 	}
-	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
+	if err := asking.RefuseOverlong(question, "question"); err != nil {
 		return asking.NewAsk{}, err
 	}
-	if questionSent {
+	if err := refuseAskRef(input.Ref); err != nil {
+		return asking.NewAsk{}, err
+	}
+	ask.Question, ask.QuestionRef = asking.QuestionWithRef(ask.Question, input.Ref)
+	if len(input.Pictures) > 0 && !picturesPending {
+		lines, err := askPictureLines(input.Pictures)
+		if err != nil {
+			return asking.NewAsk{}, err
+		}
+		ask.Question = strings.TrimRightFunc(ask.Question, unicode.IsSpace)
+		if ask.Question != "" {
+			ask.Question += "\n\n"
+		}
+		ask.Question += strings.Join(lines, "\n")
+	}
+	if questionSent && !picturesPending {
 		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
 			return asking.NewAsk{}, err
 		}
@@ -142,6 +176,43 @@ func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
 		return asking.NewAsk{}, err
 	}
 	return ask, nil
+}
+
+func parseAskRef(value string) (text.Ref, bool) {
+	if !strings.HasPrefix(value, "dispatch://") || text.ReferenceAt(value, 0) != value {
+		return text.Ref{}, false
+	}
+	ref, ok := text.ParseRef(value, text.Origins{})
+	return ref, ok && text.InBound(ref)
+}
+
+func refuseAskRef(value string) error {
+	if value == "" {
+		return nil
+	}
+	if ref, ok := parseAskRef(value); !ok || ref.IsParty() || ref.Session != "" {
+		return apicode.RefuseInput("ref", apicode.InvalidAsk, "ref must be a dispatch:// reference to a Dispatch record")
+	}
+	return nil
+}
+
+var (
+	pictureCaptionEscape = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`, "`", "\\`")
+	pictureCaptionSpace  = regexp.MustCompile(`[\t\n\v\f\r\pZ\x{FEFF}]+`)
+)
+
+func askPictureLines(pictures []AskPictureInput) ([]string, error) {
+	lines := make([]string, len(pictures))
+	for index, picture := range pictures {
+		ref, valid := parseAskRef(picture.Ref)
+		version, pinned := text.DocumentReferenceVersion(picture.Ref)
+		if !valid || ref.Kind != "artifact" || ref.Session != "" || !pinned || version == 0 {
+			return nil, apicode.RefuseInput("pictures", apicode.InvalidAsk, "picture reference must name a version of a Dispatch artifact")
+		}
+		caption := pictureCaptionSpace.ReplaceAllString(pictureCaptionEscape.Replace(picture.Name), " ")
+		lines[index] = "![" + caption + "](" + picture.Ref + ")"
+	}
+	return lines, nil
 }
 
 func linedOptions(options []model.AskOption) []model.AskOption {

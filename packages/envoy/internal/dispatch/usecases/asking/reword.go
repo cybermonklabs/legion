@@ -14,6 +14,7 @@ import (
 // Edit is what an edit changes of the words of an ask. A nil field leaves its words.
 type Edit struct {
 	Question *string
+	Ref      *string
 	Options  *[]model.AskOption
 	Multiple *bool
 	Urgency  *string
@@ -77,8 +78,15 @@ func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 	case ofAnotherSession(ask, editor.Who) && !editor.HoldsPerson:
 		return apicode.Refuse(apicode.NotAuthor,
 			"only the asking session, or a credential holding the person scope, may edit an ask")
+	case ask.BlockID != nil && edit.Ref != nil:
+		return apicode.RefuseInput("ref", apicode.AskBlockText, "edit the :::ask block to change its references")
 	}
 	wording := edit.of(ask)
+	if edit.Ref != nil {
+		if err := RefuseEmptyQuestion(wording.Question); err != nil {
+			return err
+		}
+	}
 	return RefuseLongWording(wording.Question, wording.Options)
 }
 
@@ -118,9 +126,19 @@ func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.O
 }
 
 func (e Edit) of(ask asks.Ask) asks.Wording {
-	wording := asks.Wording{Question: ask.Question, Options: ask.Options, Multiple: ask.Multiple, Urgency: ask.Urgency, Rewrite: e.Rewrite}
-	if e.Question != nil {
-		wording.Question = *e.Question
+	wording := asks.Wording{Question: ask.Question, QuestionRef: ask.QuestionRef, Options: ask.Options, Multiple: ask.Multiple, Urgency: ask.Urgency, Rewrite: e.Rewrite}
+	if e.Question != nil || e.Ref != nil {
+		question, ref := questionWithoutRef(ask.Question, ask.QuestionRef), ""
+		if ask.QuestionRef != nil {
+			ref = ask.QuestionRef.Target
+		}
+		if e.Question != nil {
+			question = *e.Question
+		}
+		if e.Ref != nil {
+			ref = *e.Ref
+		}
+		wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
 	}
 	if e.Options != nil {
 		wording.Options = *e.Options

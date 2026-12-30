@@ -593,6 +593,7 @@ envoy_bun_test(
         tmpdir_left_empty = lane == "dispatch_stack_ready",
     )
     for lane, test in [
+        ("ask_ref", "src/__tests__/ask-ref.live.test.ts"),
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
         ("ci_result_refusal_log", "src/__tests__/ci-result-refusal-log.live.test.ts"),
         ("design_gate_advice", "src/__tests__/design-gate-advice.live.test.ts"),

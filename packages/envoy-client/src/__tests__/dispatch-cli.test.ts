@@ -2765,7 +2765,11 @@ describe("the dispatch CLI", () => {
     expect(atLimit.code, atLimit.stdout).toBe(0);
     expect(postedAsks()).toEqual([
       expect.objectContaining({
-        body: expect.objectContaining({ question: `${exact}\n\nRef: ${ref}` }),
+        body: expect.objectContaining({
+          question: `${exact}\n\nRef: ${ref}`,
+          authored_question: exact,
+          ref,
+        }),
       }),
     ]);
     requests.length = 0;

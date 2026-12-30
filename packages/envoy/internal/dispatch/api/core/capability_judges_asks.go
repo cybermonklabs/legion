@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -25,7 +26,10 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 	if _, err := IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	ask, err := askroutes.NewAskOf(input, step.MemberSent("question"))
+	picturesPending := slices.ContainsFunc(step.StandIns, func(held StandIn) bool {
+		return held.Pending.Input == "images"
+	})
+	ask, err := askroutes.NewAskOf(input, step.MemberSent("question"), picturesPending)
 	if err != nil {
 		return nil, err
 	}

@@ -290,13 +290,17 @@ Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 
 `dispatch ask` checks the question before it adds links and images.
+`dispatch edit-ask` keeps an attached reference when it rewords the question.
+Use `--ref <address>` to replace it or `--clear-ref` to remove it.
+To change a reference written into a document's ask block, edit that block.
 When the question offers choices, give each choice its own `--option` so the reader can select it.
 Put supporting facts in the issue or in a document it links to.
 
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
-- a new question sent to the API may have at most 1,000 UTF-16 code units, including links and images appended by the command;
+- The API accepts up to 1,000 UTF-16 code units of authored text in a new question.
+  Separately attached references and images do not use that budget.
 - an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;

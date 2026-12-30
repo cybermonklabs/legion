@@ -14,6 +14,7 @@ import (
 type NewAsk struct {
 	Owner                   Owner
 	Kind, Question, Urgency string
+	QuestionRef             *model.AskQuestionRef
 	Options                 []model.AskOption
 	Multiple                bool
 	AskedOf                 *string
@@ -57,6 +58,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return err
 		}
 		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
+		opening.QuestionRef = ask.QuestionRef
 		opening.Options, opening.Multiple, opening.Urgency = ask.Options, ask.Multiple, ask.Urgency
 		opening.AskedOf, opening.Anchor = ask.AskedOf, quoted.Anchor
 		opening.Beside = func(opened asks.Ask) error {

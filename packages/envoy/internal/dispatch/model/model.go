@@ -852,6 +852,7 @@ type Ask struct {
 	Author          Actor              `json:"author"`
 	Kind            string             `json:"kind"`
 	Question        string             `json:"question"`
+	QuestionRef     *AskQuestionRef    `json:"-"`
 	Options         []AskOption        `json:"options"`
 	Multiple        bool               `json:"multiple"`
 	Urgency         string             `json:"urgency"`
@@ -874,6 +875,12 @@ type Ask struct {
 	WaitingOnPerson   string             `json:"waiting_on_person,omitempty"`
 	Scope             TextScope          `json:"-"`
 	Rewrite           *TextRewrite       `json:"rewrite,omitempty"`
+}
+
+// AskQuestionRef records an explicit reference and the byte offset of its footer when it added one.
+type AskQuestionRef struct {
+	Target   string
+	FooterAt *int
 }
 
 // AskAnchorArtifact is the document containing an ask's quoted anchor.

@@ -16,10 +16,11 @@ import (
 
 // Wording is the words of an ask as an edit leaves them.
 type Wording struct {
-	Question string
-	Options  []model.AskOption
-	Multiple bool
-	Urgency  string
+	QuestionRef *model.AskQuestionRef
+	Question    string
+	Options     []model.AskOption
+	Multiple    bool
+	Urgency     string
 
 	// Rewrite is the model's rewording that the edit takes over. Its event tells nobody.
 	Rewrite *model.AskRewriteEdit
@@ -46,6 +47,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	}
 	previous := model.NewAskEditPrevious(current.ask)
 	next := current
+	next.ask.QuestionRef = wording.QuestionRef
 	next.ask.Question, next.ask.Options = wording.Question, wording.Options
 	next.ask.Multiple, next.ask.Urgency = wording.Multiple, wording.Urgency
 	next.ask.EditedAt = timestamp(&editedAt)
@@ -54,6 +56,14 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 		where id = $1 and state = 'open'
 	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
 		return Ask{}, nil, err
+	}
+	if wording.QuestionRef != current.ask.QuestionRef {
+		if err := u.queue(ctx, func(b *store.WriteBatch) error {
+			queueQuestionRef(b, id, wording.QuestionRef)
+			return nil
+		}); err != nil {
+			return Ask{}, nil, err
+		}
 	}
 	inBlock := current.blockHeld
 	if wording.Settled {
@@ -103,6 +113,17 @@ func wordsChanged(previous model.AskEditPrevious, ask Ask) bool {
 	return previous.Question != ask.Question || !slices.EqualFunc(previous.Options, ask.Options, func(was, now model.AskOption) bool {
 		return was.Label == now.Label && was.Description == now.Description
 	})
+}
+
+func queueQuestionRef(b *store.WriteBatch, askID string, ref *model.AskQuestionRef) {
+	if ref == nil {
+		b.Queue("clear ask reference "+askID, `delete from ask_question_refs where ask_id = $1`, askID)
+		return
+	}
+	b.Queue("save ask reference "+askID, `
+		insert into ask_question_refs (ask_id, target, footer_at) values ($1, $2, $3)
+		on conflict (ask_id) do update set target = excluded.target, footer_at = excluded.footer_at
+	`, askID, ref.Target, ref.FooterAt)
 }
 
 func (u *Unsent) queueOpen(ctx context.Context, what, id, sql string, args ...any) error {

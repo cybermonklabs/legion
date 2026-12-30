@@ -126,6 +126,10 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 	linked := matrixIssue(matrixLinkedElsewhere)
 	const link = "https://github.com/acme/matrix/issues/701"
 	atTheBound := func(text string) string { return text + strings.Repeat("w", asking.MaxQuestionUnits-len(text)) }
+	shortPictureQuestion := "Which path is clear?"
+	shortPictureOptions := []map[string]string{{
+		"label": "North", "description": strings.Repeat("q", 31940-len(shortPictureQuestion)-len("North")),
+	}}
 	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "an empty parent, repository and due date clear", command: "dispatch_issue_update", class: person,
 			targets: map[string]string{"issue": apitest.CapabilityOwnP0}, policy: map[string]any{"parent": "", "repo": "", "due_date": ""},
@@ -218,23 +222,45 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 		{name: "an ask of a picture alone", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "images": []any{"shot.png"}},
 			want: wantInputNotResolved("images"), gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": pictureOf(commented)}}},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{
+				"question": pictureOf(commented), "authored_question": "",
+				"pictures": []map[string]string{{"name": "shot.png", "ref": "dispatch://" + commented + "/artifact/shot-png@v1"}},
+			}}},
 		{name: "an ask of a reference alone", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": "", "ref": "dispatch://" + anchors},
-			want: apitest.WantAllowed(), gaps: []string{"ref"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": "\n\nRef: dispatch://" + anchors}}},
+			want: apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{
+				"question": "\n\nRef: dispatch://" + anchors, "authored_question": "", "ref": "dispatch://" + anchors,
+			}}},
 		{name: "an ask whose question holds its reference", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? "), "ref": "dispatch://" + anchors},
-			want: apitest.WantAllowed(), gaps: []string{"ref"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? ")}}},
+			want: apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? "), "ref": "dispatch://" + anchors}}},
 		{name: "an ask that the line of its reference takes past the bound", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Which way? "), "ref": "dispatch://" + anchors},
-			want: apitest.WantDenied("CAP_EXCEEDED"), gaps: []string{"ref"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which way? ") + "\n\nRef: dispatch://" + anchors}}},
+			want: apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{
+				"question":          atTheBound("Which way? ") + "\n\nRef: dispatch://" + anchors,
+				"authored_question": atTheBound("Which way? "), "ref": "dispatch://" + anchors,
+			}}},
 		{name: "an ask that the line of a picture takes past the bound", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Which picture? "), "images": []any{"shot.png"}},
-			want: apitest.MatrixWant{Verdict: "at-call", Reason: "INPUT_NOT_RESOLVED", Input: "images", Status: http.StatusBadRequest}, gaps: []string{"images"},
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Which picture? ") + "\n\n" + pictureOf(commented)}}},
+			want: wantInputNotResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{
+				"question":          atTheBound("Which picture? ") + "\n\n" + pictureOf(commented),
+				"authored_question": atTheBound("Which picture? "),
+				"pictures":          []map[string]string{{"name": "shot.png", "ref": "dispatch://" + commented + "/artifact/shot-png@v1"}},
+			}}},
+		{name: "a pending picture does not spend the remaining wording space", command: "dispatch_ask", class: person,
+			targets: map[string]string{"issue": commented},
+			policy:  map[string]any{"question": shortPictureQuestion, "options": shortPictureOptions, "images": []any{"x.png"}},
+			want:    wantInputNotResolved("images"), gaps: []string{"images"},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{
+				"question":          shortPictureQuestion + "\n\n![x.png](dispatch://" + commented + "/artifact/x-png@v1)",
+				"authored_question": shortPictureQuestion,
+				"options":           shortPictureOptions,
+				"pictures":          []map[string]string{{"name": "x.png", "ref": "dispatch://" + commented + "/artifact/x-png@v1"}},
+			}}},
 		{name: "a quote of a document by its file name", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": anchors}, policy: map[string]any{"body": "On the heading.", "artifact": matrixAnchorDocumentName, "quote": "Matrix anchors"},
 			want: apitest.WantRuleAtCall("TARGET_NOT_FOUND").Created(),

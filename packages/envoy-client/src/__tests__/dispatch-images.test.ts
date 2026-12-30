@@ -14,7 +14,7 @@ import {
   readPictures,
   shownPictureAddresses,
   shownPictures,
-  textWithPictures,
+  uploadPictures,
 } from "../dispatch-picture-tools";
 import { pictureAddresses } from "../dispatch-pictures";
 import { ToolInputError } from "../tool-input-errors";
@@ -215,7 +215,7 @@ describe("sending pictures", () => {
     expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
   });
 
-  test("an ask's question goes to Dispatch with its ref and its picture lines, and Dispatch bounds it", async () => {
+  test("sends the authored question and attachments beside the rendered question", async () => {
     const over = `question and options is 1 characters over the ${DISPATCH_EVENT_BODY_MAX}-character limit (${DISPATCH_EVENT_BODY_MAX + 1}/${DISPATCH_EVENT_BODY_MAX})`;
     const server = dispatch((pathname, init) =>
       pathname === "/api/v1/issues/DSP-41/asks" && init.method === "POST"
@@ -224,20 +224,170 @@ describe("sending pictures", () => {
     );
     const shot = file("shot.png", PNG);
     const ref = "dispatch://DSP-41/message/0b6e0f4e-4e2c-4d55-9a7e-0e9b3a4c1d22";
-    const line = "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)";
-    const question = "q".repeat(
-      DISPATCH_EVENT_BODY_MAX - `\n\nRef: ${ref}`.length - 2 - line.length + 1
-    );
+    const question = "Look at this route.";
+    const options = [{ label: "Yes", description: "q".repeat(DISPATCH_EVENT_BODY_MAX) }];
 
     const failure = await refusal(
-      run("dispatch_ask", { issue: "DSP-41", question, ref, images: [shot] }, server.fetchImpl)
+      run("dispatch_ask", { issue: "DSP-41", question, ref, options, images: [shot] }, server.fetchImpl)
     );
 
     expect(failure.message).toBe(over);
-    expect(server.posted.map((posted) => posted.question)).toEqual([
-      `${question}\n\nRef: ${ref}\n\n${line}`,
+    expect(server.posted).toMatchObject([
+      {
+        question: `${question}\n\nRef: ${ref}\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)`,
+        authored_question: question,
+        ref,
+        options,
+        pictures: [{ name: "shot.png", ref: "dispatch://DSP-41/artifact/shot-png@v1" }],
+      },
     ]);
   });
+
+  test("an older v1 server receives an ask's reference and picture in its question", async () => {
+    const route = "/api/v1/issues/DSP-41/asks";
+    const question = "Which route takes us to the ridge? 🧭";
+    const ref = "dispatch://DSP-41/artifact/route-notes-md";
+    const image = file("ridge.png", PNG);
+    const server = dispatch((pathname, init) => {
+      if (pathname !== route || init.method !== "POST") return undefined;
+      const { question } = JSON.parse(String(init.body)) as { question: string };
+      return json({ id: "written-1", issue_key: "DSP-41", urgency: "med", question });
+    });
+
+    const result = await run(
+      "dispatch_ask",
+      { issue: "DSP-41", question, ref, images: [image] },
+      server.fetchImpl
+    );
+
+    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
+    expect(result.text).toContain(
+      `${question}\n\nRef: ${ref}\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)`
+    );
+  });
+
+  test("an older v1 server receives a replacement reference with an explicit reword", async () => {
+    const id = "a5c42000-0000-4000-8000-000000000042";
+    const route = `/api/v1/asks/${id}`;
+    const ref = "dispatch://DSP-42/artifact/southern-route-md";
+    const question = `Will the route in ${ref}-draft stay open after dusk?`;
+    const original = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
+    const server = dispatch((pathname, init) => {
+      if (pathname !== route) return undefined;
+      if (init.method === "PATCH") {
+        const { question } = JSON.parse(String(init.body)) as { question?: string };
+        return json({ ...original, question: question ?? original.question });
+      }
+      return json({ ask: original, replies: [], answers: [] });
+    });
+
+    const result = await run("dispatch_edit_ask", { ask: id, question, ref }, server.fetchImpl);
+
+    expect(result.text).toContain(`${question}\n\nRef: ${ref}`);
+  });
+
+  test("a reference reword cannot write its footer into a block on an older v1 server", async () => {
+    const id = "a5c42000-0000-4000-8000-000000000042";
+    const route = `/api/v1/asks/${id}`;
+    const original = "Which route is open now?";
+    let storedQuestion = original;
+    const server = dispatch((pathname, init) => {
+      if (pathname !== route) return undefined;
+      if (init.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { question: string };
+        storedQuestion = body.question;
+        return json({ id, issue_key: "DSP-41", state: "open", question: storedQuestion });
+      }
+      return json({
+        ask: {
+          id,
+          issue_key: "DSP-41",
+          state: "open",
+          question: storedQuestion,
+          block_id: "route-choice",
+          block_artifact: { id: "source-document", primary: true, slug: "spec" },
+        },
+        replies: [],
+        answers: [],
+      });
+    });
+
+    const failure = await refusal(
+      run(
+        "dispatch_edit_ask",
+        {
+          ask: id,
+          question: "Is the route open after dusk?",
+          ref: "dispatch://DSP-41/artifact/route-notes-md",
+          delete_count: 0,
+        },
+        server.fetchImpl
+      )
+    );
+
+    expect(failure.message).toContain(":::ask block");
+    expect(server.requests).toEqual([`GET ${route}`]);
+    expect(storedQuestion).toBe(original);
+  });
+
+  test("an older v1 server refuses a reference-only edit visibly", async () => {
+    const id = "a5c42000-0000-4000-8000-000000000042";
+    const route = `/api/v1/asks/${id}`;
+    const ref = "dispatch://DSP-42/artifact/southern-route-md";
+    const reason = "ask edit requires at least one field";
+    const ask = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
+    const server = dispatch((pathname, init) => {
+      if (pathname !== route) return undefined;
+      if (init.method === "PATCH") {
+        const { question } = JSON.parse(String(init.body)) as { question?: string };
+        return question === undefined
+          ? json({ code: "INVALID_ASK", error: reason }, 400)
+          : json({ ...ask, question });
+      }
+      return json({ ask, replies: [], answers: [] });
+    });
+
+    const failure = await refusal(run("dispatch_edit_ask", { ask: id, ref }, server.fetchImpl));
+
+    expect(failure.message).toBe(reason);
+  });
+
+  test.each([
+    ["replacement", { ref: "dispatch://DSP-41/artifact/southern-route-md" }],
+    ["clearing", { ref: null }],
+  ] as const)(
+    "an older v1 server refuses a mixed reference %s without changing options",
+    async (_, ref) => {
+      const id = "a5c42000-0000-4000-8000-000000000042";
+      const route = `/api/v1/asks/${id}`;
+      const oldOptions = [{ label: "Ridge" }];
+      let options = oldOptions;
+      const question = "Which route is open now?\n\nRef: dispatch://DSP-41/artifact/old-route-md";
+      const server = dispatch((pathname, init) => {
+        if (pathname === route && init.method === "GET") {
+          return json({
+            ask: { id, issue_key: "DSP-41", question, state: "open", options },
+            replies: [],
+            answers: [],
+          });
+        }
+        if (pathname === route && init.method === "PATCH") {
+          const body = JSON.parse(String(init.body)) as { options?: typeof oldOptions };
+          options = body.options ?? options;
+          return json({ id, issue_key: "DSP-41", question, state: "open", options });
+        }
+        return json({ code: "NOT_FOUND", error: "no such route" }, 404);
+      });
+
+      await refusal(
+        run("dispatch_edit_ask", { ask: id, ...ref, options: [{ label: "River" }] }, server.fetchImpl)
+      );
+
+      expect(server.requests.some((request) => request.startsWith("PATCH "))).toBe(true);
+      expect(server.requests).not.toContain(`PATCH ${route}`);
+      expect(options).toEqual(oldOptions);
+    }
+  );
 
   // If this test fails because it is brittle, delete it.
   test("a file that is no picture, a missing file and one over 25 MiB are each refused by path, with nothing sent", async () => {
@@ -598,8 +748,7 @@ describe("sending pictures", () => {
   ] as const)("an upload Dispatch answered %i %s", async (status, outcome, tail) => {
     const shot = file(`status-${status}.png`, PNG);
     const failure = await refusal(
-      textWithPictures(
-        "Look.",
+      uploadPictures(
         [{ path: shot, name: path.basename(shot), file: Bun.file(shot, { type: "image/png" }) }],
         "DSP-41",
         async () => {

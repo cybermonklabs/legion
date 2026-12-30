@@ -2301,7 +2301,18 @@ export class DispatchClient {
   }
 
   async editAsk(id: string, input: EditAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
-    return this.#write("PATCH", ["api", "v1", "asks", id], WRITE_ROWS.editAsk, input);
+    const path = ["api", "v1", "asks", id];
+    if (
+      typeof input.ref === "string" &&
+      typeof input.question !== "string" &&
+      typeof input.authored_question !== "string" &&
+      (Array.isArray(input.options) ||
+        typeof input.multiple === "boolean" ||
+        typeof input.urgency === "string")
+    ) {
+      path.push("reference");
+    }
+    return this.#write("PATCH", path, WRITE_ROWS.editAsk, input);
   }
 
   async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {

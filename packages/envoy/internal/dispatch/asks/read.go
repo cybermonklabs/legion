@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -56,8 +57,9 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + columns + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `, qr.target, qr.footer_at` + columns + `
 		` + placedFrom + `
+		left join ask_question_refs qr on qr.ask_id = a.id
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
 }
@@ -65,8 +67,13 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
 	var scope *string
+	var target *string
+	var footerAt *int
 	var err error
-	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
+	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened, &target, &footerAt}, extra...)...)
+	if target != nil {
+		ask.ask.QuestionRef = &model.AskQuestionRef{Target: *target, FooterAt: footerAt}
+	}
 	if scope != nil {
 		ask.scope = *scope
 	}

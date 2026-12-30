@@ -101,6 +101,13 @@ func commandCallOf(command string, given map[string]any) commandCall {
 		}
 	}
 	switch command {
+	case "dispatch_ask":
+		if images, _ := call.arguments["images"].([]any); len(images) > 0 {
+			ref := "dispatch://PIC-1/artifact/" + call.unresolved("images", "the command needs the artifact versions returned by the image uploads") + "@v1"
+			call.arguments["pictures"] = []map[string]string{{"name": "picture", "ref": ref}}
+			call.ignored = append(call.ignored, "images")
+			delete(call.arguments, "images")
+		}
 	case "dispatch_issue_update":
 		for _, name := range []string{"parent", "repo", "due_date"} {
 			if call.arguments[name] == "" {
@@ -198,6 +205,9 @@ func (call *commandCall) document(argument, name, role string, acts bool) string
 // owner that ref does not name from the session it runs in. A reply to a bare message id has no
 // owner, and one to a link has.
 func (call *commandCall) takeOwner(command string) {
+	if command == "dispatch_edit_ask" {
+		return
+	}
 	ref := call.text("ref")
 	owned := call.text("issue") != "" || call.text("project") != ""
 	if owned && (command != "dispatch_doc_edit" || ref == "") {
@@ -217,8 +227,10 @@ func (call *commandCall) takeOwner(command string) {
 	if call.text(named) != "" {
 		return
 	}
-	for _, read := range []string{"ref", "issue", "project"} {
-		delete(call.arguments, read)
+	delete(call.arguments, "issue")
+	delete(call.arguments, "project")
+	if command != "dispatch_ask" {
+		delete(call.arguments, "ref")
 	}
 	call.arguments[named] = call.unresolved("ref",
 		"the command reads the issue, the project and the document of the call from ref: name them themselves")
@@ -228,22 +240,16 @@ func ownerNotNamedStep() core.CapabilityStepAnswer {
 	return inputNotResolvedStep("issue", "the command takes the issue or project of a call that names neither from the session it runs in: name one")
 }
 
-// addedTo names the text that a command adds lines to: one for each picture, and one for an ask's
-// reference.
-var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body", "dispatch_ask": "question"}
+var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body"}
 
-// addLines gives a text the lines that the command adds to it, which a rule on its length counts
-// and a rule on a blank text does not meet. A picture's line names the upload the command makes.
 func (call *commandCall) addLines(command string) {
 	member := addedTo[command]
-	given, sent := call.arguments[member].(string)
+	_, sent := call.arguments[member].(string)
 	if !sent {
 		return
 	}
 	if images, _ := call.arguments["images"].([]any); len(images) > 0 {
 		call.arguments[member] = call.unresolved("images", "the command adds a line to the text for each picture, once it has uploaded it")
-	} else if ref := call.text("ref"); command == "dispatch_ask" && !strings.Contains(given, ref) {
-		call.arguments[member] = given + "\n\nRef: " + ref
 	}
 }
 

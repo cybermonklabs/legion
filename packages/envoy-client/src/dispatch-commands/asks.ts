@@ -7,10 +7,12 @@ import type {
   OpenAsk,
   Suggestions,
 } from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
+import { ASK_URGENCIES, isIdPrefix, referenceSpans } from "@legion/contracts";
 import { textHead } from "../ask-answer";
+import { askInputProblem } from "../dispatch-ask-input";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
+import { type UploadedPicture, withUploadedPictures } from "../dispatch-picture-tools";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
@@ -23,7 +25,6 @@ import {
   renderAdvice,
 } from "./advice";
 import { leftOutWords } from "./as-of";
-import { askQuestionWithRef } from "./check";
 import {
   asObject,
   type CommandContext,
@@ -304,6 +305,19 @@ async function previousAnswers(
   }
 }
 
+function questionForV1(
+  question: string,
+  ref: string | undefined,
+  pictures: readonly UploadedPicture[] = []
+) {
+  const withRef =
+    ref && !referenceSpans(question, "dispatch://").some(({ value }) => value === ref)
+      ? `${question}\n\nRef: ${ref}`
+      : question;
+  const rendered = withUploadedPictures(withRef, pictures);
+  return rendered === question ? { question } : { question: rendered, authored_question: question };
+}
+
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -313,9 +327,12 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     linkBase,
     documentOwner,
     resolveDocument,
-    writePictures,
+    uploadPictures,
     issue,
   } = context;
+  const question = stringArg(args, "question");
+  const problem = askInputProblem(question, "question");
+  if (problem !== undefined) throw new ToolInputError(input.tool, [problem], { aboutAFlag: false });
   const anchorArgs = asObject(args.anchor);
   const owner = documentOwner();
   const artifactReference =
@@ -331,9 +348,12 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
-  const question = await writePictures(owner, askQuestionWithRef(args));
+  const ref = optionalString(args, "ref");
+  const pictures = await uploadPictures(owner);
   const askInput = {
-    question,
+    ...questionForV1(question, ref, pictures),
+    ...(ref === undefined ? {} : { ref }),
+    ...(pictures.length === 0 ? {} : { pictures }),
     ...(Array.isArray(options)
       ? { options: options as NonNullable<CreateAskInput["options"]> }
       : {}),
@@ -388,23 +408,34 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
 export async function editAskCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, hostSession } = context;
   const question = optionalString(args, "question");
+  const ref = args.ref === null ? "" : optionalString(args, "ref");
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const given = optionalNumber(args, "delete_count");
   const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
-  const block =
-    given === undefined ? (read ?? (await client.getAsk(id))).ask.block_artifact?.id : undefined;
+  let current = read?.ask;
+  if (current === undefined && (given === undefined || ref !== undefined)) {
+    current = (await client.getAsk(id)).ask;
+  }
+  const block = current?.block_artifact?.id;
+  if (ref !== undefined && (typeof current?.block_id === "string" || block !== undefined)) {
+    throw new ToolInputError(input.tool, [
+      "ASK_BLOCK_TEXT: Edit the :::ask block to change its references.",
+    ]);
+  }
   const deleteCount =
     given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
-  const ask = await client.editAsk(id, {
-    ...(question === undefined ? {} : { question }),
+  const editInput = {
+    ...(question === undefined ? {} : questionForV1(question, ref)),
+    ...(ref === undefined ? {} : { ref }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
     actor,
-  });
+  };
+  const ask = await client.editAsk(id, editInput);
   return withWriteRecipients(
     {
       text: `Ask edited: ${ask.question}`,

@@ -216,6 +216,10 @@ func GoingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]
 		}
 	}
 	body := map[string]any{}
+	if value, given := arguments["ref"]; entry.Action == "dispatch_edit_ask" && given && value == nil {
+		arguments = maps.Clone(arguments)
+		arguments["ref"] = ""
+	}
 	for _, field := range entry.Request {
 		parent, _, nested := strings.Cut(route.Members[field.Name].To, ".")
 		if _, given := arguments[field.Name]; field.Required && nested && !given {

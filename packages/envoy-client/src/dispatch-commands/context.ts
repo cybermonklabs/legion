@@ -22,6 +22,7 @@ import {
   type DocumentArtifact,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
+import type { UploadedPicture } from "../dispatch-picture-tools";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
@@ -241,6 +242,7 @@ export interface CommandContext extends SessionContext {
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ): Promise<string>;
   writePictures(owner: Owner, text: string): Promise<string>;
+  uploadPictures(owner: Owner): Promise<UploadedPicture[]>;
   readonly shown: Set<string> | undefined;
 }
 

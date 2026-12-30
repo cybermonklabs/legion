@@ -12,6 +12,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+const questionRefPrefix = "\n\nRef: "
+
+// QuestionWithRef attaches a reference and marks where it added a footer, if the question did not cite it.
+func QuestionWithRef(question, target string) (string, *model.AskQuestionRef) {
+	if target == "" {
+		return question, nil
+	}
+	ref := &model.AskQuestionRef{Target: target}
+	for _, span := range text.DispatchSpans(question) {
+		if question[span[0]:span[1]] == target {
+			return question, ref
+		}
+	}
+	ref.FooterAt = new(len(question))
+	return question + questionRefPrefix + target, ref
+}
+
+func questionWithoutRef(question string, ref *model.AskQuestionRef) string {
+	if ref == nil || ref.FooterAt == nil {
+		return question
+	}
+	at := *ref.FooterAt
+	if at < 0 || at >= len(question) {
+		return question
+	}
+	rest, found := strings.CutPrefix(question[at:], questionRefPrefix+ref.Target)
+	if !found || (rest != "" && !strings.HasPrefix(rest, "\n\n![")) {
+		return question
+	}
+	return question[:at] + rest
+}
+
 // MaxQuestionUnits is the length of a new ask's question, in UTF-16 code units.
 const MaxQuestionUnits = 1000
 

@@ -14,16 +14,19 @@ import (
 
 // EditAskInput is what a change of an ask's words gives. A field that is nil stays.
 type EditAskInput struct {
-	Question    *string            `json:"question"`
-	Options     *[]model.AskOption `json:"options"`
-	Multiple    *bool              `json:"multiple"`
-	Urgency     *string            `json:"urgency"`
-	Actor       *model.Actor       `json:"actor"`
-	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
+	Question         *string            `json:"question" description:"New wording. When authored_question is supplied, question carries the rendered text for older servers."`
+	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"New authored wording when question carries the rendered text for older servers."`
+	Ref              *string            `json:"ref,omitempty" description:"Omit to keep the attached reference, send a Dispatch reference to replace it, or send an empty string to clear it. For a block-backed ask, edit the document."`
+	Options          *[]model.AskOption `json:"options"`
+	Multiple         *bool              `json:"multiple"`
+	Urgency          *string            `json:"urgency"`
+	Actor            *model.Actor       `json:"actor"`
+	DeleteCount      *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
 func (input EditAskInput) empty() bool {
-	return input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil
+	return input.Question == nil && input.AuthoredQuestion == nil && input.Ref == nil &&
+		input.Options == nil && input.Multiple == nil && input.Urgency == nil
 }
 
 // EditAskV2Input rewords an ask, or hands it to another person.
@@ -42,8 +45,23 @@ func RefuseTwoEdits(input EditAskV2Input) error {
 
 // Edit rewords an ask on /api/v1.
 func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
+	h.editV1(w, r, false)
+}
+
+// EditReference applies a reference edit together with other fields on /api/v1.
+func (h *Routes) EditReference(w http.ResponseWriter, r *http.Request) {
+	h.editV1(w, r, true)
+}
+
+func (h *Routes) editV1(w http.ResponseWriter, r *http.Request, reference bool) {
 	var input EditAskInput
 	if !h.decode(w, r, &input) {
+		return
+	}
+	if reference && (input.Ref == nil || input.Question != nil || input.AuthoredQuestion != nil ||
+		(input.Options == nil && input.Multiple == nil && input.Urgency == nil)) {
+		h.Kit.Refuse(w, r, apicode.RefuseInput("ref", apicode.InvalidAsk,
+			"send ref and at least one of options, multiple or urgency, without a question"))
 		return
 	}
 	ask, ok := h.reword(w, r, input, nil)
@@ -137,8 +155,18 @@ func RefuseEmptyEdit(input EditAskInput) error {
 // EditOf is the edit that a request makes of an ask's words, or why their form is refused.
 func EditOf(input EditAskInput) (asking.Edit, error) {
 	edit := asking.Edit{Multiple: input.Multiple, Deletes: input.DeleteCount}
-	if input.Question != nil {
-		edit.Question = new(pmdoc.LineFeeds(*input.Question))
+	if input.Ref != nil {
+		if err := refuseAskRef(*input.Ref); err != nil {
+			return asking.Edit{}, err
+		}
+		edit.Ref = input.Ref
+	}
+	question := input.Question
+	if input.AuthoredQuestion != nil {
+		question = input.AuthoredQuestion
+	}
+	if question != nil {
+		edit.Question = new(pmdoc.LineFeeds(*question))
 		if err := asking.RefuseEmptyQuestion(*edit.Question); err != nil {
 			return asking.Edit{}, err
 		}
