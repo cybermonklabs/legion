@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1015,7 +1018,7 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 			held := apitest.NewHeldStatement(t, test.held)
 			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
-			options.Settle, options.BrowserPeers, options.Tracer = time.Hour, true, held
+			options.Settle, options.Tracer = time.Hour, held
 			handler, database, deps := testserver.NewTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The gate goes while the close reads").Key
 			gate := func(steps ...string) {
@@ -1032,11 +1035,18 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
 			changed := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, otherWords)
 			if test.dryRun {
-				apitest.WriteBrowserDocument(t, deps.Docs.(*docs.Service), document, changed)
-				testwait.Until(t, "the typed words to owe settlement", func() (bool, bool) {
-					owed := apitest.DocumentOwesSettlement(t, database, document)
-					return owed, owed
-				})
+				if err := deps.Docs.(*docs.Service).Evict(t.Context(), document); err != nil {
+					t.Fatal(err)
+				}
+				typed, err := pmdoc.Parse(changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := docs.AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+					return pmdoc.Update(transaction, fragment, typed)
+				}); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				apitest.UploadDocument(t, handler, owner, "verification.md", changed)
 			}
