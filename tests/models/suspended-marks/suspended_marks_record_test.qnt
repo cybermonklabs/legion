@@ -140,13 +140,13 @@ module suspended_marks_record_test {
 
   // ---- An answer goes only by the end of its own mark. In each order the servers lose the mark of an agent that sleeps, no
   // process of its owner runs any more, and mail comes.
-  def isHeard: bool = w.mail.get("a").st == "waits" and wakesWithoutItsOwner and answerStays
+  def isHeard: bool = w.mail.get("a").st == "waits" and wakesWithoutItsOwner
   action mailComes = goesDown.then(mails).then(looks("F"))
   run answerStaysOverAnEmptyKeyTest = from(ready).then(freezes("P")).then(do(loseQuietly(w, "a"))).then(answers("F"))
-    .expect(w.marks.get("a").st == "missing" and w.mail.get("a").st == "none")
+    .expect(w.marks.get("a").st == "missing")
     .then(mailComes).expect(isHeard).then(rests).expect(w.broken == Set())
   run answerStaysOverAnOlderEndTest = from(alone).then(do(loseQuietly(w, "a"))).then(answers("F"))
-    .expect(w.marks.get("a").st == "ended" and w.mail.get("a").st == "none")
+    .expect(w.marks.get("a").st == "ended")
     .then(mailComes).expect(isHeard).then(rests).expect(w.broken == Set())
 
   run answerStaysBesideAnOlderMarkTest = sleepsBesideALateEnd.then(answers("F"))

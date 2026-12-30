@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks_small.qnt
++++ b/tests/models/suspended-marks/suspended_marks_small.qnt
+@@ -122,7 +122,7 @@
+     pure def word(mark: S::Mark): int = place(words, mark.word)
+     pure def answer(answers: Set[S::Answer], a: S::Answer): S::Answer = { ...plainAnswer(answers, a), id: place(ids, a.id) }
+     { ...x, knows: if (isTurned) x.knows.set("P", x.knows.get("Q")).set("Q", x.knows.get("P")) else x.knows,
+-      news: S::ready.news.set("a", unheard(x)), todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
++      news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
+       age: 0, seen: Set(), ended: Set(), owed: x.owed, gap: S::ready.gap, told: if (isAtWork) Set() else x.told, closed: if (isAtWork) Set() else x.closed,
+       replaced: x.replaced.setBy("a", old => old.map(id => place(ids, id))),
+       strange: x.strange.setBy("a", id => if (id == 0) 0 else 1), strays: x.strays, reported: if (S::awaits(r)) x.reported else Set(),

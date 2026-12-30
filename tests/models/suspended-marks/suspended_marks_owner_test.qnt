@@ -18,25 +18,29 @@ module suspended_marks_owner_test {
     .expect(w.ops.get("P").verdict == "end" and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
     .then(steps("P", 1)).then(claims)
     .expect(markedKeepsRole)
-  // The same state by the steps of the small instance alone. This order has 21 of them.
+  // The same state by the steps of the small instance alone. That holds no end of P, since the store would refuse it in any case.
   action asksInSmall(key: str): bool = small::becomes(advance(ownerLook(w, "P", key), "P"))
-  action goesOnInSmall = small::becomes(advance(w, "P"))
+  action goesOnInSmall = small::becomes(advance(w, if (w.ops.get("P") == IDLE) "Q" else "P"))
+  // What the owner's processes do gives them their names there, so an act tells which one is meant.
+  action goesOnWith(verdict: str): bool = small::becomes(advance(w, if (w.ops.get("P").verdict == verdict) "P" else "Q"))
   action marksInSmall = small::becomes(suspend(w, "P")).then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall)
   run frozenBesideAnOldEndInSmallTest = from(small::plain({ ...ready, scope: Set("a"), scene: "small" })).then(marksInSmall).then(small::becomes(giveUp(w, "P")))
-    .then(asksInSmall("mark")).then(small::changesTurn).then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall)
-    .then(asksInSmall("mark")).then(asksInSmall("mark")).then(goesOnInSmall)
+    .then(asksInSmall("mark")).then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall)
+    .then(asksInSmall("mark")).then(asksInSmall("mark")).then(goesOnWith("rest"))
     .then(marksInSmall).then(small::becomes(through(look(lookAt(w, "F", Set("a")), "F", "a"), "F"))).then(small::becomes(through(judge(lookAt(w, "R", Set("a")), "a"), "judge")))
     .then(small::becomes(through(ownerLook(w, "P", "mail"), "P"))).then(small::becomes(through(ownerLook(w, "P", "roles"), "P")))
-    .expect(w.ops.get("Q").verdict == "end" and w.ops.get("Q").at == 2 and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
+    .expect(w.ops.get("P") == IDLE and w.ops.get("Q") == IDLE and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
     .expect(small::holdsAtEachStep)
-  // P has seen the owner's end, and is about to save that the agent is at rest. The servers have lost that end, and fan-out answers the
-  // mark that stands again. Q ends it once more, and that end goes by its age. Only the owner's reader leads to the answer then.
+  // One process has seen the owner's end, and is about to save that the agent is at rest. The servers have lost that end, and fan-out answers the
+  // mark that stands again. The other one ends it once more, that end goes by its age, and the first one saves. Only the owner's reader
+  // leads to the answer then.
   run answerBesideTheSaveInSmallTest = from(small::plain({ ...ready, scope: Set("a"), scene: "small" })).then(marksInSmall).then(small::becomes(giveUp(w, "P")))
     .then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall).then(asksInSmall("mark")).then(small::becomes(loseQuietly(w, "a")))
-    .then(asksInSmall("mark")).then(small::changesTurn).then(small::becomes(advance(lookAtMark(w, "P", w.oldMarks.get("a").fold(NO_MARK, (last, m) => if (m.st == "ended") m else last)), "P")))
-    .expect(w.ops.get("Q").verdict == "end" and w.ops.get("P").verdict == "rest")
-    .then(small::becomes(through(look(lookAt(w, "F", Set("a")), "F", "a"), "F"))).then(small::becomes(advance(w, "Q"))).then(small::becomes(expireEnd(w, "a")))
-    .expect(w.marks.get("a").st == "missing" and w.mail.get("a").st == "none" and w.news.get("a") == Set("mail"))
+    .then(asksInSmall("mark")).then(small::becomes(advance(lookAtMark(w, "P", w.oldMarks.get("a").fold(NO_MARK, (last, m) => if (m.st == "ended") m else last)), "P")))
+    .expect(Set("P", "Q").map(p => w.ops.get(p).verdict) == Set("end", "rest"))
+    .then(small::becomes(through(look(lookAt(w, "F", Set("a")), "F", "a"), "F"))).then(goesOnWith("end")).then(small::becomes(expireEnd(w, "a")))
+    .then(goesOnWith("rest"))
+    .expect(isAtRest(w.records.get("a")) and w.marks.get("a").st == "missing" and w.mail.get("a").st == "none")
     .then(rests).expect(w.broken == Set())
   run endJudgedBeforeTheKeyTest = from(late).then(asks("Q", "mark"))
     .then(clears("Q")).then(freezes("Q")).then(steps("P", 2)).then(claims)
@@ -121,7 +125,8 @@ module suspended_marks_owner_test {
 
   // The operator ends the mark while its owner is away, for longer than an end of the owner itself lasts.
   run operatorsEndOutlastsTheOwnerTest = from(asleep).then(whole(operatorEnds(w, "a"), "O")).then(do(expireEnd(w, "a"))).then(asks("P", "mark"))
-    .expect(endHolds and w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+    .expect(endHolds)
+    .expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
 
   // P writes a lost mark again and stops before it notes that. The operator ends that mark.
   run repairEndedBeforeItIsNotedTest = from(asleep).then(loses("marks")).then(learns("P")).then(do(forward(ownerLook(w, "P", "mark"), "P", 2))).then(do(drop(w, "P")))

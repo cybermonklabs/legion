@@ -2357,7 +2357,7 @@
     {
       "id": "suspended-marks-small",
       "kind": "quint",
-      "protocol": "This instance of the suspended-marks model is searched whole: one session, any number of suspends, two processes of its owner side by side, one message, and one loss of the store of marks or of the last mark in it.",
+      "protocol": "This small instance of the suspended-marks model has one session, any number of suspends, two processes of its owner side by side, one message and one loss. Four rows search it whole, one for each kind of loss, and this row holds its scripted runs and its planted faults.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
       "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
@@ -2379,16 +2379,6 @@
         {
           "name": "givenUpBeforeItsMark",
           "kind": "witness"
-        },
-        {
-          "name": "bothWriteOneRepair",
-          "kind": "witness",
-          "depths": ["deep"]
-        },
-        {
-          "name": "endAboutToBeLostUnsaved",
-          "kind": "witness",
-          "depths": ["deep"]
         },
         {
           "name": "frozenAfterTheLoss",
@@ -2584,7 +2574,7 @@
           "name": "nothing-waits-under-an-owner-that-is-gone",
           "patch": "tests/models/suspended-marks/faults/nothing-waits-under-an-owner-that-is-gone.patch",
           "violates": "holdsInEachRun",
-          "tests": ["noAgentFreezesWhileItsOwnerCountsAsGoneTest"]
+          "tests": ["noWakeGoesUnderThatWordTest"]
         },
         {
           "name": "no-role-mail-under-an-owner-that-is-gone",
@@ -2735,6 +2725,12 @@
           "patch": "tests/models/suspended-marks/faults/open-mark-replaces-the-one-in-force.patch",
           "violates": "holdsInEachRun",
           "tests": ["endOfTheMarkInForceBesideAnOpenOneTest"]
+        },
+        {
+          "name": "operators-end-is-not-saved",
+          "patch": "tests/models/suspended-marks/faults/operators-end-is-not-saved.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["operatorsEndOutlastsTheOwnerTest"]
         },
         {
           "name": "end-by-somebody-else-goes-by-its-age",
@@ -2972,7 +2968,8 @@
               "members": [
                 "owner-only-hears-its-reader",
                 "mark-of-a-lost-store-counts",
-                "store-is-not-asked-again"
+                "store-is-not-asked-again",
+                "operators-end-is-not-saved"
               ]
             },
             {
@@ -2988,15 +2985,273 @@
           ]
         },
         "deep": {
+          "simulate": {
+            "samples": 5000,
+            "steps": 60
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "suspended-marks-small-store",
+      "kind": "quint",
+      "protocol": "This row searches the small instance of the suspended-marks model whole, with one kind of loss: a loss of the store of marks.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks_small.qnt",
+        "module": "suspended_marks_small_store",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "holdsAtEachStep",
+          "kind": "hold"
+        },
+        {
+          "name": "lossHappens",
+          "kind": "witness"
+        },
+        {
+          "name": "bothWriteOneRepair",
+          "kind": "witness",
+          "depths": ["deep"]
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 60,
+            "steps": 40
+          }
+        },
+        "deep": {
           "exhaustive": {
             "workers": 4,
             "heap": "4G",
             "timeouts": {
               "hold": "90m",
               "witness": "15m",
-              "fault": "2m",
               "transpile": "8m"
             }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "suspended-marks-small-mark",
+      "kind": "quint",
+      "protocol": "This row searches the small instance of the suspended-marks model whole, with one kind of loss: a loss of the last mark without a word.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks_small.qnt",
+        "module": "suspended_marks_small_mark",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "holdsAtEachStep",
+          "kind": "hold"
+        },
+        {
+          "name": "lossHappens",
+          "kind": "witness"
+        },
+        {
+          "name": "endAboutToBeLostUnsaved",
+          "kind": "witness",
+          "depths": ["deep"]
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 60,
+            "steps": 40
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "90m",
+              "witness": "15m",
+              "transpile": "8m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "suspended-marks-small-damage",
+      "kind": "quint",
+      "protocol": "This row searches the small instance of the suspended-marks model whole, with one kind of loss: a mark that nobody can decode any more.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks_small.qnt",
+        "module": "suspended_marks_small_damage",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "holdsAtEachStep",
+          "kind": "hold"
+        },
+        {
+          "name": "lossHappens",
+          "kind": "witness"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 60,
+            "steps": 40
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "90m",
+              "witness": "15m",
+              "transpile": "8m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "suspended-marks-small-record",
+      "kind": "quint",
+      "protocol": "This row searches the small instance of the suspended-marks model whole, with one kind of loss: a record of the owner that comes back from before the suspend.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks_small.qnt",
+        "module": "suspended_marks_small_record",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "holdsAtEachStep",
+          "kind": "hold"
+        },
+        {
+          "name": "lossHappens",
+          "kind": "witness"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 60,
+            "steps": 40
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "90m",
+              "witness": "15m",
+              "transpile": "8m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "suspended-marks-small-form",
+      "kind": "quint",
+      "protocol": "This row compares the short form of the suspended-marks model's states, which the four whole searches take for the full one, with the full form, step by step.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/suspended-marks",
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
+      "quint": {
+        "main": "suspended_marks_small.qnt",
+        "module": "suspended_marks_small_form",
+        "tests": ["suspended_marks_form_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "lacksNoStep",
+          "kind": "hold"
+        },
+        {
+          "name": "addsNoStep",
+          "kind": "hold"
+        },
+        {
+          "name": "endsAlike",
+          "kind": "hold"
+        }
+      ],
+      "faults": [
+        {
+          "name": "short-form-forgets-what-the-reader-brings",
+          "patch": "tests/models/suspended-marks/faults/short-form-forgets-what-the-reader-brings.patch",
+          "violates": "endsAlike",
+          "tests": ["readerStillBringsAnAnswerTest"]
+        },
+        {
+          "name": "short-form-takes-an-end-without-a-name-for-no-answer",
+          "patch": "tests/models/suspended-marks/faults/short-form-takes-an-end-without-a-name-for-no-answer.patch",
+          "violates": "endsAlike",
+          "tests": ["endWithoutANameIsNoMissingAnswerTest"]
+        },
+        {
+          "name": "short-form-forgets-the-mark-before-an-empty-key",
+          "patch": "tests/models/suspended-marks/faults/short-form-forgets-the-mark-before-an-empty-key.patch",
+          "violates": "lacksNoStep",
+          "tests": ["endThatIsOverIsOwedAgainTest"]
+        },
+        {
+          "name": "short-form-forgets-the-store-of-an-end-that-is-over",
+          "patch": "tests/models/suspended-marks/faults/short-form-forgets-the-store-of-an-end-that-is-over.patch",
+          "violates": "lacksNoStep",
+          "tests": ["endThatIsOverIsOwedAgainTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x9512",
+            "samples": 8,
+            "steps": 20
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 400,
+            "steps": 40
           }
         }
       },

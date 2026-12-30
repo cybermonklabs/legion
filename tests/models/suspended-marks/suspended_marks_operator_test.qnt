@@ -111,6 +111,12 @@ module suspended_marks_operator_test {
     .expect(w.records.get("a").st == "suspended")
     .then(do(loseQuietly(w, "a"))).then(goesDown).then(mails).then(answers("F"))
     .expect(w.mail.get("a").st == "waits" and answerStays)
+  // The servers lose a mark that was set under that word, and the word then takes each answer away. So no agent may sleep on an answer from
+  // under it: nobody would wake it for mail that comes.
+  run noWakeGoesUnderThatWordTest = from(ready).then(goesDown).then(whole(operatorCloses(w), "O"))
+    .then(do(start(w, "P"))).then(learns("P")).then(marks("P")).then(answers("F")).then(hearsBoth("P")).then(goesDown)
+    .then(do(loseQuietly(w, "a"))).then(answers("F")).expect(w.marks.get("a").st == "missing" and w.complete.get("a").gone)
+    .then(mails).then(answers("F")).expect(not(frozen(w, "a")) or w.mail.get("a").st == "waits")
   // Its agent's mark was set in a store that was lost, so `complete` could not name this one by itself.
   run ownerThatIsBackSaysSoAtOnceTest = from(asleep).then(loses("marks")).then(goesDown).then(whole(operatorCloses(w), "O"))
     .then(do(start(w, "P"))).then(learns("P")).then(closes("P"))
