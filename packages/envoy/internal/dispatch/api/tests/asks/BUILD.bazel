@@ -10,6 +10,7 @@ go_test(
         "answer_agreements_test.go",
         "answer_question_references_test.go",
         "answered_ask_kept_test.go",
+        "answered_ask_reworded_advice_test.go",
         "as_of_relations_test.go",
         "ask_anchor_artifact_test.go",
         "ask_anchor_fixtures_test.go",

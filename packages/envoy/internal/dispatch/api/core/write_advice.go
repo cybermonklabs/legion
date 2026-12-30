@@ -423,6 +423,29 @@ func supersededBy(review *model.ArtifactReview, version int) *displaymodel.Super
 	}
 }
 
+func (s *Server) answeredAsksRevertingAdvice(
+	ctx context.Context,
+	tx pgx.Tx,
+	route string,
+	issueKey string,
+	artifactID string,
+	edit docs.EditOutcome,
+) []displaymodel.AdviceAsk {
+	var reverting []displaymodel.AdviceAsk
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
+		reworded, err := edit.RewordedAnsweredAsks(ctx, adviceTx, artifactID)
+		for _, ask := range reworded {
+			reverting = append(reverting, displaymodel.AdviceAsk{ID: ask.ID, Question: ask.Question})
+		}
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		s.logAdviceError(route, issueKey, "answered_asks_reverting", err)
+		return nil
+	}
+	return reverting
+}
+
 func (s *Server) movedApprovalRequestAdvice(
 	ctx context.Context,
 	tx pgx.Tx,

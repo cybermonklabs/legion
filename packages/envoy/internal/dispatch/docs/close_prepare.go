@@ -306,7 +306,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err := recordStampedAskAuthors(ctx, tx, room, stamp.renamed, carried); err != nil {
 		return err
 	}
-	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.credit)
+	st.reconciliation, err = s.reconcileIssueCloseBlocks(ctx, tx, room, owner, st.reconciled, st.latest, st.credit)
 	if err != nil {
 		return err
 	}

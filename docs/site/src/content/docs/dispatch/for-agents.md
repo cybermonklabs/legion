@@ -373,7 +373,8 @@ the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
 It asks nothing, and the person reviews it on the issue's Decisions tab.
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
-it as a `:::reading` block.
+it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
+words back, and the answer to your `dispatch doc-edit` names the ask.
 
 When every ask block is settled and the spec proposes something the person has not already
 agreed to, run `dispatch request-approval` with a short `--summary` of what is new.

@@ -90,6 +90,30 @@ type EditOutcome struct {
 	AddedAskBlocks  []AddedAskBlock
 	Written         string
 	UnguardedBlocks []model.EditBlockPrecondition
+	reworded        []askBlock
+}
+
+// RewordsAsks is whether the edit changed what a block that already stood asks.
+func (e EditOutcome) RewordsAsks() bool { return len(e.reworded) > 0 }
+
+// RewordedAnsweredAsks reads the answered asks whose blocks the edit changed and left asking something
+// else than what was answered.
+func (e EditOutcome) RewordedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string) ([]asks.Ask, error) {
+	blocks := make([]string, len(e.reworded))
+	for index, block := range e.reworded {
+		blocks[index] = block.id
+	}
+	held, err := asks.InBlocksUnchecked(ctx, q, artifactID, blocks)
+	if err != nil {
+		return nil, err
+	}
+	var reworded []asks.Ask
+	for _, block := range e.reworded {
+		if ask, asked := held[block.id]; asked && ask.State == "answered" && !block.asks(ask.Previous()) {
+			reworded = append(reworded, ask)
+		}
+	}
+	return reworded, nil
 }
 
 type AddedAskBlock struct {

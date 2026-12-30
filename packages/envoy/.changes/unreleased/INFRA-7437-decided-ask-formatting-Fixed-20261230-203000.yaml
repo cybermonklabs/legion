@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A decided ask in a Dispatch document keeps its formatting when somebody changes its words. Dispatch
+  writes the decided words back, as before, and now leaves each paragraph and option that still has
+  them as it stands. It takes the others whole from the newest of the document's ten latest versions
+  that asks what was decided: bold, links, code, pictures and block ids. Before, one changed word made
+  the whole question plain text and gave its paragraphs new block ids. Where none of the ten versions
+  asks what was decided, those paragraphs and options come back as plain words.
+  When an agent's edit changed an answered ask, the `advice` of the answer now names the ask in
+  `answered_asks_reverting`, and `dispatch doc-edit` says that the decided words come back.
+time: 2026-12-30T20:30:00Z
+custom:
+    Issue: INFRA-7437
