@@ -854,9 +854,9 @@ func (p *unansweredFieldsPublisher) PublishStoredEachWithin(ctx context.Context,
 // A publish of the fields that the stream does not answer may have stored them. Before copies held
 // only the fields, such an attempt could store the whole body, which a redelivery found as a
 // duplicate even in a full stream. So where the view names a follower by then, the listener stores
-// the whole body and answers as for that copy, and answers 503 only where the stream refuses it, as
-// it answered a refused copy before. Where the view still names no follower, the answer is the 503
-// that an unanswered copy got before.
+// the whole body before it answers the 503 an unanswered copy got before, and GitHub's redelivery
+// finds that copy and refers the follower to it, as before. Where the view still names no
+// follower, the attempt stores nothing more.
 func TestAnUnansweredFieldsCopyIsFollowedByTheWholeBodyWhereTheViewNowNamesAFollower(t *testing.T) {
 	t.Parallel()
 	const event, copyStream = "merge_group", "ENVOY_CI_COPIES"
@@ -868,7 +868,7 @@ func TestAnUnansweredFieldsCopyIsFollowedByTheWholeBodyWhereTheViewNowNamesAFoll
 		whole                 []bool // each stored copy in order: whether it is GitHub's whole body
 		referenced, receipted int    // the copy the follower's reference and Dispatch's receipt name, or -1
 	}{
-		{"the view names a follower after the fields went unanswered", true, false, []int{http.StatusOK}, []bool{false, true}, 1, 1},
+		{"the view names a follower after the fields went unanswered", true, false, []int{http.StatusServiceUnavailable, http.StatusOK}, []bool{false, true}, 1, 1},
 		{"the view names a follower, and the stream refuses the whole body", true, true, []int{http.StatusServiceUnavailable}, []bool{false}, -1, -1},
 		{"the view names no follower then either", false, false, []int{http.StatusServiceUnavailable, http.StatusOK}, []bool{false}, -1, 0},
 	} {
@@ -888,6 +888,9 @@ func TestAnUnansweredFieldsCopyIsFollowedByTheWholeBodyWhereTheViewNowNamesAFoll
 			var codes []int
 			for range row.codes {
 				codes = append(codes, serveSigned(handler, event, delivery, body, "", "").Code)
+				if n := len(rig.streamMessages(t, copyStream)); len(codes) == 1 && n != len(row.whole) {
+					t.Fatalf("after the unanswered attempt the stream holds %d copies, want %d", n, len(row.whole))
+				}
 			}
 			if !slices.Equal(codes, row.codes) {
 				t.Fatalf("the attempts answered %v, want %v", codes, row.codes)

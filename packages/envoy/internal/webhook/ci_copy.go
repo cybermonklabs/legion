@@ -70,8 +70,8 @@ type ciCopy struct {
 }
 
 // ciWholeAfterUnansweredWait bounds the store of the whole body after a publish of the fields that
-// the stream did not answer. It has a bound of its own, since that publish can have spent the
-// delivery's time.
+// the stream did not answer, before the 503. It has a bound of its own, since that publish can have
+// spent the delivery's time.
 const ciWholeAfterUnansweredWait = 2 * time.Second
 
 // ciCopyFieldsID sets the message ID of a copy that holds only the fields Dispatch reads apart
@@ -172,10 +172,9 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 			// now names a follower. Before copies held only the fields, the stream could hold the
 			// whole body of such an attempt, and a redelivery found it as a duplicate even in a full
 			// stream. So store the whole body now, under the message ID it had then and within a
-			// bound of its own, and answer as for that copy: 503 only where it is refused.
+			// bound of its own, and answer 503 for the unanswered publish, as before.
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciWholeAfterUnansweredWait)
-			fields = false
-			sequence, err = storeWhole(bounded)
+			_, _ = storeWhole(bounded)
 			cancel()
 		}
 	} else {
