@@ -1,0 +1,14 @@
+# nats-heard-bucket-unlisted: the role claims are no store that is heard with the notification stream, so their readers name the account that the containment cut gives them.
+# package: ./natslayout/
+# must fail: TestAStoresReplyAddressesNameTheAccountThatHoldsItForItsReaders
+--- a/packages/envoy/natslayout/heard.go
++++ b/packages/envoy/natslayout/heard.go
+@@ -21,7 +21,7 @@
+ 	}
+ 	for _, bucket := range []string{
+ 		bus.InterestBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.LegionAgentBucket, bus.DPoPProofBucket,
+-		bus.RoleClaimBucket, bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket,
++		bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket,
+ 		bus.WebhookRedeliveryBucket, bus.ListenerStateBucket, legiontasks.Bucket, bus.LastSeenBucket,
+ 		bus.PrivacyAnswerBucket, native.PresenceBucket,
+ 	} {

@@ -142,7 +142,7 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	armed := sync.OnceFunc(func() { readings <- stopClock.Armed() })
 	tuning.stopArmed.Store(&armed)
 	client := intakeTestClient(t)
-	wanted := deliveryConsumerConfig(tuning)
+	wanted := atFreshInbox(deliveryConsumerConfig(tuning))
 	durable := newHeldDurable(tuning, client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
 		intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.clock, durable.holdClock = stopClock, fakeIntakeClock()
