@@ -257,6 +257,11 @@ impl World {
         self.cache.lock().unwrap_or_else(|held| held.into_inner())
     }
 
+    /// The kernel said that no process of the work is left.
+    pub fn is_over(&self) {
+        self.state().spans.is_over();
+    }
+
     /// Every process of the work that was ever seen.
     pub fn known(&self) -> Vec<i32> {
         self.state().spans.known()
