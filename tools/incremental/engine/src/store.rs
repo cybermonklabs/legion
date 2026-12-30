@@ -1,7 +1,7 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
-use crate::facts::{Facts, Map, NoteNo, Notes};
+use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
@@ -230,6 +230,8 @@ pub struct Store {
     files: HashSet<String>,
     /// For each file, the records in it that count by what a later file says of them, by [`Record::first`].
     stated_again: HashMap<String, HashSet<String>>,
+    /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
+    forgotten: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
@@ -296,6 +298,7 @@ impl Store {
             withdrawn: RefCell::default(),
             files: HashSet::new(),
             stated_again: HashMap::new(),
+            forgotten: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
@@ -461,6 +464,7 @@ impl Store {
     /// be in a file beside them that was passed over, because it was known. The directory that is read now, of another store or
     /// not, is left to who reads it.
     fn forget(&mut self, gone: &HashSet<String>, dir: &Path, is_other: bool) -> Result<()> {
+        self.forgotten += 1;
         self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
         self.records.retain(|_, all| !all.is_empty());
         self.waiting.clear();
@@ -523,7 +527,7 @@ impl Store {
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
             let other = &of_unit[place];
-            let is_older = (other.at_ms, &other.id) < (record.at_ms, &record.id);
+            let is_older = order(other) < order(&record);
             let older = if is_older { &**other } else { &record };
             if file_of(other) != file_of(&record) {
                 self.stated_again.entry(file_of(older).to_owned()).or_default().insert(older.first().to_owned());
@@ -533,7 +537,7 @@ impl Store {
             }
             of_unit.remove(place);
         }
-        let place = of_unit.partition_point(|other| (other.at_ms, &other.id) > (record.at_ms, &record.id));
+        let place = of_unit.partition_point(|other| order(other) > order(&record));
         of_unit.insert(place, Rc::new(record));
     }
 
@@ -572,12 +576,19 @@ impl Store {
         self.all(&record.unit).iter().filter(is_same).cloned().collect()
     }
 
+    /// How often records were taken away while this store was open. As long as that stays the same, a unit with as many
+    /// records as before has the same ones.
+    pub(crate) fn times_forgotten(&self) -> u64 {
+        self.forgotten
+    }
+
     /// The records of a unit that are older than those.
     pub fn older(&self, unit: &str) -> &[Rc<Record>] {
         self.all(unit).get(LOOKED_AT..).unwrap_or_default()
     }
 
-    fn all(&self, unit: &str) -> &[Rc<Record>] {
+    /// Every record of a unit that a decision can use, the newest first.
+    pub(crate) fn all(&self, unit: &str) -> &[Rc<Record>] {
         self.records.get(unit).map_or(&[], Vec::as_slice)
     }
 
@@ -1294,13 +1305,18 @@ impl Store {
     /// What a unit keeps, by the caller's two numbers:
     ///
     /// * `newest`, per unit, plug-in and version: its `newest` newest COMPLETE records, or as many as units of this store rest
-    ///   on where that is more ([`Store::rests_on_runs`]). A record that is not complete does not count towards that number and
-    ///   is kept by nothing, because a decision that rests on an earlier record rests on the complete ones ([`Store::older`]);
+    ///   on where that is more ([`Store::rests_on_runs`]), and each one of the same millisecond as the last of these
+    ///   ([`Ranks`]). A record that is not complete does not count towards that number and
+    ///   is kept by none of the two, because a decision that rests on an earlier record rests on the complete ones
+    ///   ([`Store::older`]);
     ///   [`LOOKED_AT`] is what a decision itself reads.
     /// * `age`, per UNIT, not per record: where nobody wrote or used ANY record of a unit for `age`, they all go together,
     ///   so a unit never loses a part of what it rests on and then keeps a result it would not have kept. Where one of them
     ///   is younger than that, none of the unit's `newest` goes, however old it is. A record was used last when any of its file
     ///   was.
+    ///
+    /// Beside these it keeps each record without which nobody knew what a result of the unit left in a project
+    /// ([`keep_who_left_something`]).
     ///
     /// Units share files. What goes is taken out of a file that another unit keeps too ([`Store::take_out`]).
     ///
@@ -1333,14 +1349,16 @@ impl Store {
         let mut goes: HashSet<String> = HashSet::new();
         for all in self.records.values() {
             let is_used = all.iter().any(|record| within(record));
-            let mut counted: HashMap<(&str, &str), usize> = HashMap::new();
+            let mut ranks: HashMap<(&str, &str), Ranks> = HashMap::new();
             for record in all {
-                let count = counted.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
+                let ranks = ranks.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
                 let is_complete = record.complete == Complete::Yes;
-                *count += usize::from(is_complete);
-                if !(is_used && is_complete && *count <= newest) {
+                if !(is_used && is_complete && ranks.newer_than(record) < newest) {
                     goes.insert(record.id.clone());
                 }
+            }
+            if is_used {
+                keep_who_left_something(all, &mut goes);
             }
         }
         let mut named = HashSet::new();
@@ -1375,9 +1393,14 @@ impl Store {
     /// new file, and then the old one goes. Gives how many files went with all that was in them.
     ///
     /// The oldest go first. So one that reads the store meanwhile ([`Store::read_all`]), or after this process was stopped,
-    /// never has an earlier record of a unit without a later one that was there. A record that two files have counts once
-    /// ([`Store::add`]), and goes from both. A file that another engine wrote since this store was read stays.
+    /// never has an earlier record of a unit without a later one that was there. Where that is not enough, none of them holds
+    /// from the start ([`Store::give_up`]). A record that two files have counts once ([`Store::add`]), and goes from both. A file
+    /// that another engine wrote since this store was read stays.
     fn take_out(&mut self, goes: &HashSet<String>) -> Result<usize> {
+        self.forgotten += 1;
+        // What this writes itself on the way is none of the files that went.
+        let there = self.files.clone();
+        let goes = &self.give_up(goes)?;
         let mut files: HashMap<String, Vec<Rc<Record>>> =
             self.files.iter().map(|name| (name.clone(), Vec::new())).collect();
         for record in self.records.values().flatten() {
@@ -1398,7 +1421,7 @@ impl Store {
             for record in go.iter().chain(&stay) {
                 self.records.entry(record.unit.clone()).and_modify(|all| all.retain(|one| one.id != record.id));
             }
-            count += usize::from(stay.is_empty());
+            count += usize::from(stay.is_empty() && there.contains(&name));
             if !stay.is_empty() {
                 stay.sort_by_key(|record| place_of(record));
                 self.write_anew(&name, &stay)?;
@@ -1409,6 +1432,73 @@ impl Store {
         }
         self.records.retain(|_, all| !all.is_empty());
         Ok(count)
+    }
+
+    /// Says of the records of a unit that go that they may miss something, where one of them could hold with another one gone and
+    /// does not now ([`Store::holds_without_one`]), or could be put back beside a file of which nobody knows any more
+    /// ([`leaves_something`]). It is written first, in one file for each plug-in and version, which comes at
+    /// once and goes last: from then on none of these records holds, and none counts as a run. Gives the names of the records
+    /// that go now.
+    fn give_up(&mut self, goes: &HashSet<String>) -> Result<HashSet<String>> {
+        let runs = self.most_runs()?;
+        let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
+        for all in self.records.values() {
+            let mut makers: HashMap<(&str, &str), (Ranks, Vec<Ranked>)> = HashMap::new();
+            for record in all.iter().filter(|record| record.complete == Complete::Yes) {
+                let of_these = (record.maker.plugin.as_str(), record.maker.version.as_str());
+                let (ranks, go) = makers.entry(of_these).or_default();
+                let newer = ranks.newer_than(record);
+                if goes.contains(&record.id) {
+                    go.push((newer, record));
+                }
+            }
+            let go = makers.into_values().map(|(_, go)| go);
+            let go = go.filter(|go| self.holds_without_one(go, runs) || leaves_something(all, goes, go));
+            for (_, record) in go.flatten() {
+                let why = "it is taken out of the store with others of its unit";
+                let given_up = Record {
+                    id: String::new(),
+                    of: Some(record.first().to_owned()),
+                    complete: Complete::No(why.into()),
+                    notes: record.notes[..1].to_vec(),
+                    carried: Vec::new(),
+                    sees: None,
+                    ..Record::clone(record)
+                };
+                match of_maker.iter_mut().find(|(maker, _)| *maker == record.maker) {
+                    Some((_, records)) => records.push(given_up),
+                    None => of_maker.push((record.maker.clone(), vec![given_up])),
+                }
+            }
+        }
+        let given_up: HashSet<String> =
+            of_maker.iter().flat_map(|(_, all)| all).filter_map(|one| one.of.clone()).collect();
+        for (maker, records) in of_maker {
+            self.write(&maker, records)?;
+        }
+        let all = self.records.values().flatten();
+        let go = all.filter(|record| goes.contains(&record.id) || given_up.contains(record.first()));
+        Ok(go.map(|record| record.id.clone()).collect())
+    }
+
+    /// Whether one of these records of a unit, which all go, the oldest first, can hold on the way and did not before, where
+    /// units rest on so many of their last runs ([`Store::rests_on_runs`]). Such a record holds only while it has all that those
+    /// runs asked. Of runs one after the other each has what the ones before it asked, and those go before it. But two at once
+    /// have nothing of each other, and then the later one lacks what the earlier one asked, which nobody knows once that is
+    /// gone.
+    fn holds_without_one(&self, go: &[Ranked], runs: usize) -> bool {
+        let questions = |list: &Notes| list.iter().map(|note| self.facts.notes.get(*note).question).collect::<Vec<_>>();
+        go.iter().filter(|(newer, _)| *newer < runs).any(|(newer, run)| {
+            let itself = run.notes.len() - run.carried.len();
+            let before = std::iter::repeat_n(0, itself).chain(run.carried.iter().copied());
+            let counts = |(before, _): &(usize, &Notes)| before.saturating_add(newer + 1) <= runs;
+            let asked: Set<QuestionNo> =
+                before.zip(&run.notes).filter(counts).flat_map(|(_, list)| questions(list)).collect();
+            go.iter().filter(|(_, other)| other.at_ms >= run.at_ms).any(|(_, other)| {
+                let has: Set<QuestionNo> = other.notes.iter().flat_map(&questions).collect();
+                !asked.is_subset(&has)
+            })
+        })
     }
 
     /// Writes these records of one file into a new one. They keep their names ([`Record::first`]), when they were written, and
@@ -1561,6 +1651,117 @@ fn file_of(record: &Record) -> &str {
 /// Its place in that file.
 fn place_of(record: &Record) -> usize {
     record.id.split_once(':').and_then(|(_, place)| place.parse().ok()).unwrap_or_default()
+}
+
+/// A name of a record, `FILE:PLACE`, with the place as a number: `:10` comes after `:9`.
+fn name_and_place(id: &str) -> (&str, usize) {
+    let (name, place) = id.split_once(':').unwrap_or((id, ""));
+    (name, place.parse().unwrap_or_default())
+}
+
+/// A record, and how many of its unit are newer ([`Ranks`]).
+type Ranked<'r> = (usize, &'r Rc<Record>);
+
+/// Counts how many of the records of a unit that a decision goes by are surely newer than each of them. It is given them as
+/// [`Store::records`] has them, the newest first.
+///
+/// Two engines at once can write in the same millisecond, and nobody can say later which of the two was the last one. Their
+/// order in the store is always the same one, and it says nothing of that. So neither counts as newer than the other: both
+/// are among the last runs of the unit, or none is.
+#[derive(Debug, Default)]
+pub struct Ranks {
+    counted: usize,
+    newer: usize,
+    at_ms: Option<u64>,
+}
+
+impl Ranks {
+    /// How many of those that it was given are newer than this one, which comes after them.
+    pub fn newer_than(&mut self, record: &Record) -> usize {
+        if self.at_ms.replace(record.at_ms) != Some(record.at_ms) {
+            self.newer = self.counted;
+        }
+        self.counted += 1;
+        self.newer
+    }
+}
+
+/// Where a record stands among the records of its unit, the larger the newer: when it was written, then the record of the run
+/// that it states ([`Record::first`]), then its own name. A file that is written anew keeps the time and the record of the run
+/// of each record in it, and so its place among records of the same millisecond, which two engines at once can write. The own
+/// name decides only between two statements of one record.
+fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
+    (record.at_ms, name_and_place(record.first()), name_and_place(&record.id))
+}
+
+/// A place in a project, and the path below it.
+type At<'r> = (&'r str, &'r str);
+
+/// Where each output of this record is, and what it has there. A directory is none of them: the engine takes none away.
+fn files_of<'r>(record: &'r Record) -> HashMap<At<'r>, &'r str> {
+    let file = |kept: &'r Kept| match kept {
+        Kept::Path(at, content) if world::kind_of(content).0 != Kind::Tree => {
+            Some(((at.place.as_str(), at.path.as_str()), content.as_str()))
+        }
+        _ => None,
+    };
+    record.outputs.values().filter_map(file).collect()
+}
+
+/// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
+///
+/// Where a result is put back, the engine takes away what others left at places where this one has nothing. It knows that from
+/// their records alone, whether they are complete or not, and only a file goes that is as one of them had it. So a record
+/// stays where it has an output at a place that one of those that stay has not, and none of those has the same content there.
+/// One that stays by this counts with the others then, so this goes on until none is found. Where all results of a unit have
+/// the same places, whichever is put back writes over the other one, and none stays by this. Where none of a unit would stay,
+/// as where each of its runs may miss something, the newest does: the next run can have other places.
+///
+/// Two cases are left, both with a file in one project whose record went, and a result with other places that another project
+/// made after that: all records of the unit went, since nobody used one for so long, or all had the same places until then.
+fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
+    let all: Vec<(&str, HashMap<At, &str>)> = all.iter().map(|record| (record.id.as_str(), files_of(record))).collect();
+    // How many of those that stay have each place, and what they have there.
+    let mut there: HashMap<At, (usize, HashSet<&str>)> = HashMap::new();
+    let mut new: Vec<_> = all.iter().filter(|(name, _)| !goes.contains(*name)).collect();
+    let mut count = 0;
+    loop {
+        for (_, files) in new {
+            count += 1;
+            for (at, content) in files {
+                let (records, contents) = there.entry(*at).or_default();
+                *records += 1;
+                contents.insert(content);
+            }
+        }
+        let is_known = |(at, content): (&At, &&str)| {
+            there.get(at).is_some_and(|(records, contents)| *records == count || contents.contains(content))
+        };
+        let says_alone =
+            |(name, files): &&(&str, HashMap<At, &str>)| goes.contains(*name) && !files.iter().all(is_known);
+        let Some(one) = all.iter().find(says_alone) else { return };
+        goes.remove(one.0);
+        new = vec![one];
+    }
+}
+
+/// Whether one of these records, which are complete and go, could be put back on the way when nobody knows any more what
+/// another result of the unit left at a place where this one has nothing ([`keep_who_left_something`]). `all` are those of the
+/// unit, and the oldest go first.
+fn leaves_something(all: &[Rc<Record>], goes: &HashSet<String>, go: &[Ranked]) -> bool {
+    let (going, staying): (Vec<&Rc<Record>>, Vec<_>) = all.iter().partition(|record| goes.contains(&record.id));
+    let known: HashSet<(At, &str)> = staying.into_iter().flat_map(|record| files_of(record)).collect();
+    // Each place of which something goes that no other record says, and since when.
+    let mut open: HashMap<At, u64> = HashMap::new();
+    for record in going {
+        for (at, _) in files_of(record).into_iter().filter(|one| !known.contains(one)) {
+            open.entry(at).and_modify(|since| *since = record.at_ms.min(*since)).or_insert(record.at_ms);
+        }
+    }
+    go.iter().any(|(_, record)| {
+        let own = files_of(record);
+        open.iter().any(|(at, since)| *since <= record.at_ms && !own.contains_key(at))
+    })
 }
 
 /// Where the layers of a version of a plug-in are.
