@@ -854,8 +854,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		noVerificationURI            bool
 		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
-		earlier                      bool
-		earlierFile                  string
+		earlierSignIns               [][]string
 	}{
 		{
 			name: "opening", polls: []loginTrade{
@@ -893,8 +892,10 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		{name: "an older broker", older: true, exit: 1, stderr: "the broker opened no approve request. The sign-in holds person alone."},
 		{name: "the page from the answer", polls: []loginTrade{approved}, page: answerPage},
 		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)", noVerificationURI: true},
-		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlier: true},
-		{name: "an earlier sign-in in a renamed file", polls: []loginTrade{approved}, page: answerPage, earlier: true, earlierFile: "record.json"},
+		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlierSignIns: [][]string{{""}}},
+		{name: "an earlier sign-in in a renamed file", polls: []loginTrade{approved}, page: answerPage, earlierSignIns: [][]string{{"record.json"}}},
+		{name: "earlier sign-ins with a duplicate key", polls: []loginTrade{approved}, page: answerPage,
+			earlierSignIns: [][]string{{"", "duplicate.json"}, {"other-prior.json"}}},
 		{name: "Google never approves", googleFails: true, exit: 1, stderr: "expired_token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -933,23 +934,34 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			issuer := loginIssuer(t, person)
 
 			store := cipherclient.SignIns(os.Getenv)
-			var earlierKey string
-			if row.earlier {
+			var earlierKeys []string
+			if len(row.earlierSignIns) > 0 {
+				if err := os.MkdirAll(store.Dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, filenames := range row.earlierSignIns {
 				key, err := proof.NewKey()
 				if err != nil {
 					t.Fatal(err)
 				}
-				earlierKey, err = proof.Thumbprint(&key.PublicKey)
+				earlierKey, err := proof.Thumbprint(&key.PublicKey)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := store.Write(cipherclient.SignInRecord{
+				earlierKeys = append(earlierKeys, earlierKey)
+				body, err := json.Marshal(cipherclient.SignInRecord{
 					Person: person, RefreshToken: "not-a-secret-refresh-token", BoxKey: string(keyPEM(key)), Thumbprint: earlierKey,
-				}); err != nil {
+				})
+				if err != nil {
 					t.Fatal(err)
 				}
-				if row.earlierFile != "" {
-					if err := os.Rename(store.Path(person), filepath.Join(store.Dir, row.earlierFile)); err != nil {
+				for _, filename := range filenames {
+					path := store.Path(person)
+					if filename != "" {
+						path = filepath.Join(store.Dir, filename)
+					}
+					if err := os.WriteFile(path, body, 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -968,7 +980,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			observe := loginPromptObserver(func(text string) {
 				if strings.Contains(text, printedCode) {
 					record, err := store.Choose(person)
-					sawRecordAtPrompt = err == nil && record.EnrollmentID == "enrollment-1" && record.Thumbprint != earlierKey
+					sawRecordAtPrompt = err == nil && record.EnrollmentID == "enrollment-1" && !slices.Contains(earlierKeys, record.Thumbprint)
 				}
 			})
 			var google io.Writer = &approvingWriter{t: t, issuer: issuer}
@@ -1059,11 +1071,17 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			if row.wantDecisionDeadline && !strings.Contains(text, "until "+expiresAt) {
 				t.Errorf("stderr = %q, want the decision deadline %s", text, expiresAt)
 			}
-			if row.earlier {
+			if len(earlierKeys) > 0 {
 				notice, _, _ := strings.Cut(text, row.page)
-				for _, want := range []string{"earlier sign-in", "key " + earlierKey[:12] + "…", "stays live", "Dispatch's Settings"} {
-					if !strings.Contains(notice, want) {
-						t.Errorf("stderr before the approval page = %q, want %q", notice, want)
+				for _, want := range []string{"earlier sign-in", "stays live", "Dispatch's Settings"} {
+					if strings.Count(notice, want) != len(earlierKeys) {
+						t.Errorf("stderr before the approval page = %q, want %d occurrences of %q", notice, len(earlierKeys), want)
+					}
+				}
+				for _, key := range earlierKeys {
+					want := "key " + key[:12] + "…"
+					if strings.Count(notice, want) != 1 {
+						t.Errorf("stderr before the approval page = %q, want one notice for %q", notice, want)
 					}
 				}
 			}
