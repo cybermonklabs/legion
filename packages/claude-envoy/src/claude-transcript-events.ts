@@ -443,6 +443,23 @@ export function readClaudeTranscriptEvent(
     return undefined
   }
 
+  if (row["type"] === "assistant") {
+    if (row["isApiErrorMessage"] !== true) return undefined
+    const content = fields(row["message"])?.["content"]
+    const words = (typeof content === "string" ? [content] : items(content))
+      .flatMap((value) => {
+        const block = typeof value === "string" ? { text: value, type: "text" } : fields(value)
+        const text = block?.["text"]
+        return block?.["type"] === "text" && typeof text === "string" && text !== "" ? [text] : []
+      })
+      .join("\n")
+    return {
+      ...base,
+      origin: "Claude Code reply failed",
+      ...(words !== "" && { content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars) }),
+    }
+  }
+
   if (row["type"] !== "attachment") return undefined
   const attachment = fields(row["attachment"])
   const type = attachment?.["type"]
