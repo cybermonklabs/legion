@@ -213,6 +213,9 @@ func (c *CIIntake) bind(ctx context.Context) *duty.Hold {
 		if hold := c.tryBind(ctx); hold != nil {
 			return hold
 		}
+		if c.stream == cievidence.CopiesStream {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
