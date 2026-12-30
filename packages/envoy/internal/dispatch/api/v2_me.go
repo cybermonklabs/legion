@@ -15,11 +15,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -201,28 +204,6 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.updateAgentTokenScopesFrom(w, r, actor, core.V2Body[updateAgentTokenScopesInput](r))
 }
 
-type myAnswersV2Query struct {
-	core.PageQuery `dispatch:"private"`
-}
-
-func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	query := core.V2Query[myAnswersV2Query](r).PageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
-	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, answers.Total, query))
-}
-
 type markStaleV2 struct {
 	Code  string      `json:"code"`
 	Error string      `json:"error"`
@@ -326,7 +307,7 @@ func markTargetID(kind, id string) string {
 
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.RequireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from asks where id = $1)
+		select exists (select 1 from `+askrows.Judged(askrows.ID)+` a where a.id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
 		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
 	`, core.Errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
@@ -345,7 +326,14 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "message":
 		return s.RequireMessageV2(w, r, id)
 	case "ask":
-		return s.RequireAskV2(w, r, id)
+		held, err := s.AskReads().Held(r.Context(), id)
+		if err == nil && !held {
+			err = askroutes.NoAsk(id)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+		}
+		return err == nil
 	}
 	core.WriteError(w, r, apicode.InvalidKind, "kind must be one of "+strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
 	return false
@@ -545,7 +533,7 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	}
 	var documents, asks []string
 	for _, write := range writes {
-		canonical, ok := core.PostgresUUID(write.id)
+		canonical, ok := access.CanonicalID(write.id)
 		switch {
 		case !ok:
 		case write.kind == "document":
@@ -683,14 +671,11 @@ func lockMarkThreads(
 	return held, read.agentRoots, nil
 }
 
-const markProjects = `
+var markProjects = `
 	select project_key from (
 		select project_key from issues where key = any($1::text[])
 		union
-		select coalesce(i.project_key, ar.project_key)
-		from asks a
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
+		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
 		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
@@ -732,7 +717,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		if input.PinnedItems != nil {
-			core.WarnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
+			apiform.WarnLoneCR(r.Context(), "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
@@ -858,7 +843,7 @@ func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 	}
 	if string(input.SnoozedUntil) == "null" {
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			event, err := s.unsnoozeAskIn(ctx, tx, actor, id)
+			_, event, err := s.AskUses().SnoozeIn(ctx, tx, id, nil, actor)
 			changed, events := markEvents(event)
 			return changed, events, err
 		}, true
@@ -874,7 +859,7 @@ func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		return nil, false
 	}
 	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-		_, event, err := s.snoozeAskIn(ctx, tx, actor, id, until)
+		_, event, err := s.AskUses().SnoozeIn(ctx, tx, id, &until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true
