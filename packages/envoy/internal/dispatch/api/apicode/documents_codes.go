@@ -68,8 +68,6 @@ var (
 )
 
 var (
-	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
-
 	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
@@ -139,9 +137,6 @@ var (
 )
 
 var (
-	PauseArmed           = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed        = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput      = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 )
 
@@ -167,9 +162,7 @@ var (
 	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict)
 )
 
-var (
-	SpecForm = both("SPEC_FORM", http.StatusConflict)
-)
+var SpecForm = both("SPEC_FORM", http.StatusConflict)
 
 var (
 	SummaryInput = both("SUMMARY_INPUT", http.StatusBadRequest)
@@ -182,13 +175,10 @@ var (
 	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound)
 
 	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
-	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
-	TestHooksOff      = both("TEST_HOOKS_OFF", http.StatusNotFound)
 )
 
 var (
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )
 
 var (

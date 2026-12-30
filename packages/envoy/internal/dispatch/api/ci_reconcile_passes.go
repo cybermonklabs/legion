@@ -1,22 +1,16 @@
 package api
 
 import (
-	"cmp"
 	"net/http"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
-	passes, err := recentCIPasses(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow())
+	passes, err := recentCIPasses(r.Context(), s.Deps.Store.Pool, s.CiPassLiveWindow())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, passes)
-}
-
-func (s *server) ciPassLiveWindow() time.Duration {
-	return cmp.Or(s.processLiveWindow, processes.LiveWindow)
+	core.WriteJSON(w, http.StatusOK, passes)
 }

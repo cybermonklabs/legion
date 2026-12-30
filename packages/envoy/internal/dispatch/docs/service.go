@@ -89,7 +89,7 @@ type Deps struct {
 	MaxLiveRooms                  int
 	MaxDocConnections             int
 	DeferBlockIndexBlocks         int
-	TestHooks                     bool
+	TestHooks                     TestHooks
 	SafeDeleteHooks               *safedeletehooks.Switches
 	EditNoticeQuiet               time.Duration
 	ShutdownDrainDeadline         clock.Deadline
@@ -132,6 +132,8 @@ type VersionedStore interface {
 }
 
 type Service struct {
+	settleSeams
+	issueSeams
 	srv                         *roomServer
 	store                       *store.Store
 	persistence                 VersionedStore
@@ -164,14 +166,12 @@ type Service struct {
 	shutdownRooms               sync.Map
 	nextConnection              atomic.Uint64
 	stopping                    atomic.Bool
-	quiescing                   atomic.Bool
+	quiesce                     quiesceState
 	afterSettleWarm             func(room string)
-	afterSettleLock             func(room string)
 	beforeAwarenessWatch        func(room string, aw *awareness.Awareness)
 	beforeAwarenessRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
 	beforeAwarenessAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
 	beforeAwarenessResolve      func(room string, batch map[uint64]awarenessEntry)
-	beforeSettleStart           func(room string)
 	afterReadWarm               func(room string)
 	afterMarkMiss               func(room string)
 	afterCaptureAuthorsTake     func(room string)
@@ -188,7 +188,6 @@ type Service struct {
 	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
 	afterSettleReconcile        func(room string)
 	afterSettleVersionRead      func(room string)
-	afterSettleVersionWrite     func(room string) error
 	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
@@ -218,12 +217,9 @@ type Service struct {
 	beforeParkedAppend          func(room string)
 	awaitingParkedAppends       func()
 	whileComputing              func()
-	afterWakeFoundNoRecord      func(room string)
-	beforeWakeRecords           func(room string)
 	settlementWoke              func(room string)
 	admissionRendered           func(room string)
 	afterSocketIssueRead        func(room string)
-	beforeSocketIssueRecord     func(room string)
 	afterLoadDeletesRead        func(room string)
 	afterLoadRendered           func(room string)
 	afterLoadDeletesVerified    func(room string)
@@ -314,6 +310,7 @@ type artifactOwner struct {
 	Retired  bool
 	Primary  bool
 	Removed  bool
+	lock     store.OwnerLock
 }
 
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
@@ -331,15 +328,16 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 		}
 	}
 	open := true
+	var err error
 	if owner.IssueKey == nil {
-		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
+		if owner.lock, err = store.HoldOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
 			select exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null),
 				exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 			from artifacts a where a.id = $1 and a.issue_key is null
 		`, []any{artifactID}, &owner.Removed, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
-	} else if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
+	} else if owner.lock, err = store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
 		select closed_at is null,
 			not exists (select 1 from artifacts a where a.id = $2
 				and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)),
@@ -682,9 +680,7 @@ func New(deps Deps) *Service {
 	default:
 		service.hostname = hostname
 	}
-	if deps.TestHooks {
-		service.hooks = newTestHooks()
-	}
+	service.hooks = deps.TestHooks.state()
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
@@ -1011,48 +1007,8 @@ func settlementsUnconfirmed(cause error, owed map[string]bool, rooms []string) e
 		strings.Join(named, ", "), cause)
 }
 
-func (s *Service) Quiesce(ctx context.Context) error {
-	defer s.compactions.pause(ctx)()
-	s.quiescing.Store(true)
-	defer s.quiescing.Store(false)
-	s.stopAllSettleTimers()
-	var firstErr error
-	s.rooms.Range(func(key, value any) bool {
-		room := key.(string)
-		state := value.(*roomState)
-		state.mu.Lock()
-		state.roomGeneration = s.nextRoomGeneration()
-		s.stopSettleTimer(state.settle)
-		state.settleFailures = 0
-		state.lastActor = nil
-		state.unsettled = false
-		state.mu.Unlock()
-		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		return true
-	})
-	s.waitSettles(ctx)
-	s.waitEvictions(ctx)
-	s.rooms.Range(func(key, value any) bool {
-		room := key.(string)
-		state := value.(*roomState)
-		state.mu.Lock()
-		if !state.released && s.srv.GetDoc(room) == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) {
-			state.lastActor = nil
-			state.unsettled = false
-		}
-		s.unlockState(room, state)
-		return true
-	})
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return firstErr
-}
-
 func (s *Service) scheduleSettle(room string) {
-	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) {
 		return
 	}
 	state := s.lockState(room)
@@ -1065,7 +1021,7 @@ func (s *Service) scheduleSettleLocked(room string, state *roomState) {
 }
 
 func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
-	if s.stopping.Load() || s.quiescing.Load() || s.shuttingDown(room) || state.failed != nil {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) || state.failed != nil {
 		return
 	}
 	if state.liveWriter != nil {
@@ -1082,7 +1038,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	timerID := s.nextSettleTimer.Add(1)
 	s.registerSettleTimer(timerID)
 	owner, record := weak.Make(s), weak.Make(state)
-	due := s.clock.Now().Add(delay)
+	state.settleDue.arm(s.clock, delay)
 	timer := s.clock.AfterFunc(delay, func() {
 		s := owner.Value()
 		if s == nil {
@@ -1101,7 +1057,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 		}
 		s.settleRoom(room, generation)
 	})
-	state.settle, state.settleDue = timer, due
+	state.settle = timer
 	s.attachSettleTimer(timerID, timer)
 }
 
@@ -1677,22 +1633,6 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	return nil
 }
 
-func referenceSource(event model.Event, artifactID string) (string, string, bool) {
-	switch event.Type {
-	case "artifact.version":
-		return "artifact", artifactID, true
-	case "ask.opened":
-		if opened, ok := event.Payload.(model.AskEventPayload); ok {
-			return "ask", opened.Ask.ID, true
-		}
-	case "ask.edited":
-		if edit, ok := event.Payload.(model.AskEditEventPayload); ok {
-			return "ask", edit.Ask.ID, true
-		}
-	}
-	return "", "", false
-}
-
 func (s *Service) ScheduleSettlement(artifactID string) {
 	s.scheduleSettle(artifactID)
 }
@@ -2194,14 +2134,10 @@ func (change issueRoomChange) cancel() {
 
 func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueRead, notified bool) {
 	load := s.currentLoad(room)
-	if s.beforeWakeRecords != nil {
-		s.beforeWakeRecords(room)
-	}
+	s.issueSeams.beforeWake(room)
 	state := s.lockExistingState(room)
 	if state == nil {
-		if s.afterWakeFoundNoRecord != nil {
-			s.afterWakeFoundNoRecord(room)
-		}
+		s.issueSeams.afterMissingRecord(room)
 		if notified {
 			s.closeRoomForIssue(ctx, room, load)
 		}

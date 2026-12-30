@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,14 +33,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
-// has a past-time answer that names what it may not leave out fail its test
-// (api.PanicOnMisnamedAbsentForTest).
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 //
 // The tests that read GET /auth/whoami's event_head off a real event log open a database of their
 // own (storetest.Open); the rest of this package's tests hold none.
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
@@ -219,7 +217,7 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	// The replay follows the events_start out of what the subscription read before sending it,
 	// with no wait on the horizon between them (feedEvents).
 	replayed := readFrame(t, conn, "the change committed while the page loaded")
-	var frame api.LiveEventFrame
+	var frame core.LiveEventFrame
 	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
 		t.Fatalf("second frame = %s (%v), want an event", replayed.Data, err)
 	}

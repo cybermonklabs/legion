@@ -19,13 +19,13 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,7 +37,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
@@ -227,14 +226,14 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 
 func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 	document := drawnDocument{
 		title: "Example",
-		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
+		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []pmdoc.BlockOffset{
 			{ID: "heading", Type: "heading", From: 0, To: 6},
 			{ID: "heading", Type: "heading", From: 6, To: 12},
 		}}},

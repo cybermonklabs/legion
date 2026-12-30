@@ -4,20 +4,22 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const openAPIV2Pattern = "/openapi"
 
 const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/openapi", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
-		Sight: sightDeployment,
-		Read:  readNoHistory, CallerIntrospection: true,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/openapi", Caller: core.CallerRule{Kind: core.CallerNoneForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightDeploymentForAPI,
+		Read:  core.ReadNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
-			"writes the committed entries: a server without test hooks lists none, and one with DISPATCH_TEST_HOOKS=1 " +
-			"answers the document its committed entries assemble to, byte for byte. " +
+			"writes the committed entries. It lists no test hook in any build, so every server answers the document " +
+			"its committed /api/v2 entries assemble to, byte for byte; dispatchd-test's hooks are in the test hooks' " +
+			"own document alone. " +
 			"The route is public: a request with no credential reads the same bytes as every credential class, " +
 			"and it declares no query key but session. The server renders the document once, before it listens, " +
 			"and refuses to start when the render fails. " +
@@ -34,14 +36,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"which the document writes on the row's /api/v2 operation as x-cli ({\"bindings\": [...]} or " +
 			"{\"no_command\": \"<reason>\"}) and x-data-checks, and never on a /api/v1 operation; no row " +
 			"states them yet.",
-		Handler:  s.getOpenAPIV2,
-		Resource: "openapi", Kind: kindBytes,
-		Shape: routeShape{
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			s.OpenAPIV2Handler(w, r)
+		},
+		Resource: "openapi", Kind: core.KindBytesForAPI,
+		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the pre-rendered OpenAPI document is written as JSON bytes",
 			OpaqueContentTypes: []string{"application/json"},
-			Also:               []routeAnswer{{Status: http.StatusNotModified}},
+			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

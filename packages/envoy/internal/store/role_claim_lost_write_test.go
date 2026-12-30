@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,6 +67,35 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 			}
 			assertInterestTopicsForSession(t, reg, holder, contracts.RoleTopicPrefix+role)
 		})
+	}
+}
+
+func TestARefusedClaimWithNoTimeToTakeItsTopicBackSaysThatItsErrorNamesTheClaimant(t *testing.T) {
+	t.Parallel()
+	const role, holder, claimant = "no-time-for-cleanup", "ses_no_time_holder", "ses_no_time_claimant"
+	reg, raw, _, fake := clockedColdRegistry(t)
+	reg.timers = shownFakeClock{Fake: fake}
+	fake.Set(time.Now().UTC())
+	registerBeforeClaim(t, reg, claimant, "machine")
+	storeRoleClaim(t, raw, role, RoleClaim{HolderSessionID: holder, ClaimedAt: fake.Now().UnixMilli()})
+	wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: raw, leader: reg.roleKV}}
+	wrapped.update = func(string, []byte, uint64) (uint64, error) {
+		wrapped.beforeRead = func() { fake.Set(fake.Now().Add(claimCleanupWindow - time.Nanosecond)) }
+		return 0, bus.ErrTooLarge
+	}
+	reg.roleKV = withTwin(wrapped, reg.roleKV)
+
+	_, granted, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant, MachineID: "machine", Role: role, ClientInstanceID: roleClaimInstance,
+	})
+
+	var claimantRow *ClaimantRowError
+	if granted.HolderSessionID != "" || !errors.As(err, &claimantRow) || !errors.Is(err, bus.ErrTooLarge) {
+		t.Errorf("the refused claim answered %+v, %v; want no grant, its own refusal %v and a ClaimantRowError", granted, err, bus.ErrTooLarge)
+	}
+	row, _, readErr := reg.RefreshAtLeader(testwait.Context(t), claimant)
+	if readErr != nil || !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+		t.Errorf("the claimant's interests are %+v, %v; want the topic that the cleanup had no time to take back", row, readErr)
 	}
 }
 
