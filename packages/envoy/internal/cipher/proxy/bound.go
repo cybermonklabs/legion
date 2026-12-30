@@ -1115,9 +1115,6 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 		check = requests.WithScopeTokenHandoff(recheckedOnConnection(bounded, func() error {
 			holding.Store(true)
 			err := fence(bounded)
-			if err == nil {
-				err = context.Cause(bounded)
-			}
 			if err != nil {
 				return err
 			}
