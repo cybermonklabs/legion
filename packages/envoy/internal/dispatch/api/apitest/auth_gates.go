@@ -16,8 +16,8 @@ var AccessMark = regexp.MustCompile(regexp.QuoteMeta(access.Marker) + `|/\* visi
 
 var namedByTheirCaller = []string{
 	"core.queryProjectControllerMatch", "core.projectControllerMatches", "core.TaskRunAuthority",
-	"core.(*Server).goingSignInStands", "core.goingSignInCurrent", "core.(*Server).goingMembershipStands",
-	"core.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
+	"core.(*Server).GoingSignInStands", "core.goingSignInCurrent", "core.(*Server).goingMembershipStands",
+	"core.CurrentGoingMembership", "identity.(*Membership).ConfirmCurrent",
 	"api.closureBudget.Query", "api.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",
 	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "core.(*Server).ReadHeldV2", "core.HeldV2", "core.(*Server).sendStage", "asks.(*Reads).Send", "asks.FactsUnchecked", "api.askFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",

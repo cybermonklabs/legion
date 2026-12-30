@@ -136,7 +136,7 @@ func (s *Server) goingGrantCaller(ctx context.Context, run string, budgetEnds ti
 }
 
 func (s *Server) GoingGrantCallerOn(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool) (ResolvedCaller, error) {
-	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, currentGoingMembership)
+	return s.goingGrantCallerChecked(ctx, q, run, budgetEnds, hold, CurrentGoingMembership)
 }
 
 func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run string, budgetEnds time.Time, hold bool, check goingMembershipCheck) (ResolvedCaller, error) {
@@ -154,7 +154,7 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 	}
 	switch grant.Kind {
 	case GoingGrantSignIn:
-		if err := s.goingSignInStands(ctx, q, grant, hold, check); err != nil {
+		if err := s.GoingSignInStands(ctx, q, grant, hold, check); err != nil {
 			return ResolvedCaller{}, err
 		}
 	case goingGrantIAP:
@@ -174,7 +174,7 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 	return GoingBarCaller(person, true, run), nil
 }
 
-func (s *Server) goingSignInStands(ctx context.Context, q Queryer, grant GoingGrant, hold bool, check goingMembershipCheck) error {
+func (s *Server) GoingSignInStands(ctx context.Context, q Queryer, grant GoingGrant, hold bool, check goingMembershipCheck) error {
 	people, cookies := s.Deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.Generation == nil || grant.Expires == nil {
 		return GoingGrantEnded{Reason: goingGrantSessionEnded}
@@ -237,7 +237,7 @@ func refreshGoingMembership(membership *identity.Membership, ctx context.Context
 	return err
 }
 
-func currentGoingMembership(membership *identity.Membership, ctx context.Context, q Queryer, login string) error {
+func CurrentGoingMembership(membership *identity.Membership, ctx context.Context, q Queryer, login string) error {
 	read := membership.People.Membership
 	if postgres, ok := membership.People.(*peoplestore.PgPeopleStore); ok && q != nil {
 		read = func(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
