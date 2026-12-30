@@ -527,7 +527,7 @@ If no settlement reached the daemon, the read that supplies the merge state can 
 That read must find no check run or commit status still running on the same head.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
 An ordinary new commit needs new test and review evidence. A head that only adds merges of `main`, or of the pull request's base, keeps the test and review attestations, including when a merge required conflict resolution.
-Each applicable `before_merge` check that an agent runs by hand still needs its own result at that head. The merger decides each such check after a merge that it made. Otherwise the tester decides, or the reviewer when the issue has no tester. That role reads what the merge changed, then runs the check again, or records why the earlier pass still holds with `dispatch result --carried-from`.
+Each applicable `before_merge` check that an agent runs by hand still needs its own result at that head. The merger decides each such check after a merge that it made. Otherwise the tester decides, or the reviewer when the issue has no tester. That role reads what changed since the check's last pass, then runs the check again, or records why that pass still holds with `dispatch result --carried-from`. No other role records a result for the check there.
 The repository still decides whether it requires a new GitHub approval after a push.
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
@@ -623,8 +623,8 @@ and the issue stays in `merging`: the work passed every step of its task, and wh
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
 uses, posts the merge's comment and pushes. It decides each `before_merge` check that an agent runs
-by hand at the new head itself: it reads what the merge changed, runs again what the merge can
-reach, records why each other pass still holds with `dispatch result --carried-from`, and asks
+by hand at the new head itself: it reads what changed since each check's last pass, runs again
+what those changes can reach, records why each other pass still holds with `dispatch result --carried-from`, and asks
 no other role for a result. CI supplies the other checks' results. The daemon asks it when two
 reads find the head conflicting, and asks
 no new review of the head the merge leaves: the merger merges that head
