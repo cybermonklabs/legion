@@ -581,3 +581,23 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	}
 	return errors.Join(problems...)
 }
+
+// replayDatabases are the databases the replay reads: the daemon store's test template, which the
+// candidate migrates, and the harness database, nil when the replay has none.
+type replayDatabases struct {
+	store, harness *pg.Pool
+}
+
+// replayCandidate judges the candidate's catalog checks against the previous schema, then applies
+// the candidate migrations with migrate.
+func replayCandidate(ctx context.Context, out io.Writer, databases replayDatabases, dir string, migrate func(context.Context) error) error {
+	if err := checkReplayCatalog(ctx, out, databases.store, dir); err != nil {
+		return err
+	}
+	return migrate(ctx)
+}
+
+// buildHarnessDatabase builds no harness database yet.
+func buildHarnessDatabase(context.Context, string, []embeddedMigration) (string, func(), error) {
+	return "", nil, errors.New("the rollback replay builds no harness database")
+}

@@ -11,6 +11,7 @@ go_library(
         "plpgsql.go",
         "reads.go",
         "replay.go",
+        "shipped.go",
         "sql.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/migration-rollback-check",

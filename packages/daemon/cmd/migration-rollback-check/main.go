@@ -125,10 +125,13 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 				len(catalog.Triggers), len(catalog.ForeignKeys), len(catalog.Writes), len(catalog.Names))
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), catalog)
+		return runReplay(out, previous, release, candidate, len(loaded), catalog)
 	}
 	return errors.Join(append(problems, replayRefusals(catalog)...)...)
 }
+
+// runReplay is replayMigrations; a test replaces it to read the catalog check hands the replay.
+var runReplay = replayMigrations
 
 // catalogOf is what the replay checks for the loaded migrations, each check naming its migration.
 func catalogOf(loaded []migration) replayCatalog {

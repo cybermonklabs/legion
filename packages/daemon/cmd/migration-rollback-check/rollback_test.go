@@ -4,15 +4,19 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -583,14 +587,31 @@ func TestTheTaskwayMigrationPassesWhenThePreviousReleaseNeverDeletesAClaim(t *te
 	}
 }
 
-// olderSource is a file of the previous release's Go source that holds each statement as a
-// constant: the first statement is at store/older.go:4, the next at line 5, and so on.
+// olderSource is the previous release's Go source with a package main that imports package store,
+// whose file holds each statement as a constant: the first statement is at store/older.go:4, the
+// next at line 5, and so on.
 func olderSource(statements ...string) map[string]string {
 	source := "package store\n\nconst control = `select 1`\n"
 	for i, statement := range statements {
 		source += fmt.Sprintf("const statement%d = `%s`\n", i, statement)
 	}
-	return map[string]string{"store/older.go": source}
+	return shippedSource(map[string]string{
+		"cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
+		"store/older.go":    source,
+	})
+}
+
+// shippedSource is the previous release's source with files, in the module example.com/older.
+func shippedSource(files map[string]string) map[string]string {
+	sources := map[string]string{"go.mod": "module example.com/older\n\ngo 1.24\n"}
+	maps.Copy(sources, files)
+	return sources
+}
+
+// fileSHA256 is the hex SHA-256 of text, as a schema_version checksum column would keep it.
+func fileSHA256(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 func TestPreviousUseReadsStatementsInsideExplainPrepareAndDo(t *testing.T) {
@@ -630,29 +651,57 @@ func TestPreviousUseReadsStatementsInsideExplainPrepareAndDo(t *testing.T) {
 	}
 }
 
-// TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey runs check itself, the
-// release job's command without -replay, on a repository whose candidate adds a migration.
-func TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey(t *testing.T) {
+// gitRepository makes a git repository whose commits add the given files, one commit each, and makes
+// it the working directory. Git reads no user or system configuration, so no user hook runs.
+func gitRepository(t *testing.T, commits ...map[string]string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Dir = dir
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %s: %v: %s", args[0], err, output)
 		}
 	}
 	run("init", "-q")
-	run("commit", "-q", "--allow-empty", "-m", "previous")
-	path := filepath.Join(dir, daemon, "internal", "store", "migrations", "20990101000000_probe.up.sql")
-	sql := probeTrigger + "\n" + probeChild + "\n" +
-		"create table public.probe_tree (id integer primary key, parent integer references public.probe_tree (id));\n"
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(sql), 0o644)); err != nil {
+	for i, files := range commits {
+		for name, content := range files {
+			path := filepath.Join(dir, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run("add", ".")
+		run("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("commit %d", i))
+	}
+	t.Chdir(dir)
+}
+
+// TestGitFixturesIgnoreTheUsersHooks gives git a user configuration whose pre-commit hook fails: the
+// fixture repository still commits.
+func TestGitFixturesIgnoreTheUsersHooks(t *testing.T) {
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\necho a user hook ran >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	run("add", ".")
-	run("commit", "-q", "-m", "candidate")
-	t.Chdir(dir)
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, []byte("[core]\n\thooksPath = "+hooks+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	gitRepository(t, map[string]string{"a.txt": "a\n"})
+}
+
+// TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey runs check itself, the
+// release job's command without -replay, on a repository whose candidate adds a migration.
+func TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey(t *testing.T) {
+	sql := probeTrigger + "\n" + probeChild + "\n" +
+		"create table public.probe_tree (id integer primary key, parent integer references public.probe_tree (id));\n"
+	gitRepository(t, nil, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": sql})
 	refusals := check(io.Discard, "HEAD~1", "HEAD", false)
 	for _, want := range []string{
 		"trigger probe_block on public.probe: requires PostgreSQL replay",
@@ -662,6 +711,63 @@ func TestWithoutTheReplayTheCheckRefusesEveryNewTableTriggerAndForeignKey(t *tes
 		if refusals == nil || !strings.Contains(refusals.Error(), want) {
 			t.Errorf("check without the replay = %v, want a refusal with %q", refusals, want)
 		}
+	}
+}
+
+// TestCheckHandsTheReplayThePreviousReleasesGoSQL runs check itself with -replay and reads the
+// catalog it hands the replay: it holds the previous release's Go SQL writes.
+func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
+	gitRepository(t, map[string]string{
+		daemon + "/go.mod":            "module example.com/older\n\ngo 1.24\n",
+		daemon + "/cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
+		daemon + "/store/older.go":    "package store\n\nconst forget = `delete from claims where token = $1`\n",
+	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	var handed []string
+	replay := runReplay
+	t.Cleanup(func() { runReplay = replay })
+	runReplay = func(_ io.Writer, _, _, _ string, _ int, catalog replayCatalog) error {
+		for _, write := range catalog.Writes {
+			handed = append(handed, write.description()+" at "+write.At)
+		}
+		return nil
+	}
+	if err := check(io.Discard, "HEAD~1", "HEAD", true); err != nil {
+		t.Fatal(err)
+	}
+	if want := "DELETE on public.claims at " + daemon + "/store/older.go:3:16"; !slices.Contains(handed, want) {
+		t.Errorf("check handed the replay the writes %q, want one %q", handed, want)
+	}
+}
+
+// TestTheReplayBuildsTheHarnessDatabaseFromThePreviousSessionlogMigrations builds the harness
+// database from two migrations given out of order: it applies both and records their versions.
+func TestTheReplayBuildsTheHarnessDatabaseFromThePreviousSessionlogMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := pg.InClass(context.Background(), pg.ClassBoot)
+	dsn, drop, err := buildHarnessDatabase(ctx, testdb.ServerDSN(t), []embeddedMigration{
+		{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000002}, Path: "b.up.sql", SQL: "alter table log add column body text;"},
+		{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001}, Path: "a.up.sql",
+			SQL: "create table schema_version (version bigint primary key);\ncreate table log (id integer);"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(drop)
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var versions []int64
+	var body bool
+	if err := pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select array_agg(version order by version), exists (
+			select from information_schema.columns where table_name = 'log' and column_name = 'body') from schema_version`)).Scan(&versions, &body)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{20990101000001, 20990101000002}; !reflect.DeepEqual(versions, want) || !body {
+		t.Errorf("the harness database records %v (log.body %v), want %v with log.body", versions, body, want)
 	}
 }
 
@@ -716,11 +822,11 @@ func TestReplayAcceptanceNamesOnlyTheTablesThatCascade(t *testing.T) {
 
 // The previous schemas and candidate migrations of the catalog tests.
 const (
-	claimsTable  = "create table public.claims (token integer primary key, mark integer, over boolean);\n"
-	probeTrigger = `create table public.probe (id integer primary key);
-create function public.probe_block() returns trigger language plpgsql as $$ begin raise exception 'an older write reached the new trigger'; end $$;
+	claimsTable = "create table public.claims (token integer primary key, mark integer, over boolean);\n"
+	probeBlock  = `create function public.probe_block() returns trigger language plpgsql as $$ begin raise exception 'an older write reached the new trigger'; end $$;
 create trigger probe_block before insert on public.probe for each row execute function public.probe_block();`
-	probeChild = "create table public.probe_child (token integer primary key references public.claims (token) on delete cascade);"
+	probeTrigger = "create table public.probe (id integer primary key);\n" + probeBlock
+	probeChild   = "create table public.probe_child (token integer primary key references public.claims (token) on delete cascade);"
 )
 
 // claimsUpdated is the claims table with a BEFORE UPDATE row trigger that runs body.
@@ -775,24 +881,34 @@ create trigger issues_status_moves_claims_over after insert on issues
   for each row execute function issues_status_moves_claims_over();
 `
 
-// replayVerdict builds the previous schema in a new database, then judges the candidate migration
-// and the previous release's Go source as the release does: the manifest the checker writes, read
-// by checkReplayCatalog against that schema. It returns the replay's output and refusal.
-func replayVerdict(t *testing.T, previous, candidate string, sources map[string]string) (string, error) {
+// replayVerdict builds the previous schema in a new store database and, unless harness is empty, a
+// harness database with the schema harness, then judges the candidate migration and the previous
+// release's Go source as the release does: the manifest the checker writes, read by
+// replayCandidate against those databases, which then applies the candidate to the store
+// database. It returns the replay's output and refusal.
+func replayVerdict(t *testing.T, previous, harness, candidate string, sources map[string]string) (string, error) {
 	t.Helper()
 	ctx := pg.InClass(context.Background(), pg.ClassBoot)
-	pool, err := pg.Open(ctx, testdb.PlainDatabase(t, "rollback_catalog"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if previous != "" {
-		if err := pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-			_, err := tx.Exec(ctx, pg.Write(previous))
-			return err
-		}); err != nil {
-			t.Fatalf("build the previous schema: %v", err)
+	build := func(prefix, schema string) *pg.Pool {
+		t.Helper()
+		pool, err := pg.Open(ctx, testdb.PlainDatabase(t, prefix))
+		if err != nil {
+			t.Fatal(err)
 		}
+		t.Cleanup(pool.Close)
+		if schema != "" {
+			if err := pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+				_, err := tx.Exec(ctx, pg.Write(schema))
+				return err
+			}); err != nil {
+				t.Fatalf("build the previous schema of %s: %v", prefix, err)
+			}
+		}
+		return pool
+	}
+	databases := replayDatabases{store: build("rollback_catalog", previous)}
+	if harness != "" {
+		databases.harness = build("rollback_harness", harness)
 	}
 	part, err := classifyMigration(candidate)
 	if err != nil {
@@ -801,7 +917,7 @@ func replayVerdict(t *testing.T, previous, candidate string, sources map[string]
 	part.path = "candidate.up.sql"
 	catalog := catalogOf([]migration{part})
 	if err := catalog.readPrevious(sources); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	manifest, err := json.Marshal(catalog)
 	if err != nil {
@@ -812,7 +928,12 @@ func replayVerdict(t *testing.T, previous, candidate string, sources map[string]
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	err = checkReplayCatalog(ctx, &out, pool, dir)
+	err = replayCandidate(ctx, &out, databases, dir, func(ctx context.Context) error {
+		return databases.store.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(candidate))
+			return err
+		})
+	})
 	return out.String(), err
 }
 
@@ -831,14 +952,15 @@ create table public.claims_low partition of public.claims for values from (0) to
 	const archivedChild = "create table public.probe_child (token integer primary key references review_archive.claims (token));"
 	const sweeper = "create function public.sweeper() returns void language plpgsql as $$ begin execute 'select 1'; end $$;\n"
 	const selfReference = "create table public.probe (id integer primary key, parent integer references public.probe (id));"
-	for _, tc := range []struct {
-		name      string
-		previous  string
-		candidate string
-		older     []string
-		refusal   []string // each is in the refusal; none means the replay accepts
-		accepted  []string // each is in the replay's acceptance lines
-	}{
+	const selfCascadingClaims = `create table public.claims (token integer primary key, alternate integer unique, mark integer,
+  constraint claims_link foreign key (token) references public.claims (alternate) on update cascade);
+`
+	const cyclingClaims = `create table public.claims (token integer primary key, alternate integer unique, mark integer);
+create table public.intermediate (token integer primary key references public.claims (alternate) on update cascade);
+alter table public.claims add constraint claims_cycle foreign key (token) references public.intermediate (token) on update cascade deferrable initially deferred;
+`
+	const treeFence = "create function public.legion_tree_fence() returns trigger language plpgsql as $$ begin return null; end $$;\n"
+	runReplayRows(t, []replayRow{
 		// The catalog reads themselves: the table a trigger is on, the new table, the parent's
 		// primary key, and the foreign keys the walk follows up from the parent.
 		{name: "a trigger on a table the previous release has", previous: claimsTable,
@@ -1006,9 +1128,88 @@ create table public.claims (token integer primary key, issue text references pub
 			candidate: archivedChild, older: []string{"delete from public.claims where token = $1"},
 			accepted: []string{"the foreign key from public.probe_child to review_archive.claims"}},
 
+		// The tester's planted faults that no row caught at 48834f6e.
+		{name: "an unqualified older name of the new table", previous: claimsTable, candidate: probeTrigger,
+			older: []string{"insert into probe values ($1)"}, refusal: []string{"the previous release names probe at store/older.go:4:20"}},
+		{name: "a truncate two non-cascading steps above the parent", previous: `create table public.root (id integer primary key);
+create table public.middle (id integer primary key, root integer references public.root (id));
+create table public.claims (token integer primary key, middle integer references public.middle (id));`,
+			candidate: probeChild, older: []string{"truncate root cascade"},
+			refusal: []string{"TRUNCATE on public.root at store/older.go:4:20, which cascades into public.claims"}},
+		{name: "a previous function in another language", previous: claimsTable +
+			"create function public.bump(integer) returns integer language internal strict as 'int4inc';",
+			candidate: probeChild, refusal: []string{"a function in language internal at function bump(integer)"}},
+		{name: "a BEFORE UPDATE trigger on the parent loops into NEW",
+			previous:  claimsUpdated("begin for new in select * from public.claims limit 1 loop end loop; return new; end"),
+			candidate: probeChild, refusal: []string{"claims_rekey(), which assigns NEW whole"}},
+		{name: "a BEFORE UPDATE trigger on the parent declares its own new",
+			previous:  claimsUpdated("begin declare new record; begin new := old; return new; end; end"),
+			candidate: probeChild, refusal: []string{"claims_rekey(), which declares its own variable new"}},
+		{name: "an older DO block in another language", previous: claimsTable, candidate: probeChild,
+			older: []string{"do language plperl $$ 1; $$"}, refusal: []string{"a DO block in language plperl at store/older.go:4:20"}},
+		{name: "a previous function loops over EXECUTE", previous: claimsTable +
+			"create function public.scan() returns void language plpgsql as $$ declare r record; begin for r in execute 'select 1' loop end loop; end $$;",
+			candidate: probeChild, refusal: []string{"dynamic SQL (EXECUTE) at function scan()"}},
+		{name: "a previous function returns a query it executes", previous: claimsTable +
+			"create function public.rows() returns setof integer language plpgsql as $$ begin return query execute 'select 1'; end $$;",
+			candidate: probeChild, refusal: []string{"dynamic SQL (EXECUTE) at function rows()"}},
+		{name: "a previous function opens a cursor for a query it executes", previous: claimsTable +
+			"create function public.cur() returns void language plpgsql as $$ declare c refcursor; begin open c for execute 'select 1'; end $$;",
+			candidate: probeChild, refusal: []string{"dynamic SQL (EXECUTE) at function cur()"}},
+
+		// The check splits each Go string into the statements PostgreSQL would run and reads each one.
+		{name: "an older Go string that starts with a session command", previous: claimsTable, candidate: probeChild,
+			older: []string{"set local lock_timeout = '1s'; delete from claims where token = 1"}, refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older Go string with a statement the parser cannot read", previous: claimsTable, candidate: probeChild,
+			older:   []string{"select 1; delete from claims where token = ?"},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older Go string that is not SQL", previous: claimsTable, candidate: probeChild,
+			older:    []string{"the claim ended; retry later", "update claims set mark = $1 where token = $2"},
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+
+		// A foreign key of the parent to itself, or a cycle of foreign keys back to it, cascades an
+		// update of another key into the referenced one.
+		{name: "a parent whose own foreign key cascades a key update into it", previous: selfCascadingClaims, candidate: probeChild,
+			older:   []string{"update claims set alternate = $1 where token = $2"},
+			refusal: []string{"UPDATE of public.claims.alternate at store/older.go:4:20, which cascades into public.claims"}},
+		{name: "a parent whose own foreign key cascades, updated in another column", previous: selfCascadingClaims, candidate: probeChild,
+			older:    []string{"update claims set mark = $1 where token = $2"},
+			accepted: []string{"the foreign key from public.probe_child to public.claims", "nor writes that cascade into it from public.claims"}},
+		{name: "a cycle of two tables that cascades a key update into the parent", previous: cyclingClaims, candidate: probeChild,
+			older:   []string{"update claims set alternate = $1 where token = $2"},
+			refusal: []string{"UPDATE of public.claims.alternate at store/older.go:4:20, which cascades into public.claims"}},
+		{name: "a BEFORE UPDATE trigger on a parent whose own foreign key cascades assigns that key", previous: selfCascadingClaims +
+			"create function public.claims_move() returns trigger language plpgsql as $$ begin new.alternate := new.alternate + 1; return new; end $$;\n" +
+			"create trigger claims_move before update of mark on public.claims for each row execute function public.claims_move();",
+			candidate: probeChild, older: []string{"update claims set mark = $1 where token = $2"},
+			refusal: []string{"BEFORE UPDATE trigger claims_move on public.claims runs claims_move(), which assigns NEW.alternate"}},
+
+		// PostgreSQL names the new table's index, array type, sequences and constraint indexes after
+		// it, and an unqualified older statement can reach an older object of one of those names.
+		{name: "an older relation named like the new table's primary key",
+			previous:  claimsTable + "create schema review_archive;\ncreate sequence review_archive.probe_pkey;",
+			candidate: probeTrigger,
+			refusal:   []string{"PostgreSQL creates index public.probe_pkey with public.probe, and the previous catalog's sequence review_archive.probe_pkey shares its name"}},
+		{name: "an older type named like the new table's array type",
+			previous:  "create schema review_archive;\ncreate domain review_archive._probe as text;",
+			candidate: probeTrigger,
+			refusal:   []string{"PostgreSQL creates type public._probe with public.probe, and the previous catalog's type review_archive._probe shares its name"}},
+		{name: "an older relation named like the new table's identity sequence",
+			previous:  "create schema review_archive;\ncreate table review_archive.probe_id_seq (id integer);",
+			candidate: "create table public.probe (id integer generated always as identity primary key);\n" + probeBlock,
+			refusal:   []string{"PostgreSQL creates sequence public.probe_id_seq with public.probe, and the previous catalog's table review_archive.probe_id_seq shares its name"}},
+		{name: "an older relation named like the new table's unique constraint",
+			previous:  "create schema review_archive;\ncreate view review_archive.probe_mark_key as select 1 as id;",
+			candidate: "create table public.probe (id integer primary key, mark integer unique);\n" + probeBlock,
+			refusal:   []string{"PostgreSQL creates index public.probe_mark_key with public.probe, and the previous catalog's view review_archive.probe_mark_key shares its name"}},
+		{name: "an older relation named like a new child's primary key",
+			previous:  claimsTable + "create schema review_archive;\ncreate table review_archive.probe_child_pkey (id integer);",
+			candidate: probeChild,
+			refusal:   []string{"PostgreSQL creates index public.probe_child_pkey with public.probe_child, and the previous catalog's table review_archive.probe_child_pkey shares its name"}},
+
 		// The release's own case: legion-v41.30.0's claims with its BEFORE trigger, and the issues
 		// trigger function that updates claims, against main's taskway migration.
-		{name: "the taskway migration against the previous release's claims", previous: previousClaims, candidate: taskwayMigration(t),
+		{name: "the taskway migration against the previous release's claims", previous: previousClaims + treeFence, candidate: taskwayMigration(t),
 			older: []string{"update claims set message_mark_at = $2 where token = $1", "update claims set over = $1, state = $2 where token = $3"},
 			accepted: []string{
 				"trigger taskway_runs_tree_fence on public.taskway_runs", "trigger taskway_runs_truncate_fence on public.taskway_runs",
@@ -1017,11 +1218,34 @@ create table public.claims (token integer primary key, issue text references pub
 				"claims_over_follows_state on public.claims",
 				"UPDATE of public.claims.over at function issues_status_moves_claims_over()",
 				"UPDATE of public.claims.message_mark_at at function issues_status_moves_claims_over()",
+				"the names PostgreSQL created with public.taskway_runs", "the names PostgreSQL created with public.taskway_turn_ends",
 			}},
-	} {
+	})
+}
+
+// replayRow is a previous store schema, harness schema and Go source, a candidate migration, and
+// what the replay says of them.
+type replayRow struct {
+	name      string
+	previous  string
+	harness   string // the harness database's schema; empty means the replay has no harness database
+	candidate string
+	older     []string          // the statements of olderSource, when sources is nil
+	sources   map[string]string // the previous release's source
+	refusal   []string          // each is in the refusal; none means the replay accepts
+	accepted  []string          // each is in the replay's acceptance lines
+}
+
+func runReplayRows(t *testing.T, rows []replayRow) {
+	t.Helper()
+	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, err := replayVerdict(t, tc.previous, tc.candidate, olderSource(tc.older...))
+			sources := tc.sources
+			if sources == nil {
+				sources = olderSource(tc.older...)
+			}
+			out, err := replayVerdict(t, tc.previous, tc.harness, tc.candidate, sources)
 			if len(tc.refusal) == 0 {
 				if err != nil {
 					t.Fatalf("the replay refused: %v", err)
@@ -1039,5 +1263,135 @@ create table public.claims (token integer primary key, issue text references pub
 				}
 			}
 		})
+	}
+}
+
+// TestReplayJudgesThePreviousReleasesShippedCode gives the previous release Go SQL and embedded
+// files in packages its main packages reach or do not, and embedded migrations its databases
+// record or do not.
+func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
+	t.Parallel()
+	const doExecute = "do $$ begin execute 'select 1'; end $$"
+	const store = "package store\n\nconst control = `select 1`\n"
+	const claimseed = "package claimseed\n\nconst seed = `" + doExecute + "`\n"
+	const seeded = "dynamic SQL (EXECUTE) at claimseed/claimseed.go:3:14, which can write any table"
+	const shipped = "in the 2 Go files and 0 embedded files of the 2 packages that its 1 main packages (cmd/older) import"
+	mainOf := func(imports ...string) string {
+		text := "package main\n\nimport (\n"
+		for _, imported := range imports {
+			text += "\t_ \"" + imported + "\"\n"
+		}
+		return text + ")\n\nfunc main() {}\n"
+	}
+	embedding := func(pattern string) string {
+		return "package store\n\nimport \"embed\"\n\n//go:embed " + pattern + "\nvar files embed.FS\n\nconst control = `select 1`\n"
+	}
+	const fence = doExecute + ";\n"
+	const fencePath = "internal/store/migrations/20990101000000_fence.up.sql"
+	storeMigration := shippedSource(map[string]string{
+		"cmd/older/main.go":                  mainOf("example.com/older/internal/store/migrations"),
+		"internal/store/migrations/embed.go": strings.Replace(embedding("*.up.sql"), "package store", "package migrations", 1),
+		fencePath:                            fence,
+	})
+	const roles = "do $$ begin execute format('create role %I nologin', 'rollback_probe'); end $$;\n"
+	const rolesPath = "internal/agentsession/sessionlog/migrations/20990101000001_roles.up.sql"
+	sessionlogMigration := shippedSource(map[string]string{
+		"cmd/older/main.go":                      mainOf("example.com/older/internal/agentsession/sessionlog"),
+		"internal/agentsession/sessionlog/pg.go": strings.Replace(embedding("migrations/*.up.sql"), "package store", "package sessionlog", 1),
+		rolesPath:                                roles,
+	})
+	const versions = "create table schema_version (version bigint primary key);\n"
+	const storeRecords = versions + "insert into schema_version values (20990101000000);\n"
+	const harnessRecords = versions + "insert into schema_version values (20990101000001);\n"
+	const leftOut = "leaving out 1 embedded migrations its databases record as applied"
+	runReplayRows(t, []replayRow{
+		// The scan reads the non-test files of the packages the main packages import, whatever
+		// their build constraints, and every package when an import of the module matches none.
+		{name: "a package only a test file imports", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"), "store/older.go": store,
+				"store/older_test.go": "package store\n\nimport _ \"example.com/older/claimseed\"\n", "claimseed/claimseed.go": claimseed}),
+			accepted: []string{shipped}},
+		{name: "a package a main package reaches through another", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/daemon"),
+				"daemon/daemon.go":       "package daemon\n\nimport _ \"example.com/older/claimseed\"\n\nconst control = `select 1`\n",
+				"claimseed/claimseed.go": claimseed}),
+			refusal: []string{seeded}},
+		{name: "a package reached through a file with build constraints", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"), "store/older.go": store,
+				"store/hooks.go": "//go:build testhooks\n\npackage store\n\nimport _ \"example.com/older/claimseed\"\n", "claimseed/claimseed.go": claimseed}),
+			refusal: []string{seeded}},
+		{name: "an import of the module that matches no package", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/missing", "example.com/older/store"),
+				"store/older.go": store, "claimseed/claimseed.go": claimseed}),
+			refusal: []string{seeded}},
+		{name: "an import of another module whose path starts like the module's", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store", "example.com/older2/claimseed"),
+				"store/older.go": store, "claimseed/claimseed.go": claimseed}),
+			accepted: []string{shipped}},
+		{name: "main packages that reach no SQL", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": "package main\n\nfunc main() {}\n", "store/older.go": store}),
+			refusal: []string{"found no SQL in the previous daemon's Go source"}},
+		{name: "a source with no package main", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"store/older.go": store}),
+			refusal: []string{"found no package main in the previous daemon's source"}},
+		{name: "a source with no go.mod", previous: claimsTable, candidate: probeChild,
+			sources: map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"), "store/older.go": store},
+			refusal: []string{"found no go.mod that names a module in the previous daemon's source"}},
+
+		// The scan reads the files those packages embed as SQL text.
+		{name: "SQL a reached package embeds", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("writes.sql"), "store/writes.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/writes.sql"}},
+		{name: "a directory of fixtures a reached package embeds", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("fixtures"), "store/fixtures/seed.sql": fence}),
+			refusal: []string{"dynamic SQL (EXECUTE) at store/fixtures/seed.sql, which can write any table"}},
+		{name: "an embedded file that is not SQL", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prompt.md"), "store/prompt.md": "Read the claim; then stop.\n"}),
+			accepted: []string{"in the 2 Go files and 1 embedded files of the 2 packages"}},
+
+		// An embedded migration is left out only when the database it migrates records its version,
+		// with the same checksum or text where its schema_version keeps one.
+		{name: "a store migration the store database records", previous: claimsTable + storeRecords, candidate: probeChild,
+			sources: storeMigration, accepted: []string{leftOut}},
+		{name: "a store migration the store database does not record", previous: claimsTable + versions, candidate: probeChild,
+			sources: storeMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "a store migration whose recorded checksum differs", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create table schema_version (version bigint primary key, checksum text);\n" +
+				"insert into schema_version values (20990101000000, '" + fileSHA256("select 1;\n") + "');",
+			refusal: []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "a store migration whose recorded checksum matches", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create table schema_version (version bigint primary key, checksum text);\n" +
+				"insert into schema_version values (20990101000000, '" + fileSHA256(fence) + "');",
+			accepted: []string{leftOut}},
+		{name: "a store migration whose recorded text differs", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create table schema_version (version bigint primary key, sql text);\n" +
+				"insert into schema_version values (20990101000000, 'select 1;');",
+			refusal: []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "a store migration whose recorded text matches", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create table schema_version (version bigint primary key, sql text);\n" +
+				"insert into schema_version values (20990101000000, $fence$" + fence + "$fence$);",
+			accepted: []string{leftOut}},
+		{name: "a store migration only the harness database records", previous: claimsTable + versions, harness: storeRecords,
+			candidate: probeChild, sources: storeMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "a sessionlog migration the harness database records", previous: claimsTable, harness: harnessRecords,
+			candidate: probeChild, sources: sessionlogMigration, accepted: []string{leftOut}},
+		{name: "a sessionlog migration the harness database does not record", previous: claimsTable, harness: versions,
+			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+		{name: "a sessionlog migration only the store database records", previous: claimsTable + harnessRecords, harness: versions,
+			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+		{name: "a sessionlog migration without a harness database", previous: claimsTable,
+			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+	})
+}
+
+// TestKeyChangeRefusesAFunctionWithoutTheTriggerRows reads a function that is not a trigger: the
+// parser gives it no NEW row, and the check cannot say which keys it changes.
+func TestKeyChangeRefusesAFunctionWithoutTheTriggerRows(t *testing.T) {
+	t.Parallel()
+	if change, err := keyChange("create function public.f() returns void language plpgsql as $$ begin end $$;", []string{"token"}); err == nil {
+		t.Fatalf("keyChange = %q, want an error for a function with no NEW row", change)
 	}
 }
