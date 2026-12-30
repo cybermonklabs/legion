@@ -14,9 +14,9 @@ type try struct {
 	went   time.Time
 }
 
-type newest struct {
+type find struct {
 	epoch uint64
-	from  []try
+	could []try
 }
 
 type sighting struct {
@@ -28,33 +28,58 @@ func without(tries []try, number uint64) []try {
 	return slices.DeleteFunc(slices.Clone(tries), func(t try) bool { return t.number == number })
 }
 
-func (h *holder) looked(asked time.Time, epoch uint64) {
-	if epoch > max(h.found.epoch, h.answeredEpoch) {
-		h.found = newest{epoch: epoch}
-		if !asked.Before(h.lookedAt) && !slices.ContainsFunc(h.out, func(t try) bool { return !t.went.Before(asked) }) {
-			h.found.from = h.out
+func (h *holder) goesOut(c *call) {
+	switch c.verb {
+	case native.RoleCallVerbClaim:
+		h.claimSent = c.went
+		h.out = append(h.out, try{number: c.open, went: c.went})
+		for _, other := range h.calls() {
+			other.could = nil
 		}
-		h.settle()
+	case native.RoleCallVerbRead:
+		c.could = nil
+		if !slices.ContainsFunc(h.out, func(t try) bool { return !t.went.Before(c.went) }) {
+			c.could = slices.Clone(h.out)
+		}
+	}
+}
+
+func (h *holder) looked(asked time.Time, could []try, epoch uint64) {
+	if epoch > h.namedEpoch {
+		h.namedEpoch = epoch
+		if !asked.Before(h.lookedAt) {
+			h.unowned = append(h.unowned, find{epoch: epoch, could: could})
+		}
 	}
 	if asked.After(h.lookedAt) {
 		h.lookedAt = asked
 	}
 	h.out = slices.DeleteFunc(slices.Clone(h.out), func(t try) bool { return !asked.Before(t.went.Add(claimSettles)) })
+	h.settle()
 }
 
 func (h *holder) claimAnswered(number, epoch uint64) {
-	h.answeredEpoch = max(h.answeredEpoch, epoch)
-	h.out, h.found.from = without(h.out, number), without(h.found.from, number)
-	if epoch == h.found.epoch {
-		h.found.from = nil
+	h.namedEpoch = max(h.namedEpoch, epoch)
+	h.out = without(h.out, number)
+	for _, c := range h.calls() {
+		c.could = without(c.could, number)
+	}
+	h.unowned = slices.DeleteFunc(h.unowned, func(f find) bool { return f.epoch == epoch })
+	for i, f := range h.unowned {
+		h.unowned[i].could = without(f.could, number)
 	}
 	h.settle()
 }
 
 func (h *holder) settle() {
-	if len(h.found.from) == 1 {
-		h.out = without(h.out, h.found.from[0].number)
+	for _, f := range h.unowned {
+		if len(f.could) == 1 {
+			h.out = without(h.out, f.could[0].number)
+		}
 	}
+	h.unowned = slices.DeleteFunc(h.unowned, func(f find) bool {
+		return !slices.ContainsFunc(f.could, func(t try) bool { return slices.Contains(h.out, t) })
+	})
 }
 
 func (h *holder) sees(asked time.Time, holder *native.RoleLeaseHolder) {

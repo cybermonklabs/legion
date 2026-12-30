@@ -64,7 +64,7 @@ func afterClaim(raw []byte, s standing) (verdict, error) {
 	switch {
 	case a.Result == native.RoleClaimResultUnavailable:
 		return waitOf(a.RetryAfterMs), nil
-	case a.Result == native.RoleClaimResultHeld && !s.wanted:
+	case a.Result == native.RoleClaimResultHeld && (!s.wanted || s.forbidden):
 		return verdict{do: giveUp, epoch: a.HolderEpoch}, nil
 	case a.Result == native.RoleClaimResultHeld:
 		return verdict{do: hold, epoch: a.HolderEpoch}, nil

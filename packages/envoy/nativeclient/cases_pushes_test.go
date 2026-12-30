@@ -403,13 +403,15 @@ func TestCase_P5(t *testing.T) {
 					wait := sent[i].At.Sub(sent[i-1].At)
 					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4)
 					share := (wait - standard) * 1000 / standard
-					if i == 1 {
+					switch {
+					case i == 4:
 						least, most = share, share
+					case i > 4:
+						least, most = min(least, share), max(most, share)
 					}
-					least, most = min(least, share), max(most, share)
 				}
 				if most-least < 10 {
-					t.Errorf("each wait is longer by the same share, %d to %d thousandths, so no part of it is random", least, most)
+					t.Errorf("each of the longest waits is longer by the same share, %d to %d thousandths, so no part of it is random", least, most)
 				}
 				if n := len(r.logs.lines("ERROR")); n != 1 || len(pushLines(r)) != 1 {
 					t.Errorf("half an hour without an answer brought these lines, want one error: %q", pushLines(r))
@@ -1680,24 +1682,45 @@ func TestCase_P9_ARefusalAfterAHeartbeatThatWasTaken(t *testing.T) {
 
 func TestCase_P4_AWaitOfMoreThanADay(t *testing.T) {
 	t.Parallel()
-	for _, days := range []int64{30, 200_000} {
-		synctest.Test(t, func(t *testing.T) {
-			r := newRig(t, reviewer)
-			r.svc.treat = func(q request, n int) *treatment {
-				if q.Verb == native.RoleCallVerbCatchup && n == 1 {
-					return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{
-						Result: native.RoleCatchupResultUnavailable, RetryAfterMs: uint64(days) * 24 * 60 * 60 * 1000,
-					})}
-				}
-				return nil
-			}
-			r.svc.store(reviewer, "one")
-			r.start(t)
-			after(23*time.Hour + 59*time.Minute)
-			wantTexts(t, r, reviewer)
-			after(2 * time.Minute)
-			wantTexts(t, r, reviewer, "one")
-		})
+	for _, days := range []int64{1, 30, 200_000} {
+		for name, changes := range map[string]func(*rig){
+			"the connection stays":  func(*rig) {},
+			"the connection breaks": func(r *rig) { r.svc.lose(nil) },
+			"the rights change":     func(r *rig) { r.SetRights(rights("other")) },
+		} {
+			t.Run(fmt.Sprintf("%d days, %s", days, name), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == native.RoleCallVerbCatchup && n == 1 {
+							return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{
+								Result: native.RoleCatchupResultUnavailable, RetryAfterMs: uint64(days) * 24 * 60 * 60 * 1000,
+							})}
+						}
+						return nil
+					}
+					r.svc.store(reviewer, "one")
+					r.start(t)
+					first := r.svc.await(native.RoleCallVerbCatchup, reviewer, 1, time.Millisecond)
+					answered := first.At.Add(2 * lag)
+					after(time.Until(answered.Add(time.Hour)))
+					changes(r)
+					deadline := answered.Add(24 * time.Hour)
+					after(time.Until(deadline.Add(-time.Millisecond)))
+					tenureCount(t, r, native.RoleCallVerbCatchup, reviewer, 1)
+					wantTexts(t, r, reviewer)
+					after(time.Millisecond)
+					second := r.svc.nth(native.RoleCallVerbCatchup, reviewer, 2)
+					if !second.At.Equal(deadline) {
+						t.Errorf("the request goes %s after the answer, want exactly 24 hours", second.At.Sub(answered))
+					}
+					after(time.Second)
+					wantTexts(t, r, reviewer, "one")
+					readingUnread(t, r, reviewer, 0)
+				})
+			})
+		}
 	}
 }
 
@@ -1874,4 +1897,36 @@ func TestCase_P5_ALookGoesOutOnADeadConnection(t *testing.T) {
 			t.Errorf("an outage of 40 seconds is no standstill, and the log has %q", errs)
 		}
 	})
+}
+
+func TestANewWordOfTheHostEndsTheLibrarysOwnPauseOfAClaim(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the service named the pause %t", named), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if named && q.Verb == native.RoleCallVerbClaim {
+						return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+					}
+					return &treatment{loseRequest: q.Verb == native.RoleCallVerbClaim}
+				}
+				r.start(t)
+				tenureClaim(t, r, reviewer, false)
+				if !named {
+					r.svc.await(native.RoleCallVerbClaim, reviewer, 5, 10*time.Millisecond)
+				}
+				after(6 * time.Second)
+				claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+				tenureClaim(t, r, reviewer, false)
+				after(10 * time.Millisecond)
+				if named {
+					tenureCount(t, r, native.RoleCallVerbClaim, reviewer, claims)
+				} else {
+					tenureCount(t, r, native.RoleCallVerbClaim, reviewer, claims+1)
+				}
+			})
+		})
+	}
 }

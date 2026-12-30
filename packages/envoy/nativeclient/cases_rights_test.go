@@ -1408,6 +1408,30 @@ func TestCase_A7_TheLookBeforeAClaimByForceHasNoAnswer(t *testing.T) {
 	})
 }
 
+func TestCase_A7_ALateAnswerToASoftClaimBringsNoOtherOne(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.config.Times.Heartbeat = 12*time.Minute - time.Second
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && n == 3 {
+				return &treatment{delay: 8 * time.Second}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.SetRights(rights("other"))
+		changed := r.svc.await(native.RoleCallVerbClaim, reviewer, 2, time.Millisecond).At
+		after(13 * time.Minute)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 4)
+		pushWithin(t, "the soft claim at the heartbeat goes", r.svc.nth(native.RoleCallVerbClaim, reviewer, 3).At.Sub(changed), 11*time.Minute, 12*time.Minute-time.Nanosecond)
+		pushWithin(t, "its repeat goes", r.svc.nth(native.RoleCallVerbClaim, reviewer, 4).At.Sub(changed), 12*time.Minute, 13*time.Minute)
+		after(12 * time.Minute)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 4)
+	})
+}
+
 func TestNotAllowedReleasesNoEpochThatIsOver(t *testing.T) {
 	t.Parallel()
 	for name, ends := range map[string]func(*rig){
@@ -1528,4 +1552,44 @@ func TestALookThatWaitsGivesWayToTheOneBeforeAClaimByForce(t *testing.T) {
 			t.Fatalf("%d reads go out, want one after the time that the service named", len(at))
 		}
 	})
+}
+
+func TestCase_A1_ALateEpochGoesAsTheHostSaidAfterNotAllowed(t *testing.T) {
+	t.Parallel()
+	for _, handsBack := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hands back %t", handsBack), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim && n == 1 {
+						return &treatment{delay: 10 * time.Second}
+					}
+					return nil
+				}
+				r.start(t)
+				after(500 * time.Millisecond)
+				r.SetRights(rights("narrow"))
+				after(2 * time.Second)
+				wantHeard(t, r, planner, nativeclient.WordNotAllowed)
+				want := native.RoleReleaseModeRelease
+				if handsBack {
+					want = native.RoleReleaseModeHandBack
+					r.HandBack(planner)
+				} else {
+					r.Release(planner)
+				}
+				after(10 * time.Second)
+				if l := r.svc.leaseOf(planner); !tenureMine(l) {
+					t.Fatalf("the slow claim of the older rights took no lease: %+v", l)
+				}
+				after(3 * time.Minute)
+				gone := r.svc.sent(native.RoleCallVerbRelease, planner)
+				if len(gone) != 1 || gone[0].release.Mode != want {
+					t.Errorf("the releases are %+v, want one by %s", gone, want)
+				}
+				wantHeard(t, r, planner, nativeclient.WordNotAllowed)
+			})
+		})
+	}
 }

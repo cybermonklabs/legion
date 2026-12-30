@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -2195,6 +2197,54 @@ func TestCase_E5_ARenewalLandsAfterTheRelease(t *testing.T) {
 	}
 }
 
+func TestCase_E5_ASlowRenewalWhateverTheBound(t *testing.T) {
+	t.Parallel()
+	for bound, slow := range map[time.Duration]time.Duration{time.Second: 250 * time.Millisecond, 5 * time.Second: 1500 * time.Millisecond, time.Minute: 4 * time.Second} {
+		for _, open := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s for the end, the claim takes %s, a message is open %t", bound, slow, open), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.host.answers = func(*given) *nativeclient.Answer { return nil }
+					if open {
+						r.svc.store(reviewer, "one")
+					}
+					r.start(t)
+					after(20 * time.Second)
+					r.svc.with(func() {
+						r.svc.treat = func(q request, n int) *treatment {
+							if q.Verb == native.RoleCallVerbClaim && n == 2 {
+								return &treatment{delay: slow}
+							}
+							return nil
+						}
+					})
+					r.svc.lose(nil)
+					r.svc.await(native.RoleCallVerbClaim, reviewer, 2, time.Millisecond)
+					r.Release(reviewer)
+					time.AfterFunc(100*time.Millisecond, func() {
+						for _, g := range r.host.open(reviewer) {
+							r.host.answer(g, nativeclient.Handled)
+						}
+					})
+					ctx, cancel := bounded(t, bound)
+					defer cancel()
+					begun := time.Now()
+					r.End(ctx)
+					after(time.Minute)
+					goodbyeGoesLast(t, r, begun, bound)
+					if l := r.svc.leaseOf(reviewer); !l.free {
+						t.Errorf("the host has given the role up, and the session that has ended has it: %+v", l)
+					}
+					if n := r.svc.unread(reviewer); n != 0 {
+						t.Errorf("the next holder gets %d messages that the host has handled", n)
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestCase_E5_NobodyHasTheRole(t *testing.T) {
 	t.Parallel()
 	for _, releases := range []bool{false, true} {
@@ -2289,6 +2339,30 @@ func TestCase_E5_TheClaimNeverWentOut(t *testing.T) {
 		r.End(context.Background())
 		pushWithin(t, "the end takes", time.Since(begun), 0, time.Second)
 	})
+}
+
+func TestCase_E5_NoClaimWentOutUnderTheNewRights(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
+		t.Run(fmt.Sprintf("%s for the end", bound), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.start(t)
+				after(20 * time.Second)
+				r.SetRights(rights("other"))
+				tenureClaim(t, r, reviewer, false)
+				r.Release(reviewer)
+				ctx, cancel := bounded(t, bound)
+				defer cancel()
+				begun := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the end takes", time.Since(begun), 0, min(bound/2, 1200*time.Millisecond))
+				tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 0)
+				goodbyeGoesLast(t, r, begun, bound)
+			})
+		})
+	}
 }
 
 func TestCase_E1_TheHostHearsNoLossWhereTheLookNamesTheSession(t *testing.T) {
@@ -2577,7 +2651,7 @@ func TestCase_E1_TheEndLooksForALeaseOnlyWhereOneCanBe(t *testing.T) {
 func TestCase_E1_ARoleIsGivenUpAndTheOpenCallDoesNotEnd(t *testing.T) {
 	t.Parallel()
 	for _, handsBack := range []bool{false, true} {
-		for _, bound := range []time.Duration{time.Second, 5 * time.Second, 10 * time.Second, time.Minute} {
+		for _, bound := range []time.Duration{time.Second, 5 * time.Second, 10 * time.Second, time.Minute, 0} {
 			for _, later := range []time.Duration{0, 20 * time.Millisecond, 4 * time.Second} {
 				t.Run(fmt.Sprintf("hands back %t, %s for the end, which begins %s later", handsBack, bound, later), func(t *testing.T) {
 					t.Parallel()
@@ -2587,16 +2661,30 @@ func TestCase_E1_ARoleIsGivenUpAndTheOpenCallDoesNotEnd(t *testing.T) {
 						r.svc.store(reviewer, "one")
 						r.start(t)
 						after(time.Second)
+						want := native.RoleReleaseModeRelease
 						if handsBack {
+							want = native.RoleReleaseModeHandBack
 							r.HandBack(reviewer)
 						} else {
 							r.Release(reviewer)
 						}
 						after(later)
-						ctx, cancel := context.WithTimeout(t.Context(), bound)
+						ctx, cancel := bounded(t, bound)
 						defer cancel()
+						begun, most := time.Now(), bound
+						if bound == 0 {
+							most = endBound + endFarewell
+						}
 						r.End(ctx)
 						after(time.Second)
+						goodbyeGoesLast(t, r, begun, most)
+						gone := r.svc.sent(native.RoleCallVerbRelease, reviewer)
+						if len(gone) != 1 || gone[0].release.Mode != want {
+							t.Fatalf("the releases are %+v, want one by %s", gone, want)
+						}
+						if end := goodbyes(r)[0].At; !end.After(gone[0].At) {
+							t.Errorf("the goodbye goes %s after the release, want it later", end.Sub(gone[0].At))
+						}
 						if l := r.svc.leaseOf(reviewer); !l.free && !l.handedBack {
 							t.Errorf("the host has given the role up, and the session that has ended keeps it: %+v", l)
 						}
@@ -2950,4 +3038,453 @@ func TestCase_E5_AnyLookAnsweredWithinTheBoundCounts(t *testing.T) {
 		}
 		goodbyeGoesLast(t, r, begun, endBound+endFarewell)
 	})
+}
+
+func TestCase_E3_EachWayToAnEpochThatTheHostLetsGo(t *testing.T) {
+	t.Parallel()
+	silentClaims := func(q request, n int) bool { return q.Verb == native.RoleCallVerbClaim && n > 1 }
+	loseLeases := func(r *rig) { r.svc.with(func() { delete(r.svc.leases, reviewer) }) }
+	treat := func(r *rig, how func(q request, n int) *treatment) { r.svc.with(func() { r.svc.treat = how }) }
+	oldRead := catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded})
+	reconnects := func(r *rig, first uint64, look *treatment) time.Time {
+		treat(r, func(q request, n int) *treatment {
+			switch {
+			case silentClaims(q, n):
+				return &treatment{loseAnswer: true}
+			case q.Verb == native.RoleCallVerbCatchup && q.Epoch == first:
+				return &treatment{answer: oldRead}
+			case q.Verb == native.RoleCallVerbRead:
+				return look
+			}
+			return nil
+		})
+		r.svc.lose(nil)
+		loseLeases(r)
+		return r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond).At
+	}
+	type play struct {
+		name  string
+		beat  time.Duration
+		mail  []string
+		upTo  func(t *testing.T, r *rig, first uint64)
+		lapse time.Duration
+	}
+	plays := []play{
+		{name: "the heartbeat's look finds no lease", upTo: func(_ *testing.T, r *rig, _ uint64) {
+			treat(r, func(q request, n int) *treatment { return &treatment{loseAnswer: silentClaims(q, n)} })
+			loseLeases(r)
+			r.svc.await(native.RoleCallVerbClaim, reviewer, 2, 10*time.Millisecond)
+			after(200 * time.Millisecond)
+		}},
+		{name: "the host claims by force just before", upTo: func(t *testing.T, r *rig, _ uint64) {
+			treat(r, func(q request, n int) *treatment {
+				if q.Verb == native.RoleCallVerbRead && n == 2 {
+					return &treatment{delay: 3 * time.Second}
+				}
+				return &treatment{loseAnswer: silentClaims(q, n)}
+			})
+			loseLeases(r)
+			r.svc.await(native.RoleCallVerbClaim, reviewer, 2, 10*time.Millisecond)
+			tenureClaim(t, r, reviewer, true)
+			r.svc.await(native.RoleCallVerbRead, reviewer, 2, 10*time.Millisecond)
+			after(200 * time.Millisecond)
+		}},
+		{name: "a look is out when the service tells the claim to wait", beat: 8 * time.Second, upTo: func(t *testing.T, r *rig, _ uint64) {
+			const slow = 3500 * time.Millisecond
+			treat(r, func(q request, n int) *treatment {
+				switch {
+				case q.Verb == native.RoleCallVerbClaim && n == 3:
+					r.svc.grant(reviewer, mySession, myProcess).authority = q.Authority
+					return &treatment{delay: slow, answer: unavailable(q.Verb, time.Minute)}
+				case q.Verb == native.RoleCallVerbRead && n > 1:
+					return &treatment{delay: 3 * time.Second}
+				}
+				return &treatment{loseRequest: silentClaims(q, n)}
+			})
+			looks := len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+			loseLeases(r)
+			claim := r.svc.await(native.RoleCallVerbClaim, reviewer, 3, 10*time.Millisecond)
+			look := r.svc.await(native.RoleCallVerbRead, reviewer, looks+2, 10*time.Millisecond)
+			told := claim.At.Add(slow + 2*lag)
+			if !look.At.Before(told) || !told.Before(look.At.Add(3*time.Second)) {
+				t.Fatalf("the look goes at %s and the claim is told to wait at %s, want that while the look is out", look.At, told)
+			}
+			after(time.Until(told) + 10*time.Millisecond)
+		}},
+		{name: "a new connection reads the mail beside the claim", upTo: func(_ *testing.T, r *rig, first uint64) {
+			reconnects(r, first, &treatment{delay: time.Second})
+			after(100 * time.Millisecond)
+		}},
+		{name: "no look is answered within the five seconds", upTo: func(t *testing.T, r *rig, first uint64) {
+			look := &treatment{loseRequest: true}
+			reconnects(r, first, look)
+			after(6 * time.Second)
+			r.svc.with(func() { look.loseRequest = false })
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		}},
+	}
+	for _, slow := range []time.Duration{1500 * time.Millisecond, 3 * time.Second, 4500 * time.Millisecond} {
+		plays = append(plays, play{name: fmt.Sprintf("the receipt of an earlier message is superseded after %s", slow), mail: []string{"earlier"}, upTo: func(t *testing.T, r *rig, first uint64) {
+			treat(r, func(q request, n int) *treatment {
+				switch {
+				case q.Verb == native.RoleCallVerbReceipt && n == 1:
+					return &treatment{delay: slow - 2*lag, answer: endAnswer(native.RoleEndResultSuperseded)}
+				case q.Verb == native.RoleCallVerbRead:
+					return &treatment{delay: time.Second}
+				}
+				return &treatment{loseAnswer: silentClaims(q, n)}
+			})
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+			synctest.Wait()
+			loseLeases(r)
+			tenureClaim(t, r, reviewer, false)
+			r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+			after(100 * time.Millisecond)
+		}})
+	}
+	for _, p := range plays {
+		for _, handsBack := range []bool{false, true} {
+			for _, refuses := range []bool{false, true} {
+				for _, later := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s, hands back %t, refuses %t, after the release %t", p.name, handsBack, refuses, later), func(t *testing.T) {
+						t.Parallel()
+						synctest.Test(t, func(t *testing.T) {
+							r := newRig(t, reviewer)
+							r.config.Times.Heartbeat = p.beat
+							r.host.answers = func(*given) *nativeclient.Answer { return nil }
+							mail := append(p.mail[:len(p.mail):len(p.mail)], "one")
+							for _, text := range mail {
+								r.svc.store(reviewer, text)
+							}
+							r.start(t)
+							after(3 * time.Second)
+							first := r.svc.leaseOf(reviewer).epoch
+							p.upTo(t, r, first)
+							l := r.svc.leaseOf(reviewer)
+							if !tenureMine(l) || l.epoch == first || len(r.svc.sent(native.RoleCallVerbRelease, reviewer)) != 0 {
+								t.Fatalf("the claim without an answer took no new lease: %+v", l)
+							}
+							answer := nativeclient.Handled
+							if refuses {
+								answer = nativeclient.Never
+							}
+							ends := func() { r.host.answer(r.host.open(reviewer)[0], answer) }
+							if !later {
+								ends()
+								after(50 * time.Millisecond)
+							}
+							if handsBack {
+								r.HandBack(reviewer)
+							} else {
+								r.Release(reviewer)
+							}
+							if later {
+								after(700 * time.Millisecond)
+								ends()
+							}
+							after(5 * time.Minute)
+							if n := r.svc.unread(reviewer); n != 0 {
+								t.Errorf("the next holder gets %d messages that the host is done with", n)
+							}
+							wantTexts(t, r, reviewer, mail...)
+							tenureReleased(t, r, reviewer, l.epoch)
+							if l := r.svc.leaseOf(reviewer); l.handedBack != handsBack || l.free == handsBack {
+								t.Errorf("the lease is %+v, want it given up as the host said", l)
+							}
+						})
+					})
+				}
+			}
+		}
+	}
+}
+
+func bounded(t *testing.T, bound time.Duration) (context.Context, context.CancelFunc) {
+	if bound == 0 {
+		return context.WithCancel(t.Context())
+	}
+	return context.WithTimeout(t.Context(), bound)
+}
+
+func goodbyes(r *rig) (all []request) {
+	for _, q := range r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}) {
+		if q.beat.End != "" {
+			all = append(all, q)
+		}
+	}
+	return all
+}
+
+func TestCase_E5_NobodyHasTheRoleWhateverTheBound(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
+		t.Run(fmt.Sprintf("%s for the end", bound), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(20 * time.Second)
+				r.svc.with(func() {
+					delete(r.svc.leases, reviewer)
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == native.RoleCallVerbClaim && n == 2 {
+							return &treatment{delay: 200 * time.Millisecond}
+						}
+						return nil
+					}
+				})
+				r.svc.lose(nil)
+				r.svc.await(native.RoleCallVerbClaim, reviewer, 2, time.Millisecond)
+				r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+				ctx, cancel := bounded(t, bound)
+				defer cancel()
+				begun := time.Now()
+				r.End(ctx)
+				after(time.Minute)
+				goodbyeGoesLast(t, r, begun, bound)
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("the next holder gets %d messages that the host has handled", n)
+				}
+				tenureReleased(t, r, reviewer)
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+					t.Errorf("the host still wants the role, and the lease is %+v", l)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_E5_TheConnectionComesBackInTheShareOfTheEndAndTheLeaseIsUnknown(t *testing.T) {
+	t.Parallel()
+	for _, releases := range []bool{false, true} {
+		for _, bound := range []time.Duration{5 * time.Second, time.Minute} {
+			t.Run(fmt.Sprintf("released %t, %s for the end", releases, bound), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.config.Times.Redial, r.config.Times.HeartbeatMost = 10*time.Millisecond, 10*time.Millisecond
+					r.host.answers = func(*given) *nativeclient.Answer { return nil }
+					r.svc.store(reviewer, "one")
+					r.start(t)
+					after(20 * time.Second)
+					r.svc.with(func() {
+						delete(r.svc.leases, reviewer)
+						r.svc.treat = func(q request, _ int) *treatment {
+							return &treatment{loseAnswer: q.Verb == native.RoleCallVerbClaim}
+						}
+					})
+					tenureClaim(t, r, reviewer, false)
+					after(100 * time.Millisecond)
+					l := r.svc.leaseOf(reviewer)
+					r.svc.lose(errors.New("nobody answers"))
+					r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+					if releases {
+						r.Release(reviewer)
+					}
+					after(time.Second)
+					goodbye := min(5*time.Second, bound/2)
+					roles := min(10*time.Second, bound-goodbye)
+					time.AfterFunc(roles+goodbye/10, func() { r.svc.with(func() { r.svc.refuse = nil }) })
+					ctx, cancel := bounded(t, bound)
+					defer cancel()
+					begun := time.Now()
+					r.End(ctx)
+					pushWithin(t, "the end takes", time.Since(begun), roles, roles+goodbye)
+					after(time.Minute)
+					goodbyeGoesLast(t, r, begun, bound)
+					if n := r.svc.unread(reviewer); n != 0 {
+						t.Errorf("the next holder gets %d messages that the host has handled", n)
+					}
+					if releases {
+						tenureReleased(t, r, reviewer, l.epoch)
+					} else {
+						tenureReleased(t, r, reviewer)
+					}
+				})
+			})
+		}
+	}
+}
+
+type endingConnection struct {
+	*connection
+	reply func(request, int, *pending)
+}
+
+func (c endingConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
+	verb := strings.Split(subject, ".")[3]
+	if verb != native.RoleCallVerbClaim && verb != native.RoleCallVerbRead {
+		return c.connection.Send(subject, header, body, id)
+	}
+	q := c.s.read(verb, header, body)
+	n := len(c.s.sent(verb, q.Role)) + 1
+	c.s.with(func() { c.s.arrives(q) })
+	p := &pending{c: c.connection, answer: make(chan []byte, 1)}
+	c.reply(q, n, p)
+	return p, nil
+}
+
+func TestCase_E5_AnEpochBelongsToTheClaimsThatCouldWinWhenTheLookWentOut(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct{ overtaken, keepsEpoch bool }{{true, false}, {false, false}, {false, true}} {
+		for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
+			t.Run(fmt.Sprintf("a newer look overtakes the first %t, the repeat keeps its epoch %t, %s for the end", run.overtaken, run.keepsEpoch, bound), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					ending, looks := false, 0
+					var epoch, repeatedEpoch uint64
+					roles := min(10*time.Second, bound-min(5*time.Second, bound/2))
+					pause := min(time.Second, bound/4)
+					dial := r.config.Dial
+					r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+						conn, err := dial(ctx, rights, events)
+						if err != nil {
+							return nil, err
+						}
+						return endingConnection{connection: conn.(*connection), reply: func(q request, n int, p *pending) {
+							switch q.Verb {
+							case native.RoleCallVerbClaim:
+								if n == 1 {
+									r.svc.with(func() { epoch = r.svc.grant(reviewer, mySession, myProcess).epoch })
+								} else {
+									time.AfterFunc(9500*time.Millisecond, func() {
+										r.svc.with(func() {
+											a, err := native.DecodeRoleClaimAnswer(r.svc.serve(q))
+											if err != nil {
+												t.Error(err)
+											}
+											repeatedEpoch = a.HolderEpoch
+										})
+									})
+								}
+							case native.RoleCallVerbRead:
+								if !ending {
+									return
+								}
+								looks++
+								if run.overtaken && looks == 1 {
+									time.AfterFunc(pause+50*time.Millisecond, func() {
+										p.answer <- leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
+									})
+									return
+								}
+								var raw []byte
+								r.svc.with(func() {
+									raw = r.svc.serve(q)
+									if run.overtaken && looks == 2 {
+										delete(r.svc.leases, reviewer)
+									}
+								})
+								if run.overtaken && looks == 2 {
+									time.AfterFunc(100*time.Millisecond, func() { p.answer <- raw })
+								} else {
+									p.answer <- raw
+								}
+							}
+						}}, nil
+					}
+					if run.keepsEpoch {
+						r.svc.treat = func(q request, n int) *treatment {
+							if q.Verb == native.RoleCallVerbRelease && n == 1 {
+								return &treatment{delay: 6 * time.Second}
+							}
+							return nil
+						}
+					}
+					r.start(t)
+					first := r.svc.await(native.RoleCallVerbClaim, reviewer, 1, time.Millisecond)
+					second := r.svc.await(native.RoleCallVerbClaim, reviewer, 2, time.Millisecond)
+					pushWithin(t, "the repeat goes", second.At.Sub(first.At), 5*time.Second, 6250*time.Millisecond)
+					r.Release(reviewer)
+					after(time.Until(first.At.Add(11040 * time.Millisecond)))
+					ending = true
+					ctx, cancel := bounded(t, bound)
+					defer cancel()
+					begun := time.Now()
+					r.End(ctx)
+					goodbyeGoesLast(t, r, begun, bound)
+					if bound < time.Minute {
+						pushWithin(t, "the unresolved second claim keeps the roles' share", goodbyes(r)[0].At.Sub(begun), roles, bound)
+						return
+					}
+					if l := r.svc.leaseOf(reviewer); !l.free || repeatedEpoch == 0 || (repeatedEpoch == epoch) != run.keepsEpoch {
+						t.Errorf("the second claim won epoch %d after %d, and the lease is %+v, want it free and the epoch kept %t", repeatedEpoch, epoch, l, run.keepsEpoch)
+					}
+					after(time.Minute)
+					if l := r.svc.leaseOf(reviewer); !l.free {
+						t.Errorf("a later claim restores the ended session's lease: %+v", l)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_E5_ABeforeEndLookCountsClaimsForTenSeconds(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []time.Duration{time.Second, 5 * time.Second, time.Minute} {
+		t.Run(fmt.Sprintf("%s for the end", bound), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.config.Times.Heartbeat = 5050 * time.Millisecond
+				var first time.Time
+				ending := false
+				var looks []request
+				dial := r.config.Dial
+				r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+					conn, err := dial(ctx, rights, events)
+					if err != nil {
+						return nil, err
+					}
+					return endingConnection{connection: conn.(*connection), reply: func(q request, n int, p *pending) {
+						if q.Verb == native.RoleCallVerbClaim {
+							delay := 9500 * time.Millisecond
+							if n == 1 {
+								first, delay = q.At, 9*time.Second
+							}
+							time.AfterFunc(delay, func() { r.svc.with(func() { r.svc.serve(q) }) })
+							return
+						}
+						if !ending {
+							looks = append(looks, q)
+						}
+						var raw []byte
+						r.svc.with(func() { raw = r.svc.serve(q) })
+						p.answer <- raw
+					}}, nil
+				}
+				r.start(t)
+				r.svc.await(native.RoleCallVerbClaim, reviewer, 1, time.Millisecond)
+				after(time.Until(first.Add(7 * time.Second)))
+				r.Release(reviewer)
+				after(time.Until(first.Add(11500 * time.Millisecond)))
+				if len(looks) < 2 {
+					t.Fatalf("only %d looks before the end, want no_lease then the first claim's epoch", len(looks))
+				}
+				pushWithin(t, "the first look goes", looks[0].At.Sub(first), 5050*time.Millisecond, 5050*time.Millisecond)
+				pushWithin(t, "the later look goes", looks[1].At.Sub(first), 10*time.Second, 11300*time.Millisecond)
+				if l := r.svc.leaseOf(reviewer); l.epoch == 0 || !l.free {
+					t.Fatalf("the later look has not found and released the first claim's epoch: %+v", l)
+				}
+				ending = true
+				ctx, cancel := bounded(t, bound)
+				defer cancel()
+				begun := time.Now()
+				r.End(ctx)
+				goodbyeGoesLast(t, r, begun, bound)
+				if bound == time.Minute {
+					if l := r.svc.leaseOf(reviewer); !l.free {
+						t.Errorf("the second claim leaves the ended session's lease held: %+v", l)
+					}
+					return
+				}
+				roles := min(10*time.Second, bound-min(5*time.Second, bound/2))
+				pushWithin(t, "the unresolved second claim keeps the roles' share", goodbyes(r)[0].At.Sub(begun), roles, bound)
+			})
+		})
+	}
 }
