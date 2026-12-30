@@ -20,7 +20,7 @@ interface WireRequest {
   readonly questions?: Readonly<Record<string, WireQuestion>>;
 }
 
-const usual = ["unchanged", "open", "any", "none"];
+const usual = ["unchanged", "open", "any", "none", "same"];
 
 const nothingDecided: FakeDecisions = { picks: {}, yes: [] };
 
@@ -28,7 +28,8 @@ let decisions = nothingDecided;
 
 function decide(id: string, question: WireQuestion): Record<string, unknown> {
   if (question.type === "noul") {
-    return { confidence: 1, noul: decisions.yes.includes(id) ? 1 : 0, type: "noul" };
+    const yes = decisions.yes.includes(id);
+    return { confidence: 1, noul: yes ? 1 : 0, type: "noul" };
   }
   const options = Object.keys(question.criteria ?? {}).sort();
   const picked = decisions.picks[id] ?? decisions.picks[`${id.split(":")[0]}:*`];

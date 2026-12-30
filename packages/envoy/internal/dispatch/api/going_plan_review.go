@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -114,6 +115,23 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	keys := slices.Collect(maps.Keys(plan.Titles))
+	for _, row := range plan.Rows {
+		if row.Created != "" {
+			keys = append(keys, row.Created)
+		}
+	}
+	titles, err := reader.visibleTitles(r.Context(), keys)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	for _, key := range keys {
+		if _, visible := titles[key]; !visible {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return false
+		}
+	}
 	written, err := goingRowWords(plan.Rows)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -129,7 +147,8 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if slices.Contains(hides, true) || lost && !slices.EqualFunc(plan.Rows, planWithoutWords(&plan).Rows, sameRowWords) {
+	without := planWithoutWords(&plan)
+	if slices.Contains(hides, true) || lost && (plan.Summary != without.Summary || !slices.EqualFunc(plan.Rows, without.Rows, sameRowWords)) {
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
