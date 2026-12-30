@@ -46,8 +46,20 @@ const FOLLOWER_EVENTS = [
   "thread.follower_removed",
 ];
 
+const DOCUMENT_EVENTS = [
+  "artifact.created",
+  "artifact.removed",
+  "artifact.renamed",
+  "artifact.restored",
+];
+
 const AS_STORED: Readonly<Record<string, readonly string[]>> = {
   "who wrote, decided or asked": [
+    ...named(["artifact.approved", "artifact.changes_requested"], "actor"),
+    ...named(DOCUMENT_EVENTS, "artifact.approval.by", "artifact.approval.requested_by"),
+    ...named(DOCUMENT_EVENTS, "artifact.created_by", "artifact.deleted_by"),
+    ...named(DOCUMENT_EVENTS, "artifact.versions[].authors[]"),
+    ...named(["artifact.version"], "version.authors[]"),
     ...named(ASK_EVENTS, "answer.act.session", "approval.approved.by", "author"),
     ...named(ASK_EVENTS, "last_reply.author", "resolution.actor"),
     ...named(["ask.answered"], "previous_answer.act.session"),
@@ -70,6 +82,7 @@ const AS_STORED: Readonly<Record<string, readonly string[]>> = {
     ...named(COMMENT_EVENTS, "ask_sessions"),
     ...named(FOLLOWER_EVENTS, "session_id"),
   ],
+  "whose document it is": named(DOCUMENT_EVENTS, "artifact.session_id"),
   "who works for a project or on an issue": [
     ...named(["issue.role_holders_changed"], "holders[].session", "previous_holders[].session"),
     ...named(["project.controller_changed"], "previous_session", "session"),

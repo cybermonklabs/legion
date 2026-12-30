@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -372,7 +374,9 @@ func TestAnEventAndTheReadOfItsPostTellTheSame(t *testing.T) {
 	for _, login := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
 		history := w.eventPaths(0)["the issue's history of version 2"]
 		inEvents := map[string]string{}
-		for _, event := range eventsRead(t, history, w.as(t, login, http.MethodGet, history, nil)) {
+		events := eventsRead(t, history, w.as(t, login, http.MethodGet, history, nil))
+		for _, id := range slices.Sorted(maps.Keys(events)) {
+			event := events[id]
 			if event.Type != "comment.delivery" && event.Type != "message.delivery" {
 				continue
 			}

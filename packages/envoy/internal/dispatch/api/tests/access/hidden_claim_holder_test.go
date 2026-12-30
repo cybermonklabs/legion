@@ -107,7 +107,7 @@ func newClaimWorld(t *testing.T, liveness map[string]any, whilePublic func(*clai
 		for _, row := range []struct{ holder, status string }{
 			{secretAgent, "in_progress"}, {seenAgent, "in_progress"}, {secretAgent, "backlog"}, {seenAgent, "backlog"}, {"", "in_progress"},
 		} {
-			input := map[string]any{"project": apitest.SightSeen, "title": "Work of " + row.holder + " in " + row.status, "parent": world.parent, "force": true}
+			input := map[string]any{"project": apitest.SightSeen, "title": "Work in " + row.status, "parent": world.parent, "force": true}
 			if row.status == "backlog" {
 				input["advances"] = []string{priority}
 			}
@@ -228,7 +228,7 @@ func TestAnIssuesHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 			})
 			for name, path := range w.claimPaths() {
 				for _, login := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
-					if login == apitest.SightRestricted && strings.HasPrefix(name, "the priorities") {
+					if login == apitest.SightRestricted && (strings.HasPrefix(name, "the priorities") || strings.HasPrefix(path, "/api/v1/issues?")) {
 						if response := w.as(t, login, http.MethodGet, path, nil); response.Code != http.StatusForbidden {
 							t.Errorf("%s as %s: %d, want 403 for a limited member", name, login, response.Code)
 						}
@@ -287,18 +287,18 @@ func TestAWriteAnswersWithTheHolderThatItsCallerMaySee(t *testing.T) {
 		map[string]any{"project": apitest.SightSeen, "title": "Work with children", "force": true})).Key
 	for _, holder := range []string{secretAgent, seenAgent} {
 		issue := apitest.CreatedIssue(t, "file a child", w.as(t, apitest.SightControl, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.SightSeen, "title": "A part of " + holder, "parent": parent, "force": true})).Key
+			map[string]any{"project": apitest.SightSeen, "title": "A part of the work", "parent": parent, "force": true})).Key
 		w.claimedBy(t, issue, holder)
 		w.holders[issue] = holder
 	}
 	w.claimedBy(t, parent, secretAgent)
 	w.holders[parent] = secretAgent
-	status := "todo"
+	status := "backlog"
 	next := func() string {
-		if status == "todo" {
+		if status == "backlog" {
 			status = "in_progress"
 		} else {
-			status = "todo"
+			status = "backlog"
 		}
 		return status
 	}
