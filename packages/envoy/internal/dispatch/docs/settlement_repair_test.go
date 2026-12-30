@@ -582,7 +582,7 @@ func endRoomLockHolders(t *testing.T, service *Service) {
 
 func closeWaitsForRepair() bool {
 	for _, stack := range goroutinetest.Traces() {
-		if strings.Contains(stack, "semaphore.(*Weighted).Acquire") &&
+		if strings.Contains(stack, "(*Service).awaitSettlement") || strings.Contains(stack, "semaphore.(*Weighted).Acquire") &&
 			(strings.Contains(stack, "(*roomServer).closeWhenFree") || strings.Contains(stack, "(*roomServer).closeInstance")) {
 			return true
 		}
