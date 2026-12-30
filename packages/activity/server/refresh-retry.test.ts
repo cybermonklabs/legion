@@ -16,6 +16,7 @@ import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
+
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
 function restartingStore() {
@@ -150,7 +151,7 @@ const storeProbe = {
     }),
   ],
 };
-await runService({ path: import.meta.path, surfaces: [storeProbe] });
+await runService(() => ({ path: import.meta.path, surfaces: [storeProbe] }));
 `
     );
     const env = serviceEnvironment({

@@ -53,6 +53,8 @@ No transaction is open while a read waits for its next row: the writes left at t
 When a read fails, the rows it gave before the failure are staged, so a refresh that handles that failure keeps them; a failure to stage them is thrown in its place, with the read's failure as its cause.
 When the code that handles a read's rows throws, the refresh fails, and the writes left do not run.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
+The same entry runs `--launch-surface` in a worker thread to start a surface child and relay its messages.
+The entry handles this mode before loading the surfaces.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 Read workers, surface children and the writer wait up to 5 s for a SQLite lock.
 The main process's visibility lookup has zero busy timeout.
@@ -318,7 +320,8 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 1. Export `routes(deps)` from `server/surfaces/<name>/index.ts`.
    Source runs discover these entries by path.
-   The production bundle uses the same discovery rule and imports the entries at build time.
+   The production build uses the same discovery rule to include the entries in the bundle.
+   The bundle evaluates the entries when the surface loader runs.
    Each route registers at `apiRoutes.<name>` from `shared/routes.ts`, which names every path the service serves.
    Pages, tests, browser tests and speed tools take a path from there and never write one out.
    A page marker, such as a class, attribute or header name, lives in `shared/page-markers.ts` in the same way.
@@ -391,11 +394,11 @@ A session's inspector starts reading the first transcript page when it opens, an
    `deps` holds `dispatchOrigin`, `spawnSurface` and the issue visibility metadata lookup.
 
 6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
-   A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
+   A main route requests it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild` while the launch runs on a separate thread.
    The service starts the child from its own entry file with `--surface <name>`, with its own read model, sources and store.
    The child and the main process exchange structured-clone messages over the channel.
-   Kill the child to stop its work, for example when the request's signal aborts: that also stops a running SQLite statement and hangs up its store requests.
-   The child exits when the service stops.
+   Killing the child also stops a running SQLite statement and hangs up its store requests.
+   The service stops and reaps its children on shutdown, including a child whose launch is still in progress.
 
 A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
@@ -429,7 +432,9 @@ On a generation conflict, restart the list rather than joining pages from differ
 Ask runs each question as a job.
 `POST /api/ask`, `/api/ask/status` and `/api/ask/cancel` keep the job table in the main process.
 `POST /api/ask` refuses a question that conflicts with the selected period or scope with HTTP 409.
-For a valid question it starts one Ask `surfaceProcess` and returns the job immediately.
+For a valid question it requests one Ask `surfaceProcess` and returns the job immediately.
+A launch request that throws returns a failed job in the POST response.
+A failure learned after the launch request is accepted updates the job shown by `/api/ask/status`.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
 When Ask reads issue events or verified Dispatch events, the child saves the keys and projects named by the request alongside the resolved issue and project dependencies.

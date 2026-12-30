@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -128,47 +128,50 @@ processRow(
   "after a killed read, a loaded spare answers the next read while the replacement still waits to load and a store read is in flight",
   async () => {
     const directory = temp();
-    const gate = join(directory, "replacements");
-    const { pool, spawned } = await recordedPool(2, { directory }, gate);
+    const releaseReads = join(directory, "release-reads");
+    const restartGate = join(directory, "release-replacement");
+    const { pool, spawned } = await recordedPool(2, { directory, releaseReads }, restartGate);
+    const warm = [...spawned];
     const started = (prefix: string) =>
       readdirSync(directory).filter((name) => name.startsWith(prefix));
-    const client = new AbortController();
     try {
-      const handle = (deadlineMs: number, path: string, signal?: AbortSignal) =>
-        createHandler(pool, { deadlineMs })(
-          new Request(`http://localhost${path}`, { headers, signal })
-        );
-      const store = handle(60_000, "/api/fixture/store?id=held&ms=60000", client.signal);
-      await until("the store read to start", () => started("store-held-").length === 1);
+      const handle = (deadlineMs: number, path: string) =>
+        createHandler(pool, { deadlineMs })(new Request(`http://localhost${path}`, { headers }));
+      const store = handle(10_000, "/api/fixture/store?id=a");
+      const storeMarker = await until("the store read to start", () => started("store-")[0]);
       const slow = handle(10_000, "/api/fixture/slow");
-      await until("the slow read to start", () => started("slow-").length === 1);
+      const slowMarker = await until("the slow read to start", () => started("slow-")[0]);
       const stuck = handle(1_000, "/api/fixture/stuck");
-      await until("the stuck read to start", () => started("stuck-").length === 1);
-      const loaded = spawned.map(({ pid }) => pid);
-      const next = handle(10_000, "/api/fixture/fast");
-      expect((await stuck).status).toBe(503);
-      const answer = await next;
-      const storeFile = join(directory, started("store-held-")[0] ?? "");
-      expect({
-        status: answer.status,
-        loadedBeforeTheKill: loaded.includes((await answer.json()).pid),
-        replacementsMayLoad: existsSync(gate),
-        storeReadEnded: readFileSync(storeFile, "utf8").includes(","),
-      }).toEqual({
-        status: 200,
-        loadedBeforeTheKill: true,
-        replacementsMayLoad: false,
-        storeReadEnded: false,
+      const stuckMarker = await until("the stuck read to start", () => started("stuck-")[0]);
+      const killed = warm.find(({ pid }) => `stuck-${pid}` === stuckMarker);
+      if (!killed) throw new Error("No worker ran the stuck read.");
+      const spare = warm.find(({ pid }) => pid !== killed.pid && `slow-${pid}` !== slowMarker);
+      if (!spare) throw new Error("No warm spare worker started.");
+      const kill = spyOn(killed, "kill");
+      const send = spare.send.bind(spare);
+      let sentKillBeforeDispatch = false;
+      spyOn(spare, "send").mockImplementation((message) => {
+        sentKillBeforeDispatch = kill.mock.calls.some(([signal]) => signal === "SIGKILL");
+        send(message);
       });
-      expect((await slow).status).toBe(200);
-      client.abort();
-      await settled("the held store read", store);
-      await until("the worker to cancel the held store read", () =>
-        existsSync(join(directory, "cancelled-held"))
-      );
+      const next = handle(10_000, "/api/fixture/fast");
+      const overdue = await stuck;
+      expect(overdue.status).toBe(503);
+      const response = await next;
+      expect(response.status).toBe(200);
+      const { pid } = await response.json();
+      expect(pid).toBe(spare.pid);
+      expect(sentKillBeforeDispatch).toBe(true);
+      expect([overdue.headers.get("Retry-After"), (await overdue.json()).error.code]).toEqual([
+        "2",
+        "busy",
+      ]);
+      expect(readFileSync(join(directory, storeMarker), "utf8")).toMatch(/^\d+$/);
+      await settled("the stuck worker to exit", killed.exited);
+      expect(killed.signalCode).toBe("SIGKILL");
+      await Bun.write(releaseReads, "");
+      expect([(await store).status, (await slow).status]).toEqual([200, 200]);
     } finally {
-      client.abort();
-      writeFileSync(gate, "");
       await pool.close();
     }
   }

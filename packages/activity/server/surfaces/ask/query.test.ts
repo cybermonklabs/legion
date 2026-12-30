@@ -1,6 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { join } from "node:path";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { askJobSchema } from "../../../shared/ask";
 import type { Selection } from "../../../shared/contract";
 import { apiRoutes } from "../../../shared/routes";
@@ -40,7 +38,6 @@ const noModel = async () => {
   throw new Error("Unexpected model call");
 };
 
-const temp = temporaryDirectories("activity-ask-query");
 const models: Model[] = [];
 afterEach(() => {
   for (const model of models.splice(0)) model.close();
@@ -54,7 +51,7 @@ function publish(model: Model, id: string, spans: string | null = id) {
 }
 
 function fixture(store: StoreReader = noStore) {
-  const model = openModel(join(temp(), "model.sqlite"));
+  const model = openModel(":memory:");
   models.push(model);
   const { db } = model;
   publish(model, "recorded-ask");

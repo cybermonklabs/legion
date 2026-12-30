@@ -3,26 +3,22 @@ import type { BunPlugin } from "bun";
 import { surfaceDirectory, surfacePaths, webSurfaceDirectory } from "./surface-paths";
 
 /**
- * The source of a loader that returns the statically imported modules, in discovery order.
- * A page's module goes through the validation that the source loader uses.
+ * The source of a loader that imports the entries when it runs and returns them in discovery
+ * order. A page's module goes through the validation that the source loader uses.
  */
 function staticIndex(loader: string, entries: readonly string[], checkFirstReads = false) {
-  const imports = entries.map(
-    (entry, index) => `import * as entry${index} from ${JSON.stringify(entry)};`
-  );
-  if (checkFirstReads) {
-    imports.unshift(
-      `import { checkFirstRead } from ${JSON.stringify(resolve(import.meta.dir, "http.ts"))};`
-    );
-  }
-  const values = entries.map((file, index) =>
-    checkFirstReads ? `checkFirstRead(entry${index}, ${JSON.stringify(file)})` : `entry${index}`
-  );
-  return `${imports.join("\n")}\nexport async function ${loader}() { return [${values.join(", ")}]; }`;
+  const check = `import { checkFirstRead } from ${JSON.stringify(resolve(import.meta.dir, "http.ts"))};\n`;
+  const loads = entries.map((entry) => {
+    const load = `import(${JSON.stringify(entry)})`;
+    return checkFirstReads
+      ? `${load}.then((module) => checkFirstRead(module, ${JSON.stringify(entry)}))`
+      : load;
+  });
+  return `${checkFirstReads ? check : ""}export function ${loader}() { return Promise.all([${loads.join(", ")}]); }`;
 }
 
 /**
- * Replaces the modules that discover entries on disk with static imports of the same entries:
+ * Replaces the modules that discover entries on disk with loaders that import the same entries:
  * `surface-modules.ts` (each `surfaces/<name>/index.ts`) and `first-reads.ts` (each page's
  * `first-read.ts` under `pages`).
  */

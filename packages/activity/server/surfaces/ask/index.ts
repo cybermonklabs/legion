@@ -40,7 +40,6 @@ const memoryCheckMs = 250;
 const retentionMs = 20 * 60_000;
 const maxRequestBytes = 32_768;
 const maxJobs = 256;
-/** Each question process can grow to the memory limit, so their number bounds Ask's memory. */
 const maxRunning = 8;
 const idParameter = [{ name: "id", required: true, description: "The Ask job ID." }];
 
@@ -202,7 +201,9 @@ export function mainRoutes(deps: MainRouteDependencies) {
   }
 
   async function checkReplay(proof: IssueEventsProof, signal: AbortSignal) {
-    const running = [...jobs.values()].filter(({ finished }) => finished === undefined).length;
+    const running = [...jobs.values()].filter(
+      ({ child, finished }) => child !== undefined || finished === undefined
+    ).length;
     signal.throwIfAborted();
     if (replaying + running >= maxRunning) return undefined;
     replaying++;
@@ -230,6 +231,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         }
       });
       const replayChild = child;
+      void replayChild.started.catch(() => done.reject(replayBusy()));
       watchdog = setInterval(() => {
         if ((replayChild.residentBytes() ?? 0) > memoryLimitBytes) done.reject(replayBusy());
       }, memoryCheckMs);
@@ -241,8 +243,12 @@ export function mainRoutes(deps: MainRouteDependencies) {
     } finally {
       clearInterval(watchdog);
       signal.removeEventListener("abort", stop);
-      child?.kill("SIGKILL");
-      replaying--;
+      if (child) {
+        void child.exited.then(() => replaying--);
+        child.kill("SIGKILL");
+      } else {
+        replaying--;
+      }
     }
   }
 
@@ -298,6 +304,21 @@ export function mainRoutes(deps: MainRouteDependencies) {
     job.child?.kill("SIGKILL");
   }
 
+  function failStart(job: Job, cause: unknown) {
+    if (job.finished !== undefined) return;
+    console.error(
+      "Ask could not start a question process",
+      cause instanceof Error ? cause.name : "unknown error"
+    );
+    finish(job, {
+      status: "failed",
+      error: {
+        code: "answer_unavailable",
+        message: "Ask could not start the question's process. The result is unknown.",
+      },
+    });
+  }
+
   function start(job: Job, message: Omit<RunMessage, "type">) {
     job.timer = setTimeout(
       () =>
@@ -316,20 +337,25 @@ export function mainRoutes(deps: MainRouteDependencies) {
     try {
       child = deps.spawnSurface("ask", receive);
     } catch (cause) {
-      console.error(
-        "Ask could not start a question process",
-        cause instanceof Error ? cause.name : "unknown error"
-      );
+      failStart(job, cause);
+      return;
+    }
+    job.child = child;
+    void child.started.catch((cause: unknown) => failStart(job, cause));
+    void child.exited.then(() => {
+      job.child = undefined;
       finish(job, {
         status: "failed",
         error: {
           code: "answer_unavailable",
-          message: "Ask could not start the question's process. The result is unknown.",
+          message: "The Ask process stopped before it answered. The result is unknown.",
         },
       });
+    });
+    if (child.handoffFailure) {
+      failStart(job, child.handoffFailure.cause);
       return;
     }
-    job.child = child;
     job.watchdog = setInterval(() => {
       if ((child.residentBytes() ?? 0) > memoryLimitBytes)
         finish(job, {
@@ -341,15 +367,6 @@ export function mainRoutes(deps: MainRouteDependencies) {
           },
         });
     }, memoryCheckMs);
-    void child.exited.then(() =>
-      finish(job, {
-        status: "failed",
-        error: {
-          code: "answer_unavailable",
-          message: "The Ask process stopped before it answered. The result is unknown.",
-        },
-      })
-    );
   }
 
   function handle(job: Job, update: JobUpdate, message: Omit<RunMessage, "type">) {
@@ -389,7 +406,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
     let running = replaying;
     let oldest: Job | undefined;
     for (const job of jobs.values()) {
-      if (job.finished === undefined) {
+      if (job.child !== undefined || job.finished === undefined) {
         running++;
         if (job.owner === caller) active++;
       } else if (now - job.finished >= retentionMs) {
@@ -399,7 +416,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       }
     }
     if (active >= 2 || running >= maxRunning || (jobs.size >= maxJobs && !oldest))
-      throw new HttpError(429, "ask_busy", "Wait for an active question or cancel it.");
+      throw new HttpError(429, "ask_busy", "Try again when an Ask slot is available.");
     if (jobs.size >= maxJobs && oldest) jobs.delete(oldest.id);
   }
 
