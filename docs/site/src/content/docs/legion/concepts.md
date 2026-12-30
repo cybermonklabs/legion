@@ -604,8 +604,12 @@ queue stays there. On
 an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The merger's own merge of the base, below, is no exception: its new head needs no new review, and
-the merger merges it once the checks the repository requires pass. Where the base's own rules
+The merger's own merge of the base, below, is no exception: while the earlier approval still
+counts and covers the pull request's changes, a clean merge needs no separate review, and the
+merger merges it once the checks the repository requires pass. For a conflict resolved by hand,
+the merger waits for the reviewer's `COMMENT` on a correct resolution, or repairs a faulty one,
+which the reviewer reports with `REQUEST_CHANGES` (in `comment` mode, in its `COMMENT`); no new
+approval is asked for. Where the base's own rules
 require an approving review and drop an approval on a push, or require an approval of the last
 push, the merger asks the reviewer for that approval and merges once it is given.
 

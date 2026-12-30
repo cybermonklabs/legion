@@ -15,6 +15,12 @@
   Do the same if `main` both requires `merge-bot` and has a `merge_queue` rule.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
+- **A base merge into an approved pull request, on every route below.**
+  After you push a merge of `main` or of a stack's lower layer, read `reviewDecision` at that head.
+  If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval.
+  If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
+  If GitHub requires a new approval, or the pull request holds changes that the earlier review did not cover, follow the ordinary review procedure.
+
 - **Choose the route before handling an open pull request, including one from a fork.**
   If `main` requires `merge-bot`, select Dispatch’s merge bot without looking up or contacting the train.
   Otherwise call `envoy_role_get` with `{"role":"_.infra-7964-train"}`.
@@ -64,7 +70,7 @@
   Wait for a pending required check before enqueuing.
   If GitHub refuses to enqueue because a required check failed, follow “Diagnosis”.
   The queue removes an entry that no longer merges onto the entries ahead of it.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
+  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again once “A base merge into an approved pull request” above allows it.
 
 - **From cutover, Dispatch’s merge bot tests groups of ready heads and merges the members of each passing group.**
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
