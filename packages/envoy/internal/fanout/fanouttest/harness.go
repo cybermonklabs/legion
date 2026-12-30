@@ -31,9 +31,26 @@ type ReplicaConfig struct {
 	Marks             []uint64
 	InstructionsFrom  time.Time
 	GiveUp            time.Duration
+	// Known is when each session got its newest copy before LogFirst, in nanoseconds since 1970, as its
+	// row tells it to a slice's new owner.
+	Known map[string]int64
+	// QuietOpen is how many copies to quiet sessions are under way at a time; 0 is the writer's own.
+	QuietOpen int
+	// TimesFrom is the first number of the log whose stored time the replica records, and with Reads each
+	// slice records when it had each from there on.
+	TimesFrom uint64
+	Reads     bool
+	// Pause makes the slices read no further while more than KeptBytes of copies wait. Without it the
+	// replica stops itself there.
+	Pause bool
+
+	keptBytes int64
+	lookAhead uint64
+	mail      func(jetstream.JetStream) jetstream.JetStream
 }
 
-const lookAhead = 10_000
+// LookAhead is how far past its place a slice reads.
+const LookAhead = 10_000
 
 const placeEvery = time.Second
 
@@ -58,23 +75,41 @@ type SliceRun struct {
 	Behind        int64            `json:"behind"`
 	BeforeList    int64            `json:"before_list"`
 	LogDropped    uint64           `json:"log_dropped"`
-	Route         route.Counts     `json:"route"`
-	Err           string           `json:"err,omitempty"`
+	MarkedBehind  map[string]int64 `json:"marked_behind"`
+	StillBehind   int64            `json:"still_behind"`
+	KeptPeakBytes int64            `json:"kept_peak_bytes"`
+	// KeptBy is what each session's waiting copies held where the slice first paused or the replica
+	// stopped itself for its memory, and PausedSeconds how long it read no further for that.
+	KeptBy        map[string]int64 `json:"kept_by,omitempty"`
+	PausedSeconds float64          `json:"paused_seconds"`
+	// Reads is when the slice had each message from TimesFrom on, in nanoseconds after Started.
+	Reads []int64      `json:"reads,omitempty"`
+	Route route.Counts `json:"route"`
+	Err   string       `json:"err,omitempty"`
 }
 
 // ReplicaRun is what RunReplica did.
 type ReplicaRun struct {
 	MailboxID string     `json:"mailbox_id"`
 	LogID     string     `json:"log_id"`
+	Started   time.Time  `json:"started"`
 	Seconds   float64    `json:"seconds"`
 	Slices    []SliceRun `json:"slices"`
+	// LogTimes is when the log stored each message from TimesFrom on, in nanoseconds after Started.
+	TimesFrom uint64  `json:"times_from,omitempty"`
+	LogTimes  []int64 `json:"log_times,omitempty"`
+	// Stopped is why the run ended before its end, or empty, and StoppedAt when the replica stopped itself
+	// for its memory, in nanoseconds after Started; 0 where something else stopped the run.
+	Stopped   string `json:"stopped,omitempty"`
+	StoppedAt int64  `json:"stopped_at,omitempty"`
 }
 
 // RunReplica owns each of the native.FanoutSlices slices and runs it: the log from LogFirst by
 // logread, each message through route.Apply for the slice's own sessions, each copy through one
 // copywrite.Writer for the replica, each stored copy's row by state.WriteRow, and the place by
 // state.WritePlace on the owner key the slice took, at most once a second and only past messages
-// whose copies and rows are all stored. It checks the log's settings (logread.CheckSettings)
+// whose copies and rows are all stored or whose session has a stored behind mark. A slice that can
+// read no further marks the sessions that hold its place. It checks the log's settings (logread.CheckSettings)
 // before it reads. The fixture leaves the optional source check off, as on the replayed day.
 func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
@@ -126,10 +161,24 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 		return run, err
 	}
 	states := state.New(kv)
-	writer := copywrite.New(mailJS, copywrite.Config{MailboxID: run.MailboxID, QuietOpen: 1})
+	if cfg.mail != nil {
+		mailJS = cfg.mail(mailJS)
+	}
+	writer := copywrite.New(mailJS, copywrite.Config{MailboxID: run.MailboxID, QuietOpen: cfg.QuietOpen})
+	for session, at := range cfg.Known {
+		writer.Known(session, 0, at)
+	}
+	if cfg.lookAhead == 0 {
+		cfg.lookAhead = LookAhead
+	}
+	if cfg.keptBytes == 0 {
+		cfg.keptBytes = KeptBytes
+	}
 
-	runCtx, cancel := context.WithTimeout(ctx, cfg.GiveUp)
+	timed, cancel := context.WithTimeout(ctx, cfg.GiveUp)
 	defer cancel()
+	runCtx, stopAll := context.WithCancelCause(timed)
+	defer stopAll(nil)
 	marks := slices.Sorted(slices.Values(cfg.Marks))
 	runs := make([]*sliceRun, native.FanoutSlices)
 	for n := range runs {
@@ -155,10 +204,20 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 		}
 	}
 	started := time.Now()
+	run.Started = started
+	kept := &keptCopies{bound: cfg.keptBytes, pause: cfg.Pause, stop: func(err error) {
+		if context.Cause(runCtx) == nil {
+			run.StoppedAt = time.Since(started).Nanoseconds()
+		}
+		stopAll(err)
+	}}
+	times := &logTimes{from: cfg.TimesFrom, started: started.UnixNano()}
 	var wg sync.WaitGroup
 	for _, s := range runs {
 		s.front = newFrontier(started, cfg.LogFirst, cfg.LogLast, marks)
 		s.rows = &rowWriter{slice: s, sessions: map[string]*rowSession{}}
+		s.lines = newLines(s, kept)
+		s.times = times
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -172,8 +231,12 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	if err := writer.Close(closing); err != nil {
 		return run, fmt.Errorf("close the copy writer: %w", err)
 	}
+	run.TimesFrom, run.LogTimes = cfg.TimesFrom, times.stored
 	for _, s := range runs {
 		run.Slices = append(run.Slices, s.report())
+	}
+	if cause := context.Cause(runCtx); errors.Is(cause, errKept) {
+		run.Stopped = cause.Error()
 	}
 	return run, nil
 }
@@ -190,6 +253,7 @@ type sliceRun struct {
 	route     *route.State
 	front     *frontier
 	rows      *rowWriter
+	lines     *lines
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -197,7 +261,25 @@ type sliceRun struct {
 	read, copies, copyErrors, rowsWritten, rowRefusals, rowUnknown, rowSettles atomic.Int64
 	places, placeRefusals, placeUnknown                                        atomic.Int64
 
+	times  *logTimes
 	result SliceRun
+}
+
+// logTimes are the times at which the log stored its messages, taken from the slice that has each first.
+type logTimes struct {
+	from    uint64
+	started int64
+
+	mu     sync.Mutex
+	stored []int64
+}
+
+func (l *logTimes) have(seq uint64, storedAt int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if seq == l.from+uint64(len(l.stored)) {
+		l.stored = append(l.stored, storedAt-l.started)
+	}
 }
 
 func (s *sliceRun) fail(err error) { s.cancel(err) }
@@ -214,12 +296,14 @@ func (s *sliceRun) run(parent context.Context) {
 	if err == nil {
 		select {
 		case <-s.front.done:
+			err = s.lines.wait(s.ctx)
 		case <-s.ctx.Done():
 		}
 	}
 	s.front.stop()
 	<-placed
-	s.result.Done = s.front.passedAll()
+	s.lines.report(&s.result)
+	s.result.Done = s.front.passedAll() && s.result.StillBehind == 0
 	s.result.Seconds = time.Since(s.front.start).Seconds()
 	if cause := context.Cause(s.ctx); cause != nil && !errors.Is(cause, context.Canceled) && !s.result.Done {
 		s.result.Err = cause.Error()
@@ -230,7 +314,7 @@ func (s *sliceRun) run(parent context.Context) {
 
 func (s *sliceRun) readLog() error {
 	for seq := s.cfg.LogFirst; seq <= s.cfg.LogLast; seq++ {
-		if err := s.front.waitRoom(s.ctx, seq); err != nil {
+		if err := s.awaitRoom(seq); err != nil {
 			return err
 		}
 		m, err := s.reader.Next(s.ctx)
@@ -241,27 +325,30 @@ func (s *sliceRun) readLog() error {
 			return fmt.Errorf("slice %d: the log gave %d in place of %d", s.n, m.Seq, seq)
 		}
 		s.read.Add(1)
+		s.front.have(m.Seq)
+		if s.cfg.TimesFrom != 0 && m.Seq >= s.cfg.TimesFrom {
+			s.times.have(m.Seq, m.StoredAt)
+			if s.cfg.Reads {
+				s.result.Reads = append(s.result.Reads, time.Since(s.front.start).Nanoseconds())
+			}
+		}
 		verdict, err := s.route.Apply(m)
 		if err != nil {
 			return fmt.Errorf("slice %d: route %d: %w", s.n, m.Seq, err)
 		}
 		s.count(verdict)
-		var list *native.FanoutListEntry
-		if session, ok := strings.CutPrefix(m.Subject, native.SessionListPrefix); ok && topology.FanoutSliceOf(session) == s.n {
+		var list *standingList
+		if session, ok := strings.CutPrefix(m.Subject, native.SessionListPrefix); ok && s.owns(session) {
 			writes := m.Header[FixtureListWriteHeader]
-			list = &native.FanoutListEntry{LogSeq: m.Seq, FirstSeq: m.Seq, StoredAt: m.StoredAt, LogID: m.LogID, RecordsID: FixtureRecordsID}
+			list = &standingList{raw: m.Data, entry: native.FanoutListEntry{LogSeq: m.Seq, FirstSeq: m.Seq, StoredAt: m.StoredAt, LogID: m.LogID, RecordsID: FixtureRecordsID}}
 			if len(writes) > 0 {
-				list.WriteID = writes[0]
+				list.entry.WriteID = writes[0]
 			}
 		}
-		open := len(verdict.Copies)
-		if list != nil {
-			open++
-		}
-		s.front.add(open, len(verdict.Copies), m.StoredAt)
+		s.lines.add(m, list, verdict.Copies)
 		if list != nil {
 			session := strings.TrimPrefix(m.Subject, native.SessionListPrefix)
-			s.rows.enqueue(session, rowChange{seq: m.Seq, list: list})
+			s.rows.enqueue(session, rowChange{seq: m.Seq, list: &list.entry})
 		}
 		for _, c := range verdict.Copies {
 			s.writer.Send(c, m, func(r copywrite.Result) {
@@ -277,6 +364,24 @@ func (s *sliceRun) readLog() error {
 		}
 	}
 	return nil
+}
+
+func (s *sliceRun) awaitRoom(seq uint64) error {
+	if err := s.lines.awaitMemory(s.ctx); err != nil {
+		return err
+	}
+	for {
+		passed, moved := s.front.at()
+		if seq <= passed+s.cfg.lookAhead {
+			return nil
+		}
+		s.lines.markThrough(passed + s.cfg.lookAhead/2)
+		select {
+		case <-moved:
+		case <-s.ctx.Done():
+			return context.Cause(s.ctx)
+		}
+	}
 }
 
 func (s *sliceRun) count(v route.Verdict) {
@@ -356,6 +461,7 @@ type frontier struct {
 	named    uint64
 	namedAt  int64
 	marks    []uint64
+	had      map[uint64]float64
 	reached  []MarkPass
 	done     chan struct{}
 	stopped  chan struct{}
@@ -369,7 +475,7 @@ type frontEntry struct {
 }
 
 func newFrontier(start time.Time, first, last uint64, marks []uint64) *frontier {
-	f := &frontier{start: start, last: last, base: first, passed: first - 1, marks: marks,
+	f := &frontier{start: start, last: last, base: first, passed: first - 1, marks: marks, rowed: map[uint64]bool{}, had: map[uint64]float64{},
 		moved: make(chan struct{}), done: make(chan struct{}), stopped: make(chan struct{})}
 	for len(f.reached) < len(marks) && marks[len(f.reached)] <= f.passed {
 		f.reached = append(f.reached, MarkPass{Seq: marks[len(f.reached)]})
@@ -398,9 +504,6 @@ func (f *frontier) settle(seq, copy uint64) {
 	e.open--
 	if copy != 0 {
 		e.copyMax = max(e.copyMax, copy)
-		if f.rowed == nil {
-			f.rowed = map[uint64]bool{}
-		}
 		f.rowed[copy] = true
 	}
 	f.advanceLocked()
@@ -420,7 +523,8 @@ func (f *frontier) advanceLocked() {
 			f.named, f.namedAt = f.passed, e.storedAt
 		}
 		for len(f.reached) < len(f.marks) && f.marks[len(f.reached)] <= f.passed {
-			f.reached = append(f.reached, MarkPass{Seq: f.marks[len(f.reached)], Seconds: time.Since(f.start).Seconds(), Copies: f.copies})
+			seq := f.marks[len(f.reached)]
+			f.reached = append(f.reached, MarkPass{Seq: seq, Had: f.had[seq], Seconds: time.Since(f.start).Seconds(), Copies: f.copies})
 		}
 		moved = true
 	}
@@ -442,20 +546,28 @@ func (f *frontier) advanceLocked() {
 	}
 }
 
-func (f *frontier) waitRoom(ctx context.Context, seq uint64) error {
-	for {
-		f.mu.Lock()
-		passed, moved := f.passed, f.moved
-		f.mu.Unlock()
-		if seq <= passed+lookAhead {
-			return nil
-		}
-		select {
-		case <-moved:
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		}
+func (f *frontier) at() (passed uint64, moved <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.passed, f.moved
+}
+
+// have records when the slice has a marked message.
+func (f *frontier) have(seq uint64) {
+	if _, marked := slices.BinarySearch(f.marks, seq); !marked {
+		return
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.had[seq] = time.Since(f.start).Seconds()
+}
+
+// rowStored takes the row of a copy whose message the place no longer waits for.
+func (f *frontier) rowStored(copy uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rowed[copy] = true
+	f.mailbox = max(f.mailbox, copy)
 }
 
 func (f *frontier) place() (passed uint64, logAt int64, mailbox, named uint64, namedAt int64) {
@@ -485,7 +597,11 @@ func (f *frontier) marksPassed() []MarkPass {
 	defer f.mu.Unlock()
 	out := slices.Clone(f.reached)
 	for _, m := range f.marks[len(f.reached):] {
-		out = append(out, MarkPass{Seq: m, Seconds: -1})
+		had, ok := f.had[m]
+		if !ok {
+			had = -1
+		}
+		out = append(out, MarkPass{Seq: m, Had: had, Seconds: -1})
 	}
 	return out
 }
@@ -544,11 +660,11 @@ func (w *rowWriter) drain(session string, rs *rowSession) {
 			return
 		}
 		s.rowsWritten.Add(1)
-		var copy uint64
-		if change.copy != nil {
-			copy = change.copy.Answer.Seq
+		if change.copy == nil {
+			s.front.settle(change.seq, 0)
+			continue
 		}
-		s.front.settle(change.seq, copy)
+		s.lines.stored(session, change.seq, change.copy.Answer.Seq)
 	}
 }
 

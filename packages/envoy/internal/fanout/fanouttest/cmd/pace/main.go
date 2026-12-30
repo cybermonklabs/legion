@@ -1,8 +1,8 @@
 // Command pace stages a past day of the notification log, and runs the replica that owns every
 // slice reading it (fanouttest's harness), which the pace test (fanouttest/pace) starts in a
-// container bounded to 2 CPUs and 8 GiB. `pace run` replays a span of the day into a rig of its
-// own and runs the replica inside its own process: a check of the harness where no Docker runs,
-// whose record holds no bound and so is never a pass.
+// container bounded to 2 CPUs and 8 GiB. `pace run` loads one arrangement into a rig of its own and
+// runs the replica inside its own process: a check of the harness where no Docker runs, whose record
+// holds no bound and so gives no result. `pace judge` judges a run's record again by this build's rules.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: pace stage|run|replica [flags]")
+		fmt.Fprintln(os.Stderr, "usage: pace stage|run|judge|replica [flags]")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -34,6 +35,8 @@ func main() {
 		code = stage(os.Args[2:], os.Stdout, os.Stderr)
 	case "run":
 		code = run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+	case "judge":
+		code = judge(os.Args[2:], os.Stdout, os.Stderr)
 	case "replica":
 		code = replica(ctx, os.Args[2:], os.Stderr)
 	default:
@@ -47,54 +50,84 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("pace run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var server, replay, work, out string
-	var until, giveUp time.Duration
-	flags.StringVar(&server, "nats-server", "", "the nats-server binary of the hub's build (required)")
-	flags.StringVar(&replay, "replay", "", "the staged replay (required)")
-	flags.StringVar(&work, "work", "", "the directory of the rig's stores (required)")
-	flags.StringVar(&out, "out", "", "the directory of result.json, summary.txt and the rig's logs (required)")
-	flags.DurationVar(&until, "until", 0, "load only the day's first span of this length; 0 loads the whole day")
-	flags.DurationVar(&giveUp, "give-up", 0, "end the slices this long after they start; 0 is the time the loaded messages take at 290 a second, and a minute")
+	var cfg pace.Config
+	var name string
+	flags.StringVar(&cfg.Server, "nats-server", "", "the nats-server binary to run (required)")
+	flags.StringVar(&cfg.Commit, "server-commit", "", "the start of the source commit that the server must report")
+	flags.StringVar(&cfg.Replay, "replay", "", "the staged replay (required)")
+	flags.StringVar(&cfg.Dir, "work", "", "the directory of the rig's stores (required)")
+	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt, the tables of the times and the rig's logs (required)")
+	flags.StringVar(&name, "arrangement", fanouttest.Smoke, "the load to run, by its name in fanouttest.Arrangements")
+	flags.StringVar(&cfg.Mailboxes, "mailboxes", pace.EmptyMailboxes, "what ENVOY_MAILBOXES holds before the load")
+	flags.IntVar(&cfg.QuietOpen, "quiet-open", 1, "how many copies to quiet sessions the replica writes at a time")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if server == "" || replay == "" || work == "" || out == "" {
+	if cfg.Server == "" || cfg.Replay == "" || cfg.Dir == "" || cfg.Out == "" {
 		fmt.Fprintln(stderr, "pace run: -nats-server, -replay, -work and -out are required")
+		return 2
+	}
+	var err error
+	if cfg.Arrangement, err = fanouttest.ArrangementOf(name); err != nil {
+		fmt.Fprintf(stderr, "pace run: %v\n", err)
 		return 2
 	}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "pace run: %v\n", err)
 		return 1
 	}
-	if err := os.MkdirAll(out, 0o755); err != nil {
+	if err := os.MkdirAll(cfg.Out, 0o755); err != nil {
 		return fail(err)
 	}
-	r := pace.Result{Mode: pace.DayMode, Args: args}
-	d, err := pace.StartDay(ctx, server, work, replay, until, &r)
-	stopDay := func() {
-		if d != nil {
-			if err := d.Stop(out); err != nil {
-				fmt.Fprintf(stderr, "pace run: stop the rig: %v\n", err)
-			}
-			d = nil
+	rec := &pace.Record{Result: pace.Result{Args: args}}
+	pace.Measure(ctx, cfg, pace.GiveUp(cfg.Arrangement), func(ctx context.Context, plan fanouttest.ReplicaConfig) (func() (fanouttest.ReplicaRun, error), error) {
+		type result struct {
+			run fanouttest.ReplicaRun
+			err error
 		}
+		done := make(chan result, 1)
+		go func() {
+			run, err := fanouttest.RunReplica(ctx, plan)
+			done <- result{run, err}
+		}()
+		return func() (fanouttest.ReplicaRun, error) { r := <-done; return r.run, r.err }, nil
+	}, rec)
+	if err := rec.Write(cfg.Out); err != nil {
+		return fail(err)
 	}
-	defer stopDay()
+	summary, err := rec.Judge(processes, cfg.Out)
+	fmt.Fprint(stdout, summary)
 	if err != nil {
 		return fail(err)
 	}
-	d.Plan.GiveUp = d.Pace
-	if giveUp > 0 {
-		d.Plan.GiveUp = giveUp
+	return 0
+}
+
+var processes = []string{"replica", "nats n1", "nats n2", "nats n3"}
+
+func judge(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("pace judge", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var record, replay, out string
+	flags.StringVar(&record, "record", "", "the record.json.gz of a run (required)")
+	flags.StringVar(&replay, "replay", "", "the staged replay that the run read (required)")
+	flags.StringVar(&out, "out", "", "the directory of the new result.json, summary.txt and tables of the times (required)")
+	if err := flags.Parse(args); err != nil || record == "" || replay == "" || out == "" {
+		fmt.Fprintln(stderr, "pace judge: -record, -replay and -out are required")
+		return 2
 	}
-	fmt.Fprintf(stderr, "pace run: loaded %d messages and %d list entries in %.1f s; the replica runs, giving up after %s\n", r.Load.Messages, r.Load.Lists, r.Load.Seconds, d.Plan.GiveUp)
-	if r.Run, err = fanouttest.RunReplica(ctx, d.Plan); err != nil {
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "pace judge: %v\n", err)
+		return 1
+	}
+	rec, err := pace.OpenRecord(record, replay)
+	if err != nil {
 		return fail(err)
 	}
-	stopDay()
-	r.Judged = fanouttest.Judge(r.Windows, r.Run)
-	_ = r.Settle([]string{"replica"})
-	summary, err := pace.Write(r, out)
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return fail(err)
+	}
+	summary, err := rec.Judge(processes, out)
 	fmt.Fprint(stdout, summary)
 	if err != nil {
 		return fail(err)
@@ -183,7 +216,7 @@ func replica(ctx context.Context, args []string, stderr io.Writer) int {
 		return fail(err)
 	}
 	const cgroup, status, meminfo = "/sys/fs/cgroup", "/proc/self/status", "/proc/meminfo"
-	limits := pace.Limits{GOMAXPROCS: runtime.GOMAXPROCS(0), Cores: map[string]string{}}
+	limits := pace.Limits{Cores: map[string]string{}, Procs: map[string]fanouttest.Procs{"replica": {GOMAXPROCS: runtime.GOMAXPROCS(0), Visible: runtime.NumCPU()}}}
 	before, err := pace.ReadCgroup(cgroup)
 	if err != nil {
 		return fail(err)
@@ -198,8 +231,23 @@ func replica(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	limits.SwapTotal = &swap
 	fmt.Fprintf(stderr, "pace replica: cpu.max %s, memory.max %s, memory.swap.max %q, host swap %d bytes, GOMAXPROCS %d, cores %s\n",
-		before.CPUMax, before.MemoryMax, before.MemorySwapMax, swap, limits.GOMAXPROCS, limits.Cores["replica"])
+		before.CPUMax, before.MemoryMax, before.MemorySwapMax, swap, limits.Procs["replica"].GOMAXPROCS, limits.Cores["replica"])
+	if err := writeJSON(limitsOut, limits); err != nil {
+		return fail(err)
+	}
+	if lacking := pace.JudgeLimits(limits, []string{"replica"}); len(lacking) > 0 {
+		return fail(fmt.Errorf("not started without its bound: %s", strings.Join(lacking, "; ")))
+	}
+	stopWatch, err := fanouttest.WatchMachine(ctx)
+	if err != nil {
+		return fail(err)
+	}
 	run, runErr := fanouttest.RunReplica(ctx, cfg)
+	use, err := stopWatch()
+	if err != nil {
+		return fail(err)
+	}
+	limits.Use = &use
 	after, err := pace.ReadCgroup(cgroup)
 	if err != nil {
 		return fail(err)
@@ -211,7 +259,11 @@ func replica(ctx context.Context, args []string, stderr io.Writer) int {
 	if runErr != nil {
 		return fail(runErr)
 	}
-	if err := writeJSON(out, run); err != nil {
+	record, err := json.Marshal(run)
+	if err != nil {
+		return fail(err)
+	}
+	if err := os.WriteFile(out, record, 0o644); err != nil {
 		return fail(err)
 	}
 	return 0

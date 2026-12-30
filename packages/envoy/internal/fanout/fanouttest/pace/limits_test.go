@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 )
 
 func writeFiles(t *testing.T, files map[string]string) string {
@@ -78,6 +80,7 @@ func boundLimits() Limits {
 		After:     reading(at.Add(10*time.Second), 16_000_000),
 		SwapTotal: &noSwap,
 		Cores:     map[string]string{"replica": "0-7", "nats n1": "0-7", "nats n2": "0-7", "nats n3": "0-7"},
+		Procs:     map[string]fanouttest.Procs{"replica": {GOMAXPROCS: 2, Visible: 8}, "nats n1": {GOMAXPROCS: 8, Visible: 8}, "nats n2": {GOMAXPROCS: 8, Visible: 8}, "nats n3": {GOMAXPROCS: 8, Visible: 8}},
 	}
 }
 
@@ -149,7 +152,7 @@ func TestJudgeLimitsFailsAMissingOrLooserBound(t *testing.T) {
 		name, want string
 		change     func(*Limits)
 	}{
-		{"no reading after the run", "after", func(l *Limits) { l.After = nil }},
+		{"no reading before the run", "before", func(l *Limits) { l.Before = nil }},
 		{"no CPU bound", "cpu.max", func(l *Limits) { l.Before.CPUMax = "max 100000" }},
 		{"three CPUs", "cpu.max", func(l *Limits) { l.After.CPUMax = "300000 100000" }},
 		{"an unreadable CPU bound", "cpu.max", func(l *Limits) { l.Before.CPUMax = "200000" }},

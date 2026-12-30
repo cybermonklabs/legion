@@ -82,6 +82,24 @@ func freePorts(n int) ([]int, error) {
 	return ports, nil
 }
 
+func memberConfig(name, listen, monitor, store string, fileStore int64, cluster string, routes []string) string {
+	return fmt.Sprintf(`server_name: %q
+listen: %q
+http: %q
+jetstream {
+  store_dir: %q
+  max_file_store: %d
+  sync_interval: always
+}
+cluster {
+  name: "fanout-pace"
+  listen: %q
+  no_advertise: true
+  routes: [ %s ]
+}
+`, name, listen, monitor, store, fileStore, cluster, strings.Join(routes, ", "))
+}
+
 func launchRig(ctx context.Context, cfg RigConfig, attempt int) (*Rig, error) {
 	ports, err := freePorts(9)
 	if err != nil {
@@ -99,17 +117,7 @@ func launchRig(ctx context.Context, cfg RigConfig, attempt int) (*Rig, error) {
 			r.Stop()
 			return nil, err
 		}
-		conf := fmt.Sprintf(`server_name: "n%d"
-listen: %q
-http: %q
-jetstream { store_dir: %q, max_file_store: %d }
-cluster {
-  name: "fanout-pace"
-  listen: %q
-  no_advertise: true
-  routes: [ %s ]
-}
-`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"), cfg.FileStore, address(ports[3*i+1]), strings.Join(routes, ", "))
+		conf := memberConfig(fmt.Sprintf("n%d", i+1), address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"), cfg.FileStore, address(ports[3*i+1]), routes)
 		path := filepath.Join(dir, "nats.conf")
 		if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
 			r.Stop()
@@ -134,15 +142,34 @@ cluster {
 		r.Monitors = append(r.Monitors, "http://"+address(ports[3*i+2]))
 		r.members, r.exited, r.logs = append(r.members, cmd), append(r.exited, exited), append(r.logs, log)
 	}
-	if err := r.awaitReady(ctx); err != nil {
-		r.Stop()
-		return nil, err
-	}
-	if err := r.awaitPlacement(ctx); err != nil {
-		r.Stop()
-		return nil, err
+	for _, ready := range []func(context.Context) error{r.awaitReady, r.requireSyncedWrites, r.awaitPlacement} {
+		if err := ready(ctx); err != nil {
+			r.Stop()
+			return nil, err
+		}
 	}
 	return r, nil
+}
+
+// requireSyncedWrites refuses a member that answers a write before it is on the disk. The hub's servers
+// sync each write, and a leader waits between two entries of a stream's Raft log only then.
+func (r *Rig) requireSyncedWrites(ctx context.Context) error {
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	for i, monitor := range r.Monitors {
+		var info struct {
+			Config struct {
+				SyncAlways bool `json:"sync_always"`
+			} `json:"config"`
+		}
+		if err := readJSON(ctx, client, monitor+"/jsz", &info); err != nil {
+			return fmt.Errorf("read whether member n%d syncs each write: %w", i+1, err)
+		}
+		if !info.Config.SyncAlways {
+			return fmt.Errorf("member n%d does not sync each write: every server of the rig needs sync_interval: always", i+1)
+		}
+	}
+	return nil
 }
 
 func (r *Rig) awaitPlacement(ctx context.Context) error {
@@ -244,6 +271,20 @@ func (r *Rig) metaLeader(client *http.Client) (string, bool, error) {
 func lastLines(output string, n int) string {
 	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+// Ended are the members that ended by themselves, and how.
+func (r *Rig) Ended() []string {
+	var ended []string
+	for i, exited := range r.exited {
+		select {
+		case err := <-exited:
+			exited <- err
+			ended = append(ended, fmt.Sprintf("n%d: %v", i+1, err))
+		default:
+		}
+	}
+	return ended
 }
 
 // Stop stops each member with SIGTERM, and with SIGKILL after 30 seconds, and closes its log.

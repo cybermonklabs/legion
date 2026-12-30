@@ -138,6 +138,34 @@ func (s *State) TakeOwner(ctx context.Context, slice int, process string, revisi
 	return owner, answer, err
 }
 
+// WriteBehind stores a session's behind mark under the slice's answered owner claim.
+func (s *State) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner Owner) (Answer, error) {
+	body, err := mark.Encode()
+	if err != nil {
+		return Answer{Outcome: Unknown}, err
+	}
+	return s.writeMark(ctx, slice, session, body, owner)
+}
+
+// EndBehind ends a session's behind mark under the slice's answered owner claim, with a delete marker
+// that lives one hour.
+func (s *State) EndBehind(ctx context.Context, slice int, session string, owner Owner) (Answer, error) {
+	return s.writeMark(ctx, slice, session, nil, owner)
+}
+
+func (s *State) writeMark(ctx context.Context, slice int, session string, body []byte, owner Owner) (Answer, error) {
+	key, err := native.FanoutBehindKey(slice, session)
+	if err != nil {
+		return Answer{Outcome: Unknown}, err
+	}
+	if owner.Revision == 0 || owner.Process == "" {
+		return Answer{Outcome: Unknown}, errors.New("state: a behind mark requires an answered owner claim")
+	}
+	condition, _ := native.FanoutOwnerKey(slice)
+	return s.write(ctx, key, body, condition, owner.Revision)
+}
+
+// write stores body under key, or a delete marker where body is nil.
 func (s *State) write(ctx context.Context, key string, body []byte, condition string, revision uint64) (Answer, error) {
 	defer s.lock(key)()
 	if condition != key {
@@ -165,6 +193,10 @@ func (s *State) writeLocked(ctx context.Context, key string, body []byte, condit
 	header := nats.Header{jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(revision, 10)}}
 	if strings.HasPrefix(key, "newest.") {
 		header.Set(jetstream.MsgTTLHeader, "144h")
+	}
+	if body == nil {
+		header.Set("KV-Operation", "DEL")
+		header.Set(jetstream.MsgTTLHeader, "1h")
 	}
 	if condition != key {
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, "$KV."+s.kv.Bucket()+"."+condition)

@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "day.go",
         "limits.go",
+        "record.go",
         "result.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/pace",
@@ -17,7 +18,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -37,7 +37,7 @@ go_test(
 # keep
 go_test(
     name = "pace_test",
-    size = "small",
+    size = "enormous",
     srcs = ["pace_test.go"],
     args = ["-test.v"],
     data = [
@@ -48,7 +48,7 @@ go_test(
         "//packages/envoy/internal/fanout/copywrite:copywrite.go",
         "//packages/envoy/internal/fanout/copywrite:faults/one-copy-in-flight.patch",
     ],
-    deadline = 60,
+    deadline = 14600,
     embed = [":pace"],
     env = {
         "PACE_NATS_SERVER": "$(rlocationpath :hub_nats_server)",

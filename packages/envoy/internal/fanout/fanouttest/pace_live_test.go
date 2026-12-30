@@ -5,10 +5,14 @@ package fanouttest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -54,6 +58,15 @@ func TestMakeStoresGivesTheLogTheSettingsFanoutRequires(t *testing.T) {
 	}
 }
 
+func readWindow(t *testing.T, staged *bytes.Buffer, a Arrangement) *Window {
+	t.Helper()
+	w, err := ReadWindow(staged, a)
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	return w
+}
+
 func TestTheDayKeepsItsOrderInALogThatTakesTheListsLate(t *testing.T) {
 	_, uri := testnats.Start(t)
 	ctx := testnats.Context(t)
@@ -69,6 +82,7 @@ func TestTheDayKeepsItsOrderInALogThatTakesTheListsLate(t *testing.T) {
 	if _, err := Stage(newStageFixture(t).inputs, &staged); err != nil {
 		t.Fatalf("Stage: %v", err)
 	}
+	w := readWindow(t, &staged, Arrangement{Name: "test", Span: 2 * time.Hour, Sets: 1, Faults: true})
 	conn := testnats.Connect(t, uri)
 	const reads = 2
 	quiet := conn.Stats().OutMsgs
@@ -78,7 +92,7 @@ func TestTheDayKeepsItsOrderInALogThatTakesTheListsLate(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		loaded, err := Load(ctx, conn, &staged, LoadConfig{})
+		loaded, err := Load(ctx, conn, w, LoadConfig{})
 		done <- result{loaded, err}
 	}()
 	for conn.Stats().OutMsgs <= quiet+reads {
@@ -111,9 +125,10 @@ func TestAStagedDayLoadsAtItsStoredSizesAndEverySliceOfTheReplicaPassesIt(t *tes
 	if _, err := Stage(newStageFixture(t).inputs, &staged); err != nil {
 		t.Fatalf("Stage: %v", err)
 	}
+	w := readWindow(t, &staged, Arrangement{Name: "test", Span: 2 * time.Hour, Sets: 1, Faults: true, Bars: RateBars})
 	conn := testnats.Connect(t, cluster.URL())
 	border := time.Now()
-	loaded, err := Load(ctx, conn, &staged, LoadConfig{})
+	loaded, err := Load(ctx, conn, w, LoadConfig{})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -158,11 +173,7 @@ func TestAStagedDayLoadsAtItsStoredSizesAndEverySliceOfTheReplicaPassesIt(t *tes
 		t.Fatalf("a has %d list entries in the log, want 4", len(writes))
 	}
 
-	windows := Windows(loaded, topology.FanoutSliceOf, native.FanoutSlices)
-	var marks []uint64
-	for _, w := range windows {
-		marks = append(marks, w.PrevSeq, w.LastSeq)
-	}
+	marks := []uint64{loaded.Seqs[0], loaded.Seqs[len(loaded.Seqs)-1]}
 	run, err := RunReplica(ctx, ReplicaConfig{
 		URLs: cluster.URLs(), Process: t.Name(), LogFirst: loaded.FirstSeq, LogLast: loaded.LastSeq,
 		Marks: marks, InstructionsFrom: border, GiveUp: time.Minute,
@@ -188,8 +199,123 @@ func TestAStagedDayLoadsAtItsStoredSizesAndEverySliceOfTheReplicaPassesIt(t *tes
 	if copies != 13 {
 		t.Fatalf("the replica wrote %d copies, want the listener's 13", copies)
 	}
-	judged := Judge(windows, run)
-	if len(judged.Replica) != len(windows) || judged.Replica[0].Seconds < 0 {
-		t.Fatalf("the replica's day was not measured: %+v", judged.Replica)
+	stored, err := ReadCopies(ctx, cluster.URLs())
+	if err != nil {
+		t.Fatalf("ReadCopies: %v", err)
+	}
+	judged, all := Judge(w, loaded, run, stored, nil)
+	if len(judged.Failures) != 0 || judged.Copies.Owed != 13 || judged.Copies.Stored != 13 || judged.Copies.Unowed != 0 || len(all) != 13 {
+		t.Fatalf("the day's copies in the stores: %+v with failures %q, want the listener's 13, each once and in order", judged.Copies, judged.Failures)
+	}
+}
+
+type heldMail struct {
+	jetstream.JetStream
+	subject  string
+	release  chan struct{}
+	reached  chan struct{}
+	oneReach sync.Once
+}
+
+func (h *heldMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	if strings.HasPrefix(msg.Subject, h.subject) {
+		h.oneReach.Do(func() { close(h.reached) })
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return h.JetStream.PublishMsg(ctx, msg, opts...)
+}
+
+func sameSlice(session string) string {
+	for i := 0; ; i++ {
+		if other := fmt.Sprintf("passing%d", i); topology.FanoutSliceOf(other) == topology.FanoutSliceOf(session) {
+			return other
+		}
+	}
+}
+
+func TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	ctx := testnats.Context(t)
+	if err := MakeStores(ctx, cluster.URLs(), 1<<20); err != nil {
+		t.Fatalf("MakeStores: %v", err)
+	}
+	held := "held"
+	passing := sameSlice(held)
+	topic := func(session string) string { return "notifications.agent." + session }
+	records := []ReplayRecord{
+		{List: &ReplayList{Time: stageDay, Session: held, Kind: ListKind, Topics: []string{topic(held)}}},
+		{List: &ReplayList{Time: stageDay, Session: passing, Kind: ListKind, Topics: []string{topic(passing)}}},
+	}
+	const lookAhead, messages = 10, 40
+	for i := range messages {
+		to := int32(1)
+		if i%15 == 0 {
+			to = 0
+		}
+		records = append(records, ReplayRecord{Message: &ReplayMessage{Seq: uint64(100 + i), Time: at(1), Subject: topic([]string{held, passing}[to]), Source: "agent", DataBytes: 600, To: []int32{to}}})
+	}
+	w := readWindow(t, replayOf(t, []string{held, passing}, records...), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
+	border := time.Now()
+	loaded, err := Load(ctx, testnats.Connect(t, cluster.URL()), w, LoadConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	mail := &heldMail{subject: native.SessionMailboxPrefix + held + ".", release: make(chan struct{}), reached: make(chan struct{})}
+	type result struct {
+		run ReplicaRun
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		run, err := RunReplica(ctx, ReplicaConfig{
+			URLs: cluster.URLs(), Process: t.Name(), LogFirst: loaded.FirstSeq, LogLast: loaded.LastSeq, InstructionsFrom: border, GiveUp: time.Minute, lookAhead: lookAhead,
+			mail: func(js jetstream.JetStream) jetstream.JetStream { mail.JetStream = js; return mail },
+		})
+		done <- result{run, err}
+	}()
+	<-mail.reached
+	reading, stop := context.WithTimeout(ctx, 15*time.Second)
+	defer stop()
+	if err := AwaitPlaces(reading, cluster.URLs(), loaded.LastSeq); err != nil {
+		t.Fatalf("a session that holds its first copy keeps its slice from reading on: %v", err)
+	}
+	stored, err := ReadCopies(ctx, cluster.URLs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != messages-3 {
+		t.Fatalf("%d copies are stored while %s holds its first, want the %d of %s", len(stored), held, messages-3, passing)
+	}
+	close(mail.release)
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("RunReplica: %v", r.err)
+	}
+	if stored, err = ReadCopies(ctx, cluster.URLs()); err != nil {
+		t.Fatal(err)
+	}
+	judged, _ := Judge(w, loaded, r.run, stored, nil)
+	if len(judged.Failures) != 0 || judged.Copies.Stored != messages {
+		t.Fatalf("copies after the held one is let go: %+v with failures %q, want all %d once and in order", judged.Copies, judged.Failures, messages)
+	}
+	slice := r.run.Slices[topology.FanoutSliceOf(held)]
+	if slice.MarkedBehind[held] == 0 || slice.MarkedBehind[passing] != 0 || slice.StillBehind != 0 || slice.KeptPeakBytes == 0 {
+		t.Fatalf("the slice of %s: marked %v, %d still behind, %d bytes kept; want %s alone marked, and its mark ended", held, slice.MarkedBehind, slice.StillBehind, slice.KeptPeakBytes, held)
+	}
+}
+
+func TestRigRefusesServersWhoseLeadersDoNotWait(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := &Rig{URLs: cluster.URLs()}
+	for _, server := range cluster.Servers {
+		rig.Monitors = append(rig.Monitors, server.MonitorURL())
+	}
+	_, err := rig.RequireLeaderWait(testnats.Context(t))
+	if err == nil || !strings.Contains(err.Error(), "lack the leader's wait") {
+		t.Fatalf("servers that do not sync each write, and so do not wait: %v, want a refusal", err)
 	}
 }

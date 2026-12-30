@@ -21,6 +21,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "behind_live_test.go",
         "reads_live_test.go",
         "size_live_test.go",
         "state_live_test.go",

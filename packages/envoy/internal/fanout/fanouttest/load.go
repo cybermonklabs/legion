@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"time"
 
@@ -19,37 +18,46 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// LoadConfig bounds what Load writes.
+// LoadConfig is how Load writes a window.
 type LoadConfig struct {
-	Until    time.Duration
+	// InFlight is how many messages wait for the log's answer at a time, for a load that does not keep the
+	// day's pace.
 	InFlight int
+	// Standing is called once the lists in force at the window's start are stored, and before its first
+	// message, with the log's last number.
+	Standing func(ctx context.Context, last uint64) error
 }
 
-// Loaded is what Load wrote: the log's numbers that the replay took and, for each message of the
-// day in log order, its stored time in the day and its number in the rig's log, and the sessions
-// the listener had for it.
+// Loaded is what Load wrote: the numbers of the log that the window took and, for each of its
+// messages in order, the log number of its first set, which the other sets' follow.
 type Loaded struct {
-	Header            ReplayHeader
-	End               time.Time
 	FirstSeq, LastSeq uint64
 	Messages, Lists   int64
 	Grown             int64
 	Seconds           float64
-	Times             []int64
 	Seqs              []uint64
-	ToStart           []int32
-	To                []int32
+	// Ended is when the log had stored the last message, or when an error ended the load.
+	Ended time.Time
+	// Sent is when the last set of each message was written, in nanoseconds after Began.
+	Sent []int64
+	// Began is when the messages started, at the window's Start for a load that keeps the day's pace.
+	Began time.Time
 }
 
-var errLoaded = errors.New("loaded up to the bound")
-
-// Load writes the replay into the rig's log in order, with each publish acknowledged. Fixture
-// list entries precede the messages they govern. Envelope messages keep their stored size, source,
-// subject, forwarding class and header names. Records with no source remain unreadable at their
-// stored size; the capture also includes control objects that are not message envelopes.
-func Load(ctx context.Context, conn *nats.Conn, replay io.Reader, cfg LoadConfig) (*Loaded, error) {
+// Load writes the window into the rig's log in order, with each publish acknowledged. A load that keeps
+// the day's pace waits for no answer before its next message. No message is sent again, since that would
+// change the order of the log: a refused one, or one with no answer, ends the load, and Load gives what
+// it wrote until then beside the error. It writes the lists in force at the start, and then each message
+// and list as many times as the arrangement has sets.
+// Envelope messages keep their stored size, source, subject, forwarding class and header names.
+// Records with no source remain unreadable at their stored size; the capture also includes control
+// objects that are not message envelopes.
+func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loaded, error) {
 	if cfg.InFlight <= 0 {
 		cfg.InFlight = 4096
+	}
+	if w.Arrangement.Paced {
+		cfg.InFlight = max(cfg.InFlight, w.Arrangement.Sets*(len(w.Standing)+len(w.Records)))
 	}
 	js, err := jetstream.New(conn, jetstream.WithPublishAsyncMaxPending(cfg.InFlight))
 	if err != nil {
@@ -66,105 +74,222 @@ func Load(ctx context.Context, conn *nats.Conn, replay io.Reader, cfg LoadConfig
 	if err != nil {
 		return nil, err
 	}
-	loaded := &Loaded{FirstSeq: info.State.LastSeq + 1, LastSeq: info.State.LastSeq, ToStart: []int32{0}}
-	began := time.Now()
-	lastOn := map[string]uint64{}
-	var queue []jetstream.PubAckFuture
-	var cutoff int64
-	settle := func(keep int) error {
-		for len(queue) > keep {
-			future := queue[0]
-			queue = queue[1:]
-			select {
-			case ack := <-future.Ok():
-				want := loaded.LastSeq - uint64(len(queue))
-				if ack.Stream != bus.Stream || ack.Sequence != want {
-					return fmt.Errorf("the log stored %s at %s %d, want %s %d", future.Msg().Subject, ack.Stream, ack.Sequence, bus.Stream, want)
-				}
-			case err := <-future.Err():
-				return fmt.Errorf("publish %s: %w", future.Msg().Subject, err)
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return nil
+	l := newLoader(ctx, js, w, cfg.InFlight, info.State.LastSeq)
+	if err := l.standing(); err != nil {
+		return nil, err
 	}
-	send := func(msg *nats.Msg) error {
-		if err := settle(cfg.InFlight - 1); err != nil {
+	if cfg.Standing != nil {
+		if err := l.settle(0); err != nil {
+			return nil, err
+		}
+		if err := cfg.Standing(ctx, l.loaded.LastSeq); err != nil {
+			return nil, err
+		}
+	}
+	err = l.records()
+	l.loaded.Ended = time.Now()
+	l.loaded.Seconds = l.loaded.Ended.Sub(l.loaded.Began).Seconds()
+	return l.loaded, err
+}
+
+type loader struct {
+	ctx      context.Context
+	js       jetstream.JetStream
+	w        *Window
+	inFlight int
+	queue    []jetstream.PubAckFuture
+	lastOn   map[string]uint64
+	writes   map[string]string
+	sessions map[string]bool
+	pad      []byte
+	loaded   *Loaded
+}
+
+func newLoader(ctx context.Context, js jetstream.JetStream, w *Window, inFlight int, last uint64) *loader {
+	l := &loader{ctx: ctx, js: js, w: w, inFlight: inFlight, lastOn: map[string]uint64{}, writes: map[string]string{},
+		sessions: map[string]bool{}, pad: bytes.Repeat([]byte{'x'}, 2<<20), loaded: &Loaded{FirstSeq: last + 1, LastSeq: last}}
+	for _, session := range w.Sessions {
+		l.sessions[session] = true
+	}
+	return l
+}
+
+func (l *loader) standing() error {
+	for _, list := range l.w.Standing {
+		if err := l.list(list); err != nil {
 			return err
 		}
-		future, err := js.PublishMsgAsync(msg, jetstream.WithRetryAttempts(0))
-		if err != nil {
-			return fmt.Errorf("publish %s: %w", msg.Subject, err)
-		}
-		queue = append(queue, future)
-		loaded.LastSeq++
-		lastOn[msg.Subject] = loaded.LastSeq
-		return nil
 	}
-	pad := bytes.Repeat([]byte{'x'}, 2<<20)
-	writes := map[string]string{}
-	header, _, err := ReadReplay(replay, func(r ReplayRecord) error {
-		switch {
-		case r.Header != nil:
-			if cfg.Until > 0 {
-				cutoff = r.Header.From.Add(cfg.Until).UnixNano()
+	return nil
+}
+
+// records writes the window's messages and lists, each at its own time where the arrangement keeps the
+// day's pace, and returns once the log stored them all.
+func (l *loader) records() error {
+	l.loaded.Began = time.Now()
+	for _, r := range l.w.Records {
+		if l.w.Arrangement.Paced {
+			var at time.Time
+			if r.List != nil {
+				at = r.List.Time
+			} else {
+				at = r.Message.Time
 			}
-			return nil
-		case r.List != nil:
-			if cutoff != 0 && r.List.Time.UnixNano() >= cutoff {
-				return nil
+			select {
+			case <-time.After(time.Until(l.loaded.Began.Add(at.Sub(l.w.Start)))):
+			case <-l.ctx.Done():
+				return l.ctx.Err()
 			}
-			write := fmt.Sprintf("%032x", loaded.Lists+1)
-			msg, err := listMessage(*r.List, write, writes[r.List.Session])
-			if err != nil {
+		}
+		var err error
+		if r.List != nil {
+			err = l.list(*r.List)
+		} else {
+			err = l.message(*r.Message)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return l.settle(0)
+}
+
+// settle takes the log's answers in order until at most keep are open, and waits for them.
+func (l *loader) settle(keep int) error {
+	for len(l.queue) > keep {
+		future := l.queue[0]
+		select {
+		case ack := <-future.Ok():
+			if err := l.answered(future, ack, nil); err != nil {
 				return err
 			}
-			writes[r.List.Session] = write
-			loaded.Lists++
-			return send(msg)
+		case err := <-future.Err():
+			return l.answered(future, nil, err)
+		case <-time.After(answerWithin):
+			return fmt.Errorf("the log gave no answer in %s to %s, which would be its number %d", answerWithin, future.Msg().Subject, l.loaded.LastSeq-uint64(len(l.queue)-1))
+		case <-l.ctx.Done():
+			return l.ctx.Err()
+		}
+	}
+	return nil
+}
+
+// collect takes the answers that are there, and waits for none.
+func (l *loader) collect() error {
+	for len(l.queue) > 0 {
+		future := l.queue[0]
+		select {
+		case ack := <-future.Ok():
+			if err := l.answered(future, ack, nil); err != nil {
+				return err
+			}
+		case err := <-future.Err():
+			return l.answered(future, nil, err)
 		default:
-			m := *r.Message
-			if cutoff != 0 && m.Time.UnixNano() >= cutoff {
-				return errLoaded
+			return nil
+		}
+	}
+	return nil
+}
+
+func (l *loader) answered(future jetstream.PubAckFuture, ack *jetstream.PubAck, err error) error {
+	want := l.loaded.LastSeq - uint64(len(l.queue)-1)
+	if err != nil {
+		return fmt.Errorf("the log refused %s, which would be its number %d: %w", future.Msg().Subject, want, err)
+	}
+	if ack.Stream != bus.Stream || ack.Sequence != want {
+		return fmt.Errorf("the log stored %s at %s %d, want %s %d", future.Msg().Subject, ack.Stream, ack.Sequence, bus.Stream, want)
+	}
+	l.queue = l.queue[1:]
+	return nil
+}
+
+func (l *loader) send(msg *nats.Msg) error {
+	if err := l.settle(l.inFlight - 1); err != nil {
+		return err
+	}
+	if err := l.collect(); err != nil {
+		return err
+	}
+	future, err := l.js.PublishMsgAsync(msg, jetstream.WithRetryAttempts(0))
+	if err != nil {
+		return fmt.Errorf("publish %s: %w", msg.Subject, err)
+	}
+	l.queue = append(l.queue, future)
+	l.loaded.LastSeq++
+	l.lastOn[msg.Subject] = l.loaded.LastSeq
+	return nil
+}
+
+func (l *loader) list(list ReplayList) error {
+	sets := l.w.Arrangement.Sets
+	for set := range sets {
+		of := ReplayList{Session: SetName(list.Session, set, sets), Kind: list.Kind, Topics: make([]string, len(list.Topics))}
+		for i, topic := range list.Topics {
+			var err error
+			if of.Topics[i], err = l.subject(topic, set); err != nil {
+				return fmt.Errorf("a topic of %s: %w", list.Session, err)
 			}
-			msg, grown, err := dayMessage(m, lastOn, pad)
-			if err != nil {
-				return err
-			}
-			if last := lastOn[m.Subject]; last != 0 && msg.Header.Get(native.HeaderNatsExpectedLastSubjectSequence) != "" {
-				if err := settle(int(loaded.LastSeq - last)); err != nil {
+		}
+		l.loaded.Lists++
+		write := fmt.Sprintf("%032x", l.loaded.Lists)
+		msg, err := listMessage(of, write, l.writes[of.Session])
+		if err != nil {
+			return err
+		}
+		l.writes[of.Session] = write
+		if err := l.send(msg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *loader) message(m ReplayMessage) error {
+	sets := l.w.Arrangement.Sets
+	for set := range sets {
+		of, id := m, "pace-"+strconv.FormatUint(m.Seq, 10)
+		if sets > 1 {
+			id = "p" + strconv.Itoa(set) + "-" + strconv.FormatUint(m.Seq, 10)
+		}
+		var err error
+		if of.Subject, err = l.subject(m.Subject, set); err != nil {
+			return fmt.Errorf("message %d: %w", m.Seq, err)
+		}
+		msg, grown, err := dayMessage(of, id, l.lastOn[of.Subject], l.pad)
+		if err != nil {
+			return err
+		}
+		if msg.Header.Get(native.HeaderNatsExpectedLastSubjectSequence) != "" {
+			if l.w.Arrangement.NoConditions {
+				msg.Header.Set(native.HeaderNatsExpectedLastSubjectSequence, "")
+			} else if last := l.lastOn[of.Subject]; !l.w.Arrangement.Paced && last != 0 {
+				if err := l.settle(int(l.loaded.LastSeq - last)); err != nil {
 					return err
 				}
 			}
-			if grown {
-				loaded.Grown++
-			}
-			if err := send(msg); err != nil {
-				return err
-			}
-			loaded.Messages++
-			loaded.Times = append(loaded.Times, m.Time.UnixNano())
-			loaded.Seqs = append(loaded.Seqs, loaded.LastSeq)
-			loaded.To = append(loaded.To, m.To...)
-			loaded.ToStart = append(loaded.ToStart, int32(len(loaded.To)))
-			return nil
 		}
-	})
-	if err != nil && !errors.Is(err, errLoaded) {
-		return nil, err
+		if grown {
+			l.loaded.Grown++
+		}
+		if err := l.send(msg); err != nil {
+			return err
+		}
+		if set == 0 {
+			l.loaded.Seqs = append(l.loaded.Seqs, l.loaded.LastSeq)
+		}
 	}
-	if err := settle(0); err != nil {
-		return nil, err
-	}
-	loaded.Header = header
-	loaded.End = header.To
-	if cfg.Until > 0 && header.From.Add(cfg.Until).Before(header.To) {
-		loaded.End = header.From.Add(cfg.Until)
-	}
-	loaded.Seconds = time.Since(began).Seconds()
-	return loaded, nil
+	l.loaded.Messages++
+	l.loaded.Sent = append(l.loaded.Sent, time.Since(l.loaded.Began).Nanoseconds())
+	return nil
 }
+
+func (l *loader) subject(subject string, set int) (string, error) {
+	return setSubject(subject, set, l.w.Arrangement.Sets, func(token string) bool { return l.sessions[token] })
+}
+
+// answerWithin is far above the time in which a server that runs answers a write.
+const answerWithin = time.Minute
 
 const (
 	listsPoll                                  = 50 * time.Millisecond
@@ -206,8 +331,7 @@ func listMessage(list ReplayList, write, before string) (*nats.Msg, error) {
 
 const deadLetterKeyPrefix = "envoy.dead-letter."
 
-func dayMessage(m ReplayMessage, lastOn map[string]uint64, pad []byte) (*nats.Msg, bool, error) {
-	id := "pace-" + strconv.FormatUint(m.Seq, 10)
+func dayMessage(m ReplayMessage, id string, last uint64, pad []byte) (*nats.Msg, bool, error) {
 	envelope := listenerwire.Envelope{EventID: id, Source: m.Source, SourceEventID: id, Topic: m.Subject, DedupeKey: id, IssuedAt: m.Time.UnixMilli(), PayloadSummary: "x", TraceID: id}
 	switch m.RoleForward {
 	case "":
@@ -250,7 +374,7 @@ func dayMessage(m ReplayMessage, lastOn map[string]uint64, pad []byte) (*nats.Ms
 		case jetstream.ExpectedStreamHeader:
 			msg.Header.Set(name, bus.Stream)
 		case native.HeaderNatsExpectedLastSubjectSequence:
-			msg.Header.Set(name, strconv.FormatUint(lastOn[m.Subject], 10))
+			msg.Header.Set(name, strconv.FormatUint(last, 10))
 		case bus.KeptSinceHeader:
 			msg.Header.Set(name, strconv.FormatInt(m.Time.UnixMilli(), 10))
 		default:

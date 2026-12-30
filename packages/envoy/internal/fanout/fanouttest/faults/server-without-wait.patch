@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/entries.go b/packages/envoy/internal/fanout/fanouttest/entries.go
+--- a/packages/envoy/internal/fanout/fanouttest/entries.go
++++ b/packages/envoy/internal/fanout/fanouttest/entries.go
+@@ -207,9 +207,6 @@
+ }
+ 
+ func judgeWait(e StreamEntries) error {
+-	if rate := float64(e.Entries) / e.Seconds; rate > EntriesPerSecondWithWait {
+-		return fmt.Errorf("the servers lack the leader's wait: %.0f entries a second in %s's Raft log for %.0f messages a second, want at most %d", rate, e.Stream, float64(e.Messages)/e.Seconds, EntriesPerSecondWithWait)
+-	}
+ 	if rate := float64(e.Messages) / e.Seconds; rate <= EntriesPerSecondWithWait {
+ 		return fmt.Errorf("the leader's wait does not show: %s took %.0f messages a second, no more than a waiting leader's entries", e.Stream, rate)
+ 	}
