@@ -19,16 +19,20 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createProject,
   patchIssue,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { indexedBlockAsk } from "./editor";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { sql } from "./psql";
 import { SPLIT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -556,6 +560,199 @@ for (const { link, reach, where, windows } of [
     }
   });
 }
+
+const LONG_TITLE =
+  "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
+
+interface TitledItem extends Item {
+  readonly assigns: boolean;
+  readonly at: string;
+  readonly dismisses: boolean;
+  readonly snoozes: boolean;
+}
+
+async function seedTitled(
+  title: string,
+  facts: { readonly owned: boolean; readonly priority?: number; readonly urgency: string }
+): Promise<TitledItem[]> {
+  const { owned, priority, urgency } = facts;
+  const issue = await createIssue({
+    assignee: "alice",
+    force: true,
+    project: "INFRA",
+    spec: `# Move order\n\n:::ask{#move-order urgency="${urgency}" multiple="false"}\nWhich one moves first?\n\n- The mirror: It holds no lease.\n- The ledger: It holds every lease.\n:::\n`,
+    title,
+  });
+  if (priority !== undefined) await patchIssue(issue.key, { priority });
+  const question = await createAsk(
+    issue.key,
+    { options: OPTIONS, question: "Keep retrying a refused lease?" },
+    asTester
+  );
+  const decision = await indexedBlockAsk(issue.key, "move-order");
+  const approval = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The plan." }, asTester)
+  ).ask;
+  const asked = await createAsk(issue.key, { question: "Hand the lease back?" }, asTester);
+  await createComment(issue.key, { ask_id: asked.id, body: "Is it measured?" }, { login: "alice" });
+  await createComment(issue.key, { ask_id: asked.id, body: "Yes, 23 minutes." }, asTester);
+  const thread = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  const asks = [question, decision, approval, asked].map(({ id }) => sqlLiteral(id));
+  await sql(`UPDATE asks SET urgency = ${sqlLiteral(urgency)} WHERE id IN (${asks.join(", ")})`);
+  if (!owned) await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+  const of = owned ? "an issue with no priority" : "an issue with no owner";
+  const ask = (kind: string, id: string): TitledItem => ({
+    assigns: !owned,
+    at: `${kind} of ${of}`,
+    card: `[data-ask-card="${id}"]`,
+    dismisses: false,
+    issueKey: issue.key,
+    row: id,
+    snoozes: true,
+    thread: id,
+  });
+  return [
+    ask("a question", question.id),
+    ask("a decision", decision.id),
+    ask("an approval", approval.id),
+    {
+      ...ask("a question's thread", asked.id),
+      card: "article",
+      dismisses: true,
+      row: replyRowId(asked.id),
+    },
+    {
+      ...ask("a thread", thread),
+      assigns: false,
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      dismisses: true,
+      row: replyRowId(thread),
+      snoozes: false,
+    },
+  ];
+}
+
+async function seedLongTitles(): Promise<TitledItem[]> {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  await sql("UPDATE projects SET next_number = 6758 WHERE key = 'INFRA'");
+  return [
+    ...(await seedTitled(LONG_TITLE, { owned: false, priority: 1, urgency: "high" })),
+    ...(await seedTitled(LONG_TITLE, { owned: true, urgency: "blocking" })),
+  ];
+}
+
+interface ControlsLine {
+  readonly assign: readonly string[];
+  readonly clear: boolean;
+  readonly lines: number;
+  readonly names: readonly string[];
+}
+
+function readControlsLine(card: Locator): Promise<ControlsLine> {
+  return card.evaluate((frame) => {
+    const controls = frame.querySelector<HTMLElement>("[data-ask-head-controls]");
+    if (controls === null) throw new Error("the head draws no controls");
+    const box = (node: Element) => node.getBoundingClientRect();
+    const drawn = [...controls.querySelectorAll("a, button")].filter((control) =>
+      control.checkVisibility()
+    );
+    const row = controls
+      .querySelector("[data-ask-more-menu] [data-inbox-assign]")
+      ?.closest("[data-ask-more-menu] > *");
+    const inMenu = row != null && getComputedStyle(row).display !== "none";
+    const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
+    const band = box(controls);
+    const apart = (a: DOMRect, b: DOMRect) =>
+      a.right <= b.left + 0.5 ||
+      b.right <= a.left + 0.5 ||
+      a.bottom <= b.top + 0.5 ||
+      b.bottom <= a.top + 0.5;
+    return {
+      assign: [...(inHead ? ["head"] : []), ...(inMenu ? ["More"] : [])],
+      clear: drawn.every(
+        (control, at) =>
+          box(control).left >= band.left - 0.5 &&
+          box(control).right <= band.right + 0.5 &&
+          drawn.slice(at + 1).every((other) => apart(box(control), box(other)))
+      ),
+      lines: new Set(
+        drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
+      ).size,
+      names: drawn.map(
+        (control) => control.getAttribute("aria-label") ?? control.textContent ?? ""
+      ),
+    };
+  });
+}
+
+// SLOW(>=2s): one question seeded, then opened in its issue's Threads tab at three widths, with a mouse and with a finger.
+test("in an issue's Threads tab the controls of an unowned question's head stand clear of each other on one line with Pin, and Assign to me among them only where it fits", async ({
+  browser,
+}) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const [question] = await seedTitled(LONG_TITLE, { owned: false, priority: 1, urgency: "high" });
+  if (question === undefined) throw new Error("no question was seeded");
+  for (const pointer of ["mouse", "finger"] as const) {
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      for (const [width, assign] of [
+        [1024, "More"],
+        [1440, pointer === "mouse" ? "head" : "More"],
+        [1728, "head"],
+      ] as const) {
+        const at = `${width} px with a ${pointer}`;
+        await page.setViewportSize({ height: 900, width });
+        const card = await openInThreadsTab(page, question);
+        await expect(card.locator("[data-card-pin]"), `${at}: Pin in the head`).toBeVisible();
+        await frames(page, 4);
+        const { assign: assigns, clear, lines, names } = await readControlsLine(card);
+        expect
+          .soft({ assigns, clear, lines }, `${at}: the head's line of ${names.join(", ")}`)
+          .toEqual({ assigns: [assign], clear: true, lines: 1 });
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+const HEAD_PLACES = {
+  assign: "[data-head-assign]",
+  dismiss: "[data-inbox-dismiss]",
+  kind: "[data-ask-kind]",
+  more: "[data-ask-more]",
+  priority: "[data-ask-head-priority]",
+  snooze: "[data-inbox-snooze]",
+  status: "[data-ask-head-status]",
+  title: "[data-card-issue-title]",
+  urgency: "[data-ask-head-urgency]",
+} as const;
+
+// SLOW(>=2s): ten items seeded, the asks nobody owns each opened at two widths until nothing is redrawn for a second.
+test("nothing in the head of an ask nobody owns moves between its first drawing and the settled one, with Assign to me beside Snooze and in More", async ({
+  page,
+}, testInfo) => {
+  const items = (await seedLongTitles()).filter(({ assigns }) => assigns);
+  const numbers: Record<string, number> = {};
+  await watchParts(page, { ...CARD_PARTS, ...HEAD_PLACES });
+  try {
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const item of items) {
+        const at = `${width} px, ${item.at}`;
+        await openItem(page, item, "/?assignee=everyone");
+        const drawn = await settledParts(page, at);
+        expect.soft(Object.keys(drawn), `${at}: the parts drawn`).toContain("title");
+        for (const [part, moved] of Object.entries(expectOnePlaceEach(drawn, at))) {
+          numbers[`${at} ${part}`] = moved;
+        }
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "unowned");
+  }
+});
 
 const QUESTION_WIDTHS = [390, SPLIT_WIDTH - 1, SPLIT_WIDTH, 1180, 1440, 2560] as const;
 
