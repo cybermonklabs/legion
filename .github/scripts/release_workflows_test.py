@@ -2463,60 +2463,46 @@ esac
 
     def test_bundled_dependency_does_not_shadow_root_version(self):
         """The previous-tarball version must come from the archive root
-        manifest, not from a bundled dependency's package.json that
-        ``find -print -quit`` might reach first on some filesystems."""
+        manifest, not from a bundled dependency's package.json."""
         workspace = self.work / "bundled-version"
         workspace.mkdir()
         pkg = workspace / "pkg"
         pkg.mkdir()
-        (pkg / "package.json").write_text(json.dumps({
-            "name": "@test/bundled-ver",
-            "version": "1.0.0",
-            "files": ["index.js"],
-            "dependencies": {"fake-bundled": "1.0.0"},
-            "bundledDependencies": ["fake-bundled"],
-        }))
+        manifest = '{"name":"@test/bundled-ver","version":"1.0.0","files":["index.js"],"dependencies":{"fake-bundled":"1.0.0"},"bundledDependencies":["fake-bundled"]}'
+        stamped = subprocess.run(
+            ["jq", "--arg", "v", "1.0.0", ".version = $v"],
+            input=manifest, capture_output=True, text=True, check=True)
+        (pkg / "package.json").write_text(stamped.stdout)
         (pkg / "index.js").write_text("module.exports = 1;\n")
         bundled = pkg / "node_modules" / "fake-bundled"
         bundled.mkdir(parents=True)
         (bundled / "package.json").write_text(json.dumps({
-            "name": "fake-bundled",
-            "version": "9.9.9",
-        }))
+            "name": "fake-bundled", "version": "9.9.9"}))
         (bundled / "index.js").write_text("module.exports = 'bundled';\n")
 
-        # Previous tarball at the SAME root version (1.0.0) but with a
-        # bundled dependency whose own version is 9.9.9.  The decision
-        # script stamps the head copy with the version it reads from
-        # the previous tarball.  Correct read (root 1.0.0) produces
-        # matching stamps and "unchanged".  Wrong read (bundled 9.9.9)
-        # mismatches the head's 1.0.0 stamp and produces "changed".
-        prev_pkg = workspace / "prev"
-        prev_pkg.mkdir()
-        (prev_pkg / "package.json").write_text(json.dumps({
-            "name": "@test/bundled-ver",
-            "version": "1.0.0",
-            "files": ["index.js"],
-            "dependencies": {"fake-bundled": "1.0.0"},
-            "bundledDependencies": ["fake-bundled"],
-        }))
-        (prev_pkg / "index.js").write_text("module.exports = 1;\n")
-        prev_bundled = prev_pkg / "node_modules" / "fake-bundled"
-        prev_bundled.mkdir(parents=True)
-        (prev_bundled / "package.json").write_text(json.dumps({
-            "name": "fake-bundled",
-            "version": "9.9.9",
-        }))
-        (prev_bundled / "index.js").write_text("module.exports = 'bundled';\n")
         pack_dest = workspace / "prev-pack"
         pack_dest.mkdir()
         pack_result = subprocess.run(
             ["bun", "pm", "pack", "--destination", str(pack_dest)],
-            capture_output=True, text=True, cwd=str(prev_pkg))
+            capture_output=True, text=True, cwd=str(pkg))
         self.assertEqual(pack_result.returncode, 0,
-                         f"bun pm pack for prev failed: {pack_result.stderr}")
+                         f"bun pm pack failed: {pack_result.stderr}")
         prev_tarball = list(pack_dest.glob("*.tgz"))
         self.assertTrue(prev_tarball, "bun pm pack produced no tarball")
+
+        # Verify the archive carries both manifests at their intended
+        # versions: root at 1.0.0, bundled dep at 9.9.9.
+        with tarfile.open(prev_tarball[0]) as tf:
+            root_ver = json.loads(
+                tf.extractfile("package/package.json").read()
+            )["version"]
+            bundled_ver = json.loads(
+                tf.extractfile(
+                    "package/node_modules/fake-bundled/package.json"
+                ).read()
+            )["version"]
+        self.assertEqual(root_ver, "1.0.0")
+        self.assertEqual(bundled_ver, "9.9.9")
 
         result = subprocess.run(
             ["bash", str(SCRIPTS / "release-pack-decision.sh"),
@@ -2526,8 +2512,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         decision = result.stdout.strip().split("\n")[-1]
         self.assertEqual(decision, "unchanged",
-                         "bundled dep's version shadowed the root manifest; "
-                         "expected unchanged (identical content at 1.0.0)")
+                         "version stamp read from a bundled dependency")
 
 
     def test_already_published_e404_fails_plan(self):

@@ -89,10 +89,7 @@ hash_tarball() {
 }
 
 # For --previous-tarball, read the version from the archive root
-# manifest so the isolated copy is stamped to the same value.  npm and
-# bun tarballs always extract under a ``package/`` prefix; never use
-# filesystem traversal to choose the manifest because bundled
-# dependencies add their own package.json files.
+# manifest so the isolated copy is stamped to the same value.
 if [ -n "$previous_tarball" ]; then
   prev_extract="$work/prev-version"
   mkdir -p "$prev_extract"
