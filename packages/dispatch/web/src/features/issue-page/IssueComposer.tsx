@@ -22,9 +22,11 @@ import {
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
+import { PlainText } from "../refs/plain-text";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AgentStateWords } from "../refs/SessionName";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
@@ -315,6 +317,9 @@ function WriteLine({
   writer: OutlineWriter;
 }): ReactNode {
   const { reply, statement } = writer;
+  const held = useHeldSend(writer.sendKey);
+  const refusedHere =
+    reply !== null && held?.status === "refused" && held.request.replyTo?.id === reply.id;
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   const anchor = useMemo(
@@ -388,7 +393,12 @@ function WriteLine({
           },
     target:
       aim === undefined ? undefined : (
-        <TargetNamed author={aim.author} doing={CONTROL_LABELS.replying_to} kind={aim.kind} />
+        <TargetNamed
+          answers={refusedHere ? reply.excerpt : undefined}
+          author={aim.author}
+          doing={CONTROL_LABELS.replying_to}
+          kind={aim.kind}
+        />
       ),
     uploadedUnanswered: ANSWER_LINES.uploaded_unanswered,
     uploading: ANSWER_LINES.uploading,
@@ -500,10 +510,12 @@ function EditLine({
 }
 
 function TargetNamed({
+  answers,
   author,
   doing,
   kind,
 }: {
+  answers?: string;
   author: Actor | undefined;
   doing: string;
   kind: NodeType;
@@ -520,6 +532,15 @@ function TargetNamed({
         </>
       )}
       <span {...pageChrome}>{NODE_TYPE_NAMES[kind]}</span>
+      {answers === undefined ? null : (
+        <>
+          {" "}
+          <span aria-hidden="true">{CONTROL_LABELS.target_separator}</span>{" "}
+          <PlainText markdown={answers} taskComments={WHOLE_TEXT}>
+            {(words) => words ?? answers}
+          </PlainText>
+        </>
+      )}
     </>
   );
 }
