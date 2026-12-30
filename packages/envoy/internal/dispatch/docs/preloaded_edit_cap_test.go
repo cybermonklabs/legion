@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -245,5 +246,58 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	}
 	if now := historyCountOf(t, service, artifactID); now != history {
 		t.Fatalf("the refused parked update changed history from %+v to %+v", history, now)
+	}
+}
+
+//nolint:paralleltest // it holds a million-struct room and two copies of it; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+func TestAnEditOfAnOpenDocumentIsJudgedOnTheRunsOfANewCopy(t *testing.T) {
+	const typists = 32
+	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	service.leaveOwedOnStop = true
+	holdRoomsResident(t, service)
+	persist := loads.VersionedStore.(*PgVersioned)
+	appendStructsUpTo(t, persist, artifactID, maxUpdateItems-2*typists)
+	var writers []*crdt.Doc
+	types := func(typist int) []byte {
+		doc := writers[typist]
+		run, before := doc.GetText(fmt.Sprintf("keystrokes-%d", typist)), doc.StateVector()
+		doc.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+		return crdt.EncodeStateAsUpdateV1(doc, before)
+	}
+	for typist := range typists {
+		writers = append(writers, crdt.New())
+		appendUpdates(t, persist, artifactID, types(typist))
+	}
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("open the document: %v", err)
+	}
+	loaded, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+	if err != nil {
+		t.Fatalf("the copy before the lock: %v", err)
+	}
+	defer release()
+	room := service.srv.GetDoc(artifactID)
+	for typist := range typists {
+		if err := crdt.ApplyUpdateV1(room, types(typist), "peer"); err != nil {
+			t.Fatalf("typist %d types into the room: %v", typist, err)
+		}
+	}
+	waitForLandedAppends(t, service, artifactID)
+	err = joinedWriteContext(loaded, service, func(joined context.Context) error {
+		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Added paragraph.\n"}}, preloadedAgent, nil); err != nil {
+			return err
+		}
+		write := joinedLiveWrite(joined, artifactID)
+		joinedRuns := write.fork.Clone(documentCopyOptions(maxUpdateItems)...).StructCount()
+		if kept := write.fork.StructCount(); kept <= maxUpdateItems || joinedRuns > maxUpdateItems {
+			t.Fatalf("the edit's document holds %d structs and a new copy of it %d, want only the first past the cap of %d", kept, joinedRuns, maxUpdateItems)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the edit of the open document near the cap: %v", err)
+	}
+	if got, want := storedMarkdown(t, database, artifactID), preloadedText+"\nAdded paragraph.\n"; got != want {
+		t.Fatalf("the edit near the cap stored %q, want %q", got, want)
 	}
 }

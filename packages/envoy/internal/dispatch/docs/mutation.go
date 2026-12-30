@@ -116,6 +116,7 @@ func (op *liveOperation) abandon() {
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
+	op.write.prepared = markedTree{}
 	unsubscribe := op.fork.OnUpdate(func(update []byte, _ any) {
 		op.updates = append(op.updates, append([]byte(nil), update...))
 	})
@@ -139,7 +140,13 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		}
 		op.fork = fork
 	}
-	if refusal := refuseUndecodable(op.fork); refusal != nil {
+	// A copy that took changes in parts holds more text runs than a copy of the same document made now,
+	// and the cap counts runs.
+	judged := op.fork
+	if op.write.caughtUp && needsDecodeCapCheck(judged) {
+		judged = judged.Clone(documentCopyOptions(maxUpdateItems)...)
+	}
+	if refusal := refuseUndecodable(judged); refusal != nil {
 		// kept for one release: decisions-step
 		if op.capRebuild == capRebuildNone && !op.decisionsStep {
 			return refusal
@@ -202,11 +209,15 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
 	fork, write := op.fork, op.write
-	schema := pmdoc.MarkSchema()
-	before, startErr := s.readForkTree(fork)
+	read := write.prepared
+	var startErr error
+	if read.tree.Node() == nil {
+		read, startErr = s.readMarkedTree(fork)
+	}
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
 		return startErr
 	}
+	before, schema := read.tree, read.schema
 	if write.readTree == nil && startErr == nil && len(write.updates) == 0 {
 		write.readTree = before.Node()
 	}
@@ -1620,14 +1631,17 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	if live != nil {
 		return s.liveTree(live)
 	}
-	document, err := s.preloaded(ctx, write)
+	edit, err := s.preloaded(ctx, write)
 	if err != nil {
 		return nil, err
 	}
-	if document != nil {
-		return treeOf(document.Doc)
+	if edit == nil {
+		return s.storedTree(ctx, artifactID)
 	}
-	return s.storedTree(ctx, artifactID)
+	if read, _ := edit.prepared(); read.tree.Node() != nil {
+		return read.tree.Node(), nil
+	}
+	return treeOf(edit.loaded.Doc)
 }
 
 var (
