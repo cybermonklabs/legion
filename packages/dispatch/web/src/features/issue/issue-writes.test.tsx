@@ -312,6 +312,7 @@ test("IssuePage keeps the document and a route draft across a save response", as
         "aria-disabled"
       )
     );
+    expect(screen.getByRole("button", { name: "Save route" })).toBeEnabled();
     expect(
       screen.queryByText("Could not load this issue's primary document.")
     ).not.toBeInTheDocument();

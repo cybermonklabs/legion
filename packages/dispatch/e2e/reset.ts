@@ -90,6 +90,7 @@ const tables = [
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_continuations",
   "issue_folds",
   "issues_never_appended",
   "projects",

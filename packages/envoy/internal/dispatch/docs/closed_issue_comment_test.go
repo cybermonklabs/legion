@@ -29,7 +29,7 @@ func commentAnchor(service *Service, artifactID, markID, quote string, actor mod
 		}
 		record := MarkRecord{
 			Kind:      "comment",
-			By:        ActorRef(actor),
+			By:        MarkAuthorOf(actor),
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 			Text:      "About this.",
 		}
