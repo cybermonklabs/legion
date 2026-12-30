@@ -58,6 +58,9 @@ func Names() []Name {
 		role("notifications.role.TEST.lead.reviewer", "TEST.lead.reviewer", "notifications.role.TEST.lead.reviewer"),
 		{Subject: "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created", OldForm: "notifications.dispatch.issue.BB.BB-1.comment.created"},
 		{Subject: "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed", OldForm: "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"},
+		{Subject: "private.BB.notifications.dispatch.project.BB.project.updated", OldForm: "notifications.dispatch.project.BB.project.updated"},
+		{Subject: "private.BB.notifications.dispatch.project.BB.project.access_changed", OldForm: "notifications.dispatch.project.BB.project.access_changed"},
+		{Subject: "private.BB.notifications.dispatch.document.BB.design-md.artifact.version", OldForm: "notifications.dispatch.document.BB.design-md.artifact.version"},
 		{Subject: "private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", OldForm: "private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded"},
 	}
 	for _, notAProject := range []string{"legion-a-x", "legion-1a-x", "legion-abcdefghijk-x", "legion-Test-x", "legion-test-", "legion-test"} {
@@ -91,6 +94,10 @@ func Names() []Name {
 		"private.AA.notifications.dispatch.issue.BB.BB-1.comment.created",
 		"private.*.notifications.dispatch.issue.BB.BB-1.comment.created",
 		"private.BB.notifications.dispatch.issue.BB.BB-1.comment..created",
+		"private.AA.notifications.dispatch.project.BB.project.updated",
+		"private.*.notifications.dispatch.project.BB.project.updated",
+		"private.AA.notifications.dispatch.document.BB.design-md.artifact.version",
+		"private.BB.notifications.dispatch.document.BB.design-md",
 		"intent:6b0c7a8e-0f4e-4d3c-9b2a-7d1e5f3a2c10",
 	} {
 		names = append(names, Name{Subject: nobody, OldForm: nobody})

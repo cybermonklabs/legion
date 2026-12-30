@@ -24,17 +24,14 @@ import (
 // a free-form role under a project, the listener's claim of that project and another destination;
 // and subject itself for every other name. An issue's two forms are two destinations of its event,
 // each stored under its own name, so neither is the other's old form. The one subject of a private
-// issue event has the identity of its public form under the project across visibility changes; a
-// private record keeps its private name.
+// issue, project or document event has the identity of its public form under the project across
+// visibility changes; a private record keeps its private name.
 //
 // A copy sent on another form of a session's or a role's name, Dispatch's form included, keeps the
 // old form's publication id, so the stream drops the second of the two copies that two builds send
 // while a release rolls.
 func OldForm(subject string) string {
-	if _, _, valid := contracts.DispatchTaskDependencySubjectParts(subject); valid {
-		return contracts.PublicForm(subject)
-	}
-	if _, _, _, valid := contracts.PrivateDispatchIssueSubjectParts(subject); valid {
+	if contracts.IsPrivateDispatchEventSubject(subject) {
 		return contracts.PublicForm(subject)
 	}
 	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormDispatch {

@@ -35,16 +35,23 @@ type pendingEvent struct {
 	failureLog    string
 	undecoded     error
 	record        *recordIssue
-	visibility    string
 	mayBeSent     bool
 	asksUnfollow  bool
 	reachesNobody bool
+	// privateAtWrite is nil where the row does not say it, and in the reads of what the outbox owes, which send nothing.
+	privateAtWrite *bool
+}
+
+func (e *pendingEvent) project() string {
+	if e.record != nil {
+		return e.record.project
+	}
+	return e.event.Project
 }
 
 type recordIssue struct {
-	key        string
-	project    string
-	visibility string
+	key     string
+	project string
 }
 
 const recordLanePrefix = "record-event:"
@@ -57,10 +64,10 @@ type routing struct {
 }
 
 func eventRowsSQL(from, recordTypes string) string {
-	return eventRowsWithPayloadSQL(from, recordTypes, "*", "e.payload", "e.payload ->> 'issue'")
+	return eventRowsWithPayloadSQL(from, recordTypes, "null::boolean", "*", "e.payload", "e.payload ->> 'issue'")
 }
 
-func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey string) string {
+func eventRowsWithPayloadSQL(from, recordTypes, privateAtWrite, columns, payload, recordKey string) string {
 	return `
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
@@ -68,17 +75,15 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey stri
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, rp.visibility, coalesce(ip.visibility, ''), ` + eventRecipientsSQL + `
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + privateAtWrite + `
 	from ` + from + ` r
 	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
-	left join projects ip on ip.key = i.project_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
 	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
 	  and e.type = any(` + recordTypes + `::text[]) and ri.key = ` + recordKey + `
-	left join projects rp on rp.key = ri.project_key
 `
 }
 
@@ -157,7 +162,8 @@ var readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	)` + eventRowsSQL("ranked", "$3") + `
+	)` + eventRowsWithPayloadSQL("ranked", "$3", "(select private_at_write from events where id = r.id)",
+	"*", "e.payload", "e.payload ->> 'issue'") + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -245,7 +251,7 @@ func decodeStoredPayload(kind string, raw []byte) (any, error) {
 func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 	var actor, payload, refused, recorded []byte
 	var destinations []pgtype.Text
-	var owner, recordKey, recordProject, recordVisibility *string
+	var owner, recordKey, recordProject *string
 	if err := rows.Scan(
 		&item.event.ID,
 		&item.ownerSeq,
@@ -271,10 +277,9 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.windowSize,
 		&recordKey,
 		&recordProject,
-		&recordVisibility,
-		&item.visibility,
 		&item.marked,
 		&recorded,
+		&item.privateAtWrite,
 	); err != nil {
 		item.failure = fmt.Errorf("read event: %w", err)
 		item.failureLog = "dispatch outbox: read event"
@@ -289,9 +294,6 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 	}
 	if recordKey != nil && recordProject != nil {
 		item.record = &recordIssue{key: *recordKey, project: *recordProject}
-		if recordVisibility != nil {
-			item.record.visibility = *recordVisibility
-		}
 		item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
 	}
 	for _, destination := range destinations {

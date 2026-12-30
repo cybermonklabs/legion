@@ -176,7 +176,7 @@ func TestTheEnvelopeOfAnUnsubscribeRequestIsTheRemovals(t *testing.T) {
 	} {
 		event := unsubscribeEvent("subscription.remove_requested", itself, tc.more)
 		event.ID, event.IssueKey, event.Project = 7, new("T-1"), "TT"
-		item, subjects, err := Envelope(event, "", model.ProjectPublic)
+		item, subjects, err := Envelope(event, "")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

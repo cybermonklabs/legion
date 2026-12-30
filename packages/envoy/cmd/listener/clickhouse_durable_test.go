@@ -13,6 +13,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,10 +25,6 @@ type countedCreates struct {
 
 func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	c.asked++
-	return nil
-}
-
-func (c *countedCreates) MigrateClickHousePrivateIssueFilter(context.Context) error {
 	return nil
 }
 
@@ -99,6 +97,60 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 	}
 }
 
+// TestAStartLeavesPrivateRecordsOutOfClickHousesDurable: the stream takes a private record and then a
+// public one, and the durable gets the public one alone, whether the listener's start made the
+// durable or found the one of an earlier build.
+func TestAStartLeavesPrivateRecordsOutOfClickHousesDurable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		found []string
+	}{
+		{"which it makes", nil},
+		{"which it finds", []string{"notifications.dispatch.>"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			js := client.JS()
+			bustest.CarryPrivateRecords(t, js)
+			if row.found != nil {
+				earlier := bus.ClickHouseDurableConfig()
+				earlier.FilterSubjects = row.found
+				if _, err := js.AddConsumer(bus.Stream, &earlier); err != nil {
+					t.Fatalf("make the earlier build's durable: %v", err)
+				}
+			}
+			granted := func(context.Context) (bool, error) { return true, nil }
+			if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, granted, client); !asked || unread {
+				t.Fatalf("the start asked for the durable: %t, and read no grant: %t", asked, unread)
+			}
+			const public = "notifications.dispatch.record.PUB.PUB-1.plan.recorded"
+			for _, subject := range []string{"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", public} {
+				if _, err := js.Publish(subject, []byte("{}")); err != nil {
+					t.Fatalf("store %s: %v", subject, err)
+				}
+			}
+			reader, err := js.PullSubscribe("", bus.ClickHouseDurable, natsgo.Bind(bus.Stream, bus.ClickHouseDurable))
+			if err != nil {
+				t.Fatalf("read the durable: %v", err)
+			}
+			messages, err := reader.Fetch(1, natsgo.Context(ctx))
+			if err != nil || len(messages) != 1 || messages[0].Subject != public {
+				t.Fatalf("the durable's first message: %v (%v), want the one on %s", messages, err, public)
+			}
+			if info, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable); err != nil || info.NumPending != 0 {
+				t.Fatalf("the durable after the public record: %+v (%v), want nothing more", info, err)
+			}
+		})
+	}
+}
+
 func TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
@@ -145,60 +197,58 @@ func TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable(t *testing
 	if got, want := slices.Sorted(slices.Values(info.Config.FilterSubjects)), slices.Sorted(slices.Values(bus.ClickHouseFilters())); !slices.Equal(got, want) {
 		t.Fatalf("the listener made the durable with filters %v, want %v", got, want)
 	}
-	config := info.Config
-	config.FilterSubject = ""
-	config.FilterSubjects = []string{"notifications.github.>"}
-	if _, err := listener.JS().UpdateConsumer(bus.Stream, &config); err != nil {
-		t.Fatal(err)
-	}
-	if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, listenerDelivery.holdsConsumerGrant, listener); !asked || unread {
-		t.Fatalf("the listener did not finish its filter check: asked=%t unread=%t", asked, unread)
-	}
-	before, err := listener.JS().ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverFilters := append([]string{}, before.Config.FilterSubjects...)
-	if before.Config.FilterSubject != "" {
-		serverFilters = append(serverFilters, before.Config.FilterSubject)
-	}
 	stream, err := listener.JS().StreamInfo(bus.Stream)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the stream the listener made: %v", err)
 	}
-	capturesPrivate := slices.ContainsFunc(stream.Config.Subjects, func(subject string) bool {
-		return bus.SubjectContains(subject, "private.*.notifications.dispatch.record.>")
-	})
-	for range 2 {
+	config := info.Config
+	config.FilterSubject = ""
+	for _, row := range []struct {
+		filters []string
+		level   string
+		private bool
+	}{
+		{[]string{"notifications.github.>"}, "INFO", false},
+		{[]string{"notifications.github.>", "private.*.notifications.dispatch.record.>"}, "WARN", true},
+	} {
+		config.FilterSubjects = row.filters
+		if _, err := listener.JS().UpdateConsumer(bus.Stream, &config); err != nil {
+			t.Fatal(err)
+		}
 		var logs bytes.Buffer
 		if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), nil, false, listenerDelivery.holdsConsumerGrant, listener); !asked || unread {
 			t.Fatalf("the listener did not finish its durable check: asked=%t unread=%t", asked, unread)
 		}
-		var record struct {
-			Level    string   `json:"level"`
-			Message  string   `json:"msg"`
-			Grant    string   `json:"consumer_grant"`
-			Filters  []string `json:"filters"`
-			Subjects []string `json:"stream_subjects"`
-			Captured bool     `json:"private_record_lane_captured"`
+		observation := clickHouseObservation(t, logs.String())
+		if observation["level"] != row.level || observation["filters_take_private"] != row.private || observation["private_record_lane_captured"] != true {
+			t.Errorf("a durable that filters %q logged %v, want level %s, filters_take_private %t and the lane captured", row.filters, observation, row.level, row.private)
 		}
-		count := 0
-		for line := range strings.SplitSeq(logs.String(), "\n") {
-			if json.Unmarshal([]byte(line), &record) == nil && record.Message == "ClickHouse's durable at listener start" {
-				count++
-				if record.Level != "INFO" || record.Grant != "held" || !slices.Equal(record.Filters, serverFilters) ||
-					!slices.Equal(record.Subjects, stream.Config.Subjects) || record.Captured != capturesPrivate {
-					t.Fatalf("the startup observation differs from the server's durable and stream: %s", line)
-				}
-			}
-		}
-		if count != 1 {
-			t.Fatalf("startup wrote %d durable observations, want one: %s", count, logs.String())
+		requireJSON(t, "filters", observation["filters"], row.filters)
+		requireJSON(t, "stream_subjects", observation["stream_subjects"], stream.Config.Subjects)
+	}
+}
+
+func clickHouseObservation(t *testing.T, logs string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for line := range strings.SplitSeq(logs, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "ClickHouse's durable at listener start" {
+			found = append(found, record)
 		}
 	}
-	after, err := listener.JS().ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
-	if err != nil || !after.Created.Equal(before.Created) {
-		t.Fatalf("observation replaced the durable: before %+v, after %+v, error %v", before, after, err)
+	if len(found) != 1 {
+		t.Fatalf("the start wrote %d observations of the durable, want one: %s", len(found), logs)
+	}
+	return found[0]
+}
+
+func requireJSON(t *testing.T, name string, got, want any) {
+	t.Helper()
+	gotText, _ := json.Marshal(got)
+	wantText, _ := json.Marshal(want)
+	if !bytes.Equal(gotText, wantText) {
+		t.Errorf("%s = %s, want the server's %s", name, gotText, wantText)
 	}
 }
 
@@ -213,17 +263,21 @@ func TestListenerLogsClickHouseDurableServerStateAtStartup(t *testing.T) {
 		grant       string
 		consumerErr error
 		streamErr   error
+		level       string
+		takes       any
 		captured    any
 	}{
-		{"unchanged server state", "", []string{"notifications.dispatch.>", private}, []string{"notifications.>", private}, "held", nil, nil, true},
-		{"server filters differ from the declaration", "notifications.github.>", nil, []string{"notifications.>"}, "held", nil, nil, false},
-		{"unfiltered durable and broad stream capture", "", nil, []string{">"}, "held", nil, nil, true},
-		{"consumer read refused", "", nil, []string{"notifications.>", private}, "held", errors.New("consumer read refused"), nil, true},
-		{"stream read refused", "notifications.dispatch.>", nil, nil, "held", nil, errors.New("stream read refused"), "unknown"},
-		{"consumer absent", "", nil, []string{"notifications.>", private}, "held", natsgo.ErrConsumerNotFound, nil, true},
-		{"stream absent", "notifications.dispatch.>", nil, nil, "held", nil, natsgo.ErrStreamNotFound, "unknown"},
-		{"grant refused", "", nil, nil, "refused", nil, nil, "unknown"},
-		{"grant unread", "", nil, nil, "unknown", nil, nil, "unknown"},
+		{"public filters", "", []string{"notifications.dispatch.>", "notifications.github.>"}, []string{"notifications.>", private}, "held", nil, nil, "INFO", false, true},
+		{"one public filter", "notifications.github.>", nil, []string{"notifications.>"}, "held", nil, nil, "INFO", false, false},
+		{"a private filter", "", []string{"notifications.dispatch.>", private}, []string{"notifications.>", private}, "held", nil, nil, "WARN", true, true},
+		{"one private filter", "private.ACME.notifications.dispatch.issue.>", nil, []string{"notifications.>"}, "held", nil, nil, "WARN", true, false},
+		{"unfiltered durable and broad stream capture", "", nil, []string{">"}, "held", nil, nil, "WARN", true, true},
+		{"consumer read refused", "", nil, []string{"notifications.>", private}, "held", errors.New("consumer read refused"), nil, "INFO", "unknown", true},
+		{"stream read refused", "notifications.dispatch.>", nil, nil, "held", nil, errors.New("stream read refused"), "INFO", false, "unknown"},
+		{"consumer absent", "", nil, []string{"notifications.>", private}, "held", natsgo.ErrConsumerNotFound, nil, "INFO", "unknown", true},
+		{"stream absent", "notifications.dispatch.>", nil, nil, "held", nil, natsgo.ErrStreamNotFound, "INFO", false, "unknown"},
+		{"grant refused", "", nil, nil, "refused", nil, nil, "INFO", "unknown", "unknown"},
+		{"grant unread", "", nil, nil, "unknown", nil, nil, "INFO", "unknown", "unknown"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -243,19 +297,11 @@ func TestListenerLogsClickHouseDurableServerStateAtStartup(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			ensureClickHouseDurable(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)), nil, false, holds, client)
-			var observation map[string]any
-			count := 0
-			for line := range strings.SplitSeq(logs.String(), "\n") {
-				var record map[string]any
-				if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "ClickHouse's durable at listener start" {
-					count++
-					observation = record
-				}
-			}
-			if count != 1 || observation["level"] != "INFO" || observation["consumer_grant"] != row.grant ||
+			observation := clickHouseObservation(t, logs.String())
+			if observation["level"] != row.level || observation["consumer_grant"] != row.grant ||
 				observation["stream"] != bus.Stream || observation["durable"] != bus.ClickHouseDurable ||
-				observation["private_record_lane_captured"] != row.captured {
-				t.Fatalf("startup observation = %+v (%d lines), want grant %s and capture %v: %s", observation, count, row.grant, row.captured, logs.String())
+				observation["filters_take_private"] != row.takes || observation["private_record_lane_captured"] != row.captured {
+				t.Fatalf("the start logged %v, want level %s, grant %s, filters_take_private %v and capture %v", observation, row.level, row.grant, row.takes, row.captured)
 			}
 			var wantFilters any = "unknown"
 			var wantSubjects any = "unknown"
@@ -271,19 +317,8 @@ func TestListenerLogsClickHouseDurableServerStateAtStartup(t *testing.T) {
 					wantSubjects = append([]string{}, row.subjects...)
 				}
 			}
-			for _, field := range []struct {
-				name string
-				want any
-			}{
-				{"filters", wantFilters},
-				{"stream_subjects", wantSubjects},
-			} {
-				got, _ := json.Marshal(observation[field.name])
-				want, _ := json.Marshal(field.want)
-				if !bytes.Equal(got, want) {
-					t.Errorf("%s = %s, want the server's %s", field.name, got, want)
-				}
-			}
+			requireJSON(t, "filters", observation["filters"], wantFilters)
+			requireJSON(t, "stream_subjects", observation["stream_subjects"], wantSubjects)
 		})
 	}
 }

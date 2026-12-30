@@ -123,15 +123,21 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
+var (
+	privateEventLanes = []string{"private.*.notifications.dispatch.issue.>", "private.*.notifications.dispatch.project.>", "private.*.notifications.dispatch.document.>"}
+	privateRecordLane = "private.*.notifications.dispatch.record.>"
+)
+
 // With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
-// reads of the control store, its reply prefix and the callout's timeout: the render of
-// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
-// name a barrier, by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
-// line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
-// no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
-// subscribe and the render without them carry the same pod-template annotations, so they roll no
-// pod.
+// reads of the control store, its publishes on the private lanes of events and records, its reply
+// prefix and the callout's timeout: the render of defaultRenderInput differs from that frozen text
+// only by the entries of its publish denies that name a barrier, by the two reads, which end the
+// publish allow list of the user built on natsgrant.Dispatch and no other user's, by the four
+// private lanes in that same list, by that user's subscribe of its reply prefix, and by the line
+// `timeout: 2` of its authorization block. It declares no account and carries no step tag, and no
+// rendered grant takes a flow-control entry. no-roll: the render with the two reads, the four lanes
+// and that subscribe and the render without them carry the same pod-template annotations, so they
+// roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -148,16 +154,21 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	}
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
+	events := `, "` + strings.Join(privateEventLanes, `", "`) + `"`
+	require.Equal(t, 1, strings.Count(withoutBarriers, events), "the render's lists that hold the three private event lanes")
+	records := `, "` + privateRecordLane + `"`
+	require.Equal(t, 1, strings.Count(withoutBarriers, records), "the render's lists that hold the private record lane")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
 	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
-	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
+	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", events, "", records, "", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
+	added := slices.Concat(controlReads, privateEventLanes, []string{privateRecordLane})
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
 		require.Empty(t, core.AdmittedSubjects(u.Publish, barriers), "%s may publish a barrier", u.Name)
-		for _, read := range controlReads {
-			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
-			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
+		for _, subject := range added {
+			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, subject)
+			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, subject)
 		}
 	}
 
@@ -173,8 +184,8 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		at := slices.IndexFunc(without.Users, func(u core.User) bool { return u.Name == "example-dispatch" })
 		require.GreaterOrEqual(t, at, 0, "defaultRenderInput holds no Dispatch user")
 		publish := *without.Users[at].Publish
-		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(controlReads, s) })
-		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(controlReads), "Dispatch's user holds the two reads")
+		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(added, s) })
+		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(added), "Dispatch's user holds the two reads and the four private lanes")
 		subscribe := *without.Users[at].Subscribe
 		subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == natsgrant.DispatchReplyPrefix("example-dispatch")+".>" })
 		require.Len(t, subscribe.Allow, len(without.Users[at].Subscribe.Allow)-1, "Dispatch's user subscribes its reply prefix")
@@ -183,7 +194,7 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the reads and the reply prefix and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reads, the lanes and the reply prefix and without them")
 	})
 }
 

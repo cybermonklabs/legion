@@ -177,8 +177,8 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 }
 
 // TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact holds each filter list a session's
-// follows give: the reduction of the follows as they are, and beside it each own subject that no
-// follow contains.
+// follows give: the reduction of the follows as they are, the private forms of each that reaches
+// Dispatch's events or records, and beside them each own subject that no follow contains.
 func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testing.T) {
 	t.Parallel()
 	const session = "ses_own_forms"
@@ -211,21 +211,21 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 		{
 			name:   "a follow of all of Dispatch's lane, which contains the own form",
 			topics: []string{"notifications.dispatch.>"},
-			want:   slices.DeleteFunc(ownWith("notifications.dispatch.>", "private.*.notifications.dispatch.issue.>"), func(subject string) bool { return subject == dispatchOwn }),
+			want:   slices.DeleteFunc(ownWith("notifications.dispatch.>", "private.*.notifications.dispatch.issue.>", "private.*.notifications.dispatch.project.>", "private.*.notifications.dispatch.document.>", "private.*.notifications.dispatch.record.>"), func(subject string) bool { return subject == dispatchOwn }),
 		},
 		{name: "a follow of all of GitHub's lane", topics: []string{everyRepository}, want: ownWith(contracts.GithubSessionTopics(everyRepository)...)},
 		{name: "a repository's follow", topics: []string{repository}, want: ownWith(contracts.GithubSessionTopics(repository)...)},
 		{name: "a pull request's follow", topics: []string{pullRequest}, want: ownWith(pullRequest)},
 		{name: "a follow of every kind of every repository under the session's id", topics: []string{sessionKinds}, want: ownWith(contracts.GithubSessionTopics(sessionKinds)...)},
-		{name: "a Dispatch follow of every family of one project", topics: []string{everyFamily}, want: ownWith(everyFamily, "private.INFRA.notifications.dispatch.issue.INFRA.>")},
+		{name: "a Dispatch follow of every family of one project", topics: []string{everyFamily}, want: ownWith(everyFamily, "private.INFRA.notifications.dispatch.issue.INFRA.>", "private.INFRA.notifications.dispatch.project.INFRA.>", "private.INFRA.notifications.dispatch.document.INFRA.>", "private.INFRA.notifications.dispatch.record.INFRA.>")},
 		{name: "another session's literal form and Dispatch's form lane of one project", topics: []string{otherLiteral, formLane}, want: ownWith(formLane)},
-		{name: "disjoint Dispatch follows beside the own form", topics: []string{formLane, otherProject}, want: ownWith(formLane, otherProject, "private.OTHER.notifications.dispatch.issue.OTHER.*.>")},
+		{name: "disjoint Dispatch follows beside the own form", topics: []string{formLane, otherProject}, want: ownWith(formLane, otherProject, "private.OTHER.notifications.dispatch.issue.OTHER.*.>", "private.OTHER.notifications.dispatch.project.OTHER.*.>", "private.OTHER.notifications.dispatch.document.OTHER.*.>", "private.OTHER.notifications.dispatch.record.OTHER.*.>")},
 		{name: "one issue's every family beside its project's issue comments", topics: []string{oneIssue, issueComments}, want: ownWith(oneIssue, issueComments, "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.*.>", "private.INFRA.notifications.dispatch.issue.INFRA.*.comment.>")},
 		{name: "one issue's every family alone", topics: []string{oneIssue}, want: ownWith(oneIssue, "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.*.>")},
 		{
 			name:   "every family's comments of a project beside two narrower issue comment follows",
 			topics: []string{everyComment, "notifications.dispatch.issue.INFRA.!.comment.>", "notifications.dispatch.issue.INFRA.*.comment.*"},
-			want:   ownWith(everyComment, "private.INFRA.notifications.dispatch.issue.INFRA.*.comment.>"),
+			want:   ownWith(everyComment, "private.INFRA.notifications.dispatch.issue.INFRA.*.comment.>", "private.INFRA.notifications.dispatch.project.INFRA.*.comment.>", "private.INFRA.notifications.dispatch.document.INFRA.*.comment.>", "private.INFRA.notifications.dispatch.record.INFRA.*.comment.>"),
 		},
 		{name: "two merge-state follows beside the session's own form", topics: []string{mergeOfEveryOwner, mergeOfOneOwner}, want: ownWith(mergeOfEveryOwner, mergeOfOneOwner)},
 		{name: "another session's form under every project", topics: []string{otherWildcard}, want: ownWith(otherWildcard)},

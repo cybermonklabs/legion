@@ -30,8 +30,8 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
-  perSessionForm,
   PRIVATE_PREFIX,
+  perSessionForm,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
@@ -59,7 +59,11 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
-import { privateDispatchMatches, privateIssueSubjectParts } from "./private-dispatch";
+import {
+  isTaskDependencyWake,
+  recordOrPrivateEventParts,
+  TASK_DEPENDENCY_CHANGED,
+} from "./private-dispatch";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -1038,6 +1042,73 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): D
   }
 }
 
+function privateRecordMatches(
+  subject: string,
+  envelope: InboundEnvelope,
+  frame: DispatchFrame
+): boolean {
+  const owner = recordOrPrivateEventParts(subject);
+  return (
+    owner !== undefined &&
+    envelope.source === "dispatch" &&
+    (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
+    "event" in frame &&
+    frame.delivery === undefined &&
+    frame.event.project === owner.project &&
+    frame.event.issue_key === (owner.issue ?? null) &&
+    frame.event.type === owner.type &&
+    (owner.issue !== undefined ||
+      Boolean(frame.event.artifact_id) === (owner.document !== undefined)) &&
+    (owner.type !== TASK_DEPENDENCY_CHANGED || isTaskDependencyWake(owner, envelope))
+  );
+}
+
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    recordOrPrivateEventParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.event_id === undefined ||
+    envelope.dedupe_key !== `envoy.too_large.${envelope.event_id}`
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
+}
+
+function privateMessageMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (envelope.payload === undefined) return false;
+  try {
+    return (
+      tooLargeRecordNoticeMatches(subject, envelope) ||
+      privateRecordMatches(subject, envelope, parseDispatchFrame(envelope.payload))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function inboundInterestSubject(raw: string, subject: string): string | undefined {
+  if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
+  try {
+    const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
+    return envelope.success && privateMessageMatches(subject, envelope.data)
+      ? publicForm(subject)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function privateRecordRefused(envelope: InboundEnvelope, subject: string | undefined): boolean {
+  const topic = subject ?? envelope.topic;
+  return topic?.startsWith(PRIVATE_PREFIX) === true && !privateMessageMatches(topic, envelope);
+}
+
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
 
 function encodeWithin(value: unknown, maxBytes: number): string | undefined {
@@ -1111,6 +1182,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
+  readonly late?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1399,21 +1471,23 @@ export type DispatchCardContext = {
   readonly topic: string | undefined;
   readonly toReader: boolean;
   readonly skipNothing: boolean;
+  readonly late: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
-  const physical = subject ?? envelope.topic;
+  const topic = subject ?? envelope.topic;
   return {
     envelope,
     sessionID,
-    topic: physical === undefined ? undefined : publicForm(physical),
+    topic: topic === undefined ? undefined : publicForm(topic),
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
+    late,
   };
 }
 
@@ -1612,7 +1686,8 @@ export function inboundCardRecord(
   const role = isLegionDaemonSession(envelope.source_session ?? "")
     ? undefined
     : envelope.sender?.roles?.[0];
-  const wantsNoReply = envelope.expects_reply === false;
+  const isLateSideQuestion = context.late && event?.delivery?.mode === "btw";
+  const wantsNoReply = isLateSideQuestion || envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
     parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
@@ -1632,7 +1707,9 @@ export function inboundCardRecord(
     ...(envelope.kept_at === undefined ? {} : { kept_at: inboundTimestamp(envelope.kept_at) }),
     ...(envelope.expires_at === undefined ? {} : { by: inboundTimestamp(envelope.expires_at) }),
     ...(envelope.urgency === undefined ? {} : { urgency: envelope.urgency }),
-    ...(envelope.expects_reply === undefined ? {} : { expects_reply: envelope.expects_reply }),
+    ...(envelope.expects_reply === undefined || isLateSideQuestion
+      ? {}
+      : { expects_reply: envelope.expects_reply }),
     ...(inReplyTo === undefined ? {} : { re: inReplyTo }),
     ...(envelope.supersedes === undefined ? {} : { supersedes: envelope.supersedes }),
     ...(reply === undefined ? {} : { reply_with: reply }),
@@ -1709,21 +1786,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
   const reading = readInboundEnvelope(raw, subject, { skipNothing });
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
-  const physical = subject ?? envelope.topic;
-  if (
-    physical?.startsWith(PRIVATE_PREFIX) === true &&
-    (privateIssueSubjectParts(physical) !== undefined ||
-      physical.includes(".notifications.dispatch.issue.")) &&
-    !privateDispatchMatches(physical, envelope)
-  ) {
-    return { skip: true, content: "", envelope };
-  }
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing });
+  if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
+  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

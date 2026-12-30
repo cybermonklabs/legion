@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -228,7 +229,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
 	apitest.AppendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
-		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
+		reworded, asks.Ask(answered).Previous(), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks set (question, options) = (select $2::text, $3::jsonb) where id = $1::uuid
 	`, ask.ID, answered.Question, decided); err != nil {

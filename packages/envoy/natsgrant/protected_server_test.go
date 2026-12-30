@@ -322,7 +322,7 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	grant := natsgrant.Host("host-a")
 	control := grant
 	control.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(subject string) bool {
-		return subject == "notifications.legion.*.wake" || subject == "private.*.notifications.legion.*.wake"
+		return subject == "notifications.legion.*.wake" || strings.HasPrefix(subject, "private.*.notifications.legion.")
 	})
 	seed, public := testnats.User(t)
 	controlSeed, controlPublic := testnats.User(t)
@@ -336,7 +336,7 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	require.NoError(t, err)
 	host, errs := intakeSeedConnection(t, server.URL(), seed)
 	unprotected, _ := intakeSeedConnection(t, server.URL(), controlSeed)
-	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.infra.wake"} {
+	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.wake"} {
 		require.Nil(t, publishAnswer(t, host, errs, subject, "Host"), "Host publishes %s", subject)
 		_, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
 		require.ErrorIs(t, err, nats.ErrMsgNotFound)

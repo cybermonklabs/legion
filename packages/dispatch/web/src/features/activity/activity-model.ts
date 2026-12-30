@@ -218,10 +218,10 @@ function describe(
           : `queued a comment mention for ${event.payload.target}, which ${queuedWait}`;
       }
       if (event.payload.duplicate === true) {
-        return `already delivered a comment mention to ${event.payload.target}`;
+        return `already sent a comment mention to ${event.payload.target}`;
       }
       if (event.payload.state !== "failed") {
-        return `delivered a comment mention to ${event.payload.target}`;
+        return `sent a comment mention to ${event.payload.target}`;
       }
       return event.payload.error === DELETED_POST_DELIVERY_ERROR
         ? `the post's delete ended a comment mention to ${event.payload.target}`
@@ -298,7 +298,7 @@ function describe(
           : `queued a message for ${target}, which ${queuedWait}`;
       }
       if (event.payload.state !== "failed") {
-        return "delivered a message";
+        return `sent a message to ${target}`;
       }
       return event.payload.error === DELETED_POST_DELIVERY_ERROR
         ? `the post's delete ended a message to ${target}`

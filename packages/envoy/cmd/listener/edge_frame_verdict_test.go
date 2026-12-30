@@ -10,7 +10,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -84,7 +83,6 @@ func (r rulesBothWays) message(t *testing.T, repositories *edgeRepositories, pro
 		edgeFrameVerdict(read, projects, messageScope(r.sessionID, msg)))
 	for name, list := range map[string]*privateProjects{
 		"PUB private": listedCopy("PUB"), "PRIV private": listedCopy("PRIV"), "no project private": listedCopy(), "no list read": newPrivateProjects(nil, logging.New("test")),
-		"no list to read": nil,
 	} {
 		relays := &sessionRelays{sessions: r.sessions, private: list}
 		requireRecordedVerdict(t, "the private rule with "+name, relays, r.sessionID, msg, relays.privateWithholds(r.sessionID, msg))
@@ -237,76 +235,6 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 	})
 }
 
-func TestAnExpiredPrivateRecordIsToldOnlyWhereItsFrameIsDelivered(t *testing.T) {
-	t.Parallel()
-	const holder, other, service, unrecorded = "ses_private_holder", "ses_private_other", "ses_private_service", "ses_private_unrecorded"
-	rules := newRulesBothWays(t, holder)
-	for id, entry := range map[string]session.SessionEntry{
-		other:   {MachineID: "test-machine", Projects: []string{"PUB"}, BrokerToken: true},
-		service: {MachineID: "test-machine", Projects: []string{}},
-	} {
-		if err := rules.sessions.Put(id, entry); err != nil {
-			t.Fatalf("register %s: %v", id, err)
-		}
-	}
-	onIssue := func(kind string) string {
-		return contracts.PrivateSubject("PRIV", contracts.DispatchIssueSubject("PRIV", "PRIV-1", kind))
-	}
-	commented, undelivered, waked := onIssue("comment.created"), onIssue("role.undelivered"), onIssue(contracts.TaskDependencyChangedEvent)
-	recorded := contracts.PrivateSubject("PRIV", contracts.DispatchRecordSubject("PRIV", "PRIV-1", "step.recorded"))
-	event := func(subject, project, kind, payload string) []byte {
-		return routed(t, issueEvent(project, kind, json.RawMessage(payload)), subject, "")
-	}
-	const plain = `{"id":"c-1","body":"one"}`
-	for _, row := range []struct {
-		name, subject string
-		data          []byte
-		ownCopy       bool
-		toHolder      frameVerdict
-		unread        string
-	}{
-		{name: "an issue event", subject: commented, data: event(commented, "PRIV", "comment.created", plain)},
-		{name: "a step record", subject: recorded, data: event(recorded, "PRIV", "step.recorded", `{"id":"s-1"}`)},
-		{name: "a dependency wake", subject: waked, data: marshalListenerEnvelope(t, contracts.Envelope{
-			EventID: "dispatch-71", Source: "dispatch", SourceEventID: "71", TraceID: "dispatch-71", Topic: waked,
-			DedupeKey: "dispatch-71:dependency:PRIV-1", Payload: string(mustJSON(t, report.NewTaskDependencyWake(71, "PRIV-1", "PRIV"))),
-		})},
-		{name: "a copy on the session's own subject", subject: commented, data: event(commented, "PRIV", "comment.created", plain), ownCopy: true},
-		{name: "an event that also needs another project", subject: undelivered,
-			data: event(undelivered, "PRIV", "role.undelivered", `{"event_id":7,"event_projects":["PRIV","PUB"]}`), toHolder: frameDrops(withheldProjectNotHeld)},
-		{name: "an event of another project than its subject", subject: commented, data: event(commented, "PUB", "comment.created", plain), unread: withheldDispatchProjectUnread},
-		{name: "an event with a repeated topic", subject: commented, data: []byte(`{"source":"dispatch","topic":"` + commented + `","topic":"` + commented + `"}`), unread: withheldAmbiguousKey},
-	} {
-		for _, reader := range []struct {
-			name, sessionID string
-			projects        []string
-			want            frameVerdict
-		}{
-			{"to a session of the project", holder, []string{"PRIV"}, row.toHolder},
-			{"to a session of another project", other, []string{"PUB"}, frameDrops(withheldPrivateProject)},
-			{"to a session whose projects nothing recorded", unrecorded, nil, frameGivesBack()},
-			{"to a service session", service, nil, framePasses()},
-		} {
-			t.Run(row.name+" "+reader.name, func(t *testing.T) {
-				msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
-				if row.ownCopy {
-					msg.Subject, msg.Header = contracts.LegacyAgentSubject(reader.sessionID), natsgo.Header{native.HeaderOriginSubject: {row.subject}}
-				}
-				want := reader.want
-				if row.unread != "" {
-					want = frameDrops(row.unread)
-				}
-				live := (&sessionRelays{sessions: rules.sessions}).privateWithholds(reader.sessionID, msg)
-				if live.action != want.action || live.reason != want.reason {
-					t.Errorf("a listener with no list to read judges the live frame {action %d, reason %q}, want {action %d, reason %q}",
-						live.action, live.reason, want.action, want.reason)
-				}
-				rulesBothWays{sessionID: reader.sessionID, sessions: rules.sessions}.message(t, nil, reader.projects, msg)
-			})
-		}
-	}
-}
-
 func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T) {
 	t.Parallel()
 	const reader, unrecorded = "ses_facts_before", "ses_facts_before_unrecorded"
@@ -376,7 +304,7 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	const session = "ses_unplaced"
 	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
-	const form = "notifications.dispatch.agent.PRIV." + session
+	const form, noProject = "notifications.dispatch.agent.PRIV." + session, "notifications.dispatch.agent._." + session
 	event := func(topic, fields string) []byte {
 		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
 		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
@@ -391,6 +319,10 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	}{
 		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
+		{"a person's direct message to its own session, its text left out", own,
+			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own))), "PUB", framePasses(), framePasses()},
+		{"a person's direct message on its session's own form under no project, its text left out", noProject,
+			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session)))), "PUB", framePasses(), framePasses()},
 		{"Dispatch's announcement of its start", dispatchStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
 		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
 			frameDrops(withheldAmbiguousKey), framePasses()},

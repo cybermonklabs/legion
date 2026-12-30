@@ -282,3 +282,37 @@ func TestAPrivateEventTwoFiltersTakeIsDeliveredOnce(t *testing.T) {
 	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
 	requireDeliveredOnce(t, consumers, session, uint64(len(delivered))+1)
 }
+
+func TestASessionsUnreadProjectAndDocumentEventsKeepTheirOrderAcrossAChangeOfVisibility(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const (
+		session  = "ses_visibility_order"
+		project  = "notifications.dispatch.project.INFRA.project.updated"
+		document = "notifications.dispatch.document.INFRA.design.artifact.version"
+	)
+	follows := []string{contracts.LegacyAgentSubject(session), "notifications.dispatch.project.INFRA.>", "notifications.dispatch.document.INFRA.design.>"}
+	if _, err := consumers.Ensure(ctx, session, follows, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	var stored []uint64
+	for _, subject := range []string{project, document, "private.INFRA." + project, "private.INFRA." + document, project, document} {
+		stored = append(stored, publishStored(t, owner, subject, subject))
+	}
+	for _, subject := range []string{
+		"private.OTHER.notifications.dispatch.project.OTHER.project.updated",
+		"private.INFRA.notifications.dispatch.document.INFRA.other.artifact.version",
+	} {
+		publishStored(t, owner, subject, "outside both follows")
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	pull := pullSession(t, consumers, session)
+	for _, seq := range stored {
+		if msg := next(t, pull); msg.StreamSeq != seq {
+			t.Fatalf("delivered %d on %s, want %d", msg.StreamSeq, msg.Subject, seq)
+		}
+	}
+	requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
+	requireDeliveredOnce(t, consumers, session, uint64(len(stored))+1)
+}

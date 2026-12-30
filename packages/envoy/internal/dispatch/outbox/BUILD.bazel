@@ -137,25 +137,10 @@ SMALL_PARTS = {
         "TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage",
         "TestOnlyARefusalOfItsDataHasARecordTriedOwnerByOwner",
     ],
-    "outbox_private_test": [
+    "outbox_private_wake_test": [
         "TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate",
         "TestAWakeWithALostAnswerGoesAsATargetEventOnceItsSourceTurnsPrivate",
-        "TestAnIssueEventRetriedAfterItsProjectsVisibilityChangesIsStoredOnceMoreOnlyForAFollowerItMissed",
-        "TestNewPrivateRecordsAreStoredOnceUnderTheMessageIDOfTheirPrivateSubject",
-        "TestNewRecordsAfterVisibilityChangeArePrivateWithoutRewritingHistory",
-        "TestPendingRecordRetriesSelectTheCurrentPrivateDestination",
         "TestPrivateDependencyPublishDenialLeavesNoPublicWake",
-        "TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial",
-        "TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity",
-        "TestPrivateIssueOwnerSubjectsNeverUseThePublicFamily",
-        "TestPrivateOversizedPlanGoesOutAsItsStandInOnItsPrivateSubjectAlone",
-        "TestPrivateRecordPublisherDeniedRetriesWithProductionGrant",
-        "TestPrivateRecordSubjectsJoinTheOwnersTopicFamily",
-        "TestPrivateRecordSubjectsRespectProjectGrants",
-        "TestRecordBatchSelectedBeforeVisibilityChangeMayFinishOnItsPublicSubject",
-        "TestRecordEnvelopeRequiresExplicitVisibility",
-        "TestRecordWithMissingStoredVisibilityIsRetriedWithoutPublication",
-        "TestTaskDependencyWakeRequiresBothStoredVisibilities",
         "TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity",
     ],
     "outbox_recipients_test": [
@@ -231,6 +216,37 @@ SMALL_PARTS = {
     ],
 }
 
+# The choice between a project's public subjects and its private channel, made as each send leaves.
+# keep
+PRIVATE_LANE = [
+    "TestABatchUnderAFreshReadingMayFinishInPublicAndTheNextEventIsPrivateFromTheFirstOn",
+    "TestACopyBehindAnEventOfAnUnknownProjectIsHeldWithIt",
+    "TestAHeldBatchTakesTheLaneOfItsProjectWhenEachSendLeaves",
+    "TestAQueuedEventTakesTheLaneAndTheStampOfItsProjectAtTheSend",
+    "TestASendWhoseLaneAlternatesWaitsAfterAsManyExpiredReadings",
+    "TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain",
+    "TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted",
+    "TestAStampedCopyKeepsItsFrame",
+    "TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch",
+    "TestEachReadingGivesAnIssueEventTheSubjectsOfItsLane",
+    "TestEachTurnPlacesACopyByTheReadingOfThatTurn",
+]
+
+# What reaches the readers of a private project and nobody else, wakes and retries included.
+# keep
+PRIVATE_CHANNEL = [
+    "TestACopyTakesDispatchsFormOnlyWhereItsEventIsKnownToBePublic",
+    "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
+    "TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID",
+    "TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource",
+    "TestAWakeWithinAProjectStaysPrivateWithItsSourceAndAWakeOfAnotherDoesNot",
+    "TestAnIssueEventRetriedAfterItsProjectsVisibilityChangesIsStoredOnceMoreOnlyForAFollowerItMissed",
+    "TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial",
+    "TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity",
+    "TestPrivateRecordSubjectsJoinTheOwnersTopicFamily",
+    "TestPrivateRecordSubjectsRespectProjectGrants",
+]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -257,7 +273,6 @@ go_library(
         "owed_plans.go",
         "plan_chains.go",
         "prior_sends.go",
-        "private_issue.go",
         "publisher.go",
         "recipients.go",
         "role.go",
@@ -267,6 +282,7 @@ go_library(
         "role_undelivered_comment.go",
         "role_undelivered_notes.go",
         "send_answer.go",
+        "send_lane.go",
         "send_time.go",
         "stand_in.go",
         "stop_pass.go",
@@ -283,6 +299,7 @@ go_library(
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -387,6 +404,7 @@ go_test(
         "no_intent_comment_test.go",
         "oldest_unsent_test.go",
         "order_test.go",
+        "origin_room_test.go",
         "owed_fixture_test.go",
         "owed_invariants_test.go",
         "owed_keys_test.go",
@@ -438,9 +456,12 @@ go_test(
         "role_undelivered_notes_test.go",
         "role_window_unchanged_test.go",
         "route_change_test.go",
+        "routed_copy_test.go",
         "scan_nats_lost_record_error_test.go",
+        "send_lane_test.go",
         "send_time_test.go",
         "session_answers_test.go",
+        "session_form_test.go",
         "silent_probe_test.go",
         "stalled_holder_latency_test.go",
         "static_recipients_inventory_test.go",
@@ -463,7 +484,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PRIVATE_CHANNEL + PRIVATE_LANE + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -471,6 +492,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
@@ -494,13 +516,12 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",  # keep
         "//packages/envoy/internal/bus/bustest",  # keep
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
@@ -521,7 +542,6 @@ go_test(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/subjectnames",
@@ -547,6 +567,7 @@ go_test(
         "//packages/envoy/roleresolution",  # keep
         "//packages/envoy/roleresolution/roleresolutiontest",  # keep
         "//packages/envoy/sessiontiming",  # keep
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -667,6 +688,32 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "outbox_private_lane_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PRIVATE_LANE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "outbox_private_channel_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PRIVATE_CHANNEL),
+    ],
+    deadline = 60,
     shared = True,
 )
 

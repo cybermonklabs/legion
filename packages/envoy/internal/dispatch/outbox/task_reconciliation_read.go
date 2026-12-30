@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,28 +32,15 @@ func readTaskWakeDestinations(ctx context.Context, db store.Queryer, event *batc
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	sourceProject := event.event.Project
-	if event.record != nil {
-		sourceProject = event.record.project
-	}
-	var sourceVisibility string
-	if err := db.QueryRow(ctx, `select visibility from projects where key = $1`, sourceProject).Scan(&sourceVisibility); err != nil {
+	hidden, err := taskWakeSourceHidden(ctx, db, event.project())
+	if err != nil {
 		return nil, err
 	}
 	var destinations []destination
 	for _, target := range targets {
-		if err := db.QueryRow(ctx, `select visibility from projects where key = $1`, target.project).Scan(&target.visibility); err != nil {
-			return nil, err
-		}
-		target.sourceVisibility = sourceVisibility
-		for _, visibility := range []string{target.visibility, target.sourceVisibility} {
-			if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
-				return nil, fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
-			}
-		}
 		source, sourceID, unappended := event.item, event.event.ID, false
-		if sourceProject != target.project {
-			plan, err := readTaskWakePlan(ctx, db, event.event.ID, target, sourceVisibility == model.ProjectPrivate)
+		if event.project() != target.project {
+			plan, err := readTaskWakePlan(ctx, db, event.event.ID, target, hidden)
 			if err != nil {
 				return nil, err
 			}

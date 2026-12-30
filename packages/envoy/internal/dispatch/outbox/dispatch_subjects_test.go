@@ -73,7 +73,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 			if eventType == "workflow.task.dependency_changed" {
 				event.Payload = map[string]any{"pending": true}
 			}
-			_, subjects, err := Envelope(event, "spec", model.ProjectPublic)
+			_, subjects, err := Envelope(event, "spec")
 			if err != nil {
 				t.Fatalf("the envelope of a %s on %s: %v", eventType, owner.name, err)
 			}
@@ -154,7 +154,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			row.event.ID, row.event.CreatedAt = 1, fixtureTime
-			_, got, err := Envelope(row.event, row.slug, model.ProjectPublic)
+			_, got, err := Envelope(row.event, row.slug)
 			if err != nil {
 				t.Fatal(err)
 			}

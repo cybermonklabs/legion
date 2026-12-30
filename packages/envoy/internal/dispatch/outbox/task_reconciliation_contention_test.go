@@ -254,7 +254,7 @@ func TestWakeResolverReportsBusyWithoutWaitingForTheSourceRow(t *testing.T) {
 	seedRecordProjects(t, scene.database)
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
-	item, _, err := Envelope(source, "", model.ProjectPublic)
+	item, _, err := Envelope(source, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestHiddenReconciliationRestoresLockTimeoutBeforeAppendAndConcurrentCommit(
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
-	item, _, err := Envelope(source, "", model.ProjectPrivate)
+	item, _, err := Envelope(source, "")
 	if err != nil {
 		t.Fatal(err)
 	}

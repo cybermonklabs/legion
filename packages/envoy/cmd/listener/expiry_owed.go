@@ -125,13 +125,29 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	return owe(slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool { return !reaches(recipient) }))
 }
 
+func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
+	if creating := m.delivery.inFlight(sessionID); creating != nil {
+		return creating.start.AckFloor, true
+	}
+	if started, relayed := m.expiryStarted(sessionID); started || !relayed {
+		return 0, false
+	}
+	if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+		return relay.StartFloor(), true
+	}
+	return 0, false
+}
+
 func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, recipients []expiryRecipient) error {
 	reads := make([]expiryFloorRead, len(recipients))
 	errs := make([]error, len(recipients))
 	sideBySide(len(recipients), func(i int) {
-		if sessionID := recipients[i].record.SessionID; !m.expiryStarting(sessionID) {
-			reads[i].floor, errs[i] = m.expiryFloor(ctx, sessionID)
+		sessionID := recipients[i].record.SessionID
+		floor, starting := m.expiryStartFloor(sessionID, recipients[i].owed.StreamID)
+		if !starting {
+			floor, errs[i] = m.expiryFloor(ctx, sessionID)
 		}
+		reads[i].floor = floor
 		reads[i].order = m.expiry.order.Load()
 	})
 	for i, recipient := range recipients {
@@ -178,9 +194,13 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 		}
 	} else {
 		shared := m.expiryCandidate("", streamID, stored)
-		known.MatchEach(stored.Subject, func(record session.KnownSession) {
-			add(record, m.recipientCandidate(record.SessionID, shared, stored))
-		})
+		matched := map[string]session.KnownSession{}
+		for _, spelling := range contracts.PublicSpellings(stored.Subject) {
+			known.MatchEach(spelling, func(record session.KnownSession) { matched[record.SessionID] = record })
+		}
+		for sessionID, record := range matched {
+			add(record, m.recipientCandidate(sessionID, shared, stored))
+		}
 	}
 	if err := known.ReadErr(); err != nil {
 		return nil, err
@@ -210,11 +230,17 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	if named, underForm := formSession(stored.Subject); underForm {
 		return named == r.record.SessionID
 	}
-	subject := strings.Split(stored.Subject, ".")
+	spellings := contracts.PublicSpellings(stored.Subject)
+	subjects := make([][]string, len(spellings))
+	for i, spelling := range spellings {
+		subjects[i] = strings.Split(spelling, ".")
+	}
+	follows := func(form []string) bool {
+		return slices.ContainsFunc(subjects, func(subject []string) bool { return bus.TokensContain(form, subject) })
+	}
 	var topics []string
 	for i, topic := range r.record.Topics {
-		if slices.ContainsFunc(r.forms[i], func(form []string) bool { return bus.TokensContain(form, subject) }) &&
-			r.record.Expiry.Followed(streamID, topic, stored.Sequence) {
+		if slices.ContainsFunc(r.forms[i], follows) && r.record.Expiry.Followed(streamID, topic, stored.Sequence) {
 			topics = append(topics, topic)
 		}
 	}

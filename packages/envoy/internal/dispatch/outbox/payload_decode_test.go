@@ -354,7 +354,7 @@ func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 			"members":   members,
 		} {
 			event := model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}
-			frame, topics, err := Envelope(event, "", model.ProjectPublic)
+			frame, topics, err := Envelope(event, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -375,7 +375,7 @@ func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 		model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
 		&model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
 	} {
-		if _, topics, err := Envelope(model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}, "", model.ProjectPublic); err != nil || len(topics) != 0 {
+		if _, topics, err := Envelope(model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}, ""); err != nil || len(topics) != 0 {
 			t.Errorf("%T: owner subjects=%q (%v), want none", payload, topics, err)
 		}
 	}

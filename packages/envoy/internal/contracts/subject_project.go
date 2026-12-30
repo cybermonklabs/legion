@@ -202,6 +202,16 @@ func PublicForm(name string) string {
 	return name
 }
 
+// PublicSpellings is the public subjects that a follow is matched with for the event stored on name.
+// A private event is stored on one subject, so its follows are matched with each form of its public
+// name. A public name is matched alone: the other form of a public event is a message of its own.
+func PublicSpellings(name string) []string {
+	if _, subject, private := SplitPrivate(name); private {
+		return TopicForms(subject)
+	}
+	return []string{name}
+}
+
 func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
 	wrapper, canonical, private := SplitPrivate(subject)
 	if strings.HasPrefix(subject, PrivatePrefix) && !private {
@@ -223,40 +233,8 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 }
 
 func PrivateRecordFilter(topic string) (string, bool) {
-	rest, more := topic, true
-	for _, literal := range [...]string{"notifications", "dispatch", "record"} {
-		if !more {
-			return "", false
-		}
-		var token string
-		token, rest, more = strings.Cut(rest, ".")
-		if token == ">" && !more {
-			return PrivateDispatchRecordSubjects, true
-		}
-		if token != "*" && token != literal {
-			return "", false
-		}
-	}
-	if !more {
-		return "", false
-	}
-	project, _, _ := strings.Cut(rest, ".")
-	for remaining := rest; more; {
-		var token string
-		token, remaining, more = strings.Cut(remaining, ".")
-		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
-			(strings.Contains(token, "*") && token != "*") ||
-			(strings.Contains(token, ">") && (token != ">" || more)) {
-			return "", false
-		}
-	}
-	if project != "*" && project != ">" && !projectKey.MatchString(project) {
-		return "", false
-	}
-	if project == ">" {
-		project = "*"
-	}
-	return PrivateSubject(project, DispatchRecordTopicPrefix+rest), true
+	filter, ends := appendPrivateRecordFilter(nil, nil, topic)
+	return string(filter), len(ends) != 0
 }
 
 func SubjectProject(subject string) (project, repo string, ok bool) {
@@ -347,10 +325,16 @@ func missingRoleProject(topic, role string) (at int, project string, legacy bool
 	return len(topic) - len(role), RoleProject(role), true
 }
 
+// CanonicalTopic gives a topic that names no project its form with the project, and reports whether
+// topic was such a legacy form. It and LegacyTwin build a stored notice's subject from keptPrefix
+// itself, because natslayout/verify's scan judges only what is appended to a constant prefix.
 func CanonicalTopic(topic string) (canonical string, legacy bool) {
 	at, project, legacy := missingProject(topic)
 	if !legacy {
 		return topic, false
+	}
+	if strings.HasPrefix(topic, keptPrefix) {
+		return keptPrefix + topic[len(keptPrefix):at] + project + "." + topic[at:], true
 	}
 	return topic[:at] + project + "." + topic[at:], true
 }
@@ -436,6 +420,9 @@ func LegacyTwin(canonical string) (string, bool) {
 	at, end, ok := projectToken(canonical)
 	if !ok {
 		return "", false
+	}
+	if strings.HasPrefix(canonical, keptPrefix) {
+		return keptPrefix + canonical[len(keptPrefix):at] + canonical[end:], true
 	}
 	return canonical[:at] + canonical[end:], true
 }

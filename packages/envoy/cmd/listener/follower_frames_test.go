@@ -63,7 +63,7 @@ func outboxFrame(t *testing.T, event model.Event, payload, subject string) []byt
 		t.Fatal(err)
 	}
 	event.Payload = fields
-	item, _, err := outbox.Envelope(event, "", model.ProjectPublic)
+	item, _, err := outbox.Envelope(event, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-posts: build
+  dispatch-projects: build
   dispatch-store: build
   dispatch-text: build
   envoy: build
@@ -31,25 +32,33 @@ The compatibility phase mirrors changed values to `events`; the gated state-only
 In both phases settlement locks its events in id order before their state.
 The store README defines the release and rollback gates.
 
-Legion plan and step record payloads go to one record subject selected by the issue project's stored visibility.
-Private records use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>`, while public records keep their public subject.
-Missing visibility leaves the record owed for retry and produces no public record.
-Each record keeps its existing independent outbox lane and message identity.
-Issue owner subjects and task dependency wakes use the target project's private lane when required by stored visibility.
-A private issue event has no public legacy or canonical copy.
-A dependency wake uses the target project's private lane when that project is private.
-Missing source or target visibility leaves the wake owed.
+Each send on an owner subject and each dependency wake is placed by a reading of its project's visibility and newest switch, made after the batch was read and used for at most five seconds.
+A project whose visibility and newest switch disagree takes the private subject.
+An event written while its project was private takes the private subject for good, also once the project is public again.
+An event that does not say what its project was at the write goes out in public only where the project never had a switch.
+Each reading has its own bus window, which refuses a write past the reading's life; the send is then decided again, and after three expired readings its event waits with no attempt counted.
+An issue, project or document event carries that reading as `sent_visibility` and `sent_revision`.
+
+A private event of these families has no public copy, and keeps the message identity of its public project-keyed subject.
+Legion plan and step record payloads go to one record subject, public or private by the same rule for the issue's project.
+Missing visibility leaves the event owed for retry and produces no public copy.
+A reading that fails, or takes longer than one second, is asked once for its batch: the sends that need it wait with no attempt counted, and copies to agents and roles go on.
+
+A dependency wake within one project takes the lane of the event behind it.
+A wake of an issue in another project takes the lane of that project, whatever the project of the event behind it.
+Where the event behind it is of a public project, that event sends the wake, on the lane that the woken issue's project has at the send, and the wake names of that event only its number and time.
 
 A private source in another project wakes a target through a genuine event owned by the target issue.
 The broker allocates that event through the event table's existing insert default and commits its internal source/target association in the same transaction.
-Its wire payload contains only the target event's `id`, `issue_key`, `project` and `type`; its receipt and time also belong to that target event.
+The event says whether the target's project was private at its write, and takes its lane by that and by the reading at the send, as every event of that project does.
+Its wire payload has the form of every dependency wake; its `id` and `project` are those of the target event and its project, and its receipt and time also belong to that target event.
 The source and target association is withheld from `dispatch_reader`.
 The new event advances target history, `last_seq`, `last_event_at`, `updated_at` and the latest-event projection.
 It can change list ordering and can make a conditional target write stale.
 It therefore exposes the timing of target reconciliation, although it carries no source metadata.
 
 Before a readable foreign pair sends its wake under the source's receipt, the publisher commits that pair's inline wake, which survives restart.
-A completed inline pair is recognised only by its exact canonical wake in `published_destinations`.
+A completed inline pair is recognised only by its own wake in `published_destinations`, on the public or the private lane.
 A refusal or `published_at` stamp does not prove that the pair received a wake.
 A private source whose pair has neither that receipt nor a target event always appends a target event, whether or not an inline wake is recorded.
 The recorded inline row becomes the mapped row in the transaction of the new event, so the pair keeps one row and gets at most one target event.
@@ -68,3 +77,6 @@ The mapping table, its queue and the trigger that schedules a mapped pair, inser
 State changes refresh that membership by target id without changing the committed event.
 Older publishers continue to exclude pending rows.
 An activation barrier must separately exclude old writers, publishers and their in-flight sends before privacy changes; the pending marker establishes no such barrier.
+
+A private subject that the NATS server refuses, or that the stream does not capture, leaves its event owed with an attempt counted.
+Its owner's later events wait behind it, and other owners' events go on.

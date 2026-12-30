@@ -30,7 +30,7 @@ type heldPublisher struct {
 	publishOnly
 	mu       sync.Mutex
 	windows  int
-	batch    int
+	ended    bool
 	topics   []string
 	answers  []heldAnswer
 	answered int
@@ -48,6 +48,7 @@ type heldAnswer struct {
 }
 
 type heldBatch struct {
+	window  int
 	topics  []string
 	answers []chan error
 	outcome chan bus.BatchOutcome
@@ -73,10 +74,7 @@ func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer := make(chan error, 1)
-	if p.batch == 0 {
-		p.batch = window
-	}
-	if window != 0 && window != p.batch {
+	if window != 0 && p.ended {
 		p.again = append(p.again, item.Topic)
 		answer <- nil
 		return answer
@@ -122,16 +120,13 @@ func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contr
 	for i, item := range items {
 		topics[i] = item.Topic
 	}
-	if p.batch == 0 {
-		p.batch = window
-	}
-	if window != p.batch {
+	if p.ended {
 		p.again = append(p.again, topics...)
 		covered := make(chan bus.BatchOutcome, 1)
 		covered <- bus.BatchOutcome{Sent: len(items), Stored: len(items)}
 		return bustest.FanOutBatch(len(items), covered)
 	}
-	batch := &heldBatch{topics: topics, outcome: make(chan bus.BatchOutcome, 1)}
+	batch := &heldBatch{window: window, topics: topics, outcome: make(chan bus.BatchOutcome, 1)}
 	sends := bus.BatchSends{Outcome: batch.outcome}
 	for range items {
 		answer := make(chan error, 1)
@@ -204,7 +199,13 @@ func (w heldWindow) Stop() {
 	defer w.publisher.mu.Unlock()
 	for index := range w.publisher.answers {
 		if w.publisher.answers[index].window == w.window {
+			w.publisher.ended = true
 			w.publisher.give(index, bus.ErrWindowStopped)
+		}
+	}
+	for _, batch := range w.publisher.batches {
+		if batch.window == w.window {
+			w.publisher.ended = true
 		}
 	}
 }

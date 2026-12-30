@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -279,7 +278,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 			continue
 		}
-		forward := eventRoleForward(deps, event.event, held.role, event.item, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
+		forward := eventRoleForward(deps, event, held.role, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":
@@ -361,7 +360,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	event = read[0]
-	if event.item, err = scopedEnvelope(event.event, event.slug, nil, event.visibility); err != nil {
+	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
 		return nil, false, err
 	}
 	event.item.Topic = contracts.RoleTopic(held.role)

@@ -474,7 +474,7 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
+	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js,
 		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
 	err = cut.openLanes(ctx, dispatchConsumerConfig(spec, nil))
 	cut.Close()
@@ -601,6 +601,8 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 				{"notifications.dispatch.project.PEER.project.updated", test.wantPeer},
 				{"notifications.dispatch.project.PEER.project.access_changed", test.wantPeer},
 				{"private.ACME.notifications.dispatch.project.ACME.project.updated", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.access_changed", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.created", false},
 				{"notifications.dispatch.project.ACME", false},
 				{"notifications.dispatch.project.ACME.project.invalid", false},
 				{"notifications.dispatch.project.PEER.project.updated.extra", false},
@@ -646,7 +648,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	}
 	rows := []struct{ name, subject string }{
 		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"},
-		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
+		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.access_changed"},
 		{"legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"},
 	}
 	for _, row := range rows {
@@ -958,6 +960,10 @@ func TestAScopedDispatchPositionTakesAnUnreadLaneAtItsActualAckFloor(t *testing.
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Scoped = true
 	consumers, js := openAcknowledgedScopedLanes(t, spec, consumernames.DaemonDispatch, consumernames.DaemonProjectAccess, consumernames.DaemonProject, consumernames.DaemonPrivateDispatch, consumernames.DaemonPrivateProject)
+	stream, err := js.Stream(ctx, notificationStream)
+	if err != nil {
+		t.Fatal(err)
+	}
 	names := consumers.names
 	rank := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
 	consumers.names = laneInfo{consumerNaming: names, lane: rank, read: func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
@@ -983,7 +989,7 @@ func TestAScopedDispatchPositionTakesAnUnreadLaneAtItsActualAckFloor(t *testing.
 	}
 	check("not confirmed idle")
 	publish(t, js, scopedDispatchSubjects[consumernames.DaemonProject], []byte(`{}`))
-	awaitWaiting(t, consumers.stream, rank, 1)
+	awaitWaiting(t, stream, rank, 1)
 	check("busy with an unread first open event")
 }
 

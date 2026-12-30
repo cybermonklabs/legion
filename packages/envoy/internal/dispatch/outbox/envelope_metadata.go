@@ -20,13 +20,6 @@ func envelopeMetadata(event model.Event, slug string, record *recordIssue) (cont
 			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
 		}
 		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
-		switch record.visibility {
-		case model.ProjectPublic:
-		case model.ProjectPrivate:
-			topic = contracts.PrivateSubject(record.project, topic)
-		default:
-			return contracts.Envelope{}, fmt.Errorf("record %s requires stored project visibility, got %q", record.key, record.visibility)
-		}
 	} else if event.ArtifactID != nil {
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
@@ -93,6 +86,9 @@ func countSummary(event model.Event, slug string, record *recordIssue) string {
 }
 
 func countEnvelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
+	if event.Type == contracts.TaskDependencyChangedEvent {
+		return taskReconciliationEnvelope(event)
+	}
 	if _, err := event.CreatedAt.MarshalJSON(); err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -20,6 +21,7 @@ import (
 const (
 	expiryNamed    = "ses_expiry_named"
 	expiryFollower = "ses_expiry_follower"
+	privateRecord  = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
 )
 
 func (r *expiryRig) storeOnForm(t *testing.T, subject, msgID string) uint64 {
@@ -92,6 +94,46 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 	}
 }
 
+func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t *testing.T) {
+	t.Parallel()
+	const follow, other = "notifications.dispatch.record.PRIV.PRIV-1.>", "notifications.dispatch.record.PRIV.PRIV-2.>"
+	rig := expiryRigOn(t, expiryRelay(t))
+	follower, elsewhere := rig.as(expiryFollower), rig.as(expiryNamed)
+	follower.join(t, expiryFollower, follow)
+	elsewhere.join(t, expiryNamed, other)
+	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
+	sequence := rig.storeRaw(t, privateRecord, event)
+	rig.pass(t, walkedAge)
+	follower.requireOwed(t, "with the record still stored", sequence)
+	elsewhere.requireOwed(t, "with a follow of another issue")
+	rig.ageOut(t, sequence)
+	follower.requireLoss(t, "to the session with the follow", expiryReturn{topics: []string{follow}, resume: &follower.resume}, sequence)
+	elsewhere.requireNoLoss(t, "to the session that follows another issue", expiryReturn{topics: []string{other}, resume: &elsewhere.resume})
+}
+
+func TestAPrivateIssueEventThatExpiresIsALossToAStoppedFollowerWhoseTopicNamesNoProject(t *testing.T) {
+	t.Parallel()
+	const everything = "ses_expiry_everything"
+	rig := expiryRigOn(t, expiryRelay(t))
+	keyWild, all, elsewhere := rig.as(expiryFollower), rig.as(everything), rig.as(expiryNamed)
+	keyWild.join(t, expiryFollower, issueKeyWild)
+	all.join(t, everything, issueWild)
+	elsewhere.join(t, expiryNamed, issueKeyWildElse)
+	for _, stopped := range []*expiryRig{keyWild, all, elsewhere} {
+		stopped.leave(t)
+	}
+	event := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "a comment")), privateLaneEvent, "")
+	sequence := rig.storeRaw(t, privateLaneEvent, event)
+	rig.pass(t, walkedAge)
+	keyWild.requireOwed(t, "with a follow of every issue key", sequence)
+	all.requireOwed(t, "with a follow that takes both public spellings of the event", sequence)
+	elsewhere.requireOwed(t, "with a follow of another event type")
+	rig.ageOut(t, sequence)
+	keyWild.requireLoss(t, "to the session that follows every issue key", expiryReturn{topics: []string{issueKeyWild}, resume: &keyWild.resume}, sequence)
+	elsewhere.requireNoLoss(t, "to the session that follows another event type", expiryReturn{topics: []string{issueKeyWildElse}, resume: &elsewhere.resume})
+}
+
 func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	const follow = "notifications.dispatch.>"
@@ -127,6 +169,7 @@ func TestAFollowTakesNoMailThatNamesAnotherSession(t *testing.T) {
 		want    bool
 	}{
 		{privEvent, true},
+		{privateRecord, true},
 		{contracts.LegacyAgentSubject(expiryFollower), true},
 		{formSubject(t, "INFRA", expiryFollower), true},
 		{formSubject(t, "INFRA", expiryNamed), false},

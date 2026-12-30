@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -22,7 +21,6 @@ func TestCountEnvelopePreservesPublisherValidationAndRouting(t *testing.T) {
 		payload          any
 		document         bool
 		record           *recordIssue
-		visibility       string
 		at               time.Time
 		invalid          bool
 	}{
@@ -39,12 +37,8 @@ func TestCountEnvelopePreservesPublisherValidationAndRouting(t *testing.T) {
 		{name: "null payload", kind: "comment.created"},
 		{name: "missing slug", kind: "artifact.version", document: true, invalid: true},
 		{name: "document", kind: "artifact.version", document: true, slug: "spec", payload: map[string]any{"body": "retained"}},
-		{name: "valid record", kind: "plan.recorded", record: &recordIssue{key: "T-1", project: "T", visibility: model.ProjectPublic}, payload: map[string]any{"generation": 1.0, "source": "spec"}},
-		{name: "private record", kind: "plan.recorded", record: &recordIssue{key: "T-1", project: "T", visibility: model.ProjectPrivate}, payload: map[string]any{"generation": 1.0, "source": "spec"}},
-		{name: "record of unknown visibility", kind: "plan.recorded", record: &recordIssue{key: "T-1", project: "T"}, invalid: true},
-		{name: "invalid record", kind: "comment.created", record: &recordIssue{key: "T-1", project: "T", visibility: model.ProjectPublic}, invalid: true},
-		{name: "private issue", kind: "comment.created", visibility: model.ProjectPrivate, payload: map[string]any{"body": "detail"}},
-		{name: "issue of unknown visibility", kind: "comment.created", visibility: "unknown", payload: map[string]any{"body": "detail"}, invalid: true},
+		{name: "valid record", kind: "plan.recorded", record: &recordIssue{key: "T-1", project: "T"}, payload: map[string]any{"generation": 1.0, "source": "spec"}},
+		{name: "invalid record", kind: "comment.created", record: &recordIssue{key: "T-1", project: "T"}, invalid: true},
 		{name: "zero timestamp", kind: "comment.created", at: time.UnixMilli(0), invalid: true},
 		{name: "unencodable timestamp", kind: "comment.created", at: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), invalid: true},
 	} {
@@ -59,12 +53,11 @@ func TestCountEnvelopePreservesPublisherValidationAndRouting(t *testing.T) {
 			if row.document {
 				event.IssueKey, event.ArtifactID = nil, new("00000000-0000-0000-0000-000000000001")
 			}
-			visibility := cmp.Or(row.visibility, model.ProjectPublic)
-			full, fullErr := scopedEnvelope(event, row.slug, row.record, visibility)
+			full, fullErr := envelope(event, row.slug, row.record)
 			if fullErr == nil {
 				fullErr = full.Validate()
 			}
-			counted, countErr := scopedCountEnvelope(event, row.slug, row.record, visibility)
+			counted, countErr := countEnvelope(event, row.slug, row.record)
 			if countErr == nil {
 				countErr = counted.Validate()
 			}

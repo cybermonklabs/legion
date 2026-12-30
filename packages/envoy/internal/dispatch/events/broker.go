@@ -108,6 +108,17 @@ const nextOwnerSeq = `coalesce(
 				(select last_seq from projects where key = $3) + 1,
 				0)`
 
+// privateAtWrite is whether the event's project is private as the insert's own statement sees it, null for an event of no
+// project. A record has no owner column, so its project is that of the issue its payload names. The switch of a project
+// writes the new visibility before its event, so the event says what the project became.
+func privateAtWrite(eventType string) string {
+	project := `coalesce($3, (select project_key from issues where key = $1), (select project_key from artifacts where id = $2))`
+	if slices.Contains(model.RecordEventTypes, eventType) {
+		project = `(select project_key from issues where key = $6::jsonb ->> 'issue')`
+	}
+	return `(select visibility = '` + model.ProjectPrivate + `' from projects where key = ` + project + `)`
+}
+
 type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
@@ -202,9 +213,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
-		ownerRevision := store.ProjectRankRevisionOf("$3")
+		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
-			ownerRevision = store.IssueRankRevisionOf("$1")
+			ownerRevision = store.StoredIssueRankRevision("$1")
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
@@ -234,9 +245,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	}
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, private_at_write)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $8::boolean then now() end)
+				case when $8::boolean then now() end, `+privateAtWrite(e.Type)+`)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
 		), delivery as (
@@ -486,7 +497,7 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case "project.updated":
-		return rankOrderOnly(e.Payload)
+		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -639,16 +650,16 @@ func rankCaused(payload any) bool {
 	}
 }
 
-func rankOrderOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.ProjectRankOrderEventPayload:
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		return len(names) == 1 && names[0] == model.ProjectRankOrderField
-	default:
-		return false
+func rankOrderOnly(e model.Event) bool {
+	var changed []string
+	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &members)
+		_ = json.Unmarshal(members["changed"], &changed)
+	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
+		changed = update.Changed
 	}
+	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {

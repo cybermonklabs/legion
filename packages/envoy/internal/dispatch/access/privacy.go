@@ -36,6 +36,20 @@ func (p ProjectPrivacy) Explained() bool {
 	return p.Exists && !p.Lost && p.Private == (p.NewestState == switchCommitted)
 }
 
+// PublicFor reports whether something written in the project may go where every reader of the public subjects can take it.
+// writtenPrivate says whether the project was private at the write. Such a write stays private after the project is public
+// again, since a reader may keep its copy and no later switch takes that back. Where writtenPrivate is nil, the state at the
+// write is not known, and only a project that never had a switch shows that it was public.
+func (p ProjectPrivacy) PublicFor(writtenPrivate *bool) bool {
+	switch {
+	case p.Private || !p.Explained():
+		return false
+	case writtenPrivate == nil:
+		return p.Newest == 0
+	}
+	return !*writtenPrivate
+}
+
 const projectPrivacySQL = `
 	select p.key, p.visibility = 'private', coalesce(newest.revision, 0), coalesce(newest.state, ''),
 		coalesce(named.revision > 0, false) and held.revision is null
@@ -51,7 +65,7 @@ const projectPrivacySQL = `
 // switch other than a cancelled one, or that named names with the revision its key in the
 // private-projects bucket names. A project it does not have is not in the answer.
 func ReadPrivacy(ctx context.Context, q store.Queryer, named map[string]int64) (map[string]ProjectPrivacy, error) {
-	return readPrivacy(ctx, q, named, `p.visibility = 'private' or newest.state <> 'cancelled' or named.key is not null`)
+	return readPrivacy(ctx, q, named, store.HiddenProjectSQL+` or named.key is not null`)
 }
 
 func readPrivacy(ctx context.Context, q store.Queryer, named map[string]int64, where string) (map[string]ProjectPrivacy, error) {

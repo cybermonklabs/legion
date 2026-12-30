@@ -213,6 +213,17 @@ func retainLegacyTaskWake(ctx context.Context, tx pgx.Tx, sourceID int64, target
 	return true, nil
 }
 
+func taskWakeSourceHidden(ctx context.Context, db store.Queryer, project string) (bool, error) {
+	var visibility string
+	if err := db.QueryRow(ctx, `select visibility from projects where key = $1`, project).Scan(&visibility); err != nil {
+		return false, err
+	}
+	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
+		return false, fmt.Errorf("a task dependency wake of project %s requires its stored visibility, got %q", project, visibility)
+	}
+	return visibility == model.ProjectPrivate, nil
+}
+
 func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, targets []taskDependentIssue) ([]destination, error) {
 	var recorded []taskDependentIssue
 	if err := deps.lanes.statement(func() error {
@@ -235,15 +246,12 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 	targets = append(targets, recorded...)
 	slices.SortFunc(targets, func(a, b taskDependentIssue) int { return cmp.Compare(a.issue, b.issue) })
 	targets = slices.CompactFunc(targets, func(a, b taskDependentIssue) bool { return a.issue == b.issue })
-	sourceProject := event.event.Project
-	if event.record != nil {
-		sourceProject = event.record.project
-	}
+	sourceProject := event.project()
 	var destinations []destination
 	var failures []error
 	for _, target := range targets {
 		if target.project == sourceProject {
-			dest, err := taskDependentDestination(event.item, event.event.ID, target)
+			dest, err := event.dependencyWake(target)
 			if err != nil {
 				failures = append(failures, err)
 			} else {
@@ -255,19 +263,11 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 		var inline *destination
 		err := deps.lanes.statement(func() error {
 			return pgx.BeginFunc(ctx, deps.Store.Pool, func(tx pgx.Tx) error {
-				var err error
-				if err := tx.QueryRow(ctx, `select visibility from projects where key = $1`, sourceProject).Scan(&target.sourceVisibility); err != nil {
+				hidden, err := taskWakeSourceHidden(ctx, tx, sourceProject)
+				if err != nil {
 					return err
 				}
-				if err := tx.QueryRow(ctx, `select visibility from projects where key = $1`, target.project).Scan(&target.visibility); err != nil {
-					return err
-				}
-				for _, visibility := range []string{target.visibility, target.sourceVisibility} {
-					if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
-						return fmt.Errorf("task dependency wake for %s requires stored project visibility, got %q", target.issue, visibility)
-					}
-				}
-				if target.sourceVisibility == model.ProjectPrivate {
+				if hidden {
 					written, err = appendTaskReconciliation(ctx, tx, deps.Broker, event.event.ID, target)
 					return err
 				}
@@ -275,7 +275,7 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 				if err != nil || !legacy {
 					return err
 				}
-				dest, err := taskDependentDestination(event.item, event.event.ID, target)
+				dest, err := event.dependencyWake(target)
 				if err == nil {
 					inline = &dest
 				}
@@ -299,15 +299,13 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 	return destinations, errors.Join(failures...)
 }
 
-func taskReconciliationEnvelope(event model.Event, visibility string) (contracts.Envelope, error) {
+func taskReconciliationEnvelope(event model.Event) (contracts.Envelope, error) {
 	if event.IssueKey == nil || event.ArtifactID != nil || event.ProjectKey != nil || event.Project == "" || !payloadBool(event.Payload, "pending") {
 		return contracts.Envelope{}, fmt.Errorf("target reconciliation requires pending issue-owned work")
 	}
 	id := events.EnvelopeEventID(event.ID)
 	source := contracts.Envelope{EventID: id, Source: "dispatch", SourceEventID: fmt.Sprint(event.ID), TraceID: id, DedupeKey: id, IssuedAt: event.CreatedAt.UnixMilli()}
-	dest, err := taskDependentDestination(source, event.ID, taskDependentIssue{
-		project: event.Project, issue: *event.IssueKey, visibility: visibility, sourceVisibility: visibility,
-	})
+	dest, err := taskDependentDestination(source, event.ID, taskDependentIssue{project: event.Project, issue: *event.IssueKey})
 	if err != nil {
 		return contracts.Envelope{}, err
 	}

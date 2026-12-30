@@ -2,10 +2,7 @@ package contracts
 
 import "strings"
 
-const (
-	PrivateDispatchIssueSubjects  = PrivatePrefix + "*." + DispatchIssueTopicPrefix + ">"
-	PrivateDispatchRecordSubjects = PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">"
-)
+const PrivateDispatchIssueSubjects = "private.*.notifications.dispatch.issue.>"
 
 func PrivateDispatchIssueSubjectParts(subject string) (project, issue, kind string, ok bool) {
 	project, plain, private := SplitPrivate(subject)
@@ -21,9 +18,9 @@ func PrivateDispatchIssueSubjectParts(subject string) (project, issue, kind stri
 	return project, issue, kind, true
 }
 
-func issueFilterRest(topic string) (rest string, valid bool) {
+func eventFilterRest(topic, family string) (rest string, valid bool) {
 	rest, more := topic, true
-	for _, literal := range [...]string{"notifications", "dispatch", "issue"} {
+	for _, literal := range [...]string{"notifications", "dispatch", family} {
 		if !more {
 			return "", false
 		}
@@ -66,7 +63,10 @@ func appendPrivateIssueFilter(dst []byte, ends []int, project, issues string) ([
 
 // PrivateDispatchIssueFilters is the filters AppendPrivateDispatchIssueFilters appends for topic.
 func PrivateDispatchIssueFilters(topic string) []string {
-	text, ends := AppendPrivateDispatchIssueFilters(nil, nil, topic)
+	return splitFilters(AppendPrivateDispatchIssueFilters(nil, nil, topic))
+}
+
+func splitFilters(text []byte, ends []int) []string {
 	var filters []string
 	start := 0
 	for _, end := range ends {
@@ -85,7 +85,7 @@ func PrivateDispatchIssueFilters(topic string) []string {
 // the other, so such a topic can need a filter for each. An event type holds no `-`, so a token
 // with one is an issue key alone.
 func AppendPrivateDispatchIssueFilters(dst []byte, ends []int, topic string) ([]byte, []int) {
-	rest, valid := issueFilterRest(topic)
+	rest, valid := eventFilterRest(topic, "issue")
 	if !valid {
 		return dst, ends
 	}

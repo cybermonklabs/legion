@@ -489,7 +489,8 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	families = slices.DeleteFunc(families, func(family string) bool { return family == bus.PrivateLegionWakeSubjects() })
+	return append(families, native.NoticePrefix+">")
 }
 
 type writerFamily struct{ account, stream, subject string }

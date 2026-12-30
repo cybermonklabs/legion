@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A worker event's prompt reason names a wake by its kind alone, for example
+  `wake followed_topic`. It no longer carries the wake's detail, such as the followed topic, which
+  can hold a document's name. The same is true of a wake that an earlier daemon stored. The
+  daemon's own state keeps the whole reason.
+time: 2026-12-30T15:00:00Z
+custom:
+  Issue: private-event-lanes

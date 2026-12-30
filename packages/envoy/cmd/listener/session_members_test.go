@@ -136,7 +136,7 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 		"child.added", "child.removed", "child.status", "decision.kept", "deploy.recorded", "deploy.written", "issue.deployed",
 		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.stopped", "merge_bot.group_recorded", "merge_window.stack_lending_changed",
 		"project.updated", "pull_request.finalized", "result.superseded", "settings.architecture_source.updated", "settings.project_default_assignee.updated", "settings.repo_project.updated",
-		"settings.spec_source.updated", "user_state.updated", "workflow.wait.acknowledged", "workflow.wait.declared",
+		"settings.spec_source.updated", "user_state.updated", "workflow.task.dependency_changed", "workflow.wait.acknowledged", "workflow.wait.declared",
 	}
 	stays := map[string]string{
 		"user_agent_state.updated session_id": "a person's own mark has no project, so no session that a token holds to projects gets it",

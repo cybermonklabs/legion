@@ -212,7 +212,7 @@ const owedCountPayload = `case when jsonb_typeof(e.count_payload) = 'object'
 const owedCountRecordKey = `case when e.issue_key is null and e.artifact_id is null and e.project_key is null
 	then e.count_payload ->> 'issue' end`
 
-var owedCountSQL = eventRowsWithPayloadSQL(owedRowsBy("id"), "$1", owedCountColumns, owedCountPayload, owedCountRecordKey) + `	order by r.id
+var owedCountSQL = eventRowsWithPayloadSQL(owedRowsBy("id"), "$1", "null::boolean", owedCountColumns, owedCountPayload, owedCountRecordKey) + `	order by r.id
 `
 
 func (r *owedReader) open(ctx context.Context) error {

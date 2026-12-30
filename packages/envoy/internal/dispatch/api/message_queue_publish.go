@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package api
 
 import (
@@ -12,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,8 +42,23 @@ func (s *server) queueForUnknownSession(
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
+	msgID := bus.StoredMsgID(envelope)
+	placed, err := s.Deps.SessionCopyForm.Place(
+		pending.project, pending.resolved.attemptSessionID, s.takesSessionCopyForm(ctx, pending.project))
+	if err != nil {
+		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
+			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
+	}
+	envelope.Topic = placed.Topic
 	sentAt := time.Now()
-	duplicate, err := s.publishQueuedMessage(ctx, envelope)
+	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
+	if errors.Is(err, bus.ErrTooLarge) {
+		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
+			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
+		envelope.Payload = model.StandInFrame(envelope.Payload)
+		sentAt = time.Now()
+		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
+	}
 	roundTrip := time.Since(sentAt)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
@@ -67,9 +82,21 @@ var (
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+// takesSessionCopyForm reports whether a post's copy about project may go on Dispatch's own form for
+// its session: with the form on, where the project is public and never had a switch. A send carries the
+// post's text of this moment, which an edit may have written in private after the post's own event, so
+// that event's state at its write does not settle it.
+func (s *server) takesSessionCopyForm(ctx context.Context, project string) bool {
+	if !s.Deps.SessionCopyForm || project == "" {
+		return false
+	}
+	projects, err := access.ReadPrivacy(ctx, s.Deps.Store.Pool, map[string]int64{project: 0})
+	return err == nil && projects[project].PublicFor(nil)
+}
+
+func (s *server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bool, error) {
 	exit := s.NatsExit.Ctx
-	publish := s.Deps.AgentPublisher.PublishReportingDuplicateWithin
+	publish := s.Deps.AgentPublisher.PublishSessionCopy
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -79,7 +106,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		return publish(publishing, subject, envelope, msgID)
 	})
 	cancel()
 	if answered {
@@ -88,7 +115,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 	if admitted.CompareAndSwap(false, true) {
 		return false, errQueuedPublishNotStartedAtExit
 	}
-	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
+	slog.Warn(queuedPublishExitWarning, "subject", subject, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
 	return false, errQueuedPublishWaitAtExit
 }
 

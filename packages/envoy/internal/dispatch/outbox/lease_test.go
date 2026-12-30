@@ -1222,10 +1222,10 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	}
 }
 
-// connectsTooLate is a publisher whose first send has no connection for as long as it waits: until
+// connectsTooLate is a publisher whose first batch has no connection for as long as it waits: until
 // the deadline its window had as the wait began. As a window then does, it answers ErrUnavailable
 // where a renewal has moved that deadline on, and ErrWindowDeadline where none has. The probe and
-// each later send are answered, and the connection reports no change.
+// each later batch are answered, and the connection reports no change.
 type connectsTooLate struct {
 	recordingPublisher
 	holdClock clock.Clock
@@ -1243,25 +1243,21 @@ type connectsTooLateWindow struct {
 	deadline func() time.Time
 }
 
-func (w connectsTooLateWindow) PublishAsync(item contracts.Envelope) <-chan error {
+func (w connectsTooLateWindow) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	if !w.waited.CompareAndSwap(false, true) {
-		return w.recordingPublisher.PublishAsync(item)
+		return w.recordingPublisher.BatchRefusals(items)
 	}
 	w.began <- w.deadline()
-	answer := make(chan error, 1)
-	go func() {
-		<-w.waitEnds
-		cause := bus.ErrUnavailable
-		if !w.holdClock.Now().Before(w.deadline()) {
-			cause = bus.ErrWindowDeadline
-		}
-		answer <- fmt.Errorf("%w: %w", bus.ErrUnsent, cause)
-	}()
-	return answer
+	<-w.waitEnds
+	cause := bus.ErrUnavailable
+	if !w.holdClock.Now().Before(w.deadline()) {
+		cause = bus.ErrWindowDeadline
+	}
+	return nil, fmt.Errorf("%w: %w", bus.ErrUnsent, cause)
 }
 
-// TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake renews the hold while a send
-// waits for its connection, up to the deadline that the send began to wait under. The connection
+// TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake renews the hold while a batch
+// waits for its connection, up to the deadline that the batch began to wait under. The connection
 // answers the batch's probe and never changes, so nothing wakes the holder for the event the batch
 // released: only a timer of the holder's own can send it.
 func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testing.T) {
@@ -1282,7 +1278,7 @@ func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testi
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.serve(ctx, hold, nil) }()
 
-	oldDeadline := testwait.Receive(t, "the send to wait for its connection", publisher.began)
+	oldDeadline := testwait.Receive(t, "the batch to wait for its connection", publisher.began)
 	for holdClock.Now().Before(oldDeadline) {
 		advanceRenewal(t, holdClock, move, hold, func() {})
 	}

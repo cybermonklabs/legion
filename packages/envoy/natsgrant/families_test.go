@@ -47,6 +47,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", true, writers([]string{"kind:catchup-store", "kind:role-storage"})},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
+		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", true, writers(nil, "kind:fanout", "kind:role-storage")},
 	}
 }
 

@@ -1,23 +1,23 @@
-import {
-  dispatchRecordSubjectParts,
-  PRIVATE_PREFIX,
-  publicForm,
-  readDispatchPayload,
-} from "@legion/contracts";
+import { isDeepStrictEqual } from "node:util";
+import { dispatchRecordSubjectParts } from "@legion/contracts";
 import { parseFrameJSON } from "./frame-json";
 
-export function privateIssueSubjectParts(
-  subject: string
-): { readonly project: string; readonly issue: string; readonly type: string } | undefined {
-  const match =
-    /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.issue\.\1\.([A-Z][A-Z0-9]{1,9}-[0-9]+)\.([^\s*>]+)$/.exec(
-      subject
-    );
+const PRIVATE_EVENT_SUBJECT =
+  /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.(?:issue\.\1\.([A-Z][A-Z0-9]{1,9}-[0-9]+)|project\.\1|document\.\1\.([^\s*>.]+))\.([^\s*>]+)$/;
+
+export interface DispatchSubjectParts {
+  readonly project: string;
+  readonly issue: string | undefined;
+  readonly document: string | undefined;
+  readonly type: string;
+}
+
+export function privateEventSubjectParts(subject: string): DispatchSubjectParts | undefined {
+  const match = PRIVATE_EVENT_SUBJECT.exec(subject);
   if (match === null) return undefined;
-  const [, project, issue, type] = match;
+  const [, project, issue, document, type] = match;
   if (
     project === undefined ||
-    issue === undefined ||
     type === undefined ||
     type.startsWith(".") ||
     type.endsWith(".") ||
@@ -25,75 +25,54 @@ export function privateIssueSubjectParts(
   ) {
     return undefined;
   }
-  return { project, issue, type };
+  return { project, issue, document, type };
 }
 
-// A wake with anything beside these fields could name a project the reader cannot see.
-function dependencyWake(id: number, issue: string, project: string): string {
-  return JSON.stringify({
+export function recordOrPrivateEventParts(subject: string): DispatchSubjectParts | undefined {
+  const record = dispatchRecordSubjectParts(subject);
+  if (record === undefined) return privateEventSubjectParts(subject);
+  const { project, issueKey: issue, eventType: type } = record;
+  return { project, issue, document: undefined, type };
+}
+
+export const TASK_DEPENDENCY_CHANGED = "workflow.task.dependency_changed";
+
+function taskDependencyWake(id: number, issue: string, project: string) {
+  return {
     id,
     issue_key: issue,
     project,
     seq: 1,
-    type: "workflow.task.dependency_changed",
+    type: TASK_DEPENDENCY_CHANGED,
     actor: { kind: "system", id: "dispatch-task-dependency" },
     notify: false,
     quiet: true,
     payload: {},
-  });
+  };
 }
 
-export function privateDispatchMatches(
-  subject: string,
+export function isTaskDependencyWake(
+  { project, issue }: Pick<DispatchSubjectParts, "project" | "issue">,
   envelope: {
-    readonly source?: string;
-    readonly topic?: string;
-    readonly event_id?: string;
-    readonly source_event_id?: string;
+    readonly event_id?: string | undefined;
+    readonly source_event_id?: string | undefined;
     readonly trace_id?: unknown;
-    readonly dedupe_key?: string;
-    readonly payload?: string;
+    readonly dedupe_key?: string | undefined;
+    readonly payload?: string | undefined;
   }
 ): boolean {
-  if (!subject.startsWith(PRIVATE_PREFIX)) return true;
-  if (
-    envelope.source !== "dispatch" ||
-    envelope.payload === undefined ||
-    (envelope.topic !== subject && envelope.topic !== publicForm(subject))
-  ) {
-    return false;
-  }
-  let event: unknown;
-  try {
-    event = parseFrameJSON(envelope.payload);
-  } catch {
-    return false;
-  }
-  if (event === null || typeof event !== "object" || Array.isArray(event)) return false;
-  const fields = event as Record<string, unknown>;
-  const record = dispatchRecordSubjectParts(subject);
-  const issue = privateIssueSubjectParts(subject);
-  if (record === undefined && issue === undefined) return false;
-  const project = record?.project ?? issue?.project;
-  const key = record?.issueKey ?? issue?.issue;
-  const type = record?.eventType ?? issue?.type;
-  if (fields.project !== project || fields.issue_key !== key || fields.type !== type) return false;
-  if (type === "workflow.task.dependency_changed") {
-    return (
-      issue !== undefined &&
-      typeof fields.id === "number" &&
-      Number.isSafeInteger(fields.id) &&
-      fields.id > 0 &&
-      envelope.payload === dependencyWake(fields.id, issue.issue, issue.project) &&
-      envelope.event_id === `dispatch-${fields.id}` &&
-      envelope.source_event_id === String(fields.id) &&
-      envelope.trace_id === envelope.event_id &&
-      envelope.dedupe_key === `dispatch-${fields.id}:dependency:${key}`
-    );
-  }
-  return readDispatchPayload(event).kind === "event";
-}
-
-export function privateIssueFollowForms(subject: string): readonly string[] | undefined {
-  return privateIssueSubjectParts(subject) === undefined ? undefined : [publicForm(subject)];
+  if (issue === undefined || envelope.payload === undefined) return false;
+  const event = parseFrameJSON(envelope.payload);
+  if (typeof event !== "object" || event === null || !("id" in event)) return false;
+  const { id } = event;
+  return (
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0 &&
+    isDeepStrictEqual(event, taskDependencyWake(id, issue, project)) &&
+    envelope.event_id === `dispatch-${id}` &&
+    envelope.source_event_id === String(id) &&
+    envelope.trace_id === envelope.event_id &&
+    envelope.dedupe_key === `dispatch-${id}:dependency:${issue}`
+  );
 }

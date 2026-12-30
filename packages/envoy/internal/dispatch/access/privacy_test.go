@@ -86,6 +86,27 @@ func TestAPersonsSwitchIsRecordedAsARowOfItsOwn(t *testing.T) {
 	requireAdded(append(stored, storedSwitch{newest + 1, "preparing", carol}), "cancelled")
 }
 
+func TestTheEventOfASwitchSaysWhatTheProjectBecame(t *testing.T) {
+	database := seedAccess(t)
+	ctx := context.Background()
+	for _, visibility := range []string{model.ProjectPrivate, model.ProjectPublic} {
+		var switched model.Event
+		if err := inTx(t, database, func(tx pgx.Tx) (err error) {
+			_, switched, err = SetVisibility(ctx, tx, events.NewBroker(), "PUB", visibility, model.Actor{Kind: "user", ID: olga})
+			return err
+		}); err != nil {
+			t.Fatalf("make PUB %s: %v", visibility, err)
+		}
+		var private *bool
+		if err := database.Pool.QueryRow(ctx, `select private_at_write from events where id = $1`, switched.ID).Scan(&private); err != nil {
+			t.Fatalf("read the event of the switch to %s: %v", visibility, err)
+		}
+		if private == nil || *private != (visibility == model.ProjectPrivate) {
+			t.Errorf("the event of the switch to %s does not say that its project was %s as it was written", visibility, visibility)
+		}
+	}
+}
+
 func TestADatabaseThatWentBackGivesAnotherSwitchAnotherRevision(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()

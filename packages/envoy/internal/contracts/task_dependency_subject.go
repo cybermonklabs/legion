@@ -6,7 +6,7 @@ const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
 func DispatchTaskDependencySubjectParts(subject string) (project, issue string, ok bool) {
 	wrapper, plain, private := SplitPrivate(subject)
-	if strings.HasPrefix(subject, PrivatePrefix) && !private {
+	if strings.HasPrefix(subject, "private.") && !private {
 		return "", "", false
 	}
 	if !private {

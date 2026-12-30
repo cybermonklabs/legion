@@ -49,7 +49,7 @@ func (s *laneScene) publishAsAnEarlierHolder(t *testing.T, written []model.Event
 	t.Helper()
 	window := s.client.WindowUntil(nil)
 	for _, event := range written {
-		item, subjects, err := Envelope(event, "", model.ProjectPublic)
+		item, subjects, err := Envelope(event, "")
 		if err != nil {
 			t.Fatal(err)
 		}

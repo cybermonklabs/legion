@@ -66,11 +66,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	}
 	resolve := func(tx pgx.Tx) []owedWake {
 		t.Helper()
-		var visibility string
-		if err := tx.QueryRow(t.Context(), `select visibility from projects where key = 'AA'`).Scan(&visibility); err != nil {
-			t.Fatal(err)
-		}
-		item := &batchEvent{pendingEvent: pendingEvent{event: source, owner: "AA-1", visibility: visibility, marked: true}}
+		item := &batchEvent{pendingEvent: pendingEvent{event: source, owner: "AA-1", marked: true}}
 		deps := Deps{snapshot: tx, TaskPlanDependents: eachSource(func(context.Context, store.Queryer, string) ([]string, error) {
 			return []string{"BB-2", "AA-2", "BB-2"}, nil
 		})}
@@ -78,7 +74,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		if item.resolveErr != nil {
-			t.Fatalf("snapshot visibility %q resolved with %v", visibility, item.resolveErr)
+			t.Fatalf("the snapshot resolved with %v", item.resolveErr)
 		}
 		var owed []owedWake
 		for _, dest := range item.destinationsOf {
@@ -91,7 +87,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	first := begin()
 	local := contracts.DispatchIssueSubject("AA", "AA-2", report.TaskDependencyChangedEvent)
 	foreign := contracts.DispatchIssueSubject("BB", "BB-2", report.TaskDependencyChangedEvent)
-	want := []owedWake{{contracts.PrivateSubject("AA", local), false}, {inlineBB1Wake, true}, {foreign, true}}
+	want := []owedWake{{local, false}, {inlineBB1Wake, true}, {foreign, true}}
 	if got := resolve(first); !slices.Equal(got, want) {
 		t.Fatalf("hidden source owes %v, want its same-project wake and both wakes still to append %v", got, want)
 	}
@@ -147,9 +143,7 @@ func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := taskDependentIssue{project: "BB", issue: "BB-1"}
-	sourceless, err := taskDependentDestination(contracts.Envelope{}, 0, taskDependentIssue{
-		project: "BB", issue: "BB-1", visibility: model.ProjectPublic, sourceVisibility: model.ProjectPrivate,
-	})
+	sourceless, err := taskDependentDestination(contracts.Envelope{}, 0, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +191,7 @@ func TestAnOwedWakeCountsOnceBeforeAndAfterTheSendResolvesIt(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'AA'`, visibility); err != nil {
 				t.Fatal(err)
 			}
-			item, _, err := Envelope(source, "", visibility)
+			item, _, err := Envelope(source, "")
 			if err != nil {
 				t.Fatal(err)
 			}

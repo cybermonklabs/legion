@@ -104,6 +104,9 @@ func (s laneRecordingSender) Stop() {
 
 func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
+	if len(items) == 0 {
+		return refusals, window
+	}
 	for index, item := range items {
 		if window == nil && s.publisher.refusesToWrite(item) {
 			refusals[index] = errNeverWritten

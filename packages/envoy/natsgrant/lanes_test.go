@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -91,6 +92,39 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 	}
 }
 
+// TestOnlyDispatchMayPublishAPrivateProjectsEvents reads each grant's publish list for the entries
+// that reach the private channel of any project's Dispatch events and records.
+func TestOnlyDispatchMayPublishAPrivateProjectsEvents(t *testing.T) {
+	t.Parallel()
+	lanes := []string{
+		"private.*.notifications.dispatch.issue.>", "private.*.notifications.dispatch.project.>",
+		"private.*.notifications.dispatch.document.>", "private.*.notifications.dispatch.record.>",
+	}
+	dispatches := 0
+	for name, grant := range grantTable(t) {
+		var want []string
+		if strings.HasPrefix(name, "Dispatch(") {
+			want = lanes
+			dispatches++
+		}
+		require.ElementsMatch(t, want, reachingEntries(grant.Publish, "private.*.notifications.dispatch.>"), "%s's publish entries on the private Dispatch lanes", name)
+	}
+	require.NotZero(t, dispatches, "the grant table holds no Dispatch grant")
+	dispatch := natsgrant.Dispatch("example-dispatch")
+	for _, subject := range []string{
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-1.workflow.task.dependency_changed",
+		"private.INFRA.notifications.dispatch.project.INFRA.project.access_changed",
+		"private.INFRA.notifications.dispatch.document.INFRA.notes.artifact.version",
+		"private.INFRA.notifications.dispatch.record.INFRA.INFRA-1.plan.recorded",
+	} {
+		require.True(t, publishes(dispatch, subject), "Dispatch() may not publish %s", subject)
+	}
+	for _, subject := range []string{"private.INFRA.notifications.agent.ses_a", "private.INFRA.notifications.role.INFRA.reviewer"} {
+		require.False(t, publishes(dispatch, subject), "Dispatch() may publish %s", subject)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
@@ -103,7 +137,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		}{
 			"Listener":            {natsgrant.Listener(id), listenerDeny, ci},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny, ci},
-			"Host":                {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake"), ci},
+			"Host":                {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake"), ci},
 			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
 			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.envoy.resume.>"}, nil},
@@ -154,7 +188,7 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.NotEmpty(t, host.SubscribeDeny, "Host holds no subscribe deny to edit")
 	host.PublishDeny[0] = "edited"
 	host.SubscribeDeny[0] = "edited"
-	require.Equal(t, append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake"), natsgrant.Host(id).PublishDeny)
+	require.Equal(t, append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake"), natsgrant.Host(id).PublishDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.ListenerHost(id).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id)

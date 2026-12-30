@@ -16,7 +16,6 @@ import (
 
 var clickHouseFilters = []string{
 	DispatchTopicPrefix + ">",
-	contracts.PrivateDispatchIssueSubjects,
 	NotificationTopicPrefix + "legion.*.state",
 	NotificationTopicPrefix + "legion.*.worker",
 	NotificationTopicPrefix + "github.>",
@@ -39,6 +38,14 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 		MaxAckPending:  10000,
 		AckWait:        60 * time.Second,
 	}
+}
+
+// DurablePrivateFilters is the filters of config that take some subject under
+// contracts.PrivatePrefix, and ">" for a config with no filter, which takes its whole stream.
+func DurablePrivateFilters(config nats.ConsumerConfig) []string {
+	return slices.DeleteFunc(consumerFilters(config), func(filter string) bool {
+		return !subjectsOverlap(filter, contracts.PrivatePrefix+">")
+	})
 }
 
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {

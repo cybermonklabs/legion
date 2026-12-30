@@ -11,10 +11,6 @@ func IssueEventKey(subject string) (key string, legacy, ok bool) {
 	return contracts.IssueEventKey(subject)
 }
 
-func PrivateSubject(project, subject string) string {
-	return contracts.PrivateSubject(project, subject)
-}
-
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	return contracts.CanonicalRole(role)
 }

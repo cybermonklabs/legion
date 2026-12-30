@@ -1792,11 +1792,10 @@ func someIDs(ids []int64) string {
 
 // The statement that chooses a batch reads neither the pending subscription commands, which are
 // never published, nor the backed-off events of owners that have nothing due: with 1,000 of each
-// in the table it reads three rows of events for each event it returns and nothing else, no node
-// of its plan that reads events removes a row by filter or recheck, none scans events in full,
-// and with 16,000 of each it reads the same number of rows and fetches about as many blocks from
-// events and its indexes as it runs. Three a row is what it reads today, and the row allows up to
-// eight, so a plan that reads one more of each event still passes.
+// in the table it reads at most eight rows of events and its delivery tables for each event it
+// returns, no node of its plan that reads them removes a row by filter or recheck, none scans them
+// in full, and with 16,000 of each it reads the same number of rows and fetches about as many
+// blocks from those tables and their indexes as it runs.
 //
 // The row counts two things, because each is blind to work the other sees.
 //
@@ -1869,7 +1868,7 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 			big.rowsRead, big.backlog, small.rowsRead, small.backlog)
 	}
 	if bound := 8 * int64(len(small.kept)); small.rowsRead > bound {
-		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: it reads three of each event it returns, and the row allows eight",
+		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: eight for each event it returns",
 			small.rowsRead, len(small.kept), bound)
 	}
 	// The blocks the claim's run fetches from events and its indexes must not grow with the

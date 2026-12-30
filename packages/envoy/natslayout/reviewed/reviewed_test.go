@@ -169,7 +169,7 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 }
 
 func TestTheWakeRowsNameBothWriters(t *testing.T) {
-	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"} {
+	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
@@ -340,6 +340,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
 		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
+		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {

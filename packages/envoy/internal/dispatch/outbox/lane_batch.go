@@ -28,13 +28,20 @@ func (d Deps) laneWindow() int {
 	return d.LaneWindow
 }
 
-// A send whose event may already be stored goes alone: a replicated stream can acknowledge a fast
-// batch before its earlier copy commits, while a single publish reports that copy still in process.
-// Different subject forms can share a batch only when they use the same stored message ID, so a
-// suffix replayed as single publishes cannot create another stored copy.
+// batchable reports whether s may go in a fast batch: a plain publish - no role forward, no delivery
+// intent, no copy decided behind a mention - that waits for no topic send still open (after), and
+// whose project's visibility is read where that decides its subject (ownerLanes.place).
+//
+// A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
+// alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
+// copy the stream has not committed yet, where a single publish answers that the message is still in
+// process. A send on another form of its destination's name goes in a batch only where both forms
+// have one stored message id: a single publish of it carries the old form's id (publishCopy) and a
+// batch the id of the subject as it is, so a stopped batch's rest, sent again alone, would be stored
+// twice where the two differ.
 func (s *chainSend) batchable() bool {
 	if s.dest.forward != nil || s.dest.intent != nil || s.dest.postIntentComment != "" ||
-		(s.after != nil && !s.after.passed()) || s.event.mayBeSent {
+		(s.after != nil && !s.after.passed()) || s.event.mayBeSent || (s.dest.lane != nil && s.reading == nil) {
 		return false
 	}
 	item := routedEnvelope(s)

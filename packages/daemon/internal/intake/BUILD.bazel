@@ -87,6 +87,7 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_hash_gate_all",
     "//packages/contracts:fixtures/approval-readers/events.json",
     "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",
+    "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",
     "//packages/daemon/internal/dispatch:files_testdata_resolved_any",
     "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -169,6 +170,7 @@ go_test(
         "previous_consumers_test.go",
         "priority_decode_test.go",
         "private_dependency_test.go",
+        "private_lane_test.go",
         "protected_names_test.go",
         "rank_readback_test.go",
         "rank_test.go",
@@ -184,6 +186,7 @@ go_test(
         "status_change_test.go",
         "status_changed_test.go",
         "task_closed_period_test.go",
+        "task_dependency_wake_test.go",
         "task_parked_reopen_test.go",
         "task_reopen_anchor_test.go",
         "task_reopen_latest_admission_test.go",
@@ -251,6 +254,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",
@@ -341,6 +345,13 @@ exports_files(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "workflow_event_fixtures",
+    srcs = glob(["testdata/dispatch/*.json"]),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
 # keep

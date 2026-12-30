@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -71,17 +72,18 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 			if err := scene.database.Pool.QueryRow(t.Context(), `select last_seq, last_event_id from issues join issue_last_event using (key) where key = 'BB-1'`).Scan(&seq, &newest); err != nil || seq != target.Seq || newest != target.ID {
 				t.Fatalf("target history did not advance: seq=%d newest=%d, %v", seq, newest, err)
 			}
-			item, subjects, err := Envelope(target, "", visibility)
-			if err != nil || len(subjects) != 1 {
+			item, subjects, err := Envelope(target, "")
+			if err != nil || !slices.Equal(subjects, []string{inlineBB1Wake}) {
 				t.Fatalf("target wire = %+v, subjects=%v, %v", item, subjects, err)
 			}
-			wantSubject := "notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed"
-			if visibility == model.ProjectPrivate {
-				wantSubject = "private.BB." + wantSubject
-			}
-			if item.Topic != wantSubject || item.IssuedAt != target.CreatedAt.UnixMilli() || item.EventID != fmt.Sprintf("dispatch-%d", target.ID) || item.SourceEventID != fmt.Sprint(target.ID) || item.TraceID != item.EventID || item.DedupeKey != item.EventID+":dependency:BB-1" {
+			if item.Topic != inlineBB1Wake || item.IssuedAt != target.CreatedAt.UnixMilli() || item.EventID != fmt.Sprintf("dispatch-%d", target.ID) || item.SourceEventID != fmt.Sprint(target.ID) || item.TraceID != item.EventID || item.DedupeKey != item.EventID+":dependency:BB-1" {
 				t.Fatalf("wire receipt is not target-owned: %+v", item)
 			}
+			wantSubject := inlineBB1Wake
+			if visibility == model.ProjectPrivate {
+				wantSubject = "private.BB." + inlineBB1Wake
+			}
+			item.Topic = wantSubject
 			privateRecordDependencyWake(t, item.Topic, item)
 			for _, text := range []string{item.EventID, item.SourceEventID, item.TraceID, item.DedupeKey, item.Payload, item.PayloadSummary} {
 				if strings.Contains(text, "AA") || strings.Contains(text, "hidden-source") {
@@ -152,6 +154,29 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 				t.Fatalf("target reconciliation stored %d wire copies, want one", stored)
 			}
 		})
+	}
+}
+
+func privateRecordDependencyWake(t *testing.T, subject string, item contracts.Envelope) {
+	t.Helper()
+	var wake report.TaskDependencyWake
+	if err := json.Unmarshal([]byte(item.Payload), &wake); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(report.NewTaskDependencyWake(wake.ID, wake.IssueKey, wake.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := "notifications.dispatch.issue." + wake.Project + "." + wake.IssueKey + "." + report.TaskDependencyChangedEvent
+	if strings.HasPrefix(subject, "private.") {
+		expected = "private." + wake.Project + "." + expected
+	}
+	if wake.ID == 0 || wake.IssueKey == "" || wake.Project == "" || item.Payload != string(want) || item.TraceID != item.EventID ||
+		subject != expected ||
+		item.Topic != subject || item.SourceEventID != strconv.FormatInt(wake.ID, 10) ||
+		item.EventID != "dispatch-"+strconv.FormatInt(wake.ID, 10) ||
+		item.DedupeKey != item.EventID+":dependency:"+wake.IssueKey {
+		t.Fatalf("dependency wake on %s carries a record or lost its identity: %+v", subject, item)
 	}
 }
 
@@ -399,7 +424,7 @@ func TestAHiddenRetryAfterARestartMapsTheRecordedInlinePair(t *testing.T) {
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	item, _, err := Envelope(source, "", model.ProjectPublic)
+	item, _, err := Envelope(source, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +467,7 @@ func TestHiddenTargetSetChangesKeepEveryCommittedTargetReceipt(t *testing.T) {
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 		Actor: model.Actor{Kind: "system", ID: "source"}, Payload: report.TaskChanged{Task: "work"}})
-	item, _, err := Envelope(source, "", model.ProjectPrivate)
+	item, _, err := Envelope(source, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +523,7 @@ func TestOnlyMappedPendingReconciliationsReachTheNewPublisher(t *testing.T) {
 	if source, wakes, own := taskDependencySource(target, nil); source != "" || wakes || own {
 		t.Fatalf("target reconciliation recursively wakes %s: wakes=%t own=%t", source, wakes, own)
 	}
-	item, subjects, err := Envelope(target, "", model.ProjectPublic)
+	item, subjects, err := Envelope(target, "")
 	if err != nil || len(subjects) != 1 || subjects[0] != contracts.DispatchIssueSubject("BB", "BB-1", report.TaskDependencyChangedEvent) || item.EventID != events.EnvelopeEventID(target.ID) {
 		t.Fatalf("mapped target owner copies = %v %+v: %v", subjects, item, err)
 	}
@@ -607,7 +632,7 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 					t.Fatalf("source reader received a target copy on %s: %s", message.Subject, message.Data)
 				}
 			}
-			if row := readEventRow(t, database, target.ID); row.publishedAt == nil || !samePrivateRecordDestinations(row.destinations, []string{subject}) {
+			if row := readEventRow(t, database, target.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{subject}) {
 				t.Fatalf("target reconciliation did not retain one canonical completion: %+v", row)
 			}
 			var count int

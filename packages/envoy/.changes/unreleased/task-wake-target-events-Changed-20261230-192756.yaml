@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  When a task of a private project changes and an issue of another project waits for it, that issue
+  now gets an event of its own, `workflow.task.dependency_changed`, and its wake is sent from that
+  event. The event advances the issue's `last_seq`, so an edit of the issue that names an older
+  `expected_sequence` is refused with `409 ISSUE_CHANGED`. The event and its wake carry the event's
+  own number and time, and nothing of the private project. An issue can be woken twice when the
+  project turns private before the outbox has recorded the wake as sent. A wake from a public
+  project, or within one project, is sent as before and adds no event to the issue.
+time: 2026-12-30T19:27:56Z
+custom:
+  Issue: task-wake-target-events

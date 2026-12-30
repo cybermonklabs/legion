@@ -87,6 +87,7 @@ var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Se
 
 type timerClock interface {
 	NewTimer(time.Duration) clock.Timer
+	Sleep(context.Context, time.Duration) error
 	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	Now() time.Time
 }
@@ -339,12 +340,7 @@ func (o *Outbox) Run(ctx context.Context) {
 		end := o.publish(publishing, hold)
 		o.probeBeforeHold = end == natsLost
 		if end == priorSendsUnread {
-			retry := o.clock.NewTimer(holdRetry)
-			select {
-			case <-publishing.Done():
-			case <-retry.C():
-			}
-			retry.Stop()
+			_ = o.clock.Sleep(publishing, holdRetry)
 		}
 	}
 }
@@ -845,6 +841,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps.afterIntentSettle = o.afterIntentSettle
 	deps.wakeIntents = o.signalIntents
 	deps.take = hold.TakeID()
+	deps.laneClock = o.holdTime().Now
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which
 	// is the process's, still tells a stop from an end of this scan's own making.
 	batches, endBatches := context.WithCancel(ctx)

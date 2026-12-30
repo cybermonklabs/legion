@@ -1,11 +1,11 @@
 package dashboard
 
 import (
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -32,11 +32,10 @@ func TestAPublishAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := pool.Exec(t.Context(), row.sql, row.build, entry, "earlier")
 			if err == nil {
-				t.Fatalf("publish without owner_lock_protocol succeeded; want SQLSTATE 23514 and %q", refusal)
+				t.Fatalf("publish without owner_lock_protocol succeeded; want SQLSTATE %s and %q", pgerrcode.CheckViolation, refusal)
 			}
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.Message != refusal {
-				t.Fatalf("publish without owner_lock_protocol: %v; want SQLSTATE 23514 and the message %q", err, refusal)
+			if state := store.ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().Message != refusal {
+				t.Fatalf("publish without owner_lock_protocol: %v; want SQLSTATE %s and the message %q", err, pgerrcode.CheckViolation, refusal)
 			}
 		})
 	}

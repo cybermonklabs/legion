@@ -57,7 +57,7 @@ func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.
 					if err != nil {
 						t.Fatal(err)
 					}
-					old, err := taskDependentDestination(source, written.ID, taskDependentIssue{project: "BB", issue: "BB-1", visibility: model.ProjectPublic, sourceVisibility: model.ProjectPublic})
+					old, err := taskDependentDestination(source, written.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -286,7 +286,7 @@ func TestPrivateDependencyPublishDenialLeavesNoPublicWake(t *testing.T) {
 	hub := newPrivateRecordHub(t, denied)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedRecordProjects(t, database)
-	writeRecordPair(t, newRecordAPICaller(t, database, broker, "BB"), "BB-1")
+	writeRecordPair(t, database, broker, "BB", "BB-1")
 	client := hub.publisher(t)
 	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
 	for _, message := range streamMessages(t, hub.admin) {
@@ -319,18 +319,5 @@ func TestPrivateDependencyPublishDenialLeavesNoPublicWake(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("private wake stored %d times after restoring its grant", count)
-	}
-}
-
-func TestTaskDependencyWakeRequiresBothStoredVisibilities(t *testing.T) {
-	t.Parallel()
-	for _, target := range []taskDependentIssue{
-		{project: "BB", issue: "BB-1", visibility: "", sourceVisibility: "public"},
-		{project: "BB", issue: "BB-1", visibility: "private", sourceVisibility: ""},
-		{project: "BB", issue: "BB-1", visibility: "unknown", sourceVisibility: "public"},
-	} {
-		if _, err := taskDependentDestination(contracts.Envelope{}, 71, target); err == nil {
-			t.Fatalf("missing visibility published a wake for %+v", target)
-		}
 	}
 }

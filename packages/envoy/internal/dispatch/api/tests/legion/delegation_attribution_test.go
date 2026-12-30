@@ -222,7 +222,7 @@ func cutStoredEvent(t *testing.T, rig *testserver.BrokerTokenRig, eventType, id,
 	if err != nil || len(events) != 1 {
 		t.Fatalf("the stored %s of %s = %+v, %v; want one event", eventType, id, events, err)
 	}
-	item, _, err := outbox.Envelope(events[0], "", model.ProjectPublic)
+	item, _, err := outbox.Envelope(events[0], "")
 	if err != nil {
 		t.Fatal(err)
 	}
