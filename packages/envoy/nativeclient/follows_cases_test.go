@@ -827,7 +827,7 @@ func TestFollows_FO24_PassiveRightsWaitIsPerPairAndNeverGatesReads(t *testing.T)
 			f.context = "ours"
 			f.latest.context = "theirs"
 			f.restated[followContexts{"ours", "theirs"}] = w.now
-			f.reconcile = followNeed{true, f.calls}
+			f.reconcile, f.differs = followNeed{true, f.calls}, native.SessionListBase{LogID: "l1", ListSeq: 90, Write: callID(90)}
 			if d := f.next(w.now); d.token || d.list != nil {
 				t.Fatalf("same pair did not pause: %+v", d)
 			}

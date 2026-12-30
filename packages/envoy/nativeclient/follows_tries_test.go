@@ -287,3 +287,13 @@ func TestFollows_LO2_AnOwnStoredListOfAnotherLogIsTheFirstOne(t *testing.T) {
 	r.now = r.now.Add(time.Minute)
 	r.brings()
 }
+
+func TestFollows_Tries_AShortWaitOfTheEarlierTryCutsNoPauseOfTheLaterOne(t *testing.T) {
+	t.Parallel()
+	r, first, _, _, _ := asksTwice(t)
+	r.isRefusedOf(first, native.SessionCallRefusalUnavailable, time.Second)
+	r.now = r.now.Add(10*time.Second - time.Millisecond)
+	r.brings()
+	r.now = r.now.Add(time.Millisecond)
+	r.brings("list add a b, on l1:11")
+}

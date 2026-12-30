@@ -765,3 +765,41 @@ func TestMailCore_RD8_AnAnswerOfAnyKindSetsThePausesBack(t *testing.T) {
 		t.Fatalf("%d reads go five seconds after one without an answer, want one", len(w.reads)-before)
 	}
 }
+
+func TestMailCore_EN4_AStopBeforeTheConnectionStandsStillReadsOnePageForTheReceipt(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(2)
+	w.page(pageOf(2, 1, 2))
+	w.handles(nameOf(1))
+	w.c.disconnect()
+	w.ends(false)
+	w.connects("ours")
+	if w.read == nil {
+		t.Fatal("no read goes on the new connection, and the receipt for copy 1 waits for its page")
+	}
+	receipts := len(w.receipts)
+	w.page(pageOf(2, 1, 2))
+	if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me] != spotOf(1) {
+		t.Fatalf("the receipts are %+v, want one more for copy 1", w.receipts[receipts:])
+	}
+}
+
+func TestMailCore_EN1_TheStopWaitsForARefusalThatHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.c.said(nameOf(1), w.given[0].given, boxNever, native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}}, w.now)
+	w.ends(false)
+	if !w.c.isBusy() {
+		t.Fatal("nothing is left to do, and the refusal of copy 1 has no answer")
+	}
+	refusal := w.c.box.refusals[nameOf(1)]
+	w.c.box.refusalAnswered(nameOf(1), refusal.number, &native.SessionCallAnswer[native.SessionRefuseResult]{Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}}, w.now)
+	w.pump()
+	w.confirmReceipt()
+	if w.c.isBusy() {
+		t.Fatal("the refusal and the receipt for copy 1 are answered, and the core is still busy")
+	}
+}
