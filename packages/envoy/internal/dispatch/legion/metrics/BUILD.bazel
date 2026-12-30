@@ -38,7 +38,6 @@ go_test(
         "compute_test.go",
         "day_folds_test.go",
         "fixtures_test.go",
-        "folds_test.go",
         "golden_folds_test.go",
         "in_turn_test.go",
         "issue_sessions_test.go",

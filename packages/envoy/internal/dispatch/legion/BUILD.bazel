@@ -81,6 +81,7 @@ go_test(
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "state_token_test.go",
+        "take_over_test.go",
         "tree_test.go",
         "waiting_line_test.go",
         "whole_read_hooks_test.go",
@@ -168,6 +169,23 @@ go_test_part(
     ],
     deadline = 60,
     shared = True,
+)
+
+# legion_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "legion_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(["TestATakeOverReadsTheDaemonWithNoWakeAndNoMessage"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )
 
 # keep

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -54,11 +53,6 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
-}
-
-func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
 	reader, ok := p.Readers[o.Kind]
 	if !ok {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
@@ -69,35 +63,24 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
 	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
-	stream, err := p.Bus.CIStreamInfo(ctx, streamName)
+	stream, err := p.Bus.CIStreamInfo(ctx, p.CopyStream())
 	if err != nil {
 		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}
 	if epoch != 0 && stream.Epoch != epoch {
-		return Read{}, false, fmt.Errorf("lanerepair: %s changed before the object read", streamName)
+		return Read{}, false, fmt.Errorf("lanerepair: %s changed before the object read", p.CopyStream())
+	}
+	if mintErr != nil {
+		return Read{}, false, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
 	}
 	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}
-	if mintErr != nil {
-		status, answered := mintStatus(mintErr)
-		if claim != nil || !answered {
-			return Read{}, false, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
-		}
-		r.Answers = []Answer{{Kind: o.answerKind(), ID: o.ID, Status: status, Phase: contracts.RepairPhaseToken}}
-		return r, false, nil
+	claimed, err := claim(stream.LastSeq)
+	if err != nil || !claimed {
+		return Read{}, false, err
 	}
-	var attempt *githubreads.Attempt
-	if claim != nil {
-		claimed, err := claim(stream.LastSeq)
-		if err != nil || !claimed {
-			return Read{}, false, err
-		}
-		ctx, attempt = githubreads.Begin(ctx, githubreads.Read(callerKind))
-	}
+	ctx, attempt := githubreads.Begin(ctx, githubreads.Read(callerKind))
 	answers, err := reader(ctx, p.GitHub, token, o)
-	var sent bool
-	if attempt != nil {
-		sent, _, _ = attempt.Outcome()
-	}
+	sent, _, _ := attempt.Outcome()
 	if err != nil {
 		return Read{}, sent, err
 	}
@@ -117,20 +100,6 @@ func withoutCheckRunText(answers []Answer, repo string) error {
 		answers[i].Body = body
 	}
 	return nil
-}
-
-func mintStatus(err error) (int, bool) {
-	var status *githubapp.StatusError
-	if errors.As(err, &status) {
-		return status.Status, true
-	}
-	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && !limited.Incomplete && limited.Status != 0 {
-		return limited.Status, true
-	}
-	if errors.Is(err, githubapp.ErrNoInstallation) {
-		return http.StatusNotFound, true
-	}
-	return 0, false
 }
 
 // PublishRead publishes each answer of r on r's repository's repair subject, each under its own

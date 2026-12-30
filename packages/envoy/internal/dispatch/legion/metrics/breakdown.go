@@ -197,9 +197,8 @@ func (p *Population) factsIssues(wanted map[string]bool) iter.Seq[*Issue] {
 
 // factsOf is one issue's facts at the population's end, counted as the metrics count them: an
 // open issue's hours run to the population's To. It is the one computation of the per-issue
-// facts, which ProjectFactsClosed runs for every issue factsIssues selects, and whose answers the
-// Legion day builders fold. A part with no hours is left out of PhaseHours, which is `{}` for an
-// issue whose work took no measured time.
+// facts, which ProjectFactsClosed runs for every issue factsIssues selects. A part with no hours is
+// left out of PhaseHours, which is `{}` for an issue whose work took no measured time.
 func (c *computation) factsOf(issue *Issue) IssueFacts {
 	population, key := c.population, issue.Key
 	spent := c.issueParts(issue)

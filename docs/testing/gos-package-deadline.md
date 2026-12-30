@@ -100,7 +100,7 @@ A test of the client or of a whole read has a fake daemon or a database of its o
 So every top-level test but four calls `t.Parallel()` as its first statement, the read rule's seeds' parent among them, and so does each subtest that builds a rig, a database or a fake daemon of its own, each seed among them.
 The four that stay serial say why in a `//nolint:paralleltest // reason` directive immediately above the function:
 `TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler` replaces the process's default logger (`logtest.SetDefault`) on purpose, to read the whole-read line as `cmd/dispatch`'s own text handler writes it, through `ReadWhole`, which builds an intake with no logger of its own;
-and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace`), install the hooked server's process-wide hook (`testnats.Hook`).
+and the three forced-order tests above, which only forced-order.sh builds (`-tags odatrace,testhooks`), install the hooked server's process-wide hook (`testnats.Hook`).
 `paralleltest` reports a test with neither `t.Parallel()` nor an explicit exemption.
 
 These tests assert a bound of a few seconds on wall time, and run beside the others too:

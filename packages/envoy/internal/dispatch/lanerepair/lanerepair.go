@@ -45,9 +45,8 @@ func (o Object) answerKind() string {
 	return o.Kind
 }
 
-// Answer is one answer of a read: its kind and id, GitHub's HTTP status, the phase it failed in
-// (contracts.RepairPhaseToken where minting the installation's token failed, else
-// contracts.RepairPhaseObject), whether GitHub's body was past what the hub or the client takes
+// Answer is one answer of a read: its kind and id, GitHub's HTTP status, the phase of the read
+// (contracts.RepairPhaseObject), whether GitHub's body was past what the hub or the client takes
 // (TooLarge), and GitHub's body, nil where GitHub answered none or the read failed.
 type Answer struct {
 	Kind     string
@@ -187,7 +186,7 @@ func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 			kind = r.Object.answerKind()
 		}
 		reason := f.Reason
-		if answer.Status != http.StatusOK || answer.Phase == contracts.RepairPhaseToken {
+		if answer.Status != http.StatusOK {
 			reason = contracts.RepairReadFailed
 		}
 		phase := answer.Phase

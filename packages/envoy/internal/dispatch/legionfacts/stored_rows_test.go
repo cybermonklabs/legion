@@ -131,11 +131,10 @@ func scanRow(result pgx.Rows, project string, wide bool) (Row, error) {
 		row.OpenedAt = *opened
 	}
 	row.Root = row.Tree == row.Issue
-	var err error
-	if row.PhaseHours, err = decodeNumbers(hours); err != nil {
+	if err := json.Unmarshal(hours, &row.PhaseHours); err != nil {
 		return Row{}, fmt.Errorf("read the Legion facts of %s: hours_by_phase: %w", row.Issue, err)
 	}
-	if row.Growth, err = decodeNumbers(growth); err != nil {
+	if err := json.Unmarshal(growth, &row.Growth); err != nil {
 		return Row{}, fmt.Errorf("read the Legion facts of %s: growth: %w", row.Issue, err)
 	}
 	if !wide {

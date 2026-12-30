@@ -27,8 +27,6 @@ const (
 	ScopeChildren Scope = "children"
 )
 
-var RootFigures = []string{SeriesRoots, SeriesHoursWithChildren, SeriesHoursWithoutChildren}
-
 const (
 	CountIssues   = "issues"
 	CountChildren = "children"

@@ -61,8 +61,6 @@
 ["TestEveryIssueWithPhaseWorkHasFactsWhateverItsHoursAre"]	300
 ["TestFactsClosedAtAnyMomentAreTheComputationAtThatMoment"]	300
 ["TestFactsGrownToAMomentAreTheComputationAtThatMomentToATenThousandthOfAnHour"]	300
-["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300
-["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300
 ["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300
 ["TestKeptForgetsTheIssuesUsedLongestAgo"]	300
 ["TestNoQueueOrParkedHourEntersTheWorkTime"]	300
@@ -75,7 +73,6 @@
 ["TestReviewRoundsAndSendBacksComeFromThePhaseTimeline"]	300
 ["TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose"]	300
 ["TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife"]	300
-["TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts"]	300
 ["TestTheDepthOfAnIssueCountsAParentOutsideItsTree"]	300
 ["TestTheFactsCountTheSlotHoursAndTheDepthInTheTree"]	300
 ["TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked"]	300
@@ -84,7 +81,6 @@
 ["TestTheFactsShareOutEachIssuesBarHours"]	300
 ["TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan"]	300
 ["TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations"]	300
-["TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot"]	300
 ["TestTheIntakeRecordsAReportedTreeOfAnyLength"]	300
 ["TestTheKeptInputsCostWhatTheBudgetSays"]	300
 ["TestTheLegionFoldsAnswerTheBaseHeadsReports"]	300

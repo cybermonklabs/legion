@@ -52,10 +52,10 @@ func (b bar) spansOf(timeline []PhaseSpan) []Span {
 	return normalize(spans)
 }
 
-// bars are the seven bars of Legion's six roles and of no role, each with the phases it holds, in
-// the order a fold lists them: the six roles' bars, then the no-role bar. A bar of a role the
-// issue's plan defines stands between the two where a step of that role was worked (barsOf), and
-// legion-idle-time reads the six roles' bars alone (idleByRole).
+// bars are the seven bars of Legion's six roles and of no role, each with the phases it holds:
+// the six roles' bars, then the no-role bar. A bar of a role the issue's plan defines stands
+// between the two where a step of that role was worked (barsOf), and legion-idle-time reads the six
+// roles' bars alone (idleByRole).
 var bars = []bar{
 	{Role: "architect", Phases: []string{phaseDesign, legion.PhaseAccepting}},
 	{Role: "planner", Phases: []string{legion.PhasePlanning}},
@@ -67,8 +67,8 @@ var bars = []bar{
 }
 
 // barsOf is the bars of metric 2 where roles are the roles the issues' plans define that worked a
-// step, in the order a fold lists them: Legion's six (bars), then one for each of roles, by name,
-// then the bar of no role. A `step` span whose role no read named is on the bar of the role "",
+// step, in this order: Legion's six (bars), then one for each of roles, by name, then the bar of no
+// role. A `step` span whose role no read named is on the bar of the role "",
 // which holds its hours rather than letting them fall off every bar.
 func barsOf(roles []string) []bar {
 	sorted := slices.Clone(roles)

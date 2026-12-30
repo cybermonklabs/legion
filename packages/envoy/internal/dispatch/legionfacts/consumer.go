@@ -32,8 +32,8 @@ const Lease = "legion-facts"
 // Freshness is how far behind the event that changed it a stored row may stand: the requirement
 // of dispatch://INFRA-5577 (R2). An open issue's hours grow with the clock while no input moves,
 // and no pass recomputes them for that: the row holds its facts closed at the newest input they
-// read and how fast each grows after it, and a reader closes each at its own clock (Row.At). A
-// row is therefore never behind the clock, and only an input can leave it behind.
+// read and how fast each grows after it. A row is therefore never behind the clock, and only an
+// input can leave it behind.
 const Freshness = time.Minute
 
 // PassRetry is how long a process that found the lease held waits, plus up to a tenth again,

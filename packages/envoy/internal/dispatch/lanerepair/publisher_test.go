@@ -43,11 +43,7 @@ type repairRig struct {
 }
 
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
-	stream := p.RawStream
-	if stream == "" {
-		stream = testnatsstream.NotificationsStream
-	}
-	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
+	r, _, err := p.ReadInEpoch(ctx, o, callerKind, 0, func(uint64) (bool, error) { return true, nil })
 	return r, err
 }
 
@@ -116,7 +112,8 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.Ha
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
-	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun}}
+	rig.publisher = &Publisher{GitHub: gh, Bus: client, Readers: map[string]Reader{contracts.GithubCheckRun: ReadCheckRun},
+		RawStream: testnatsstream.NotificationsStream}
 	return rig
 }
 
@@ -306,10 +303,9 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	}
 }
 
-// A token mint GitHub refuses with a 429 whose body it cut off publishes no repair answer: the
-// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was, also when the
-// JSON ends early at a clean end of the transfer. The control: the whole 429 publishes one answer
-// of the token phase with GitHub's status.
+// A token mint GitHub refuses with a 429 publishes no repair answer: the repair gets GitHub's rate
+// limit, and the stream is as it was. The limit is marked incomplete where GitHub cut the body off,
+// also when the JSON ends early at a clean end of the transfer, and not where the 429 is whole.
 func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -337,22 +333,11 @@ func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 			before, _ := rig.state(t)
 			object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
 			acks, err := rig.publisher.Repair(testwait.Context(t), object, Fields{Reason: contracts.RepairOverdue, Need: "1"}, "ci_repair")
-			if row.cutOff {
-				if after, _ := rig.state(t); after != before || len(acks) != 0 {
-					t.Errorf("cut-off token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
-				}
-				if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || !limited.Incomplete || limited.Status != http.StatusTooManyRequests {
-					t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete", err)
-				}
-				return
+			if after, _ := rig.state(t); after != before || len(acks) != 0 {
+				t.Errorf("the token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
 			}
-			if err != nil || len(acks) != 1 {
-				t.Fatalf("whole token refusal = %v, %v, want one acknowledgement", acks, err)
-			}
-			messages := rig.messages(t, before+1)
-			if len(messages) != 1 || member[int](t, messages[0], "status") != http.StatusTooManyRequests ||
-				member[string](t, messages[0], "phase") != contracts.RepairPhaseToken {
-				t.Fatalf("whole token refusal published %v, want one token-phase 429", messages)
+			if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || limited.Incomplete != row.cutOff || limited.Status != http.StatusTooManyRequests {
+				t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete: %t", err, row.cutOff)
 			}
 		})
 	}
