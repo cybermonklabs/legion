@@ -377,11 +377,13 @@ export const AskCard = memo(function AskCard({
     ) : (
       <>
         {documentFailure === undefined ? null : (
-          <QueryError
-            message={documentFailure.reason}
-            onRetry={documentFailure.retry}
-            retrying={documentFailure.retrying}
-          />
+          <div className="mb-3 max-md:mb-5">
+            <QueryError
+              message={documentFailure.reason}
+              onRetry={documentFailure.retry}
+              retrying={documentFailure.retrying}
+            />
+          </div>
         )}
         {questionReads}
         {body}
