@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -171,7 +172,7 @@ type windowPassCost struct {
 	filesChoosing, filesLongest                    time.Duration
 	github, wait                                   time.Duration
 	requests                                       githubapp.RequestCounter
-	unread                                         map[PullRequestKey]map[string]string
+	unread                                         map[PullRequestKey]map[string]windowUnreadCause
 
 	queryShare                             time.Duration
 	readinessRules                         map[windowReadinessRuleKey]windowReadinessRuleResult
@@ -181,13 +182,31 @@ type windowPassCost struct {
 	readinessRuleTime                      time.Duration
 }
 
+type windowUnreadCause struct {
+	message string
+	fields  []any
+}
+
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
+	c.keepUnread(repo, number, windowUnreadCause{message: cause}, facts...)
+}
+
+func (c *windowPassCost) leftUnreadError(repo string, number int, cause string, err error, fact string) {
+	fields := append(apirefusal.LogFields(err), "cause", cause)
+	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+}
+
+func init() {
+	apirefusal.Forwards((*windowPassCost).leftUnreadError)
+}
+
+func (c *windowPassCost) keepUnread(repo string, number int, cause windowUnreadCause, facts ...string) {
 	pull := PullRequestKey{Repo: repo, Number: number}
 	if c.unread == nil {
-		c.unread = map[PullRequestKey]map[string]string{}
+		c.unread = map[PullRequestKey]map[string]windowUnreadCause{}
 	}
 	if c.unread[pull] == nil {
-		c.unread[pull] = map[string]string{}
+		c.unread[pull] = map[string]windowUnreadCause{}
 	}
 	for _, fact := range facts {
 		c.unread[pull][fact] = cause
@@ -202,7 +221,12 @@ func (r *WindowReconcile) logUnread(cost *windowPassCost) {
 		facts := cost.unread[pull]
 		attrs := make([]any, 0, len(facts))
 		for _, fact := range slices.Sorted(maps.Keys(facts)) {
-			attrs = append(attrs, slog.String(fact, facts[fact]))
+			cause := facts[fact]
+			if len(cause.fields) == 0 {
+				attrs = append(attrs, slog.String(fact, cause.message))
+			} else {
+				attrs = append(attrs, slog.Group(fact, cause.fields...))
+			}
 		}
 		r.logger.Warn("dispatch: merge window reconcile: a pull request's facts are left unread",
 			"repo", pull.Repo, "number", pull.Number, slog.Group("unread", attrs...))
@@ -542,7 +566,7 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 	stored := make([]string, len(asks.numbers))
 	for i, number := range asks.numbers {
 		causes[number] = "GitHub answered no open pull request for it"
-		if failure := cost.unread[PullRequestKey{Repo: repo, Number: number}][mergewindow.UnreadReviews]; failure != "" {
+		if failure := cost.unread[PullRequestKey{Repo: repo, Number: number}][mergewindow.UnreadReviews].message; failure != "" {
 			causes[number] = "the read of it failed: " + failure
 		}
 		stored[i] = windowStoredCause(causes[number])

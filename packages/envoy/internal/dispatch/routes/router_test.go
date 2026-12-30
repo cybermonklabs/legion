@@ -541,8 +541,8 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	if _, found := rig.people.get(rigEmail); found {
 		t.Error("someone outside the group was recorded as signed in")
 	}
-	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) {
-		t.Errorf("refusal was not logged with the person: %q", logged)
+	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) || !strings.Contains(logged, "reason=not-member") {
+		t.Errorf("refusal was not logged with the person and its reason: %q", logged)
 	}
 
 	rig.issuer.SignInAs(personClaims(rigGroup))
@@ -775,13 +775,13 @@ func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
 		logged []string
 	}{
 		{"an account of another domain", func(claims map[string]any) { claims["hd"] = "other.example" },
-			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", "hd=other.example"}},
+			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", "hd=other.example", "reason=not-in-domain"}},
 		{"an account outside any Workspace", func(claims map[string]any) { delete(claims, "hd") },
-			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", `hd=""`}},
+			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", `hd=""`, "reason=not-in-domain"}},
 		{"an email Google has not verified", func(claims map[string]any) { claims["email_verified"] = false },
-			rigGoogleEmail + ": email not verified", []string{"email=A.Person@example.com", "hd=" + rigDomain}},
+			rigGoogleEmail + ": email not verified", []string{"email=A.Person@example.com", "hd=" + rigDomain, "reason=email-not-verified"}},
 		{"no email", func(claims map[string]any) { delete(claims, "email") },
-			"No email: this sign-in carries no email address", []string{`email=""`, "hd=" + rigDomain}},
+			"No email: this sign-in carries no email address", []string{`email=""`, "hd=" + rigDomain, "reason=no-email"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureRouterLogs(t)

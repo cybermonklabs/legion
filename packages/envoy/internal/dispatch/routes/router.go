@@ -472,15 +472,15 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 
 func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
-		signInUnconfigured(w)
+		signInUnconfigured(w, req)
 		return
 	}
 	state := auth.RandomToken("", 24)
 	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
-		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", "error", err)
-		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
+		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", apirefusal.LogFields(err)...)
+		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	value, err := signOAuthState(r.ctx.SigningKey, oauthState{
@@ -490,7 +490,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		Exp:   time.Now().Add(oauthStateTTL).Unix(),
 	})
 	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninStartFailed, "state")
 		return
 	}
 	http.SetCookie(w, oauthStateCookieFor(value, oauthStateMaxAge, !r.ctx.InsecureCookie))
@@ -499,39 +499,44 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
-		signInUnconfigured(w)
+		signInUnconfigured(w, req)
 		return
 	}
 	code, state, err := auth.ParseCallback(req)
 	if err != nil {
-		writeCodeError(w, http.StatusBadRequest, err.Error(), codeAuthParamsInvalid)
+		var issuer *auth.CallbackError
+		if errors.As(err, &issuer) {
+			apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, "sign-in callback was refused by the sign-in issuer")
+			return
+		}
+		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, err.Error())
 		return
 	}
 	http.SetCookie(w, oauthStateCookieFor("", -1, !r.ctx.InsecureCookie))
 	cookie, err := req.Cookie(oauthStateCookie)
 	if err != nil {
-		writeCodeError(w, http.StatusBadRequest, "invalid or expired state — start over at /auth/start", codeAuthStateInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthStateInvalid, "invalid or expired state — start over at /auth/start")
 		return
 	}
 	pending, ok := verifyOAuthState(r.ctx.SigningKey, cookie.Value, time.Now())
 	if !ok || subtle.ConstantTimeCompare([]byte(state), []byte(pending.State)) != 1 {
-		writeCodeError(w, http.StatusBadRequest, "invalid or expired state — start over at /auth/start", codeAuthStateInvalid)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthStateInvalid, "invalid or expired state — start over at /auth/start")
 		return
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", "error", err)
-		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
+		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", apirefusal.LogFields(err)...)
+		identity.WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	if err != nil {
-		slog.Warn("dispatch: sign-in code exchange failed", "error", err)
-		writeCodeError(w, http.StatusBadGateway, "sign-in failed: "+err.Error(), codeSigninFailed)
+		slog.Warn("dispatch: sign-in code exchange failed", apirefusal.LogFields(err)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninFailed, "sign-in failed: the sign-in issuer's answer could not be used")
 		return
 	}
 	email, err := r.ctx.SignInRule.Person(session.Claims)
 	if err != nil {
-		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
+		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", identity.RefusalReason(err))...)
 		writeSignInRefusedPage(w, email, pending.Next, err)
 		return
 	}
@@ -539,8 +544,8 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
+		slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 		return
 	}
 	if !r.issueSession(w, req, email, subject, run) {
@@ -564,8 +569,8 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "session generation", codeSessionFailed)
+			slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "session generation")
 			return false
 		}
 	}
@@ -573,11 +578,11 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		if err := r.ctx.SignInRule.ConfirmCookie(req.Context(), r.ctx.People, email, subject); err != nil {
 			if errors.Is(err, identity.ErrSignInSuperseded) {
 				slog.Warn("dispatch: sign-in superseded: another Google account signed in to the address before its cookie", "email", email)
-				writeCodeError(w, http.StatusConflict, "another Google account signed in to this address meanwhile; start over at /auth/start", "SIGNIN_SUPERSEDED")
+				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
+			slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
 			return false
 		}
 	}
@@ -599,13 +604,13 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
+			slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "revoke session")
 			return
 		}
 	}
 	if err := r.ctx.People.End(req.Context(), email); err != nil {
-		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+		slog.Warn("dispatch: forget the sign-in's refresh token failed", apirefusal.LogFields(err)...)
 	}
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
@@ -636,7 +641,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
-			identity.WriteError(w, err)
+			identity.WriteError(w, req, apirefusal.V1, err)
 			return
 		}
 		if verified {
@@ -647,13 +652,13 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		if req.Context().Err() == nil {
-			slog.Warn("dispatch: whoami could not read the event log's head", "error", err)
+			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}
 		if errors.Is(err, api.ErrEventHeadUnproven) {
-			writeCodeError(w, http.StatusServiceUnavailable, "no event id is proven final yet; ask again", "EVENT_HEAD_UNAVAILABLE")
+			apirefusal.Write(w, req, apirefusal.V1, apicode.EventHeadUnavailable, "no event id is proven final yet; ask again")
 			return
 		}
-		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
+		apirefusal.Write(w, req, apirefusal.V1, apicode.EventHeadReadFailed, "the event log's head could not be read")
 		return
 	}
 	answer.EventHead = strconv.FormatInt(head, 10)
@@ -669,13 +674,13 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
 			}
-			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
 			return
 		}
 		if restricted {
-			writeCodeError(w, apicode.RestrictedMember.Status(), "the GitHub proxy is served to no restricted member", apicode.RestrictedMember.Name())
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
 			return
 		}
 	}
@@ -692,8 +697,8 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 	return login, true
 }
 
-func signInUnconfigured(w http.ResponseWriter) {
-	writeCodeError(w, http.StatusServiceUnavailable, "Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)", "SIGNIN_UNCONFIGURED")
+func signInUnconfigured(w http.ResponseWriter, req *http.Request) {
+	apirefusal.Write(w, req, apirefusal.V1, apicode.SigninUnconfigured, "Google sign-in is not configured on this server (DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET, one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN)")
 }
 
 var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
@@ -719,11 +724,11 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
 		(strings.EqualFold(filepath.Ext(normalized), ".map") && !isBrowserRoute(normalized)) {
-		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
 		return
 	}
 	if r.ctx.WebDistDir == "" {
-		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.DashboardNotBuilt, "dashboard build not found")
 		return
 	}
 	if normalized == "/" {
@@ -758,7 +763,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err != nil && !isMissingFile(err) {
-		writeCodeError(w, http.StatusInternalServerError, "stat failed", codeStaticReadFailed)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticReadFailed, "stat failed")
 		return
 	}
 	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && text.Storable(normalized) {
@@ -766,7 +771,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if !isBrowserRoute(normalized) {
-		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
 		return
 	}
 	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
@@ -795,7 +800,7 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 			slog.Debug("dispatch: retained asset request canceled while queued for the memory cap", "key", key)
 			return
 		}
-		refuseRetainedAssetAtCap(w, key)
+		refuseRetainedAssetAtCap(w, req, key)
 		return
 	}
 	held := MaxRetainedAssetSize
@@ -814,16 +819,16 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		return
 	}
 	if errors.Is(err, ErrAssetNotFound) {
-		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		refuseRetainedAssetAtCap(w, key)
+		refuseRetainedAssetAtCap(w, req, key)
 		return
 	}
 	if err != nil {
-		slog.Error("dispatch: retained asset store failed", "key", key, "error", err)
-		writeCodeError(w, http.StatusBadGateway, "retained asset store unavailable", codeAssetStoreUnavailable)
+		slog.Error("dispatch: retained asset store failed", append([]any{"key", key}, apirefusal.LogFields(err)...)...)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreUnavailable, "retained asset store unavailable")
 		return
 	}
 	r.retainedHeld.Release(held - int64(len(answer.asset)))
@@ -871,11 +876,11 @@ func writeRetainedAsset(w http.ResponseWriter, req *http.Request, key, encoding 
 	http.ServeContent(w, req, key, time.Time{}, bytes.NewReader(asset))
 }
 
-func refuseRetainedAssetAtCap(w http.ResponseWriter, key string) {
+func refuseRetainedAssetAtCap(w http.ResponseWriter, req *http.Request, key string) {
 	slog.Warn("dispatch: retained asset refused at the memory cap", "key", key, "cap_bytes", maxRetainedBytesHeld)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Retry-After", "1")
-	writeCodeError(w, http.StatusServiceUnavailable, "retained assets are at their memory cap; retry", codeAssetStoreBusy)
+	apirefusal.Write(w, req, apirefusal.V1, apicode.AssetStoreBusy, "retained assets are at their memory cap; retry")
 }
 
 func isBrowserRoute(normalized string) bool {
@@ -903,11 +908,11 @@ func isReservedPath(normalized string, roots []string) bool {
 func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.DashboardNotBuilt, "dashboard build not found")
 		return
 	}
 	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticReadFailed, "read failed")
 		return
 	}
 	if len(head) != 0 {
@@ -981,7 +986,7 @@ func serveAsset(w http.ResponseWriter, req *http.Request, path string) {
 		}
 		if err != nil {
 			w.Header().Del("Cache-Control")
-			writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
+			apirefusal.Write(w, req, apirefusal.V1, apicode.StaticReadFailed, "read failed")
 			return
 		}
 		w.Header().Set("Content-Type", contentType(path))
@@ -1093,7 +1098,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			return
 		}
 		if r.ctx.hosts.atFormer(req) {
-			writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+			apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 			return
 		}
 		if docSocket {
@@ -1108,7 +1113,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+		apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
 	})
 }
 
@@ -1156,45 +1161,18 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-const (
-	codeSigninStartFailed        = "SIGNIN_START_FAILED"
-	codeAuthParamsInvalid        = "AUTH_PARAMS_INVALID"
-	codeAuthStateInvalid         = "AUTH_STATE_INVALID"
-	codeSigninFailed             = "SIGNIN_FAILED"
-	codeSigninRecordFailed       = "SIGNIN_RECORD_FAILED"
-	codeSessionFailed            = "SESSION_FAILED"
-	codeDashboardNotBuilt        = "DASHBOARD_NOT_BUILT"
-	codeStaticNotFound           = "STATIC_NOT_FOUND"
-	codeStaticReadFailed         = "STATIC_READ_FAILED"
-	codeAssetStoreUnavailable    = "ASSET_STORE_UNAVAILABLE"
-	codeAssetStoreBusy           = "ASSET_STORE_BUSY"
-	codeNotReady                 = "NOT_READY"
-	codeCSPReportsRateLimited    = "CSP_REPORTS_RATE_LIMITED"
-	codeCSPReportTypeUnsupported = "CSP_REPORT_TYPE_UNSUPPORTED"
-	codeCSPReportTooLarge        = "CSP_REPORT_TOO_LARGE"
-	codeCSPReportInvalid         = "CSP_REPORT_INVALID"
-)
-
 var apiV2Roots = []string{"/api/v2"}
-
-// RefuseWhileStarting answers an application request before the server opens its routes.
-func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
-	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
-}
-
-func writeCodeError(w http.ResponseWriter, status int, message, code string) {
-	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})
-}
-
-func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
-	apirefusal.Write(w, req, routeRefusalForm(req), code, message)
-}
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
 		return apirefusal.V2
 	}
 	return apirefusal.V1
+}
+
+// RefuseWhileStarting answers an application request before the server opens its routes.
+func RefuseWhileStarting(w http.ResponseWriter, req *http.Request) {
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.NotReady, "Dispatch is not ready to serve requests")
 }
 
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
@@ -1236,9 +1214,9 @@ func (r *router) gateAPIV1Member(read http.Handler) http.Handler {
 }
 
 type apiV1Ending struct {
-	at     time.Time
-	sunset string
-	ended  map[string]string
+	at           time.Time
+	sunset       string
+	endedMessage string
 }
 
 func newAPIV1Ending(end time.Time) apiV1Ending {
@@ -1246,13 +1224,9 @@ func newAPIV1Ending(end time.Time) apiV1Ending {
 		return apiV1Ending{}
 	}
 	return apiV1Ending{
-		at:     end,
-		sunset: end.UTC().Format(http.TimeFormat),
-		ended: map[string]string{
-			"code":  apicode.APIV1Ended.V1Name(),
-			"error": "/api/v1 ended at " + end.Format(time.RFC3339Nano) + "; GET /api/v2 lists every route",
-			"hint":  "GET /api/v2",
-		},
+		at:           end,
+		sunset:       end.UTC().Format(http.TimeFormat),
+		endedMessage: "/api/v1 ended at " + end.Format(time.RFC3339Nano) + "; GET /api/v2 lists every route",
 	}
 }
 
@@ -1261,8 +1235,10 @@ func (r *router) apiV1Ended() bool {
 	return !at.IsZero() && !r.now().Before(at)
 }
 
-func (r *router) answerAPIV1Ended(w http.ResponseWriter, _ *http.Request) {
-	api.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
+func (r *router) answerAPIV1Ended(w http.ResponseWriter, req *http.Request) {
+	apirefusal.WriteBody(w, req, apirefusal.V1, apicode.APIV1Ended, 0, func(name string) any {
+		return hintedBody{Code: name, Error: r.apiV1Ending.endedMessage, Hint: "GET /api/v2"}
+	})
 }
 
 func endedRoute(mux *http.ServeMux, req *http.Request) string {
