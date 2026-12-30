@@ -150,11 +150,6 @@ pub enum Gap {
         /// The name of the output.
         output: String,
     },
-    /// Another result left a file where the one that is wanted has none, and nobody can tell whether somebody has it now.
-    OutputLeft {
-        /// The name of the output that it was.
-        output: String,
-    },
     /// The system does not let an output be put in its place.
     OutputUnput {
         /// The name of the output.
@@ -197,6 +192,13 @@ pub enum Gap {
         /// kind already. The next run gives it out only while none of them runs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         others: Vec<String>,
+    },
+    /// The unit looked where a file lies that a result of another one left, and nobody can tell whose that is now.
+    LeftBehind {
+        /// The file.
+        path: String,
+        /// The unit whose result left it.
+        unit: String,
     },
     /// The unit had two starts in one run, and what the first one wrote was there for the second.
     RanTwice {

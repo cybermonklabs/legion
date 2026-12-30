@@ -916,7 +916,8 @@ pub struct Unplaced {
     pub path: String,
     /// The number of the error, where the system gave one.
     pub errno: Option<i32>,
-    /// The error, as the system says it, or the plug-in's words where it refused.
+    /// The error, as the system says it, with whose result left a file that is in the way, or the plug-in's words where it
+    /// refused.
     pub error: String,
     /// What could not be done.
     pub step: Step,

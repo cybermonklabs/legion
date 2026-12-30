@@ -3,16 +3,18 @@
 //! Such a file goes only where it is certain that nobody has it. A path alone does not say that: it can lead through a link or a
 //! mount, and a file system can take two names for one. So each output that somebody has is compared by its place, which is
 //! the directory by its number and the name in it. Where one of them can be the file by another way than by the file's own path,
-//! nobody can tell whose it is. Then it stays, and the unit runs instead of being put back. A number never makes a file go.
+//! nobody can tell whose it is. Then it stays, and a line says so. A number never makes a file go.
 
 use crate::foreseen::Entry;
 use crate::message::Kept;
 use crate::place::{Below, Places};
 use crate::store::Store;
 use crate::world::{self, Kind};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -35,8 +37,8 @@ struct Old {
     path: Below,
     content: String,
     dir: Number,
-    /// The units whose results left it, each with the name of the output.
-    of: Vec<(String, String)>,
+    /// The units whose results left it.
+    of: Vec<String>,
     /// The directories in which it lies, by its own path, that units have as their outputs now, and not with this file.
     within: Vec<(String, PathBuf)>,
     is: Whose,
@@ -51,8 +53,9 @@ struct Has<'h> {
     is_now: bool,
 }
 
-/// A file that goes.
-pub struct Goes {
+/// A file that a result left.
+#[derive(Clone)]
+pub struct Leftover {
     /// Where it is.
     pub at: PathBuf,
     /// The path that the result had for it.
@@ -67,14 +70,17 @@ pub struct Goes {
 #[derive(Default)]
 pub struct Leftovers {
     /// The files that go, for each unit.
-    pub goes: BTreeMap<String, Vec<Goes>>,
+    pub goes: BTreeMap<String, Vec<Leftover>>,
     /// The same files.
     gone: HashSet<PathBuf>,
     /// Each unit that has to do with one of these files.
     concerned: HashSet<String>,
-    /// Each unit of which a file may be somebody's: the name of the output, the file, and why.
-    pub unsure: BTreeMap<String, (String, PathBuf, String)>,
-    /// The outputs with one of these contents, and those that are links, which were there.
+    /// The files that may be somebody's, each with the unit that left it and the reason. They stay.
+    pub stays: Vec<(String, Leftover, String)>,
+    /// The units that are put back, or that are gone from the project.
+    pub settles: HashSet<String>,
+    /// The outputs that units have now which were there and have one of these contents or are links. What is in a directory that is
+    /// an output is not among them.
     pub there: Vec<PathBuf>,
 }
 
@@ -89,19 +95,14 @@ impl Leftovers {
         self.concerned.contains(unit)
     }
 
-    /// Forgets the units of which nothing comes back, and the files that do not go.
-    pub fn keep(&mut self, comes_back: impl Fn(&str) -> bool, goes: impl Fn(&Goes) -> bool) {
-        self.unsure.retain(|unit, _| comes_back(unit));
+    /// Only these units come back, and only these files go. So what the other units left does not go.
+    pub fn keep(&mut self, comes_back: HashSet<String>, goes: impl Fn(&Leftover) -> bool) {
         self.goes.retain(|unit, files| {
             files.retain(&goes);
-            comes_back(unit) && !files.is_empty()
+            comes_back.contains(unit) && !files.is_empty()
         });
+        self.settles = comes_back;
         self.gone = self.goes.values().flatten().map(|one| one.at.clone()).collect();
-    }
-
-    /// The files were taken away. One that is still there is in the way like any other.
-    pub fn went(&mut self) {
-        self.gone.clear();
     }
 }
 
@@ -127,6 +128,41 @@ fn alike(name: &OsStr) -> String {
     name.to_str().filter(|name| name.is_ascii()).map(str::to_lowercase).unwrap_or_default()
 }
 
+/// Whether both paths are the same name in the same directory.
+pub fn is_one(one: &Path, other: &Path) -> bool {
+    let dir = |at: &Path| at.parent().and_then(number);
+    one.file_name() == other.file_name() && dir(one).is_some_and(|is| dir(other) == Some(is))
+}
+
+/// The number of this directory, where it is one.
+pub fn number(dir: &Path) -> Option<Number> {
+    fs::metadata(dir).ok().filter(fs::Metadata::is_dir).map(|there| (there.dev(), there.ino()))
+}
+
+/// Where something is mounted, as the kernel lists it for this process. It says so by paths with no link on the way.
+fn mounts() -> std::io::Result<HashSet<PathBuf>> {
+    let list = fs::read("/proc/thread-self/mountinfo")?;
+    Ok(list
+        .split(|letter| *letter == b'\n')
+        .filter_map(|line| line.split(|letter| *letter == b' ').nth(4))
+        .map(unescaped)
+        .collect())
+}
+
+/// A path as it is, of which the kernel writes a space, a tab, the end of a line and a backslash as three digits after a
+/// backslash.
+fn unescaped(text: &[u8]) -> PathBuf {
+    let mut path = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let [first, after @ ..] = rest {
+        let number = after.get(..3).filter(|_| *first == b'\\').and_then(|digits| std::str::from_utf8(digits).ok());
+        let letter = number.and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        path.push(letter.unwrap_or(*first));
+        rest = if letter.is_some() { &after[3..] } else { after };
+    }
+    PathBuf::from(OsString::from_vec(path))
+}
+
 impl<'l> Left<'l> {
     /// Nothing is left yet.
     pub fn new(places: &'l Places, store: &'l Store) -> Self {
@@ -144,8 +180,8 @@ impl<'l> Left<'l> {
     }
 
     /// Adds the file at this path below this place, which is as a result of this unit had it.
-    pub fn add(&mut self, place: &Path, path: &Below, unit: &str, output: &str, content: &str) {
-        let (at, of) = (place.join(&path.path), (unit.to_owned(), output.to_owned()));
+    pub fn add(&mut self, place: &Path, path: &Below, unit: &str, content: &str) {
+        let (at, of) = (place.join(&path.path), unit.to_owned());
         if let Some(no) = self.by_path.get(&at) {
             self.files[*no].of.push(of);
             return;
@@ -174,7 +210,7 @@ impl<'l> Left<'l> {
         if let Some(known) = self.numbers.get(dir) {
             return *known;
         }
-        let there = fs::metadata(dir).ok().filter(fs::Metadata::is_dir).map(|there| (there.dev(), there.ino()));
+        let there = number(dir);
         self.numbers.insert(dir.to_owned(), there);
         there
     }
@@ -267,10 +303,7 @@ impl<'l> Left<'l> {
         }
         let entries = self.store.entries(content).ok().flatten();
         for no in files {
-            if has.is_now && self.files[no].of.iter().all(|(unit, _)| unit == has.unit) {
-                // It is in the unit's own directory, by whichever path, and that is put back as a whole or left as it is.
-                self.files[no].is = Whose::Somebodys;
-            } else if entries.is_none() || !self.files[no].at.starts_with(at) {
+            if entries.is_none() || !self.files[no].at.starts_with(at) {
                 // By another path, or with a list that can't be read, it can be any of them.
                 self.is_unsure(no, at, has);
             } else if has.is_now {
@@ -301,78 +334,70 @@ impl<'l> Left<'l> {
     /// What was found, once each output was compared that somebody has. No file goes where `lost_an_output`: in this run an output
     /// of somebody went with one, though nothing here led to it. Without that, two units could take each other's away for ever.
     pub fn found(self, lost_an_output: bool) -> Leftovers {
-        let mut found = Leftovers::default();
+        let (mut found, mounts) = (Leftovers::default(), LazyCell::new(mounts));
         for file in &self.files {
             let why = match &file.is {
                 Whose::Somebodys => continue,
                 Whose::Unsure(why) => Some(why.clone()),
                 Whose::Nobodys if lost_an_output => Some("an output went with such a file in this run".to_owned()),
-                Whose::Nobodys => self.on_the_way(file),
+                Whose::Nobodys => self.on_the_way(file, mounts.as_ref()),
             };
             if why.is_none() {
                 found.gone.insert(file.at.clone());
             }
             found.concerned.extend(file.within.iter().map(|(unit, _)| unit.clone()));
-            for (unit, output) in &file.of {
+            let (at, path, content) = (file.at.clone(), file.path.clone(), file.content.clone());
+            let one = Leftover { at, path, content, within: file.within.clone() };
+            for unit in &file.of {
                 found.concerned.insert(unit.clone());
                 match &why {
-                    Some(why) => {
-                        drop(found.unsure.insert(unit.clone(), (output.clone(), file.at.clone(), why.clone())))
-                    }
-                    None => {
-                        let (at, path, content) = (file.at.clone(), file.path.clone(), file.content.clone());
-                        let within = file.within.clone();
-                        found.goes.entry(unit.clone()).or_default().push(Goes { at, path, content, within });
-                    }
+                    Some(why) => found.stays.push((unit.clone(), one.clone(), why.clone())),
+                    None => found.goes.entry(unit.clone()).or_default().push(one.clone()),
                 }
             }
         }
         Leftovers { there: self.there, ..found }
     }
 
-    /// Why the path of a file may be another one than it says, if it may.
-    fn on_the_way(&self, file: &Old) -> Option<String> {
-        let error = open_with_no_link(&file.place, &file.path.path).err()?;
-        Some(match error.raw_os_error() {
-            Some(libc::ELOOP) => {
-                let mut way: Vec<&Path> =
-                    file.at.ancestors().take_while(|at| *at != file.place).filter(|at| at.is_symlink()).collect();
-                format!(
-                    "{} is a symbolic link",
-                    way.pop().map_or_else(|| "a part of its path".to_owned(), |at| self.shown(at))
-                )
+    /// Why the path of a file may be another one than it says, if it may: a link or a mount is on the way to it from its place, or
+    /// at its end.
+    fn on_the_way(&self, file: &Old, mounts: Result<&HashSet<PathBuf>, &std::io::Error>) -> Option<String> {
+        let mounts = match mounts {
+            Ok(mounts) => mounts,
+            Err(error) => {
+                return Some(format!("nobody can tell whether something is mounted on the way to it ({error})"));
             }
-            Some(libc::EXDEV) => "something is mounted on the way to it".to_owned(),
-            // An older kernel has no such call, and a sandbox can refuse it.
-            _ => format!("this kernel can't tell whether a link is on the way to it ({error})"),
-        })
-    }
-}
-
-/// Opens this path below this directory, and fails where a link or a mount is on the way, or at the end.
-#[cfg(target_os = "linux")]
-fn open_with_no_link(dir: &Path, path: &str) -> std::io::Result<()> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let (dir, path) = (File::open(dir)?, std::ffi::CString::new(path)?);
-    // SAFETY: it is numbers alone, and each may be 0.
-    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = u64::from((libc::O_PATH | libc::O_CLOEXEC).unsigned_abs());
-    how.resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_XDEV;
-    // SAFETY: the kernel reads the path up to its end, and as much of `how` as it is told.
-    let opened = unsafe {
-        libc::syscall(libc::SYS_openat2, dir.as_raw_fd(), path.as_ptr(), &raw const how, size_of::<libc::open_how>())
-    };
-    match i32::try_from(opened) {
-        // SAFETY: the call gave it, and nobody else has it.
-        Ok(opened) if opened >= 0 => {
-            drop(unsafe { OwnedFd::from_raw_fd(opened) });
-            Ok(())
+        };
+        let unread =
+            |at: &Path, error: std::io::Error| Some(format!("{} can't be looked at ({error})", self.shown(at)));
+        let (mut at, mut real) = match fs::canonicalize(&file.place) {
+            Ok(real) => (file.place.clone(), real),
+            Err(error) => return unread(&file.place, error),
+        };
+        for name in Path::new(&file.path.path) {
+            at.push(name);
+            real.push(name);
+            match fs::symlink_metadata(&at) {
+                Ok(there) if there.is_symlink() => return Some(format!("{} is a symbolic link", self.shown(&at))),
+                Ok(_) if mounts.contains(&real) => return Some(format!("something is mounted at {}", self.shown(&at))),
+                Ok(_) => {}
+                Err(error) => return unread(&at, error),
+            }
         }
-        _ => Err(std::io::Error::last_os_error()),
+        None
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn open_with_no_link(_: &Path, _: &str) -> std::io::Result<()> {
-    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_in_the_list_of_mounts_is_read_as_it_is() {
+        for (text, path) in
+            [("/a", "/a"), (r"/a\040b/\134c", r"/a b/\c"), (r"/a\0", r"/a\0"), (r"/\999", r"/\999"), ("", "")]
+        {
+            assert_eq!(unescaped(text.as_bytes()), PathBuf::from(path), "{text}");
+        }
+    }
 }
