@@ -2306,7 +2306,7 @@ export async function attributeModRow(
     return { saved: (await host.attribute(row)) !== undefined }
   } catch (error) {
     host.warn(`could not save which message a person's row carries — ${messageFor(error)}`)
-    return { saved: false }
+    return { saved: false, ...(row.phase === "before-write" ? { ended: true } : {}) }
   }
 }
 
@@ -3302,6 +3302,9 @@ function installRelay(
                   options.notifier,
                   notice,
                   JSON.stringify([notice.key.stream_id, notice.key.sequence]),
+                  () => {
+                    if (vars.recorded !== records) throw new DeliveryVisitEndedError()
+                  },
                 )
                 gapRegistrationPending = true
               },
@@ -3813,7 +3816,7 @@ function installRecordRestore(
       bridgeQueue,
       ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
       stderr: sessionStderr,
-      stopping: () => vars.shuttingDown,
+      stopping: () => vars.shuttingDown || vars.recorded !== active,
       waits: outage.waits,
       runningCommands,
       markStarted: (attemptKey) =>

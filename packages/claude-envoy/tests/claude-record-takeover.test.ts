@@ -5,9 +5,10 @@ import * as fs from "node:fs/promises"
 import { mkdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
-import type { HostRecord, RowReference } from "@legion/envoy-client/host/records"
+import { type HostRecord, hostRecord, type RowReference } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -22,7 +23,7 @@ import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../
 import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
 import { blockedPaths } from "./blocked-paths"
 import { STORED_VERSIONS, storedRow } from "./claude-stored-rows"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("claude-takeover-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -330,6 +331,50 @@ const eventRow = (uuid: string, content: string, stamps: object): string =>
     ...stamps,
   })}\n`
 const GITHUB_EVENT = { sessionId, source: "github", eventId: "evt-github" }
+
+test("each start takes in the cards that a release without records wrote, keeps what a Stop said, and writes nothing where there is none", async () => {
+  const f = await setup()
+  const start = async () => {
+    const opened = await takeOverClaudeRecords({ ...f, records: f.open(), now: () => 101 })
+    if (opened.kind !== "found") throw new Error(JSON.stringify(opened))
+    return opened.value
+  }
+  await start()
+  const post = { resource: "comment", id: ANOTHER, attempt: 1, confirmedAt: 100 } as const
+  const answer = { kind: "dispatch-answer", ...post } as const
+  const ends = [
+    [message, { kind: "withdrawn", shown: false, reason: "a Stop took it back" }],
+    [ANOTHER, { kind: "stop-not-known", shown: false, answer }],
+  ] as const
+  const cards: string[] = []
+  for (const [postId, outcome] of ends) {
+    const { kind } = outcome
+    const raw = personPostFrame({ session: sessionId, eventId: kind, postId, body: kind })
+    const rendered = renderInbound(raw, sessionId, `notifications.agent.${sessionId}`)
+    const identity = frameIdentity(sessionId, rendered)
+    const payload = { identity, confirmation: "confirmed", outcome } as const
+    await f.records.append(binding, [hostRecord(binding, "completion", payload, 100)])
+    cards.push(rendered.content)
+  }
+  let parentUuid: string | null = null
+  let transcript = ""
+  for (const [index, card] of [...cards, GITHUB_CARD].entries()) {
+    transcript += eventRow(`card-${index}`, card, { origin: PLUGIN, parentUuid })
+    parentUuid = `card-${index}`
+  }
+  await writeFile(f.transcriptPath, transcript)
+
+  const taken = await start()
+  expect(decideDelivery(taken, GITHUB_EVENT, undefined, 102).kind).toBe("handled")
+  expect(taken.completions.map(({ outcome }) => outcome.kind)).toEqual([
+    "withdrawn",
+    "stop-not-known",
+    "conversation",
+  ])
+  const written = await readFile(f.recordsFile, "utf8")
+  await start()
+  expect(await readFile(f.recordsFile, "utf8")).toBe(written)
+})
 const ROUTES = {
   "into a running turn of a terminal": { origin: PLUGIN, isMeta: true, entrypoint: "cli" },
   "through the pod's bridge": { promptSource: "sdk", entrypoint: "sdk-cli" },
@@ -652,6 +697,7 @@ const oldCards = (count: number): string =>
       type: "user",
       sessionId,
       uuid: `row-${index}`,
+      parentUuid: index === 0 ? null : `row-${index - 1}`,
       message: { role: "user", content },
     }
     return `${JSON.stringify(row)}\n`
@@ -715,7 +761,7 @@ test.each([
 
 const CHANGED = 40
 const CHANGED_ROW = "Legacy conversation row changed before confirmation"
-const NOTE = `${JSON.stringify({ type: "assistant", sessionId, uuid: "answer", message: { role: "assistant", content: "Done." } })}\n`
+const NOTE = `${JSON.stringify({ type: "assistant", sessionId, uuid: "answer", parentUuid: `row-${2 * CHANGED - 1}`, message: { role: "assistant", content: "Done." } })}\n`
 
 const bytesOf = (row: RowReference) => {
   if (row.location.kind !== "bytes") throw new Error("a Claude row is a byte range")

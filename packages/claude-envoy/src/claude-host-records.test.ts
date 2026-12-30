@@ -39,7 +39,7 @@ import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { blockedPaths } from "../tests/blocked-paths"
 import { storedRow } from "../tests/claude-stored-rows"
 import { personSendFrame } from "../tests/dispatch-frames"
-import { createClaudeHostRecords } from "./claude-host-records"
+import { type ClaudeHostRecords, createClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
 import { createClaudeRecordRuntime } from "./claude-record-delivery"
 import { personIdentity, takeOverClaudeRecords } from "./claude-record-takeover"
@@ -72,6 +72,12 @@ const user = (uuid: string, content: string, extra: object = {}) =>
     message: { role: "user", content },
     ...extra,
   }) + "\n"
+const modelRow = (uuid: string, extra: object = {}, model = "claude-opus-5-5") =>
+  user(uuid, "", {
+    type: "assistant",
+    message: { role: "assistant", model, content: [{ type: "text", text: "done" }] },
+    ...extra,
+  })
 function chained(...lines: readonly string[]): string {
   let parentUuid: string | null = null
   return lines
@@ -244,7 +250,9 @@ test("marked fork and deleted records expose exact historical rows for import", 
   if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
   await writeFile(
     paths.transcriptPath,
-    user("old", prepared.value) + user("rewound", "later", { parentUuid: null }),
+    user("old", prepared.value) +
+      modelRow("read", { parentUuid: "old" }) +
+      user("rewound", "later", { parentUuid: null }),
   )
   await unlink(join(paths.configDir, `envoy-host-records-${binding.sessionId}.ndjson`))
   const deleted = createClaudeHostRecords({ binding, ...paths })
@@ -900,6 +908,7 @@ const oldCards = (count: number): string =>
     user(
       `row-${index}`,
       `envoy:\n  id: mail-${index}\n  from: sender\n  message: words number ${index}`,
+      { parentUuid: index === 0 ? null : `row-${index - 1}` },
     ),
   ).join("")
 
@@ -1368,24 +1377,95 @@ test("person marked card recovers without a plain input attribution", async () =
   expect(await reopened.findRow(binding, retry)).toEqual({ kind: "absent" })
 })
 
+const cardLine = async (records: ClaudeHostRecords, kind: "prompt" | "card") => {
+  const prepared = await records.prepareCard(identity, card)
+  if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+  const row = { sessionId: binding.sessionId, uuid: "row", text: prepared.value }
+  return { message: identity, line: JSON.stringify(storedRow("2.1.358", kind, row)) }
+}
+const LINES = {
+  "an agent's prompt": (records: ClaudeHostRecords) => cardLine(records, "prompt"),
+  "an agent's note": (records: ClaudeHostRecords) => cardLine(records, "card"),
+  "a person's prompt": async (records: ClaudeHostRecords) => {
+    const message = personMessage("019c0000-0000-7000-8000-000000000004")
+    const saved = await records.recordPersonAttribution(message, "row", "ship it")
+    expect(saved.kind).toBe("committed")
+    const origin = { kind: "plugin", name: "claude-envoy", asUser: true }
+    return { message, line: user("row", "ship it", { origin }) }
+  },
+}
+
 test.each([
-  ["on a branch that a rewind left does not count", "start", "absent"],
-  ["in the conversation counts", "row", "found"],
+  ["an agent's prompt", "on a branch that a rewind left does not count", "start", "absent"],
+  ["an agent's prompt", "taken back below an answer does not count", "answer", "absent"],
+  ["an agent's prompt", "in the conversation counts", "row", "found"],
+  ["an agent's note", "beside an answer counts", "answer", "found"],
+  ["a person's prompt", "taken back below an answer does not count", "answer", "absent"],
+  ["a person's prompt", "in the conversation counts", "row", "found"],
 ] as const)(
-  "after a restart, a card's line %s, and any line does that a request has carried",
-  async (_, parentUuid, expected) => {
+  "after a restart, %s %s, and any line does that a request has carried",
+  async (kind, _, parentUuid, expected) => {
     const paths = await setup()
     const records = createClaudeHostRecords({ binding, ...paths })
-    const prepared = await records.prepareCard(identity, card)
-    if (prepared.kind !== "found") throw new Error(JSON.stringify(prepared))
+    const { line, message } = await LINES[kind](records)
     await writeFile(
       paths.transcriptPath,
-      chained(user("start", "begin"), user("row", prepared.value)) +
+      chained(user("start", "begin"), modelRow("answer"), line) +
         user("next", "go on", { parentUuid }),
     )
-    const found = await createClaudeHostRecords({ binding, ...paths }).findRow(binding, identity)
+    const found = await createClaudeHostRecords({ binding, ...paths }).findRow(binding, message)
     expect(found.kind).toBe(expected)
-    records.carried(identity)
-    expect((await records.findRow(binding, identity)).kind).toBe("found")
+    records.carried(message)
+    expect((await records.findRow(binding, message)).kind).toBe("found")
+  },
+)
+
+test.each([
+  "<bash-input>ls</bash-input> is what I typed",
+  "<local-command-stdout>no output</local-command-stdout> is what I saw",
+  "<command-name>/config</command-name> does nothing here",
+])("a line %s is the message that its saved UUID and words name", async (words) => {
+  const paths = await setup()
+  const records = createClaudeHostRecords({ binding, ...paths })
+  const message = personMessage("019c0000-0000-7000-8000-000000000005")
+  expect((await records.recordPersonAttribution(message, "row", words)).kind).toBe("committed")
+  await writeFile(paths.transcriptPath, chained(user("row", words), user("typed", words)))
+  expect((await records.findRow(binding, message)).kind).toBe("found")
+  expect(await records.takenLines()).toMatchObject({ kind: "found", value: { unnamed: [] } })
+})
+
+const NEXT = user("next", "go on", { parentUuid: "answer" })
+test.each([
+  ["takes over", "the model answered", modelRow("read", { parentUuid: "row" }) + NEXT, true],
+  ["does not take over", "nothing answered", NEXT, false],
+  [
+    "does not take over",
+    "only Claude Code closed",
+    modelRow("closed", { parentUuid: "row" }, "<synthetic>") + NEXT,
+    false,
+  ],
+  [
+    "does not take over",
+    "nothing answered before the model answered the next one",
+    NEXT + modelRow("read", { parentUuid: "next" }),
+    false,
+  ],
+] as const)(
+  "a takeover %s a prompt on a branch that a rewind left, which %s",
+  async (_, __, after, isTaken) => {
+    for (const kind of ["an agent's prompt", "a person's prompt"] as const) {
+      const paths = await setup()
+      const records = createClaudeHostRecords({ binding, ...paths })
+      const { line, message } = await LINES[kind](records)
+      await writeFile(
+        paths.transcriptPath,
+        chained(user("start", "begin"), modelRow("answer"), line) + after,
+      )
+      const rows = await records.listLegacyRows(new Map())
+      if (rows.kind !== "found") throw new Error(JSON.stringify(rows))
+      expect(rows.value.map(({ identity }) => identity.eventId)).toEqual(
+        isTaken ? [message.eventId] : [],
+      )
+    }
   },
 )

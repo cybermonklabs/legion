@@ -204,6 +204,8 @@ export interface ClaudeRecordRuntime {
   stoppedAt(): number | undefined
   carried(identity: HandledIdentity): void
   wasCarried(identity: HandledIdentity): boolean
+  stopped(identity: HandledIdentity, saved: Promise<unknown>): void
+  wasStopped(identity: HandledIdentity): boolean
   owe(identity: HandledIdentity, debt: Debt): Promise<void>
   carriedEnd(
     identity: HandledIdentity,
@@ -308,6 +310,7 @@ export function createClaudeRecordRuntime(
 
   const tags = new Map<string, string>()
   const carried: HandledIdentity[] = []
+  const stoppedCards: HandledIdentity[] = []
   const during = <T>(works: Set<Promise<unknown>>, work: Promise<T>): Promise<T> => {
     works.add(work)
     const settle = (): void => {
@@ -577,6 +580,11 @@ export function createClaudeRecordRuntime(
       if (carried.length > CARRIED_MAX) carried.shift()
       store.carried?.(identity)
       runtime.rowsChanged()
+    },
+    wasStopped: (identity) => stoppedCards.some((earlier) => joins(earlier, identity)),
+    stopped(identity, saved) {
+      stoppedCards.push(identity)
+      tracked(saved).catch(() => undefined)
     },
     async owe(identity, debt) {
       await tracked(append([record("owed", { identity, debt })]))
@@ -938,9 +946,9 @@ export function createClaudeRecordDelivery(
       if (runtime === undefined) {
         return Promise.reject(new Error("this session's delivery records are not open"))
       }
-      const recipient = input.identity.id
+      const recipient = runtime.binding.sessionId
       const rendered = renderInbound(raw, recipient, subject)
-      const identity = owed ?? frameIdentity(runtime.binding.sessionId, rendered, frame)
+      const identity = owed ?? frameIdentity(recipient, rendered, frame)
       const saved = Promise.withResolvers<true>()
       let isAnswered = owed !== undefined
       const target = rendered.delivery
@@ -985,7 +993,11 @@ export function createClaudeRecordDelivery(
                 await runtime.complete(identity, withdrawnByStop)
                 return true
               },
-              mayHaveIt: () => tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN),
+              mayHaveIt: () => {
+                if (notKnown !== undefined) return
+                tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+                runtime.stopped(identity, saveNotKnown())
+              },
               noteRefused: async () => {
                 if (runtime.wasCarried(identity)) return
                 await runtime.attributed(identity)
@@ -1570,7 +1582,10 @@ export function createClaudeRecordDelivery(
     async showOwed() {
       const runtime = input.runtime()
       if (runtime === undefined) return
-      const isCurrent = (): boolean => input.runtime() === runtime && input.stopping?.() !== true
+      const isCurrent = (): boolean =>
+        input.runtime() === runtime &&
+        input.identity.id === runtime.binding.sessionId &&
+        input.stopping?.() !== true
       const lifetime: DeliveryLifetime = {
         isOpen: isCurrent,
         started: () => undefined,
@@ -1730,7 +1745,8 @@ export async function moveOwedCards(
   const { sessionId } = to.binding
   if (sessionId === from.binding.sessionId) return
   const cards = (await from.read()).owed.filter(
-    ({ identity, debt }) => debt.kind === "card" && !from.wasCarried(identity),
+    ({ identity, debt }) =>
+      debt.kind === "card" && !from.wasCarried(identity) && !from.wasStopped(identity),
   )
   if (cards.length === 0) return
   await to.append(
@@ -1856,6 +1872,7 @@ export async function recordClaudeGap(
   notifier: ChannelNotifier,
   notice: ConsumerGapNotice,
   gapId: string,
+  check: () => void,
 ): Promise<void> {
   if ((await runtime.read()).gaps.has(gapId)) return
   const text = gapNoticeText(notice)
@@ -1866,6 +1883,7 @@ export async function recordClaudeGap(
       const admitted = Promise.withResolvers<void>()
       const effect = (async (): Promise<ConfirmedOutcome> => {
         const content = await runtime.card(identity, text)
+        check()
         const written =
           notifier.card === undefined
             ? notifier.notification({ content, identity })
@@ -1875,13 +1893,13 @@ export async function recordClaudeGap(
         admitted.resolve()
         requireNotWithdrawn(outcome)
         if (typeof outcome === "object" && "settlement" in outcome) {
-          const end = await runtime.carriedEnd(identity, outcome.settlement, () => undefined)
+          const end = await runtime.carriedEnd(identity, outcome.settlement, check)
           if (end !== "taken") throw new Error("no request carried the gap's notice")
         } else runtime.carried(identity)
         return {
           kind: "conversation",
           shown: true,
-          effect: await runtime.row(identity, () => undefined),
+          effect: await runtime.row(identity, check),
         }
       })()
       effect.catch(admitted.reject)

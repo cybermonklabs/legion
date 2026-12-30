@@ -81,6 +81,9 @@ export interface ClaudeHostRecords extends HostFileRecords {
     waiting: readonly WaitingPost[],
     noted: ReadonlySet<string>,
   ): Promise<HostRead<readonly DeliveredRow[]>>
+  listCards(
+    olderPosts: ReadonlyMap<string, string>,
+  ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   listLegacyRows(
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
@@ -408,6 +411,21 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     return person === undefined ? { kind: "absent" } : { kind: "found", value: person }
   }
 
+  async function readRows(olderPosts: ReadonlyMap<string, string>) {
+    const snapshot = await scanner.read()
+    if (snapshot.kind !== "found") return snapshot
+    const saved = await records.read(binding)
+    const view = saved.kind === "found" ? saved.value : undefined
+    const posts = new Map([...olderPosts, ...recordedPosts(view?.records ?? [])])
+    const { holds, wasAnswered } = snapshot.value
+    const read = snapshot.value.rows.filter((row) => holds(row) || wasAnswered(row))
+    const cards = read.flatMap((row): ClaudeLegacyRow[] => {
+      const card = cardOf(row, posts)
+      return card === undefined ? [] : [{ row: row.reference, identity: card.identity }]
+    })
+    return { kind: "found" as const, value: { cards, read, view } }
+  }
+
   const records: HostFileRecords = createHostFileRecords({
     file,
     binding,
@@ -685,39 +703,35 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       }
       return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
     },
+    async listCards(olderPosts) {
+      const found = await readRows(olderPosts)
+      return found.kind === "found" ? { kind: "found", value: found.value.cards } : found
+    },
     async listLegacyRows(olderPosts) {
-      const snapshot = await scanner.read()
-      if (snapshot.kind !== "found") return snapshot
-      const view = await records.read(binding)
-      const saved = view.kind === "found" ? view.value.records : []
-      const posts = new Map([...olderPosts, ...recordedPosts(saved)])
-      const rows: ClaudeLegacyRow[] = []
-      for (const candidate of snapshot.value.rows) {
-        const card = cardOf(candidate, posts)
-        if (card !== undefined) rows.push({ row: candidate.reference, identity: card.identity })
-      }
-      if (view.kind === "found")
-        for (const preserved of view.value.records) {
-          const record = preserved.record
-          if (record?.kind !== "person-row") continue
-          const identity = record.payload.identity
-          const attribution =
-            "attribution" in record.payload ? record.payload.attribution : record.payload.row.person
-          if (attribution === undefined) continue
-          const candidate = snapshot.value.rows.find(
-            (row) => isRowOf(row, attribution.uuid) && holdsWords(row, attribution),
+      const found = await readRows(olderPosts)
+      if (found.kind !== "found") return found
+      const { cards, read, view } = found.value
+      const rows = [...cards]
+      for (const { record } of view?.records ?? []) {
+        if (record?.kind !== "person-row") continue
+        const identity = record.payload.identity
+        const attribution =
+          "attribution" in record.payload ? record.payload.attribution : record.payload.row.person
+        if (attribution === undefined) continue
+        const candidate = read.find(
+          (row) => isRowOf(row, attribution.uuid) && holdsWords(row, attribution),
+        )
+        if (
+          candidate !== undefined &&
+          !rows.some(
+            (row) =>
+              sameRow(row.row, candidate.reference) &&
+              repeats(heldAs(row.identity, STILL_HELD), identity, now()),
           )
-          if (
-            candidate !== undefined &&
-            !rows.some(
-              (row) =>
-                sameRow(row.row, candidate.reference) &&
-                repeats(heldAs(row.identity, STILL_HELD), identity, now()),
-            )
-          ) {
-            rows.push({ row: { ...candidate.reference, person: attribution }, identity })
-          }
+        ) {
+          rows.push({ row: { ...candidate.reference, person: attribution }, identity })
         }
+      }
       return { kind: "found", value: rows }
     },
   }

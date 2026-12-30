@@ -86,23 +86,21 @@ export function personIdentity(
   }
 }
 
+interface EarlierRow {
+  readonly row: RowReference
+  readonly identity: HandledIdentity
+  readonly legacy?: true
+}
+
 export type TakeoverRecords = Pick<
   HostFileRecords,
   "read" | "append" | "confirmRows" | "recoverLegacyRecords"
 > &
-  Partial<Pick<ClaudeHostRecords, "listEnteredRows">> & {
+  Partial<Pick<ClaudeHostRecords, "listCards" | "listEnteredRows">> & {
     listLegacyRows(
       olderPosts: ReadonlyMap<string, string>,
       olderPeople?: readonly HandledIdentity[],
-    ): Promise<
-      HostRead<
-        readonly {
-          readonly row: RowReference
-          readonly identity: HandledIdentity
-          readonly legacy?: true
-        }[]
-      >
-    >
+    ): Promise<HostRead<readonly EarlierRow[]>>
     takenLines(
       olderPosts: ReadonlyMap<string, string>,
       olderPeople?: readonly HandledIdentity[],
@@ -189,7 +187,67 @@ export async function takeOverClaudeRecords(options: {
       sources,
       ...(unfencedWrite === undefined ? {} : { unfencedWrite }),
     }
+    const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
+    const completionsOf = async (
+      rows: readonly EarlierRow[],
+    ): Promise<Exclude<HostRead<readonly HostRecord[]>, { kind: "absent" }>> => {
+      const unhandled = rows.filter(
+        ({ identity }) => decideDelivery(view, identity, undefined, now).kind !== "handled",
+      )
+      if (unhandled.length === 0) return { kind: "found", value: [] }
+      const confirmed = await records.confirmRows(
+        binding,
+        unhandled.map(({ row }) => row),
+      )
+      if (confirmed.kind === "unavailable") return confirmed
+      const effects = confirmed.kind === "found" ? confirmed.value : []
+      const keysByEvent = new Map<string, string>()
+      for (const { event_id: eventId, dedupe_key: key } of replay.ledger) {
+        if (eventId !== undefined && key !== undefined) keysByEvent.set(eventId, key)
+      }
+      const completions: HostRecord[] = []
+      for (const [index, { identity, legacy }] of unhandled.entries()) {
+        const effect = effects[index]
+        if (effect === undefined)
+          return {
+            kind: "unavailable",
+            reason: "Legacy conversation row changed before confirmation",
+          }
+        completions.push(
+          hostRecord(
+            binding,
+            "completion",
+            {
+              identity: legacyCardIdentity(
+                identity,
+                identity.dedupeKey ?? keysByEvent.get(identity.eventId ?? ""),
+              ),
+              confirmation: "confirmed",
+              outcome:
+                legacy === true
+                  ? {
+                      kind: "legacy-unknown",
+                      shown: "unknown",
+                      evidence: { kind: "conversation", effect },
+                    }
+                  : { kind: "conversation", shown: true, effect },
+            },
+            now,
+          ),
+        )
+      }
+      return { kind: "found", value: completions }
+    }
     if (!missing && !needsLegacyTakeover(view, checkpoint)) {
+      const cards = await records.listCards?.(olderPosts)
+      if (cards?.kind === "unavailable") return cards
+      const completions = await completionsOf(cards?.kind === "found" ? cards.value : [])
+      if (completions.kind !== "found") return completions
+      const imports = completions.value
+      if (imports.length > 0) {
+        const saved = await records.append(binding, imports)
+        if (saved.kind !== "committed") return saved
+      }
       if (unfencedWrite !== undefined && options.keeper !== undefined) {
         const saved = await records.append(binding, [])
         if (saved.kind !== "committed") return saved
@@ -203,7 +261,7 @@ export async function takeOverClaudeRecords(options: {
         if (acknowledged.kind !== "committed")
           return { kind: "unavailable", reason: acknowledged.reason }
       }
-      return { kind: "found", value: view }
+      return imports.length === 0 ? { kind: "found", value: view } : await records.read(binding)
     }
     let follows: Parameters<typeof computeLegacyTakeover>[0]["follows"] =
       replaySource === undefined
@@ -221,7 +279,6 @@ export async function takeOverClaudeRecords(options: {
           ? { kind: "retain" }
           : { kind: "replace", topics: rememberedTopics(topics) }
     }
-    const olderPosts = new Map(turns.rows.map(({ row, message_id }) => [row, message_id]))
     const commandStates = new Map(turns.commands)
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
     const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
@@ -315,50 +372,9 @@ export async function takeOverClaudeRecords(options: {
       rows: [],
     })
     if (computed.kind !== "found") return computed
-    const unhandled = (historical.kind === "found" ? historical.value : []).filter(
-      ({ identity }) => decideDelivery(view, identity, undefined, now).kind !== "handled",
-    )
-    const confirmed = await records.confirmRows(
-      binding,
-      unhandled.map(({ row }) => row),
-    )
-    if (confirmed.kind === "unavailable") return confirmed
-    const effects = confirmed.kind === "found" ? confirmed.value : []
-    const keysByEvent = new Map<string, string>()
-    for (const { event_id: eventId, dedupe_key: key } of replay.ledger) {
-      if (eventId !== undefined && key !== undefined) keysByEvent.set(eventId, key)
-    }
-    const imports: HostRecord[] = []
-    for (const [index, { identity, legacy }] of unhandled.entries()) {
-      const effect = effects[index]
-      if (effect === undefined)
-        return {
-          kind: "unavailable",
-          reason: "Legacy conversation row changed before confirmation",
-        }
-      imports.push(
-        hostRecord(
-          binding,
-          "completion",
-          {
-            identity: legacyCardIdentity(
-              identity,
-              identity.dedupeKey ?? keysByEvent.get(identity.eventId ?? ""),
-            ),
-            confirmation: "confirmed",
-            outcome:
-              legacy === true
-                ? {
-                    kind: "legacy-unknown",
-                    shown: "unknown",
-                    evidence: { kind: "conversation", effect },
-                  }
-                : { kind: "conversation", shown: true, effect },
-          },
-          now,
-        ),
-      )
-    }
+    const completions = await completionsOf(historical.kind === "found" ? historical.value : [])
+    if (completions.kind !== "found") return completions
+    const imports: HostRecord[] = [...completions.value]
     imports.push(
       ...computed.value.map((record) => {
         if (record.kind === "follow-change" && record.payload.operation === "replace") {

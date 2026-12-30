@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -10,6 +12,7 @@ import {
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
+  moveOwedCards,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
 import type {
@@ -83,6 +86,13 @@ async function fixture() {
     runtime.rowsChanged()
   }
   return { records, runtime, row, configDir, transcriptPath }
+}
+
+async function savedCard(runtime: ClaudeRecordRuntime, mail: ReturnType<typeof frame>) {
+  const { subject, raw } = mail
+  const owed = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
+  await runtime.owe(owed, { kind: "card", subject, raw })
+  return { ...mail, owed }
 }
 
 test("record outage before admission makes no harness effect", async () => {
@@ -663,6 +673,72 @@ test.each([
   },
 )
 
+test("a saved card whose Stop said that its outcome is not known stays away, also from the session after a /clear", async () => {
+  const f = await fixture()
+  await savedCard(f.runtime, attemptOfPost(1))
+  let written = 0
+  const delivery = deliveryOn(f.runtime, {
+    notification: async () => undefined,
+    async card({ content }) {
+      await f.row("the-card", content)
+      written += 1
+      return { settlement: new Promise<MessageEnd>(() => undefined) }
+    },
+  })
+  await delivery.showOwed()
+  await until("the card to be written", () => written === 1)
+  await settled()
+  delivery.markWaitingPersonMessages().finish([])
+
+  const cleared = "55555555-5555-4555-8555-555555555555"
+  const next = { sessionId: cleared, journalId: cleared }
+  const { configDir } = f
+  const runtime = createClaudeRecordRuntime({
+    binding: next,
+    records: createClaudeHostRecords({ binding: next, configDir }),
+  })
+  runtimes.add(runtime)
+  await moveOwedCards(f.runtime, runtime)
+  expect((await runtime.read()).owed).toEqual([])
+  await until("the end of the card to be saved", async () => {
+    return (await f.runtime.read()).completions.length > 0
+  })
+  const { completions, owed } = await f.runtime.read()
+  expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["stop-not-known"])
+  expect(owed).toEqual([])
+})
+
+test("a saved card shows only in its own session, also when a try of it comes after a switch", async () => {
+  const f = await fixture()
+  const identity = new SessionIdentity(sessionId, "/tmp")
+  const shown: string[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity,
+    runtime: () => f.runtime,
+    notifier: {
+      async notification({ content }) {
+        shown.push(identity.id)
+        await f.row("the-card", content)
+      },
+    },
+    router: () => undefined,
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const card = await savedCard(f.runtime, frame("waits"))
+  identity.set("another-session")
+  const tried = await delivery.enqueue(card, openDelivery).then(
+    () => "shown",
+    () => "refused",
+  )
+  expect({ tried, shown }).toEqual({ tried: "refused", shown: [] })
+
+  identity.set(sessionId)
+  await delivery.showOwed()
+  await until("the card to be handled", async () => (await f.runtime.read()).owed.length === 0)
+  expect(shown).toEqual([sessionId])
+})
+
 test("a host without the bridge, whose records name no row by an input, shows a person's card", async () => {
   const f = await fixture()
   const { recordPersonAttribution: _, ...records } = f.records
@@ -846,7 +922,7 @@ test("a keyed gap is recorded only once its row is saved, and a restart does not
       shown.push(content)
     },
   }
-  const telling = recordClaudeGap(f.runtime, notifier, notice, gapId)
+  const telling = recordClaudeGap(f.runtime, notifier, notice, gapId, () => undefined)
   await until("the gap's notice", () => shown.length === 1)
   expect((await f.runtime.read()).gaps.size).toBe(0)
   await f.row("gap-row", shown[0] ?? "")
@@ -859,8 +935,41 @@ test("a keyed gap is recorded only once its row is saved, and a restart does not
       transcriptPath: f.transcriptPath,
     }),
   )
-  await recordClaudeGap(restarted, notifier, notice, gapId)
+  await recordClaudeGap(restarted, notifier, notice, gapId, () => undefined)
   expect(shown).toHaveLength(1)
+})
+
+test("a gap's notice that waits for a request ends once its session is left, and stays unrecorded", async () => {
+  const f = await fixture()
+  const gapId = JSON.stringify(["stream-1", 7])
+  const notice = { kind: "retention_gap", message: "older messages may be missing" } as const
+  const settlement = new Promise<MessageEnd>(() => undefined)
+  let isLeft = false
+  let shown = 0
+  let telling = "waits"
+  const notifier: ChannelNotifier = {
+    notification: async () => undefined,
+    async card() {
+      shown += 1
+      return { settlement }
+    },
+  }
+  void recordClaudeGap(f.runtime, notifier, notice, gapId, () => {
+    if (isLeft) throw new Error("the session was left")
+  }).catch(() => {
+    telling = "ended"
+  })
+  await until("the gap's notice", () => shown === 1)
+  isLeft = true
+  let rounds = 0
+  const other = { sessionId, source: "github", eventId: "another" } as const
+  const anotherWait = f.runtime.carriedEnd(other, settlement, () => {
+    rounds += 1
+  })
+  anotherWait.catch(() => undefined)
+  await until("twenty rounds of another wait", () => rounds >= 20)
+  expect(telling).toBe("ended")
+  expect((await f.runtime.read()).gaps.size).toBe(0)
 })
 
 test("a session's message whose payload is an object is completed by its row", async () => {

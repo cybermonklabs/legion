@@ -207,8 +207,10 @@ function readAttributionAnswer(text: string): ModRowAttributionAnswer {
   } catch {
     return { saved: false }
   }
+  if (typeof body !== "object" || body === null) return { saved: false }
   return {
-    saved: typeof body === "object" && body !== null && "saved" in body && body.saved === true,
+    saved: "saved" in body && body.saved === true,
+    ...("ended" in body && body.ended === true ? { ended: true } : {}),
   }
 }
 
@@ -592,10 +594,10 @@ function createLink(): SessionLink {
         return uuid === undefined ? {} : { uuid }
       }
       case "session.message": {
-        const { eventId } = request.args
-        return await (eventId === undefined
+        const name = request.args.eventId ?? request.args.recordName
+        return await (name === undefined
           ? writer.writeMessage(engine, request.args)
-          : writer.writeOnce(engine, eventId, request.args))
+          : writer.writeOnce(engine, name, request.args))
       }
       case "session.state": {
         const turnId = writer.turn()
@@ -835,12 +837,8 @@ function createLink(): SessionLink {
     if (claim?.armed !== undefined) {
       send({ kind: "append", at: Date.now(), ...arrived, ...claim.stamp })
       const { recovery, result } = claim.armed
-      const engine = host
-      const remembered =
-        engine === undefined || recovery.kind !== "prompt"
-          ? Promise.resolve()
-          : writer.rememberPrompt(engine, recovery)
-      void remembered.then(() => result.resolve({ kind: "prompt", uuid: arrived.uuid }))
+      if (recovery.kind === "prompt") writer.composerStored(recovery, arrived.uuid)
+      result.resolve({ kind: "prompt", uuid: arrived.uuid, waits: true })
       return
     }
     if (claim !== undefined) writer.rowStored(claim, arrived.uuid)
@@ -888,7 +886,10 @@ function createLink(): SessionLink {
         return { deny: "the record of this Dispatch message could not be saved" }
       }
     }
-    const stored = await next(e)
+    const stored = await next(e).catch((error: unknown) => {
+      if (claim !== undefined) writer.rowRefused(claim)
+      throw error
+    })
     const kept = keptClaim(claim, stored)
     if (stored.deny === undefined) {
       row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)

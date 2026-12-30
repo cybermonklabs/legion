@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
+import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import {
   type ComposerRecovery,
   type ComposerRecoveryResult,
@@ -314,6 +315,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   interface RowAttribution {
     readonly messageId: string
+    readonly message: OpenMessage
     readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
@@ -387,6 +389,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     eventId: string | undefined,
     attributionToken?: string,
     serverVerifiedAbsent?: true,
+    recordName?: string,
   ): Promise<ModCallResults["session.message"]> =>
     await link.request(
       "session.message",
@@ -395,6 +398,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         message,
         ...(eventId === undefined ? {} : { eventId }),
         ...(attributionToken === undefined ? {} : { attributionToken }),
+        ...(recordName === undefined ? {} : { recordName }),
         ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
         ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId() }),
       },
@@ -475,6 +479,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         eventId,
         undefined,
         serverVerifiedAbsent,
+        readCardMarks(text)?.[0],
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
       const as =
@@ -495,11 +500,16 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (row === undefined) return undefined
       if (arrived.phase === "before-write") {
         if (row.saveAttempt === undefined) return undefined
+        if (row.uuid !== undefined) {
+          delete row.uuid
+          delete row.attempting
+          delete row.saving
+        }
         row.attempting ??= row.saveAttempt()
         try {
           await row.attempting
         } catch (error) {
-          delete row.attempting
+          fail(row.message, error)
           throw error
         }
         return row.messageId
@@ -523,16 +533,16 @@ export function modSession(options: ModSessionOptions): ModSession {
       const { text, messageId, attempt, content, eventId, attribute, failed, recordRecovered } =
         input
       const token = attribute === undefined ? undefined : randomUUID()
+      const message = opened(messageId)
       if (token !== undefined && attribute !== undefined) {
         rememberBoundedEntry(
           attributions,
           token,
-          { messageId, saveAttempt: input.saveAttempt, save: attribute },
+          { message, messageId, saveAttempt: input.saveAttempt, save: attribute },
           ATTRIBUTED_ROWS_MAX,
         )
       }
       let answer: ModCallResults["session.message"]
-      const message = opened(messageId)
       try {
         answer = await written(
           { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
@@ -565,13 +575,15 @@ export function modSession(options: ModSessionOptions): ModSession {
               marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
               text,
               messageId,
+              ...(attempt === undefined ? {} : { attempt }),
               ...(eventId === undefined ? {} : { eventId }),
               ...(token === undefined ? {} : { attributionToken: token }),
             })
             if (result.kind === "prompt") {
-              close(message, "taken")
+              if (result.waits !== true) close(message, "taken")
+              else if (message.row === undefined) waitForRow(message, result.uuid)
               await recordRecovered(result.uuid)
-              return {}
+              return result.waits === true ? { end: message.end.promise } : {}
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
           } catch (error) {

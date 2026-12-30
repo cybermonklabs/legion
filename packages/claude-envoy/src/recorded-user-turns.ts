@@ -364,6 +364,8 @@ export function createRecordedUserTurns<Effort>(
             const blocks = claudeContentBlocks(pictures.content)
             const uuid = personInputUuid(identity)
             let end: DeliveredMessage["end"]
+            const unsaved = Promise.withResolvers<never>()
+            unsaved.promise.catch(() => undefined)
             if (options.inbox !== undefined) {
               await runtime.attribute(identity, uuid, acceptedTurn.body)
             } else if (losesRow && !isHeld) await runtime.attempt(identity, acceptedTurn.body)
@@ -396,10 +398,18 @@ export function createRecordedUserTurns<Effort>(
                   content: blocks,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
                   saveAttempt: async () => {
-                    inTime()
-                    await runtime.attempt(identity, acceptedTurn.body)
-                    attempted = true
-                    inTime()
+                    attempted = false
+                    try {
+                      inTime()
+                      await runtime.attempt(identity, acceptedTurn.body)
+                      attempted = true
+                      inTime()
+                    } catch (error) {
+                      if (attempted) await runtime.attemptRefused(identity)
+                      attempted = false
+                      unsaved.reject(error)
+                      throw error
+                    }
                   },
                   attribute: async (row) => {
                     checked()
@@ -469,7 +479,7 @@ export function createRecordedUserTurns<Effort>(
               })()
               const inDoubt = options.inbox === undefined || unsure !== undefined
               try {
-                const result = await (inDoubt ? Promise.race([row, stopped]) : row)
+                const result = await (inDoubt ? Promise.race([row, stopped, unsaved.promise]) : row)
                 if (typeof result !== "string") {
                   for (const address of pictures.shown) shownPictures.add(address)
                   return { kind: "conversation", shown: true, effect: result }

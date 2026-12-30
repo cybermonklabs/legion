@@ -143,18 +143,21 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   pane once the bridge reports that Claude Code took the delivery, and in a terminal session once
   the message is in a request of the model, or in the conversation that Claude Code stored (below,
   "How a message reaches the model"): the prompt of a turn that an idle session starts
-  (`$.prompt.submit`), which is `done` for a person's message once Claude Code took the prompt, a
-  person's message that entered the running turn, or a row (`$.session.append`) that a request
-  carried or an Escape left standing. Claude Code writes the last two to the transcript up to
-  about 0.1 seconds after the request, so `done` also waits until they stand there: for a person's
-  message 30 seconds at most (`SENT_ROW_MS`). A Stop that withdraws the message ends the wait too.
+  (`$.prompt.submit`), a person's message that entered the running turn, or a row
+  (`$.session.append`), each once a request carried it. A prompt whose row the mod does not see
+  within 2 seconds is `done` at once. A row that an Escape left standing is `done` too in a session
+  without host records, and waits for the next request in one with them. Claude Code writes the last
+  two to the transcript up to about 0.1 seconds after the request, so `done` also waits until they
+  stand there: for a person's message in a session without host records 30 seconds at most
+  (`SENT_ROW_MS`). A Stop that withdraws the message ends the wait too.
   The server hands on later frames meanwhile, up to the number that Envoy leaves unanswered for
   one session: 16 at an edge listener (`relayEdgeInFlight`), else 1,024. Of the rows of other
   agents' messages, the newest eight wait (`OPEN_CARDS_MAX`), and an older one is answered `done`.
   A session with host records saves its text first: after a kill the next start shows it, before
-  newer messages, and a `/clear` takes it into the new session. A session without records answers at
-  once, so a kill, a `/clear` or a `/resume` can lose it. Envoy sends a frame that got no
-  `done` again, and the mod writes each Envoy event once, by its event id (`writeOnce` in
+  newer messages, and a `/clear` takes it into the new session, unless a Stop said that its outcome
+  is not known. A session without records answers at once, so a kill, a `/clear` or a `/resume` can
+  lose it. Envoy sends a frame that got no `done` again, and the mod writes each Envoy event once,
+  by its event id, or a notice without one by the name of its record (`writeOnce` in
   `hooks/mod-writer.ts`), so the repeat joins the write that waits, or is answered from its
   record. Claude Code holds a waiting prompt or row in memory. Where the session ends first, the
   frame comes again when it resumes. A person's message then enters as the person's own words, with
@@ -163,7 +166,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
-  resume point is kept in `replay-<session id>.json` with the ledger below.
+  resume point is kept with the list of delivered messages, in the file named below.
   `sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side.
 - Nothing is fetched back: a message published while the session was not running, restarting or
   disconnected (NATS restarting, the connection dropped) waits in that consumer and is delivered
@@ -1205,27 +1208,29 @@ A row of the plugin reaches the model with the next request that Claude Code com
 the transcript about 0.1 seconds after that request, up to 2.1.325 as soon as it is appended. A
 turn's first request is composed as the turn starts, so a row stored after that waits for the turn's
 second request, or for the prompt that points at it at the turn's end. An Escape or a Stop takes the
-turn back where the model has produced nothing in it yet, and the row with it; after any work of the
-model the row stays. From 2.1.326 on, a `/clear` or the end of the process can drop a row that
-waits; before, the row stands in the transcript already. The mod keeps each row until a request carried it.
+turn back where the model has produced nothing in it yet, and its prompt and the row with it; after
+any work of the model they stay. From 2.1.326 on, a `/clear` or the end of the process can drop a
+row that waits; before, the row stands in the transcript already. The mod keeps each row until a
+request carried it.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
-stands is delivered. The mod holds each other one, and a card that a stopped session refuses, and
-writes them, in their order, in the `prompt.submit` hook of the prompt that starts the next turn, or
-at the first request of a turn that no such prompt started. Written at once, such a row would stand
-on disk at a close, beside the frame that Envoy sends again, or on a branch that the resumed
+stands is delivered, in a session with host records once the next request carried it. The mod holds
+each other one, the prompt that started the turn included, and a card that a stopped session
+refuses, and writes them, in their order, in the `prompt.submit` hook of the prompt that starts the
+next turn, or at the first request of a turn that no such prompt started. Written at once, such a
+row would stand on disk at a close, beside the frame that Envoy sends again, or on a branch that the resumed
 conversation leaves out. At a `/clear` or a `/resume` the frames of the messages that wait go back
 to Envoy, which hands them to their own session when it is resumed. The later versions too can write
 such a row down at a `/clear`, with the text in `heldContent` and the row's id in `rowUuid`. So
 before the server writes a message that comes again, it looks for it in the transcript: for a card
 by its event id, for a person's message by the rows that `turns/<session>.json` records for it. A
 session with host records looks for a card's mark and a person's saved row id instead. It
-counts only a row on the chain of parents that leads to the newest row
-(`src/claude-conversation.ts`), since a turn that was taken back can leave its rows in the file. A
-person's prompt that enters a turn ends with the first request after it, or with a turn that sent
-none. Claude Code offers a plugin no call that takes a queued prompt back, so where such a prompt
-then starts a turn in the next session, the mod replaces its words with a line that says so and
-aborts that turn. Where it enters a turn that already runs, the line alone stands there.
+counts only a row on the chain of parents that leads to the newest row, and a note beside that chain
+and below a model answer in it (`src/claude-conversation.ts`), since a turn that was taken back can
+leave its rows in the file. A prompt of the plugin ends with the first request after it. Claude
+Code offers a plugin no call that takes a queued prompt back, so where such a prompt then starts a
+turn in the next session, the mod replaces its words with a line that says so and aborts that turn.
+Where it enters a turn that already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`; with host records, `src/recorded-user-turns.ts`): the frame is only a

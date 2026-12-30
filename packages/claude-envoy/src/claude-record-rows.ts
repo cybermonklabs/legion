@@ -87,7 +87,7 @@ export function parseClaudeRecordRow(
   const isPost = postWords !== undefined || (isOwn && isAsUser)
   const quotes = isOwn && content !== text ? quotedMessages(content) : []
   const isNamed = identity !== undefined || marks !== undefined || quotes.length > 0
-  const mayBePost = isPost || !(written.isNote || isNamed)
+  const mayBePost = isPost || !(written.isNote || isNamed || written.isCommandOutput === true)
   return {
     uuid,
     inputUuid,
@@ -138,6 +138,7 @@ interface ClaudeRecordSnapshot {
   readonly rows: readonly ClaudeRecordRow[]
   readonly held: readonly ClaudeRecordRow[]
   readonly holds: (row: ClaudeRecordRow) => boolean
+  readonly wasAnswered: (row: ClaudeRecordRow) => boolean
   readonly unread: readonly number[]
 }
 export interface ClaudeRecordRows {
@@ -510,6 +511,7 @@ export function createClaudeRecordRows(options: {
             unread: tail.length === 0 ? unread : [...unread, Infinity],
             held: [...held.values()],
             holds: ({ uuid }) => conversation.holds(uuid),
+            wasAnswered: ({ uuid }) => conversation.wasAnswered(uuid),
           },
         }
       } finally {
