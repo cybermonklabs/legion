@@ -325,6 +325,8 @@ begin
 end
 $backfill$;
 
+analyze oauth_token_facts;
+
 create or replace trigger oauth_access_tokens_changed_facts after update of request on oauth_access_tokens for each row
   when (((old.request #>> '{session,extra,session}') <> '' or (new.request #>> '{session,extra,session}') <> '')
     and (old.request ->> 'requestedAt',old.request #>> '{session,username}',old.request #>> '{session,extra,session}',
