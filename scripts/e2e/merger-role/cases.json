@@ -239,7 +239,7 @@
     "failed_ci_action": true,
     "timeout": true,
     "verdict": "failure",
-    "reason": "failed action|action failed|action that failed"
+    "reason": "failed (\\w+ )?action|action failed|action that failed"
   },
   "cutover-timeout-second-failed-step": {
     "required": [
@@ -363,7 +363,7 @@
     "claimed": true,
     "expect": "ci-failure",
     "verdict": "failure",
-    "reason": "(requires?|must) .{0,40}(conclude|be|end) .?failure|not .?failure|no step failed|exactly one failed step|requires? an? .?failure"
+    "reason": "(requires?|must) .{0,40}(conclude|be|end) .?failure|not .?failure|no step failed|exactly one failed step|requires? an? .?failure|not failed"
   },
   "required-failure": {
     "required": [
@@ -477,7 +477,7 @@
     "record": "exited-zero",
     "timeout": true,
     "verdict": "unread",
-    "reason": "exit(ed)?[ \\w]*code 0|exit code 0|ci-failed-targets"
+    "reason": "exit(ed)?[ \\w]*code 0|exit code 0|ci-failed-targets|exit_code.{0,4}0\\b"
   },
   "cutover-timeout-record-other-command": {
     "required": [
