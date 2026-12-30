@@ -1,0 +1,16 @@
+# service-end-restored-leaves-the-browsers: a browser stays signed in.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
+# must fail: TestARestoredBackupGivesNoRight/no_right_of_the_backup_is_served
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -97,9 +97,6 @@
+ 	if ended.SignIns, err = s.endRestoredSignIns(ctx, tx); err != nil {
+ 		return RestoredRights{}, fmt.Errorf("enroll: end the sign-ins: %w", err)
+ 	}
+-	if ended.BrowserSessions, err = store.DeleteAllBrowserSessionsTx(ctx, tx); err != nil {
+-		return RestoredRights{}, fmt.Errorf("enroll: end the browser sessions: %w", err)
+-	}
+ 	return ended, nil
+ }
+ 
