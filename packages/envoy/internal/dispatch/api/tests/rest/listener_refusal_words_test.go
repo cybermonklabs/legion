@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -152,8 +152,8 @@ func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 
 type plantedCIRecords struct{ canary string }
 
-func (p plantedCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
-	return cistore.State{}, false, errors.New("the listener's CI bucket did not answer: " + p.canary)
+func (p plantedCIRecords) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
+	return cirecord.State{}, false, errors.New("the listener's CI bucket did not answer: " + p.canary)
 }
 
 // A result of a check CI proves is refused 409 CHECK_PROVED_BY_CI in Dispatch's own words on
