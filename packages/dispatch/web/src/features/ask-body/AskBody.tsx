@@ -1067,7 +1067,7 @@ export function AskBody({
   );
   const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
+    <HeldFoot held={holdsFoot} key="answer" replySent={replySent}>
       {footThread}
       <HeldFootBox>{answerForm}</HeldFootBox>
     </HeldFoot>

@@ -2,6 +2,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import {
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -20,6 +21,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { useFootReplySent } from "../ask-body/held-foot";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { PlainText } from "../refs/plain-text";
@@ -72,7 +74,7 @@ function engagedIn(foot: HTMLElement): boolean {
 function useFootOpen(
   root: HTMLElement | null,
   area: RefObject<HTMLElement | null>,
-  threadId: string
+  { sent, threadId }: { sent: boolean; threadId: string }
 ): [FootState, (open: boolean) => void] {
   const choices = choicesOf(useQueryClient());
   const [state, setState] = useState<FootState>({ cap: 0, open: false });
@@ -147,10 +149,16 @@ function useFootOpen(
       parts?.disconnect();
     };
   }, [area, choices, root, threadId]);
-  const choose = (open: boolean) => {
-    choices.set(threadId, open);
-    setState((was) => ({ ...was, open }));
-  };
+  const choose = useCallback(
+    (open: boolean) => {
+      choices.set(threadId, open);
+      setState((was) => ({ ...was, open }));
+    },
+    [choices, threadId]
+  );
+  useLayoutEffect(() => {
+    if (sent) choose(true);
+  }, [choose, sent]);
   return [state, choose];
 }
 
@@ -162,7 +170,7 @@ function showFrom(replies: HTMLElement, reply: Element | undefined): void {
 
 function useRepliesPlace(
   area: RefObject<HTMLElement | null>,
-  { count, mine, open }: { count: number; mine: boolean; open: boolean }
+  { count, mine, open, sent }: { count: number; mine: boolean; open: boolean; sent: boolean }
 ): void {
   const placed = useRef<{ readonly count: number; readonly open: boolean }>({ count, open: false });
   useLayoutEffect(() => {
@@ -171,7 +179,7 @@ function useRepliesPlace(
     const replies = area.current;
     if (!open || replies === null) return;
     if (!was.open) {
-      const unread = replies.querySelector(UNREAD_REPLY);
+      const unread = sent ? null : replies.querySelector(UNREAD_REPLY);
       if (unread === null) replies.scrollTop = replies.scrollHeight;
       else showFrom(replies, unread);
       return;
@@ -188,7 +196,7 @@ function useRepliesPlace(
       lastSeen === undefined ||
       lastSeen.getBoundingClientRect().bottom <= replies.getBoundingClientRect().bottom + 1;
     if (sawTheEnd) showFrom(replies, drawn.at(-landed));
-  }, [area, count, mine, open]);
+  }, [area, count, mine, open, sent]);
 }
 
 function UnreadDot(): ReactNode {
@@ -232,7 +240,8 @@ export function FootConversation({
   useRelativeTimeTick();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
-  const [{ cap, open }, choose] = useFootOpen(root, area, threadId);
+  const sent = useFootReplySent();
+  const [{ cap, open }, choose] = useFootOpen(root, area, { sent, threadId });
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);
@@ -242,7 +251,7 @@ export function FootConversation({
     if (open || mine) setSeen(newest.id);
   }, [mine, newest.id, open]);
   const fresh = !open && !mine && (unread || newest.id !== seen);
-  useRepliesPlace(area, { count, mine, open });
+  useRepliesPlace(area, { count, mine, open, sent });
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape inside the conversation closes it; the keys belong to the line and the replies it holds.
     <div

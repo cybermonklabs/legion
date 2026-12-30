@@ -8,10 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment } from "../../api/types";
-import { HeldFootSlot } from "../ask-body/held-foot";
+import { HeldFoot, HeldFootSlot, useReplySent } from "../ask-body/held-foot";
 import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { FootConversation } from "./FootConversation";
+import { FootConversation, type FootReply } from "./FootConversation";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -274,7 +274,11 @@ test("a foot that grows while its item opens counts in the decision", () => {
 const REPLY_HEIGHT = 100;
 const AREA_HEIGHT = 250;
 
-function drawnReplies(ids: readonly number[], unread: readonly number[], author = NEWEST.author) {
+function drawnReplies(
+  ids: readonly number[],
+  unread: readonly number[],
+  author: FootReply["author"] = NEWEST.author
+) {
   const newest = ids.at(-1) ?? 0;
   return (
     <FootConversation
@@ -341,6 +345,80 @@ for (const [who, author, at, moves] of [
       area.scrollTop = at;
       view.rerender(pane([1, 2, 3, 4, 5, 6, 7], author));
       expect(area.scrollTop).toBe(moves ? 6 * REPLY_HEIGHT : at);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+function SendingBox({ landedAt }: { landedAt: number }): ReactNode {
+  useReplySent("", landedAt, true);
+  return <textarea aria-label="Box" />;
+}
+
+function SendingPane({
+  children,
+  landedAt,
+  queries,
+}: {
+  children: ReactNode;
+  landedAt: number;
+  queries: QueryClient;
+}): ReactNode {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={queries}>
+        <div data-test-column="">
+          <section data-inbox-pane-scroller="">
+            <div data-test-item="" />
+          </section>
+          <div data-held-foot-slot="" ref={setSlot} />
+        </div>
+        <HeldFootSlot value={slot}>
+          <HeldFoot held>
+            {children}
+            <SendingBox landedAt={landedAt} />
+          </HeldFoot>
+        </HeldFootSlot>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+function shownForm(): string | null | undefined {
+  return document.querySelector("[data-foot-conversation]")?.getAttribute("data-foot-conversation");
+}
+
+for (const replies of ["a conversation the reader folded", "no reply yet"] as const) {
+  test(`with ${replies}, a reply the reader sends opens the conversation at that reply, and the reader's next fold holds`, async () => {
+    const restore = layReplies();
+    sizes.item = 2000;
+    const queries = client();
+    const mine: FootReply["author"] = { id: "alice", kind: "user" };
+    const pane = (
+      landedAt: number,
+      ids: readonly number[],
+      author: FootReply["author"] = NEWEST.author
+    ) => (
+      <SendingPane landedAt={landedAt} queries={queries}>
+        {ids.length === 0 ? null : drawnReplies(ids, [1, 2].slice(0, ids.length - 1), author)}
+      </SendingPane>
+    );
+    const before = replies === "no reply yet" ? [] : [1, 2, 3, 4, 5];
+    const view = render(pane(0, before));
+    try {
+      if (before.length > 0) expect(shownForm()).toBe("line");
+      view.rerender(pane(10, before));
+      view.rerender(pane(10, [...before, 6], mine));
+      expect(shownForm()).toBe("open");
+      if (before.length > 0)
+        expect(repliesArea({ container: document.body }).scrollTop).toBe(5 * REPLY_HEIGHT);
+      await userEvent.setup().click(screen.getByRole("button", { expanded: true }));
+      expect(shownForm()).toBe("line");
+      view.rerender(pane(10, [...before, 6, 7]));
+      expect(shownForm()).toBe("line");
     } finally {
       view.unmount();
       restore();

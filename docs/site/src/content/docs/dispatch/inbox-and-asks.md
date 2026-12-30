@@ -73,9 +73,9 @@ The conversation of every kind of item is in the card's foot, above the box. One
 replied last, when, what they wrote and how many replies there are. Press the line to open the
 replies above it, and press it again, or press `Escape` in them, to fold them. The conversation
 opens by itself when the item and the box leave at least 35% of the column free. After you open or
-fold one, it stays as you left it until you reload the page. It opens at the first reply you have
-not read, or at the newest reply when you have read them all. A folded conversation is not marked
-read.
+fold one, it stays as you left it until you reload the page or send a reply: then it opens at your
+reply. Otherwise it opens at the first reply you have not read, or at the newest reply when you
+have read them all. A folded conversation is not marked read.
 
 The first line of the card's head stays at the top of the column. Its **Previous item** and **Next
 item** buttons step through the list, and **Hide the list** gives the item the list's width until

@@ -1625,6 +1625,26 @@ async function sendFromFoot(
   await expect(box).toHaveValue("");
 }
 
+async function ownReplyPlace(foot: Locator) {
+  await expect(foot.locator("[data-foot-conversation]"), "the conversation").toHaveAttribute(
+    "data-foot-conversation",
+    "open"
+  );
+  await expect(
+    foot.locator("[data-foot-replies]").getByText(SENT, { exact: true }),
+    "the reader's own reply"
+  ).toBeInViewport({ ratio: 1 });
+  return foot.locator("[data-foot-replies]").evaluate((replies, sent) => {
+    const area = replies.getBoundingClientRect();
+    const last = [...replies.querySelectorAll("[data-reply], [data-inbox-thread-turn]")].at(-1);
+    const drawn = last?.getBoundingClientRect();
+    return {
+      isLast: last?.textContent?.includes(sent) ?? false,
+      whole: drawn !== undefined && drawn.top >= area.top - 1 && drawn.bottom <= area.bottom + 1,
+    };
+  }, SENT);
+}
+
 async function typeInFoot(page: Page, foot: Locator): Promise<void> {
   const box = foot.getByRole("textbox").first();
   const field = await boxOf(box, "the box");
@@ -1640,7 +1660,8 @@ for (const type of CARD_TYPES) {
       ? "keeps the line the reader reads in the document to the pixel"
       : "keeps the line the reader reads to the pixel";
     // SLOW(>=2s): one card with six replies seeded, then a reply typed and sent from the foot.
-    test(`a reply sent from a ${type} at ${width} px ${what}${inDocument ? "" : ", writes no scroll position"}, and says Reply sent in the foot`, async ({
+    const before = width === 1440 ? "scrolled up" : "folded";
+    test(`a reply sent from a ${type} at ${width} px ${what}${inDocument ? "" : ", writes no scroll position"}, shows the reply in the foot's conversation the reader had ${before}, and says Reply sent in the foot`, async ({
       page,
     }) => {
       await countScrollWrites(page);
@@ -1660,6 +1681,17 @@ for (const type of CARD_TYPES) {
       } else {
         await scrollTo(page, 0.5);
       }
+      const conversation = foot.locator("[data-foot-line]");
+      if ((await conversation.getAttribute("aria-expanded")) === String(before === "folded")) {
+        await conversation.click();
+      }
+      if (before === "scrolled up") {
+        await foot.getByRole("button", { name: /^Show \d+ earlier repl/ }).click();
+        await foot.locator("[data-foot-replies]").evaluate((replies) => {
+          replies.scrollTop = 0;
+        });
+      }
+      await expect(conversation).toHaveAttribute("aria-expanded", String(before !== "folded"));
       await twoFrames(page);
       expect(await scrollWrites(page, true), "the test's own scroll").not.toHaveLength(0);
       const row = await footRow(foot);
@@ -1708,6 +1740,10 @@ for (const type of CARD_TYPES) {
         place
       );
       expect(await footRow(foot), "the box and its buttons stay where they were").toEqual(row);
+      expect(await ownReplyPlace(foot), "the reader's own reply after the send").toEqual({
+        isLast: true,
+        whole: true,
+      });
       if (!inDocument) {
         expect(await scrollWrites(page), "scroll positions the app wrote").toEqual([]);
       }
