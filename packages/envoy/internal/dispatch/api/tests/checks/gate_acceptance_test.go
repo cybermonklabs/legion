@@ -135,12 +135,12 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 				head = h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
 			}
 			if branch := row.branch; branch != "" {
-				r.head(t, 70, branch, head, nil)
+				r.Head(t, 70, branch, head, nil)
 			} else if head != h.Origin.SHA("p11") {
-				r.head(t, 70, "b70", head, nil)
+				r.Head(t, 70, "b70", head, nil)
 			}
 			if row.number != 70 {
-				r.head(t, row.number, "b71", accepted, nil)
+				r.Head(t, row.number, "b71", accepted, nil)
 			}
 			if row.legion {
 				recordGateDaemonRun(t, r, 70, 1, "implementer", "", "", h.Clock.Now())
@@ -233,7 +233,7 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			r, h := newAcceptanceGateRig(t, false)
 			head := h.Origin.SHA("p11")
 			branch := "legion/" + r.issue + suffix
-			r.head(t, 70, branch, head, nil)
+			r.Head(t, 70, branch, head, nil)
 			pr := gatePullRequest(r.issue, head, 70)
 			pr.HeadRef = branch
 			snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", BaseSHA: r.base, PullRequests: []mergewindow.PullRequest{pr}}
@@ -280,7 +280,7 @@ func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.
 			r, h := newAcceptanceGateRig(t, false)
 			head := h.Origin.SHA("p11")
 			if row.legion {
-				r.head(t, 70, "legion/"+r.issue, head, nil)
+				r.Head(t, 70, "legion/"+r.issue, head, nil)
 			}
 			if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 				t.Fatal(err)
@@ -332,7 +332,7 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
 	head := h.Origin.SHA("p11")
-	r.head(t, 70, "legion/"+r.issue, head, nil)
+	r.Head(t, 70, "legion/"+r.issue, head, nil)
 	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 		t.Fatalf("make alice the assignee of %s: %v", r.issue, err)
 	}
