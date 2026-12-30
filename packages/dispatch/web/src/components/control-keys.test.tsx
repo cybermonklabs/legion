@@ -1,9 +1,10 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { layOutBar } from "../__tests__/chips-line";
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { appKeymap, type KeymapScope, useKeymapScope } from "../features/shell/keymap";
 import { type ControlRowScope, openRowControl } from "./control-keys";
@@ -46,7 +47,7 @@ function KeyedRow({
   const [sort, setSort] = useState("newest");
   return (
     <ControlRow
-      actions={[{ label: "Export", onPress: () => undefined }]}
+      actions={[{ label: "Export", more: true, onPress: () => undefined }]}
       display={
         display
           ? {
@@ -355,11 +356,11 @@ test("on a narrow bar with no View menu, Shift+V does not apply", () => {
 
 test("a press reaches the drawer's bar alone, and no bar while another dialog stands over the drawer", async () => {
   const user = userEvent.setup();
-  const page = (over: boolean) => (
+  const page = (over: boolean, under: "agents" | "inbox") => (
     <KeymapProvider>
-      <Scoped scope="agents">
+      <Scoped scope={under}>
         <section aria-label="Page">
-          <KeyedRow keyScope="agents" />
+          <KeyedRow keyScope={under} />
         </section>
         <Scoped scope="dialog">
           <div aria-label="Drawer" aria-modal="true" role="dialog">
@@ -370,7 +371,7 @@ test("a press reaches the drawer's bar alone, and no bar while another dialog st
       </Scoped>
     </KeymapProvider>
   );
-  const view = render(page(true));
+  const view = render(page(true, "agents"));
   try {
     const triggerIn = (name: string, role: string) =>
       controlIn(screen.getByRole(role, { name }), CONTROL.panelTrigger);
@@ -379,12 +380,151 @@ test("a press reaches the drawer's bar alone, and no bar while another dialog st
     expect(triggerIn("Drawer", "dialog")).toHaveAttribute("aria-expanded", "false");
     expect(triggerIn("Page", "region")).toHaveAttribute("aria-expanded", "false");
 
-    view.rerender(page(false));
-    await user.keyboard(FILTER_KEY);
-    expect(triggerIn("Drawer", "dialog")).toHaveAttribute("aria-expanded", "true");
-    expect(triggerIn("Page", "region")).toHaveAttribute("aria-expanded", "false");
+    for (const under of ["agents", "inbox"] as const) {
+      view.rerender(page(false, under));
+      focusPage();
+      await user.keyboard(FILTER_KEY);
+      expect(triggerIn("Drawer", "dialog")).toHaveAttribute("aria-expanded", "true");
+      expect(triggerIn("Page", "region")).toHaveAttribute("aria-expanded", "false");
+      await user.keyboard("{Escape}");
+    }
   } finally {
     view.unmount();
+  }
+});
+
+function InboxPage(): ReactNode {
+  return (
+    <KeymapProvider>
+      <Scoped scope="inbox">
+        <button type="button">A row</button>
+        <KeyedRow keyScope="inbox" narrowDisplayInMore />
+      </Scoped>
+    </KeymapProvider>
+  );
+}
+
+test("Escape hands the focus back to where Shift+V was pressed though the bar widened while its View menu stood open, and More is closed", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 639 };
+  const restore = layOutBar(bar);
+  const view = render(<InboxPage />);
+  try {
+    const row = screen.getByRole("button", { name: "A row" });
+    act(() => row.focus());
+    await user.keyboard(VIEW_KEY);
+    expect(await screen.findByRole("dialog", { name: "View" })).toBeInTheDocument();
+    bar.width = 640;
+    sizes.resize();
+    expect(screen.getByRole("dialog", { name: "View" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("radio", { name: "Newest first" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(screen.getByRole("button", { name: "More" })).toHaveAttribute("aria-expanded", "false");
+    expect(row).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a bar that narrows closes the View menu Shift+V opened and hands the focus back to where the key was pressed", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 640 };
+  const restore = layOutBar(bar);
+  const view = render(<InboxPage />);
+  try {
+    const row = screen.getByRole("button", { name: "A row" });
+    act(() => row.focus());
+    await user.keyboard(VIEW_KEY);
+    expect(screen.getByRole("dialog", { name: "View" })).toBeInTheDocument();
+    bar.width = 639;
+    sizes.resize();
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(row).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("inside an open panel neither key acts, and Escape still hands the focus back to where the panel's key was pressed", async () => {
+  const user = userEvent.setup();
+  const view = render(<InboxPage />);
+  try {
+    const row = screen.getByRole("button", { name: "A row" });
+    for (const [key, panel] of [
+      [FILTER_KEY, "Filter"],
+      [VIEW_KEY, "View"],
+    ] as const) {
+      act(() => row.focus());
+      await user.keyboard(key);
+      if (panel === "Filter") act(() => screen.getByRole("button", { name: "Priority" }).focus());
+      const focused = document.activeElement;
+      await user.keyboard(`${FILTER_KEY}${VIEW_KEY}`);
+      expect(screen.getAllByRole("dialog")).toEqual([screen.getByRole("dialog", { name: panel })]);
+      expect(document.activeElement).toBe(focused);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(row).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a page that leaves with a key's panel open takes the key's listeners with it", async () => {
+  const user = userEvent.setup();
+  const added = spyOn(window, "addEventListener");
+  const view = render(<InboxPage />);
+  try {
+    await user.keyboard(FILTER_KEY);
+    const signals = added.mock.calls.flatMap(([, , options]) =>
+      typeof options === "object" && options.signal !== undefined ? [options.signal] : []
+    );
+    expect(signals.map(({ aborted }) => aborted)).toEqual([false, false]);
+    view.unmount();
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true, true]);
+  } finally {
+    view.unmount();
+    added.mockRestore();
+  }
+});
+
+test("Shift+V on a narrow bar opens the View menu of its own More while another bar's More stands open", async () => {
+  const user = userEvent.setup();
+  const restore = layOutBar({ width: 390 });
+  const view = render(
+    <>
+      <section aria-label="First">
+        <KeyedRow narrowDisplayInMore />
+      </section>
+      <section aria-label="Second">
+        <KeyedRow narrowDisplayInMore />
+      </section>
+    </>
+  );
+  try {
+    const [first, second] = ["First", "Second"].map((name) =>
+      controlIn(screen.getByRole("region", { name }), CONTROL.controlRow)
+    ) as [HTMLElement, HTMLElement];
+    const moreIn = (row: HTMLElement) => controlIn(row, CONTROL.moreMenu) as HTMLElement;
+    await user.click(moreIn(first));
+    const held = screen.getByRole("menuitem", { name: "View" });
+    await act(async () => {
+      openRowControl(second, CONTROL.displayMenu);
+    });
+    expect(moreIn(second)).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("dialog", { name: "View" })).toBeInTheDocument();
+    expect(held).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+    restore();
   }
 });
 

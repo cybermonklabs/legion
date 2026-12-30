@@ -19,6 +19,7 @@ import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
 const WIDE = { height: 900, width: 1440 };
+const TIGHT = { height: 900, width: 1100 };
 const TAB_PRESSES = 200;
 
 async function openInboxPage(page: Page, rows: number): Promise<Locator> {
@@ -268,6 +269,53 @@ test("k-filter-keys: on the Inbox page, after a press elsewhere shuts the Filter
     trigger,
     "k-filter-keys: Escape out of a panel the pointer opened leaves the focus on its button"
   ).toBeFocused();
+});
+
+// SLOW(>=2s): the Inbox laid out four times, with its View menu opened by key in two of them.
+test("k-filter-keys: on the Inbox page the focus goes back to the row Shift+V was pressed on, by Escape after the window widened with the View menu open in More, and at once as the window narrows and closes the menu", async ({
+  page,
+}) => {
+  await seedAsksOverTwoProjects();
+  const rows = await openInboxPage(page, 4);
+  await page.setViewportSize(TIGHT);
+  const inBar = page.getByRole("button", { exact: true, name: "View" });
+  await expect(inBar, "k-filter-keys: the narrow bar keeps View in More").toHaveCount(0);
+  const row = rows.nth(1);
+  await row.focus();
+  const menu = await shiftVOpens(page, "Sort by", "in the narrow bar");
+  await page.setViewportSize(WIDE);
+  await expect(inBar, "k-filter-keys: the wide bar draws View").toBeVisible();
+  await expect(
+    page.getByRole("menu", { name: "More" }),
+    "k-filter-keys: More closes as View leaves it"
+  ).toHaveCount(0);
+  await escapeCloses(page, menu, row, "after the window widened");
+
+  await shiftVOpens(page, "Sort by", "in the wide bar");
+  await page.setViewportSize(TIGHT);
+  await expect(menu, "k-filter-keys: the View menu closes as it goes into More").toBeHidden();
+  await expect(row, "k-filter-keys: the focus is back on the row").toBeFocused();
+});
+
+// SLOW(>=2s): Firefox opens the Inbox, then its filter panel and the Priority list by key.
+test("k-filter-keys: on the Inbox page an Escape held down in the Filter panel's open list closes the list alone, and the panel stays open with the focus on the field @firefox", async ({
+  page,
+}) => {
+  await seedAsksOverTwoProjects();
+  await openInboxPage(page, 4);
+  await focusPage(page, "k-filter-keys: the focus starts on the page");
+  const field = page.getByRole("button", { name: "Filter by priority" });
+  const panel = await shiftFOpens(page, field, "on the Inbox");
+  await page.keyboard.press("Enter");
+  const list = listOf(field);
+  await expect(list, "k-filter-keys: Enter opens the field's list").toBeVisible();
+  for (let press = 0; press < 11; press += 1) await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(list, "k-filter-keys: the held Escape closes the list").toBeHidden();
+  await nextFrames(page);
+  await expect(panel, "k-filter-keys: its repeats leave the panel open").toBeVisible();
+  await expect(field, "k-filter-keys: the focus is on the field").toBeFocused();
+  await escapeCloses(page, panel, null, "after the held Escape");
 });
 
 test("k-filter-keys: on the Agents page Shift+F opens the Filter panel on its first field, whose keys narrow the list, and Escape twice hands the focus back", async ({

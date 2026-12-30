@@ -56,11 +56,11 @@ These work on every page.
 `Shift+F` opens a page's **Filter** panel, and `Shift+V` opens its **View** menu. The focus goes to
 the first control inside. If the panel is already open, the key moves the focus into it. In the
 panel, `Tab` moves between the controls, and `Enter` on a field opens its list. The arrow keys move
-between the choices of a group and select one. `Escape` closes the open list, then the panel. The
-focus then goes back to where it was before you pressed the key.
+between the choices of a group and select one. The first `Escape` closes the open list, and the next
+one closes the panel. The focus then goes back to where it was before you pressed the key.
 
-Each key works only while the page shows its control. In the Inbox's single-item layout, both
-controls are in **Inbox options**, so neither key works there.
+Each key works only while the page shows its control, and not from inside an open panel. In the
+Inbox's single-item layout, both controls are in **Inbox options**, so neither key works there.
 
 ## Inbox
 

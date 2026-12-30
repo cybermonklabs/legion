@@ -360,6 +360,32 @@ test("with the narrow display rule, an open display menu closes as the window na
   }
 });
 
+test("with the narrow display rule, a display menu open in More stays open as the bar widens, More closes, and Escape goes to the menu's own button", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 639 };
+  const restore = layOutBar(bar);
+  const view = render(
+    <Bar actions={[pressAction("Mark all read", { more: true })]} narrowDisplayInMore />
+  );
+  try {
+    const { menu } = await openMore(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "View" }));
+    bar.width = 640;
+    sizes.resize();
+    expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
 function OpenDisplayBar({ sort }: { sort: DisplayMenuSection }): ReactNode {
   const [open, setOpen] = useState(true);
   return (

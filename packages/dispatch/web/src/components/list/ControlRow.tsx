@@ -19,7 +19,12 @@ import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
-import { type ControlRowScope, DISPLAY_IN_MORE, useControlRowKeys } from "../control-keys";
+import {
+  type ControlRowScope,
+  DISPLAY_IN_MORE,
+  keepHandBack,
+  useControlRowKeys,
+} from "../control-keys";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
@@ -440,17 +445,18 @@ export function ControlRow<TData = unknown>({
   });
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
-    const moved = displayInMore && !displayWasInMore.current;
+    const moved = displayInMore !== displayWasInMore.current;
     displayWasInMore.current = displayInMore;
     const held = focusedDisplay.current;
     const taken = held !== null && !held.isConnected;
     if (taken) focusedDisplay.current = null;
     const menu = displayNow.current;
-    if (!moved || menu === undefined || !menu.open) return;
-    menu.onOpenChange(false);
-    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
-      return;
-    const more = controlIn(rowRef.current, CONTROL.moreMenu);
+    const root = rowRef.current;
+    if (!moved || menu === undefined || !menu.open || root === null) return;
+    if (displayInMore) menu.onOpenChange(false);
+    if (keepHandBack(root) || !displayInMore) return;
+    if (!taken || !narrowedByReader.current || !focusOnDocument()) return;
+    const more = controlIn(root, CONTROL.moreMenu);
     if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
