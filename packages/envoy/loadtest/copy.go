@@ -70,6 +70,7 @@ type copyRecord struct {
 	ReadyAt           *time.Time            `json:"ready_at,omitempty"`
 	OneSourceSeed     *copyOneSourceSeed    `json:"one_source_seed,omitempty"`
 	TitleCheck        *copyTitleCheckResult `json:"title_check,omitempty"`
+	DumpCounts        *dumpCounts           `json:"dump_counts,omitempty"`
 }
 
 type copyOneSourceSeed struct {

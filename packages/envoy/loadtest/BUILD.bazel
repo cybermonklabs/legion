@@ -335,6 +335,7 @@ go_library(
         "copy_cmd.go",
         "copy_complete.go",
         "copy_constraints.go",
+        "copy_dump_counts.go",
         "copy_empty_columns.go",
         "copy_fills.go",
         "copy_guard.go",
@@ -641,6 +642,7 @@ go_library(
         "cluster/readiness-retirement.sql",
         "cluster/readiness-search.sql",
         "commit-trigger.sql",
+        "dump-counts.sql",
         "outage-2026-10-26-buckets.csv",
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
@@ -1974,6 +1976,31 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_dump_counts_test.go
+# keep
+go_test(
+    name = "loadtest_copy_dump_counts_test",
+    size = "small",
+    srcs = [
+        "copy_dump_counts_test.go",
+        "copy_dump_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

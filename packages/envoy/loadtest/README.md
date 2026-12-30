@@ -357,6 +357,9 @@ Until the scrub saves its first step the rows are still the source's: a second i
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
+It then runs *dump-counts.sql* once and records the counts in *copy.json*.
+A project that is not public, an issue or a document that only its author may read, a removed one too, or a document version that is stored packed, which the multiply cannot repeat, stops the copy before a source row is changed.
+Logins that private rows alone hold, document versions whose text cannot be read, and a version pass that is not finished are only reported; `psql -X -f` runs the same file on any restored dump.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
 The recognized migration ledgers are the `copy-ledger-*.json` files; recognizing a ledger does not bypass the table, column or behavior checks.
