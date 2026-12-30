@@ -976,6 +976,11 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 }
 
 func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) ciHeadRead {
+	release, err := s.resultsCalls().take(ctx)
+	if err != nil {
+		return ciHeadRead{err: err}
+	}
+	defer release()
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return ciHeadRead{err: fmt.Errorf("mint an installation token: %w", err)}

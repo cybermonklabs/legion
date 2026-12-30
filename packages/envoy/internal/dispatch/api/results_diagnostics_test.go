@@ -357,13 +357,6 @@ func storeTimelessMerge(t *testing.T, rig *diagnosticsRig) {
 	}
 }
 
-func briefToken() discoveryAnswer {
-	return discoveryAnswer{status: http.StatusCreated,
-		body: fmt.Sprintf(`{"token":"ghs_brief","expires_at":%q}`, time.Now().Add(time.Minute).Format(time.RFC3339))}
-}
-
-func mints(_ *http.Request, key string) bool { return strings.HasPrefix(key, parityToken) }
-
 const diagnosticsOnMain = "cacacacacacacacacacacacacacacacacacacaca"
 
 type notKnownRow struct {
@@ -875,168 +868,6 @@ func TestAnUnansweredReadOfAPullRequestsHistoryEndsAtTheGitHubDeadline(t *testin
 	})
 }
 
-func TestAnUnansweredReadOfACommitsPullRequestsOrAMergedPullRequestEndsAtTheGitHubDeadline(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	readNotKnownRows(t, []notKnownRow{
-		{name: "the commit's pull requests never answer past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newUnheadedRig(t, appKey, "GDB", withStoppedDeadline)
-				holdUntilGivenUp(t, rig, keyIs(pullsKey(parityRepo, unheadedCommit)))
-				return rig, "k1"
-			},
-			bound: githubapp.RequestTimeout, want: commitPullsCause(unheadedCommit, githubDeadlineCause)},
-		{name: "a merged pull request the merge refresh reads never answers past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newOnMainRig(t, appKey, "GDE", withStoppedDeadline)
-				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
-				storeTimelessMerge(t, rig)
-				holdUntilGivenUp(t, rig, keyIs(parityPull+" of "+parityRepo))
-				return rig, "d1"
-			},
-			bound: githubapp.RequestTimeout, want: causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(52)}, githubDeadlineCause}},
-	})
-}
-
-func TestAnUnansweredReadOfAnUnprovenHeadsPullRequestEndsAtTheGitHubDeadline(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	readNotKnownRows(t, []notKnownRow{
-		{name: "an unproven head's pull request read again never answers past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDC", withStoppedDeadline)
-				rig.upload(t, parityBeforeMergeCheck)
-				seedCutListHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue)
-				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-				holdUntilGivenUp(t, rig, keyIs(parityPull+" of "+parityRepo))
-				return rig, "k1"
-			},
-			bound: githubapp.RequestTimeout, want: causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}},
-		{name: "a read-only caller's read again of an unproven head's pull request never answers past the results read's GitHub deadline",
-			caller: discoveryReadOnly,
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDD", withStoppedDeadline)
-				rig.upload(t, parityBeforeMergeCheck)
-				seedCutListHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue)
-				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-				holdUntilGivenUp(t, rig, keyIs(parityPull+" of "+parityRepo))
-				return rig, "k1"
-			},
-			bound: githubapp.RequestTimeout, want: causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}},
-	})
-}
-
-func TestAnUnansweredReadOfTheRepositoryEndsAtTheGitHubDeadline(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	readNotKnownRows(t, []notKnownRow{
-		{name: "the repository's default branch never answers past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newUnheadedRig(t, appKey, "GDF", withStoppedDeadline)
-				holdUntilGivenUp(t, rig, keyIs(parityRepository+" of "+parityRepo))
-				return rig, "k1"
-			},
-			bound: githubapp.RequestTimeout, want: causeWant{dependencyDefaultBranch, map[string]any{"repo": parityRepo}, githubDeadlineCause}},
-		{name: "the installation token the repository's read waits on is never minted past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDL", withStoppedDeadline)
-				answerWith(rig, briefToken(), mints)
-				rig.upload(t, parityBeforeMergeCheck)
-				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-				holdUntilGivenUp(t, rig, mints)
-				return rig, "k1"
-			},
-			bound: githubapp.RequestTimeout, want: causeWant{dependencyDefaultBranch, map[string]any{"repo": parityRepo}, githubDeadlineCause}},
-	})
-}
-
-func TestAnUnansweredReadOfTheBranchEndsAtTheGitHubDeadline(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	readNotKnownRows(t, []notKnownRow{
-		{name: "the branch compare never answers past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newOnMainRig(t, appKey, "GDG", withStoppedDeadline)
-				holdUntilGivenUp(t, rig, comparesBase("main"))
-				return rig, "d1"
-			},
-			bound: githubapp.RequestTimeout,
-			want:  causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "main", "commit": diagnosticsOnMain}, githubDeadlineCause}},
-		{name: "whether the commit holds the issue's merge never answers past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newOnMainRig(t, appKey, "GDH", withStoppedDeadline)
-				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
-				holdUntilGivenUp(t, rig, comparesBase(diagnosticsOnMain))
-				return rig, "d1"
-			},
-			bound: githubapp.RequestTimeout,
-			want:  causeWant{dependencyHolds, map[string]any{"repo": parityRepo, "commit": diagnosticsOnMain, "merge": mergeCommit}, githubDeadlineCause}},
-	})
-	t.Run("a read GitHub answers before the results read's GitHub deadline meets no stop", func(t *testing.T) {
-		rig := newOnMainRig(t, appKey, "GDK", withStoppedDeadline)
-		read, logID, lines := rig.readLogged(t, discoveryWriter, "the read GitHub answers in time")
-		if stands := checkOf(t, read, "d1").PassStands; stands.Answer != model.PassStandsYes {
-			t.Errorf("d1's pass stands %s, want yes: GitHub answered each read of it before the deadline", passText(stands))
-		}
-		for _, line := range lines {
-			if text, _ := line["error"].(string); line["log_id"] == logID && strings.Contains(text, githubDeadlineCause) {
-				t.Errorf("the read wrote a line naming the deadline's cause: %v", line)
-			}
-		}
-	})
-}
-
-func TestAnUnansweredReadOfTheHeadsCheckRunsEndsAtTheGitHubDeadline(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	readNotKnownRows(t, []notKnownRow{
-		{name: "the head's check runs never answer past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDI", legacyServing(withStoppedDeadline))
-				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
-				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-				holdUntilGivenUp(t, rig, keyIs(parityCheckRuns+" of "+parityRepo))
-				return rig, "c1"
-			},
-			bound: ciReadDeadline, want: causeWant{dependencyCheckRuns, map[string]any{"repo": parityRepo, "commit": headCommit}, githubDeadlineCause}},
-		{name: "the installation token the check runs' read waits on is never minted past the results read's GitHub deadline",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDJ", legacyServing(withStoppedDeadline))
-				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
-				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-				holdUntilGivenUp(t, rig, mints)
-				return rig, "c1"
-			},
-			bound: ciReadDeadline, want: causeWant{dependencyCheckRuns, map[string]any{"repo": parityRepo, "commit": headCommit}, githubDeadlineCause}},
-	})
-}
-
-// TestARecordedResultsReadThroughEndsAtItsGitHubDeadline: a result recorded at a commit that heads
-// no pull request Dispatch holds reads GitHub through for that commit's pull requests
-// (readThroughPullRequests), and GitHub never answers that read, on a server whose GitHub client
-// keeps production's bound of one call and whose GitHub deadline is stoppedDeadline, as the rows of
-// the TestAnUnansweredReadOf tests, in which GitHub never answers one route. The deadline cuts
-// the one try in flight and no other starts, so the record answers before that bound, where three
-// tries would hold it past the client's.
-func TestARecordedResultsReadThroughEndsAtItsGitHubDeadline(t *testing.T) {
-	t.Parallel()
-	rig := newDiagnosticsRig(t, fixtureAppPEM(t), "GDM", func(options *testServerOptions) {
-		options.githubRequestTimeout, options.resultsGitHubDeadline = githubapp.RequestTimeout, stoppedDeadline
-	})
-	rig.upload(t, parityBeforeMergeCheck)
-	pulls := pullsKey(parityRepo, unheadedCommit)
-	holdUntilGivenUp(t, rig, func(_ *http.Request, key string) bool { return key == pulls })
-	began := time.Now()
-	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	if took := time.Since(began); took >= githubapp.RequestTimeout {
-		t.Errorf("the record answered %s after it began, not before %s, one try's bound of the commit's pull requests, "+
-			"which the read-through's GitHub deadline (%s) comes before", took.Round(time.Millisecond), githubapp.RequestTimeout, stoppedDeadline)
-	}
-	if asked := rig.github.snapshot()[pulls]; asked != 1 {
-		t.Errorf("the read-through asked GitHub for the commit's pull requests %d times, want 1: no try starts past its deadline", asked)
-	}
-}
-
 func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	rig := newDiagnosticsRig(t, appKey, "CEL", nil)
 	rig.upload(t, siblingChecks)
@@ -1057,7 +888,7 @@ func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	})
 	fetched := make(chan struct{}, 4)
 	rig.served.resultsFetched = func(string, string) { fetched <- struct{}{} }
-	mark, bAt := rig.logged.Len(), rig.clock.now()
+	mark := rig.logged.Len()
 	bAnswer := rig.start(t, raceRead(t.Context(), raceB), discoveryWriter)
 	testwait.Receive(t, "B's ask of the commit's pull requests", asked)
 	testwait.Receive(t, "B to reach the stored-heads check of the commit", bReading.arrived)
@@ -1075,12 +906,12 @@ func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	if bID == aID {
 		t.Fatalf("A and B name one log_id %s, want one each", aID)
 	}
-	wantAsked(t, aAsked, pullsKey(parityRepo, unheadedCommit), 0)
-	wantAsked(t, aAsked, messagesKey(parityRepo, 62), 0)
-	history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, ""}
-	wantEarlier(t, aLines, aID, history, earlierAt(bID, bAt, "500"))
+	wantAsked(t, aAsked, pullsKey(parityRepo, unheadedCommit), 1)
+	wantAsked(t, aAsked, messagesKey(parityRepo, 62), 1)
+	history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"}
+	wantCause(t, aLines, aID, history)
 	wantNotKnown(t, read, "k1")
-	wantCause(t, lines, bID, causeWant{history.dependency, history.fields, "500"})
+	wantCause(t, lines, bID, history)
 	for _, line := range causeLines(lines, bID, history) {
 		if line["earlier_log_id"] == bID {
 			t.Errorf("B's line names B's own read as an earlier read's: %v", line)

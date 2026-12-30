@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -225,20 +224,23 @@ type poolRig struct {
 	served  *server
 	deps    Deps
 	github  *poolGitHub
+	record  *listenerCIRig
 	issues  int
 }
 
 func newPoolRig(t *testing.T) *poolRig {
 	t.Helper()
 	github := newPoolGitHub(t)
+	record := newListenerCIRig(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: github.upstream(t),
 		stagedCI:      true,
+		ciRecords:     record.reader,
 	})
 	standingResultsClock(served)
 	warmDefaultBranch(t, served, parityRepo)
-	return &poolRig{handler: handler, served: served, deps: deps, github: github}
+	return &poolRig{handler: handler, served: served, deps: deps, github: github, record: record}
 }
 
 func warmDefaultBranch(t *testing.T, served *server, repo string) {
@@ -302,6 +304,7 @@ func (r *poolRig) ciIssue(t *testing.T, name, project string, heads int) poolRea
 		sha := fmt.Sprintf("c1%038x", r.issues*100+index)
 		writeHead(t, r.served.deps.Store, parityRepo, 100+index, sha, "open", read.issue)
 		r.github.passesAt(sha, int64(5000+index))
+		deliverListenerCIRuns(t, r.record, parityRepo, 100+index, sha, []map[string]any{completedRun(int64(5000+index), ciCheckRun, "success")})
 		read.commits = append(read.commits, sha)
 	}
 	r.github.owns(name, read.commits...)
@@ -490,89 +493,6 @@ func TestAReadWaitsForAFreeCallNotForAnotherRead(t *testing.T) {
 		rig.finish(t, filler, "k1", answers[index])
 	}
 	rig.finish(t, third, "k1", answered)
-}
-
-// TestBranchComparesTakeTheirCallsFromThePool: two reads hold the pool's calls in their comparisons
-// at GitHub but one, which GitHub has answered, while other reads, each of whose calls GitHub holds
-// too, need more than one call at once of one kind: the compares of a default_branch check with
-// more cold branch keys than the cap, on a repository whose default branch is already read; the
-// holds compares of two after_merge checks whose commits the branch carries; and the reads of two
-// cold default branches. Once the first of those calls reaches GitHub on the one free call, no
-// other does, so the calls in flight stay within the pool.
-//
-//nolint:paralleltest // each row's fillers keep the pool's 64 calls in flight, and each call's fetch takes a connection of the server's shared pool (store's shared pool) for its statements and the rate-limit ledger's read, which held from 52 to 69 connections in the pod for each row, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took, and its rows run one after another, so it holds one row's connections at once.
-func TestBranchComparesTakeTheirCallsFromThePool(t *testing.T) {
-	for _, row := range []struct {
-		name, check string
-		reads       func(t *testing.T, rig *poolRig) []poolRead
-	}{
-		{
-			name: "a default_branch check's compares", check: "d1",
-			reads: func(t *testing.T, rig *poolRig) []poolRead {
-				return []poolRead{rig.issue(t, "the default_branch read", "POOLD", parityRepo, parityDefaultBranchCheck, "d1", 40)}
-			},
-		},
-		{
-			name: "after_merge checks' holds compares", check: "m1",
-			reads: func(t *testing.T, rig *poolRig) []poolRead {
-				var reads []poolRead
-				for index, project := range []string{"POOLH", "POOLI"} {
-					read := rig.issue(t, "the after_merge read of "+project, project, parityRepo, parityAfterMergeCheck, "m1", 4)
-					merge := fmt.Sprintf("%02x%038x", 0xe0+index, 1)
-					writeKnownMergeOnBase(t, rig.served.deps.Store, parityRepo, 50+index, fmt.Sprintf("%02x%038x", 0xe0+index, 0), read.issue, "main", merge)
-					for _, commit := range read.commits {
-						writeBranchAnswer(t, rig.served.deps.Store, parityRepo, "main", commit, true)
-					}
-					reads = append(reads, read)
-				}
-				return reads
-			},
-		},
-		{
-			name: "reads of cold default branches", check: "d1",
-			reads: func(t *testing.T, rig *poolRig) []poolRead {
-				var reads []poolRead
-				for _, cold := range []struct{ project, repo string }{{"POOLE", "acme/gadgets"}, {"POOLF", "acme/tools"}} {
-					read := rig.issue(t, "the default_branch read of "+cold.repo, cold.project, cold.repo, parityDefaultBranchCheck, "d1", 2)
-					rig.github.owns(read.name, poolRepositoryKey(cold.repo))
-					reads = append(reads, read)
-				}
-				rig.served.branches = delivery.Branches{}
-				warmDefaultBranch(t, rig.served, parityRepo)
-				return reads
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newPoolRig(t)
-			fillers := rig.fillers(t)
-			reads := row.reads(t, rig)
-			rig.github.reset()
-			rig.github.hold(fillers[0].name, fillers[1].name)
-			for _, read := range reads {
-				rig.github.hold(read.name)
-			}
-			keys, fillAnswers := rig.fill(t, fillers)
-			rig.github.letGoOf(keys[0])
-			answers := make([]<-chan *httptest.ResponseRecorder, len(reads))
-			for index, read := range reads {
-				answers[index] = rig.start(t, read)
-			}
-			first := testwait.Receive(t, "the first call of the reads beside the fillers", rig.github.arrived)
-			if owner := rig.github.ownerOf(first); !slices.ContainsFunc(reads, func(read poolRead) bool { return read.name == owner }) {
-				t.Errorf("the first call held after the fillers' was %q's, want one of the reads beside them", owner)
-			}
-			testwait.Span(t, poolQuietSpan, poolQuietWhy)
-			rig.github.letGo()
-			for index, filler := range fillers {
-				rig.finish(t, filler, "k1", fillAnswers[index])
-			}
-			for index, read := range reads {
-				rig.finish(t, read, row.check, answers[index])
-			}
-			rig.wantWithinPool(t, true, append(fillers, reads...)...)
-		})
-	}
 }
 
 // TestACheckRunWaitEndsAtItsOwnBound: the pool stays full, every call held by the test, until the

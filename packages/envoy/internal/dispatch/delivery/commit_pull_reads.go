@@ -252,6 +252,18 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 	return nil
 }
 
+func endHeadCommitReads(ctx context.Context, pool *store.Pool, head PullRequestHead) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("open the end of the holds of %s at %s: %w", head.Repo, head.HeadSHA, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
 		select repo, sha, not_before from commit_pull_reads

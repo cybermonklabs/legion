@@ -116,6 +116,13 @@ func passTheDeadline(t *testing.T, clock *clocktest.Fake) {
 	clock.Advance(testHistoryDeadline)
 }
 
+func passTheFetchesBound(t *testing.T, clock *clocktest.Fake) {
+	t.Helper()
+	bound := testHistoryDeadline + keepFetchedBound
+	awaitArmedAt(t, clock, "the read's fetches' lifetime bound", historyClockStart.Add(bound))
+	clock.Advance(bound)
+}
+
 func cutShortIssue(t *testing.T, handler http.Handler, served *server, project string) (string, []string, []string) {
 	t.Helper()
 	issue := issueInRepository(t, handler, project, parityRepo, "A read its caller leaves")
@@ -125,7 +132,12 @@ func cutShortIssue(t *testing.T, handler http.Handler, served *server, project s
 	return issue.Key, commits, ids
 }
 
-func TestACutReadStartsNoFetchOrOtherCallOnceItsCallerHasGone(t *testing.T) {
+// TestACutReadStartsNoFetchOnceItsCallerHasGoneAndEndsItsFetchesAtTheirBound: a writer's read whose
+// fetches GitHub holds loses its caller. It starts no fetch after that, and its fetches, which run
+// on past their caller, end at their own lifetime bound (keepFetchedBound past the read's GitHub
+// deadline): once the bound has passed and GitHub answers the held asks, Dispatch sends GitHub
+// nothing more.
+func TestACutReadStartsNoFetchOnceItsCallerHasGoneAndEndsItsFetchesAtTheirBound(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
 	clock := clocktest.New(historyClockStart)
@@ -135,11 +147,11 @@ func TestACutReadStartsNoFetchOrOtherCallOnceItsCallerHasGone(t *testing.T) {
 	github := newCutShortGitHub(t, issue, 0)
 	standIn.fake.answers(github.answer(t.Context()))
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	sent := cutShort(t, handler, request, github.held, standIn.fake, resultsReadConcurrency, func() { passTheDeadline(t, clock) })
+	sent := cutShort(t, handler, request, github.held, standIn.fake, resultsReadConcurrency, func() { passTheFetchesBound(t, clock) })
 	github.releaseAll()
 	awaitBackgroundWrites(t, served)
 	if late := standIn.fake.sent() - sent; late != 0 {
-		t.Errorf("Dispatch sent GitHub %d requests after the read's caller had gone, want none", late)
+		t.Errorf("Dispatch sent GitHub %d requests after the read's caller had gone and its fetches' bound had passed, want none", late)
 	}
 }
 
@@ -286,7 +298,12 @@ const (
 
 const cutQuietSpan = 500 * time.Millisecond
 
-func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
+// TestTheKeepPassStoresTheAnswersThatLandBeforeItsFetchesBoundAndNothingItEnded: a writer's read
+// with two fetches held at GitHub loses its caller. GitHub answers the first before the fetches'
+// lifetime bound, and the keep pass stores that answer whole with its answered mark, so a second
+// process asks nothing about that commit; the bound ends the second fetch, which the keep pass
+// stores nothing of, releasing its claim, so a second process asks about that commit again.
+func TestTheKeepPassStoresTheAnswersThatLandBeforeItsFetchesBoundAndNothingItEnded(t *testing.T) {
 	t.Parallel()
 	t.Run("a writer's read", func(t *testing.T) {
 		standIn := newReadThroughStandIn(t, parityRepo)
@@ -351,7 +368,7 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 		}
 		testwait.Quiet(t, "an ask about a commit the cut read had not started", unstarted, cutQuietSpan,
 			"a fetch the cut read refuses to start reports nothing: an ask through the slot the released ask freed is the only sign it started")
-		clock.Advance(testHistoryDeadline - leaving)
+		clock.Advance(testHistoryDeadline + keepFetchedBound - leaving)
 		testwait.Receive(t, "the cut read to return", done)
 
 		for sha := range askedFrom() {
@@ -383,7 +400,7 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 			t.Errorf("the cut read failed the claim on %s, whose answer landed within its deadline", landingSHA)
 		}
 		if held := served.commitPulls.Held(parityRepo, cutSHA, now); held != delivery.CommitPullUnheld {
-			t.Errorf("the cut read left %s, whose ask its deadline cut, held %v, want its claim released", cutSHA, held)
+			t.Errorf("the cut read left %s, whose ask its fetches' lifetime bound ended, held %v, want its claim released", cutSHA, held)
 		}
 
 		second, _, secondServed := standIn.process(t, database)
@@ -396,10 +413,17 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 				want = 0
 			}
 			if again[sha] != want {
-				t.Errorf("the second process asked GitHub about %s %d times, want %d (landed within the cut read's deadline: %t)", sha, again[sha], want, want == 0)
+				t.Errorf("the second process asked GitHub about %s %d times, want %d (landed before the cut read's fetches' bound: %t)", sha, again[sha], want, want == 0)
 			}
 		}
 	})
+}
+
+// TestAReadOnlyCutReadSendsNothingOnceItsCallerHasGone: a read-only caller's read whose fetches
+// GitHub holds loses its caller, and once GitHub answers the held asks Dispatch sends it nothing
+// more.
+func TestAReadOnlyCutReadSendsNothingOnceItsCallerHasGone(t *testing.T) {
+	t.Parallel()
 	t.Run("a read-only caller's read", func(t *testing.T) {
 		rig, standIn, pair, issue := readOnlyCutShortRig(t, "SHUT")
 		github := newCutShortGitHub(t, issue, 0)
@@ -640,6 +664,17 @@ func cutCommitPullsAsks(t *testing.T, rows []commitPullsCut) {
 			if len(answered) != 0 {
 				t.Errorf("the first read recorded %v answered for every process, want nothing recorded", answered)
 			}
+			for _, number := range []int{62, 63} {
+				wantNoHistoryRow(t, rig.stack.rig.database, number)
+			}
+			if row.refused != 0 {
+				logID := rig.logID(t, lines)
+				for _, line := range lines {
+					if line["log_id"] == logID && line["dependency"] == dependencyStore {
+						t.Errorf("the first read tried the refused write of #%d, want none tried: a history its deadline stopped stores nothing: %v", row.refused, line)
+					}
+				}
+			}
 			rig.github.holds(nil)
 			rig.github.answer(unheadedPulls, discoveryAnswered("[]"))
 			want := 1
@@ -655,9 +690,6 @@ func cutCommitPullsAsks(t *testing.T, rows []commitPullsCut) {
 func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 	t.Parallel()
 	cutCommitPullsAsks(t, []commitPullsCut{
-		{name: "the commit's pull requests held past the deadline", project: "CPA",
-			plant: func(*diagnosticsRig) string { return unheadedPulls },
-			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause}}},
 		{name: "the commit list of the pull request GitHub names at the commit held past the deadline", project: "CPE",
 			plant: func(rig *diagnosticsRig) string {
 				rig.namesUnattributedPull()
@@ -676,14 +708,13 @@ func TestACommitListPastTheCommitCutByTheReadsDeadlineReleasesTheClaim(t *testin
 				return messagesKey(parityRepo, 62)
 			},
 			wants: []causeWant{historyPastDeadline}},
-		{name: "the commit list of the pull request GitHub names past the commit held past the deadline, and the store of the answer failing", project: "CPD",
+		{name: "the commit list of the pull request GitHub names past the commit held past the deadline, and its write refused", project: "CPD",
 			plant: func(rig *diagnosticsRig) string {
 				rig.namesPullPast()
 				return messagesKey(parityRepo, 62)
 			},
 			refused: 62,
-			wants: []causeWant{historyPastDeadline,
-				{dependencyStore, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "this test refuses the write of pull request 62"}}},
+			wants:   []causeWant{historyPastDeadline}},
 	})
 }
 

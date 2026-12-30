@@ -433,17 +433,11 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 	if err != nil {
 		return "", "", "", err
 	}
-	token, err = mintToken(ctx, client, owner, repo)
+	token, err = client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return "", "", "", fmt.Errorf("%w for %s: %w", ErrTokenMint, repoFull, err)
 	}
 	return owner, repo, token, nil
-}
-
-func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string) (string, error) {
-	call, done := GitHubCall(ctx)
-	token, err := client.RepositoryToken(call, owner, repo)
-	return token, done(err)
 }
 
 var ErrTokenMint = errors.New("mint installation token")
@@ -453,9 +447,7 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 	if err != nil {
 		return githubapp.RepositoryAnswer{}, err
 	}
-	return askGitHub(ctx, func(call context.Context) (githubapp.RepositoryAnswer, error) {
-		return client.Repository(call, token, owner, repo)
-	})
+	return client.Repository(ctx, token, owner, repo)
 }
 
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {
@@ -463,7 +455,5 @@ func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repo
 	if err != nil {
 		return false, err
 	}
-	return askGitHub(ctx, func(call context.Context) (bool, error) {
-		return client.CommitOnBranch(call, token, owner, repo, branch, sha)
-	})
+	return client.CommitOnBranch(ctx, token, owner, repo, branch, sha)
 }

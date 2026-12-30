@@ -163,7 +163,7 @@ var _ = declareRoute(routeDecl{
 		"the issue's work has not merged into a default branch.\n\n" +
 		"read_failed means that Dispatch could not learn a fact an answer rests on: a GitHub read failed or " +
 		"could not be made (GitHub's error, a refusal, a rate limit, a missing App key, a failed token mint, an " +
-		"answer past Dispatch's bounds or one it could not decode, or the read's GitHub deadline, below), a read " +
+		"answer past Dispatch's bounds or one it could not decode, or a history read the read's deadline stopped, below), a read " +
 		"of Dispatch's own rows failed, a pull request's credit to an issue is unproven or could not be read " +
 		"whole (below), a merged pull request lacks its time of merge, its base branch or its merge commit, or " +
 		"an earlier read's failure still holds for a while, such as GitHub's refusal of a pull request, its " +
@@ -230,8 +230,10 @@ var _ = declareRoute(routeDecl{
 		"A named-commit read (?at=) uses each stored credit as it stands.\n\n" +
 		"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + "-minute interval before applying an answer. " +
 		"The claim remains in flight until its holder completes, settles, fails or releases it. A failed GitHub dependency fails the claim; a failed store or ended request releases it so another read can try immediately. " +
-		"A history cut solely by the read's GitHub deadline also releases it. A known nondeadline failure is not replaced by that later deadline.\n\n" +
-		"A writer's speculative fetches already under way continue after its caller leaves, bounded by the read's GitHub deadline; no new fetch starts after cancellation. " +
+		"A pull request's history read that the read's deadline stopped stores nothing of the commit's answer where that pull request is open or merged, and nothing of that pull request where it is closed; it completes no claim and records no answered mark, " +
+		"and it releases the claim unless a failure of the same read that is not such a stop fails it. The holds of the heads it does not write end as their writes would end them.\n\n" +
+		"A writer's speculative fetches already under way continue after its caller leaves, bounded by " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") +
+		" past the read's deadline; no new fetch starts after cancellation. A fetch that bound ends while its caller still waits stores nothing and releases its claim, and its commit reads not known with the fetch's failure as its cause. " +
 		"After those fetches return, a keep pass spends up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") +
 		" storing whole answers the serial walk had not applied, under claims of its own and without further GitHub reads. " +
 		"An answer fetched in the serial walk, not speculatively, is not kept if its store was unfinished when the caller left; already-stored heads remain.\n\n" +
@@ -245,17 +247,12 @@ var _ = declareRoute(routeDecl{
 		"Only the writer that takes the claim stores its answer. A read refused by an in-flight claim uses its own speculative answer or one fetch of its own, stores nothing and never assumes the missing head absent. " +
 		"A claim completed after the read began makes it reread stored heads and bases; one completed before the read began is already reflected there. A failed claim holds the discovery failed without asking GitHub. " +
 		"A read-only caller takes no claim and uses an unheld pair's answer for its request alone.\n\n" +
-		"On the same API server, a writer's planned fetch registers the repository and commit before asking GitHub. A later read of that pair, after its own access check, joins the registered answer within its own deadline. " +
-		"The registration lasts until the leading read has walked its results, all its fetches have returned, it has kept answers after cancellation where required, and it has swept expired records. " +
-		"A whole nondeadline failure is shared with its original cause. A fetch cut before a whole answer or by its deadline cannot answer a later read; that read joins a newer registered fetch or asks GitHub itself. " +
-		"A waiting caller cancels none of the leading read's work. Read-only fetches and unplanned fetches register nothing. Separate server processes do not join. " +
-		"These fetches use Dispatch's repository token, not the requesting caller's token; each caller still passes its own authorization.\n\n" +
 		"Discovery eligibility is per repository and commit, not per result. An existing open or merged head at the commit suppresses lookup unless its unproven attribution to another issue or none could change the answer. " +
 		"A full pull-request read with no head repository, as for a deleted fork, has no commit messages to read and can be complete; a webhook envelope missing that repository is not a full read. " +
 		"A cut body on a same-repository pull request is incomplete. A fork's cut body does not hide a source where the fork head is attributed to nobody regardless of its branch, title or body.\n\n" +
 		"Within one read, equivalent dependencies share answers: a commit's pull requests, a pull request's detail and history under the same captured repository, base, head and token route, a branch-membership comparison, a merge-containment comparison, a default branch and an installation token while unexpired. " +
 		"Validated immutable history messages may be reused across reads only for the same repository, base and head; that reuse grants no attribution, count, failure or authorization from another read. " +
-		"Other request-local answers end with the request, except the bounded keep pass and same-server fetch join above. Stored answers are shared by all server processes.\n\n" +
+		"Other request-local answers end with the request, except the bounded keep pass above. Stored answers are shared by all server processes.\n\n" +
 		"In legacy mode, each distinct repository and head's paged check runs are read once, whichever checks use them, within one shared " +
 		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second deadline. The check-state settler and merge gate use the listener's CI record. " +
 		"Where GitHub lists a GitHub Actions run at an open current head but its suite has no run in that listener record, a writer requests a whole CI reread through pull_request_heads.ci_read_whole_sha. A read-only caller and the merge gate's named-head read request none. " +
@@ -352,15 +349,15 @@ var _ = declareRoute(routeDecl{
 		"unless another eligible basis still matches it.\n\n" +
 		"A read at the present time that may ask GitHub, which only a Dispatch that reads GitHub makes, runs in one " +
 		"of the API's " + countWord(resultsComputationConcurrency) + " results slots, and waits while every slot " +
-		"is taken, until its caller stops waiting. It waits on no GitHub call past " +
+		"is taken, until its caller stops waiting. It reads no pull request's history past " +
 		countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") + " after it starts to wait " +
-		"for its slot, so its wait for the slot counts against them. In legacy mode its read of the check runs " +
-		"of all its heads ends sooner where its own " +
-		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end first; in event mode " +
+		"for its slot, so its wait for the slot counts against them; every other GitHub call of the read ends at the GitHub client's own bounds. In legacy mode its read of the check runs " +
+		"of all its heads ends at its own " +
+		countInWords(wholeDurationUnits(ciReadDeadline, time.Second), "second") + " end; in event mode " +
 		"it reads them from Dispatch's CI record, a read of the database that neither bound ends. " +
-		"A GitHub call the deadline cuts is a GitHub read that failed (above), so an answer that needed it reads " +
-		"not known, with that failure as its cause, and the deadline leaves an answer that needed no GitHub call " +
-		"as it would otherwise be. The read goes on and answers.\n\n" +
+		"A history read the deadline stops is a GitHub read that failed (above), so an answer that needed it reads " +
+		"not known, with that stop as its cause, and the deadline leaves an answer that needed no history read " +
+		"as it would otherwise be. The read goes on and answers, and stores nothing of a stopped history.\n\n" +
 		"A Dispatch process keeps at most 88 GitHub calls of four of its parts in flight: its results reads, " +
 		"the API's and the merge bot gate's, its job intake, its delivery reconcile and its pull-request intake. The " +
 		"bound is per process, not per installation, so two processes each keep their own, and it is below the " +
@@ -377,6 +374,7 @@ var _ = declareRoute(routeDecl{
 			"In legacy mode, where an open current head's GitHub Actions suite has no run in the listener's CI record, a writer also requests a whole CI reread by setting pull_request_heads.ci_read_whole_sha. Every such head of the read is requested in one conditional statement (delivery.RequestCIWholeReads). A read-only caller and the merge gate's named-head read request none. " +
 			"In event mode the read reads Dispatch's CI record without asking GitHub for CI or writing into the record. " +
 			"A writer's read can store what it reads from GitHub: pull request heads (pull_request_heads), with the rows a head's write changes beside it; the answers of its branch and holds compares (branch_commits, commit_holds); and, for every Dispatch process, the result commits whose pull requests it read (commit_pull_reads, delivery.RecordCommitPullAnswered). " +
+			"It stores nothing from a history read its deadline stopped: no row of that pull request, no row of the commit's answer where that pull request is open or merged, no answered record and no refresh's write, and it ends the commit_pull_reads holds of the heads it does not write (delivery.StoreCommitPulls). " +
 			"Closing without a merge or reopening removes former heads whose push is no later than the bound of the lifetime it ends (pull_request_former_heads, endHeadLifetime). A merge keeps former heads for result carries. " +
 			"A read that recorded any of those commits then runs the delete of the commit_pull_reads rows whose hold has ended (delivery.SweepCommitPullReads). " +
 			"Those records, that delete and the keep pass of a read whose request ended (keepFetched) run on contexts the request's end does not cancel, under recordAnsweredBound or keepFetchedBound. " +

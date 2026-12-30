@@ -169,6 +169,10 @@ type ciEachHeadSubject struct {
 	} `json:"basis"`
 	Answer string `json:"answer"`
 	Reason string `json:"reason"`
+	CI     *struct {
+		Case   string `json:"case"`
+		Detail string `json:"detail"`
+	} `json:"ci"`
 }
 
 func ciEachHeadRead(t *testing.T, handler http.Handler, issue string) map[string]ciEachHeadSubject {
@@ -212,7 +216,11 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 		t.Fatalf("%s: c1 names no subject at %s, only %+v", what, head, subjects)
 	}
 	if subject.Answer != answer || subject.Reason != reason {
-		t.Fatalf("%s: the head at %s reads %q (reason %q), want %q (reason %q)", what, head, subject.Answer, subject.Reason, answer, reason)
+		var ci any
+		if subject.CI != nil {
+			ci = *subject.CI
+		}
+		t.Fatalf("%s: the head at %s reads %q (reason %q, CI %+v), want %q (reason %q)", what, head, subject.Answer, subject.Reason, ci, answer, reason)
 	}
 }
 

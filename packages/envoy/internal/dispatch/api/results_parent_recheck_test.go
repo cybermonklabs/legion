@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func parentPullNamingNoIssue(number int, head string) string {
@@ -72,42 +70,6 @@ func TestAParentPullRequestsFailedHistoryBesideAPassingHeadLeavesTheCheckNotKnow
 			})
 		})
 	}
-}
-
-func TestAJoinedInstalledParentHistoryNamesItsSourceWithoutChangingItsRow(t *testing.T) {
-	t.Parallel()
-	appKey := fixtureAppPEM(t)
-	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		rig := newJoinRig(t, appKey, "JIP", 0)
-		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-		rig.stack.github.namesParentPulls(unheadedCommit, parentPullNamingNoIssue(22415, unheadedCommit))
-		rig.github.answer(parityInstallation+" of "+parityParentRepo, discoveryAnsweredJSON(map[string]any{
-			"id": 78, "app_slug": "dispatch-test", "permissions": map[string]string{"contents": "read", "pull_requests": "read"},
-		}))
-		rig.github.answer(messagesKey(parityParentRepo, 22415), discoveryServerError)
-		aClaimed := rig.gates.hold(raceClaimed, raceA)
-		aAnswer, _ := rig.startA(t)
-		testwait.Receive(t, "A to take the claim of the commit", aClaimed.arrived)
-		aID := rig.gates.id(raceA)
-		mark, before := rig.logged.Len(), rig.github.snapshot()
-		read := rig.finish(t, testwait.Receive(t, "B's joined answer", rig.startB(t, rig.diagnosticsRig, t.Context(), caller, 1)),
-			caller, "B's joined parent read")
-		lines, bID := logged(t, rig.diagnosticsRig, mark)
-		aClaimed.open()
-		testwait.Receive(t, "A's answer", aAnswer)
-		wantAsked(t, rig.github.since(before), pullsKey(parityRepo, unheadedCommit), 0)
-		wantAsked(t, rig.github.since(before), messagesKey(parityParentRepo, 22415), 0)
-		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-		wantEarlier(t, lines, bID, causeWant{dependencyHistory,
-			map[string]any{"repo": parityParentRepo, "number": float64(22415)}, "incomplete"},
-			earlierAt(aID, rig.clock.now(), "500"))
-		var complete bool
-		if err := rig.stack.rig.database.Pool.QueryRow(t.Context(),
-			`select attribution_complete from pull_request_heads where repo = $1 and number = 22415`,
-			parityRepo).Scan(&complete); err != nil || complete {
-			t.Fatalf("the joined history's fork-keyed row complete=%t, error=%v; want incomplete", complete, err)
-		}
-	})
 }
 
 // TestAStoredIncompleteParentRowNamesItsOwnRepository runs two Dispatches on one database, as

@@ -65,7 +65,7 @@ func (c *comparisonReader) unattributedCauses(ctx context.Context, sha string, h
 			if cause, held := c.historyCauses[historyRowKey{repo: strings.ToLower(head.Repo), number: head.Number, head: sha}]; held {
 				causes = append(causes, cause)
 			} else {
-				causes = append(causes, historyReadCause(head.Repo, head.Repo, head.Number, sha, "", "", nil, delivery.EarlierRead{}))
+				causes = append(causes, historyReadCause(head.Repo, head.Repo, head.Number, sha, "", "", nil))
 			}
 		default:
 			causes = append(causes, readCause{
@@ -82,14 +82,14 @@ func reconcileIncompleteCauses(sha string, stored, fresh []readCause) []readCaus
 	if len(stored) == 0 || len(fresh) == 0 {
 		return stored
 	}
-	keyOf := func(cause readCause) pullHistoryKey {
+	keyOf := func(cause readCause) historyRowKey {
 		repo := cause.rowRepo
 		if repo == "" {
 			repo = cause.key.repo
 		}
-		return pullHistoryKey{repo: strings.ToLower(repo), number: cause.key.number, head: sha}
+		return historyRowKey{repo: strings.ToLower(repo), number: cause.key.number, head: sha}
 	}
-	current := make(map[pullHistoryKey]readCause, len(fresh))
+	current := make(map[historyRowKey]readCause, len(fresh))
 	for _, cause := range fresh {
 		current[keyOf(cause)] = cause
 	}
@@ -144,12 +144,17 @@ func causesErr(causes []readCause) error {
 	return errors.Join(errs...)
 }
 
+type historyRowKey struct {
+	repo, head string
+	number     int
+}
+
 func cutByTheDeadline(causes []readCause) bool {
 	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !cutByItsDeadline(cause) })
 }
 
 func cutByItsDeadline(cause readCause) bool {
-	return errors.Is(cause.err, errResultsGitHubDeadline)
+	return delivery.HistoryCut(cause.err)
 }
 
 func (c readCause) attrs(checks []string) []any {

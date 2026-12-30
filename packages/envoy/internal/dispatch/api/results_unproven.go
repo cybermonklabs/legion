@@ -108,7 +108,7 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 			c.answers.Add(read[index])
 		}
 		key := mergeRowOf(row.repo, row.number)
-		c.rememberHistoryCauses(read[index], nil)
+		c.rememberHistoryCauses(read[index])
 		if failed[index] != nil {
 			c.log.Warn("dispatch: read again a pull request whose credit no whole read proved",
 				"repo", row.repo, "number", row.number, "error", failed[index])

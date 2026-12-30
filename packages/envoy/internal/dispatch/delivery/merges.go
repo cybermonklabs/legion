@@ -246,7 +246,7 @@ func (c *Branches) CommitHolds(
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
-		holds, err = askCommitHolds(ctx, client, token, owner, repo, commit, merge)
+		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
@@ -259,12 +259,6 @@ func (c *Branches) CommitHolds(
 	}
 	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
 	return holdAnswerOf(holds), nil
-}
-
-func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
-	return askGitHub(ctx, func(call context.Context) (bool, error) {
-		return client.CommitOnBranch(call, token, owner, repo, commit, merge)
-	})
 }
 
 func pairFailure(err error) bool {

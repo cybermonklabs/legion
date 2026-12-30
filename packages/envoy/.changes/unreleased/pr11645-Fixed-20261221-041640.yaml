@@ -47,13 +47,20 @@ body: |-
   Equal-SHA unresolved candidates retain their relevant possibilities without depending on row order.
   An uncertain failure at the deciding branch commit cannot disappear beside a linked pass.
   Discovery failures retain their placement rules even beside attribution uncertainty.
-  Diagnostics retain exact failed-read and CI-object identities through joined and stored answers,
+  Diagnostics retain exact failed-read and CI-object identities through stored answers,
   retain history failures beside a later database failure, and associate each cause only with
   checks it can affect. CI explanatory text remains bounded to 2,000 runes.
 
-  A results read ends each of its own GitHub calls 40 s after it starts to wait for its results
-  slot, and a call it cut leaves what it read not known; a result's record ends the calls of its
-  read through to GitHub 40 s after it has read the stored heads. Each process keeps at most 88
+  A results read ends each pull request's history read 40 s after it starts to wait for its
+  results slot, and a result's record ends the history reads of its read through to GitHub 40 s
+  after it has read the stored heads; every other GitHub call ends at the GitHub client's own
+  bounds. A history read that deadline stopped, a page whose retry it refused after a timeout, a
+  502 or a 504 among them, leaves what it read not known, with that stop as its cause, and the
+  results read stores nothing of it: no row of that pull request, no row of the commit's answer
+  where that pull request is open or merged, no completed claim and no answered record, and it
+  shares none of it with the rest of its request. A closed pull request's stopped history leaves
+  the rest of the answer standing. A writer that stores no row of a head ends the holds of its head
+  commit as that head's write would. Each process keeps at most 88
   GitHub calls of four components in flight: 64 of its results reads, 8 of the job intake, 8 of
   the delivery reconcile and 8 of the pull-request intake; token mints, installation lookups,
   grant reads, each result's record's read-through and the process's other GitHub calls, those
@@ -63,21 +70,14 @@ body: |-
 
   A results read whose caller leaves before its 40 s deadline, as the Legion daemon's 10 s reads
   do, keeps the answers of the reads of its result commits' pull requests that were under way: they
-  run on to the deadline, and a pass of at most 30 s after them tries to store each answer that
-  landed whole and that the read had not taken itself, unless its commit has open or merged heads
-  stored and each is complete or credited to the issue, or a hold on this server covers the
-  commit; a commit whose answer it stores complete costs a later read no GitHub read of its pull
-  requests while that hold stands. No such read starts after the caller left, and a read with a
-  read-only token keeps none.
-
-  A results read whose planned read of a commit's pull requests starts while a writer's planned
-  read of it on the same server is under way, or has landed with an answer its deadline did not
-  cut, waits for that read's answer instead of asking GitHub again: it takes a whole answer as its
-  own, answers not known naming the other read where that read failed for any cause but its
-  deadline, and, while its own request lasts, starts over where the other read's deadline cut it,
-  waiting on a read another one has started since or else asking for itself, and it names the
-  other read's failed history read even where that read's answer also carried an error. A read
-  with a read-only token can wait on another read but never leads one.
+  run on for at most 30 s past the deadline, and a pass of at most 30 s after them tries to store
+  each answer that landed whole and that the read had not taken itself, unless its commit has open
+  or merged heads stored and each is complete or credited to the issue, or a hold on this server
+  covers the commit; a commit whose answer it stores complete costs a later read no GitHub read of
+  its pull requests while that hold stands. No such read starts after the caller left, and a read
+  with a read-only token keeps none. A read whose caller is still there when that bound ends one of
+  those reads stores nothing of it, releases its claim and answers the commit not known, with the
+  read's failure as its cause.
 
   The check states read each check that applies to a pull request whose credit to the issue is
   unproven as `unknown` for `read_failed`, as the results route reads such a head. A check whose

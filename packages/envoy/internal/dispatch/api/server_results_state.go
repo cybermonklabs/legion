@@ -25,7 +25,6 @@ type serverResultsState struct {
 	resultsPrefetched      func()
 	resultsFetchRefused    func(repo, sha string) bool
 	resultsFetched         func(repo, sha string)
-	resultsJoined          func(repo, sha string)
 	resultsReadingThrough  func(ctx context.Context, repo, sha string)
 	resultsClaiming        func(ctx context.Context, repo, sha string)
 	resultsClaimed         func(ctx context.Context, repo, sha string)
@@ -34,7 +33,6 @@ type serverResultsState struct {
 	resultsReadContext     func(ctx context.Context, dependency string) context.Context
 	branches               delivery.Branches
 	commitPulls            delivery.CommitPullReads
-	commitPullFlights      commitPullFlights
 	checkStatesSchedule    checkStatesSchedule
 	checkStatesHooks       checkStatesHooks
 	resultsReads           chan struct{}
@@ -83,7 +81,7 @@ func (s *server) startResultsComputation(ctx context.Context, issueKey string, l
 			"error", errResultsGitHubDeadline)
 	}
 	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, stopped)
-	return delivery.WithGitHubDeadline(computation, stop), func() {
+	return computation, func() {
 		<-s.resultsReads
 		release()
 	}, nil

@@ -238,15 +238,9 @@ interface Diagnosis {
   readonly status: 502 | 429 | 403;
 }
 
-type HangKind =
-  | "commit-pulls"
-  | "pull-unproven"
-  | "pull-merge"
-  | "commit-list"
-  | "compare"
-  | "check-runs"
-  | "compares"
-  | "repository";
+type HangKind = "commit-list" | "compare" | "check-runs";
+
+type LateKind = "commit-pulls" | "pull-unproven" | "pull-merge" | "compares" | "repository";
 
 interface ReadSpec {
   readonly client: string;
@@ -295,6 +289,7 @@ interface Cell {
   readonly diagnosis?: Diagnosis;
   readonly coldRead?: ColdRead;
   readonly hang?: HangKind;
+  readonly late?: LateKind;
   readonly middleMergeCaller?: "writer" | "read-only";
 }
 
@@ -679,20 +674,26 @@ function historyCellsOf(): Cell[] {
   for (const hang of hangKinds) {
     const reads =
       hang === "commit-list" || hang === "compare" ? [historyRead("y3")] : [mainRead("json")];
-    const servers = hangControlled.includes(hang)
-      ? (["before", "head"] as const)
-      : (["head"] as const);
-    for (const server of servers) {
-      cells.push({
-        delayMs: 0,
-        hang,
-        id: `c9m-${hang}-${server}`,
-        judge: server === "before" ? { kind: "timeout" } : { kind: "hang" },
-        plan: "9m",
-        reads,
-        server,
-      });
-    }
+    cells.push({
+      delayMs: 0,
+      hang,
+      id: `c9m-${hang}-head`,
+      judge: { kind: "hang" },
+      plan: "9m",
+      reads,
+      server: "head",
+    });
+  }
+  for (const late of lateKinds) {
+    cells.push({
+      delayMs: 0,
+      id: `c9r-${late}-head`,
+      judge: { kind: "hang" },
+      late,
+      plan: "9r",
+      reads: [mainRead("json")],
+      server: "head",
+    });
   }
   for (const status of [403, 429] as const) {
     cells.push(
@@ -740,17 +741,8 @@ function historyCellsOf(): Cell[] {
   return cells;
 }
 
-const hangKinds: readonly HangKind[] = [
-  "commit-pulls",
-  "pull-unproven",
-  "pull-merge",
-  "commit-list",
-  "compare",
-  "check-runs",
-  "compares",
-  "repository",
-];
-const hangControlled: readonly HangKind[] = [
+const hangKinds: readonly HangKind[] = ["commit-list", "compare", "check-runs"];
+const lateKinds: readonly LateKind[] = [
   "commit-pulls",
   "pull-unproven",
   "pull-merge",
@@ -1691,9 +1683,8 @@ function diagnosisOf(
 }
 
 interface Hang {
-  readonly fault: HangFault;
+  readonly faults: readonly HangFault[];
   readonly causes: readonly HungCause[];
-  readonly chained: readonly string[];
   readonly checks: readonly string[];
 }
 
@@ -1702,7 +1693,7 @@ type HangFault = {
   readonly key?: string | null;
   readonly repo?: string;
   readonly count: number;
-  readonly status: "never";
+  readonly status: "never" | 502;
 };
 
 function hangOf(kind: HangKind, manifest: Manifest): Hang {
@@ -1725,42 +1716,10 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
         repo: manifest.history.repo,
       },
     ],
-    chained: [],
     checks: manifest.history.checks.y3 ?? [],
-    fault: never({ key, route }),
+    faults: [never({ key, route })],
   });
   switch (kind) {
-    case "commit-pulls":
-      return {
-        causes: [
-          {
-            dependency: dependencies.commitPulls,
-            errors: tries,
-            names: { commit: commitOf(t.unannounced_head) },
-            repo: own,
-          },
-        ],
-        chained: [],
-        checks: manifest.checks
-          .filter((check) => check.issue === "main" && check.when === "before_merge")
-          .map((check) => check.id),
-        fault: never({ key: t.unannounced_head, route: "commit_pulls" }),
-      };
-    case "pull-unproven":
-    case "pull-merge":
-      return {
-        causes: [
-          {
-            dependency: dependencies.pull,
-            errors: tries,
-            names: { number: String(t.merged_reread) },
-            repo: own,
-          },
-        ],
-        chained: [],
-        checks: ["c-after", "c-default"],
-        fault: never({ key: `${own}#${t.merged_reread}`, route: "pull" }),
-      };
     case "commit-list":
       return history("pull_commits", a3.key);
     case "compare":
@@ -1775,41 +1734,74 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
             repo: own,
           },
         ],
-        chained: [],
         checks: ["c-ci"],
-        fault: never({ key: t.ci_head, route: "check_runs" }),
+        faults: [never({ key: t.ci_head, route: "check_runs" })],
+      };
+  }
+}
+
+function lateOf(kind: LateKind, manifest: Manifest): Hang {
+  const t = manifest.targets;
+  const own = manifest.own;
+  const late = [ownDeadlineText, "502"];
+  const firstHeld = (fields: Pick<HangFault, "route" | "key">, paged: boolean): HangFault[] => [
+    { count: 1, status: "never", ...fields },
+    ...(paged ? [{ count: 2, status: 502 as const, ...fields }] : []),
+  ];
+  switch (kind) {
+    case "commit-pulls":
+      return {
+        causes: [
+          {
+            dependency: dependencies.commitPulls,
+            errors: late,
+            names: { commit: commitOf(t.unannounced_head) },
+            repo: own,
+          },
+        ],
+        checks: manifest.checks
+          .filter((check) => check.issue === "main" && check.when === "before_merge")
+          .map((check) => check.id),
+        faults: firstHeld({ key: t.unannounced_head, route: "commit_pulls" }, true),
+      };
+    case "pull-unproven":
+    case "pull-merge":
+      return {
+        causes: [
+          {
+            dependency: dependencies.pull,
+            errors: late,
+            names: { number: String(t.merged_reread) },
+            repo: own,
+          },
+        ],
+        checks: ["c-after", "c-default"],
+        faults: firstHeld({ key: `${own}#${t.merged_reread}`, route: "pull" }, true),
       };
     case "compares": {
       const commit = manifest.recorded.find((each) => each.check === "c-default")?.commit ?? "";
       const merge = manifest.recorded.find((each) => each.check === "c-after")?.commit ?? "";
       return {
         causes: [
-          {
-            dependency: dependencies.onBranch,
-            errors: oneTry,
-            names: { branch: "main" },
-            repo: own,
-          },
-          { dependency: dependencies.holds, errors: oneTry, names: { commit, merge }, repo: own },
+          { dependency: dependencies.holds, errors: late, names: { commit, merge }, repo: own },
         ],
-        chained: [dependencies.onBranch, dependencies.holds],
-        checks: ["d-branch-1", "d-branch-2", "d-branch-3", "d-branch-4", "c-default"],
-        fault: never({ repo: own, route: "compare" }),
+        checks: ["c-default"],
+        faults: firstHeld({ key: `${own}:${commit}...${merge}`, route: "compare" }, false),
       };
     }
     case "repository":
       return {
-        causes: [own, ...manifest.linked].map((repo) => ({
-          dependency: dependencies.defaultBranch,
-          errors: oneTry,
-          names: {},
-          repo,
-        })),
-        chained: [dependencies.defaultBranch],
+        causes: [{ dependency: dependencies.defaultBranch, errors: late, names: {}, repo: own }],
         checks: manifest.checks.filter((check) => check.issue === "main").map((check) => check.id),
-        fault: never({ route: "repository" }),
+        faults: firstHeld({ key: own, route: "repository" }, false),
       };
   }
+}
+
+function hungOf(cell: Cell, manifest: Manifest): Hang | undefined {
+  if (cell.hang !== undefined) return hangOf(cell.hang, manifest);
+  if (cell.late !== undefined) return lateOf(cell.late, manifest);
+  return undefined;
 }
 
 function faultsOfCell(cell: Cell, manifest: Manifest): Record<string, unknown>[] {
@@ -1821,7 +1813,8 @@ function faultsOfCell(cell: Cell, manifest: Manifest): Record<string, unknown>[]
       status: 502,
     }));
   }
-  if (cell.hang !== undefined) return [hangOf(cell.hang, manifest).fault];
+  const hung = hungOf(cell, manifest);
+  if (hung !== undefined) return [...hung.faults];
   return cell.history === undefined
     ? faultsOf(cell.fault, manifest)
     : historyFaultsOf(cell, manifest);
@@ -2214,7 +2207,7 @@ async function beforeServer(id: string, stack: Stack): Promise<void> {
     await psql(databaseUrl, reconcileSeedSQL(manifest));
     settings.DISPATCH_TEST_RECONCILE_AT_START = "1";
   }
-  const reread = cell.hang ?? cell.diagnosis?.dependency;
+  const reread = cell.late ?? cell.diagnosis?.dependency;
   if (reread === "pull-unproven" || reread === "pull-merge") {
     await prepareReread(reread, stack, manifest);
   }
@@ -2944,18 +2937,16 @@ function appCallVerdict(
 }
 
 function hangVerdict(
-  kind: HangKind,
+  hang: Hang,
   dir: string,
   read: LoadedRead,
-  manifest: Manifest,
   fed: boolean
 ): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead } {
-  const hang = hangOf(kind, manifest);
   const routes = routesOf(dir, read.record);
   const lines = serverLinesOf(dir);
   const diagnosed = diagnosedOf(read, "read");
   const answer = answerOf(read);
-  const { key: hungKey, route } = hang.fault;
+  const { key: hungKey, route } = hang.faults[0] ?? { key: null, route: "" };
   const hung = Object.entries(objectOf(routes[route]))
     .filter(([key]) => hungKey === undefined || hungKey === null || key === hungKey)
     .map(([key, counts]) => `${key} ${JSON.stringify(objectOf(counts).statuses)}`);
@@ -2967,7 +2958,7 @@ function hangVerdict(
     ...answerBoundProblems(read.record.request?.elapsed_ms ?? null),
     ...(answer === undefined ? [] : readFailedProblems(answer, hang.checks)),
     ...diagnosticsProblems(lines, [diagnosed]),
-    ...hungCauseProblems(lines, diagnosed.log_id, hang.causes, hang.chained),
+    ...hungCauseProblems(lines, diagnosed.log_id, hang.causes),
   ];
   const causes = causeLinesOf(lines, diagnosed.log_id);
   const notes = [
@@ -3388,7 +3379,7 @@ function historyVerdict(
         }
       }
       notes.push(
-        "a failed stored-heads read cannot be planted in the real process: api/results_diagnostics_test.go's rows prove it; a GitHub that never answers a route is cell 9m's"
+        "a failed stored-heads read cannot be planted in the real process: api/results_diagnostics_test.go's rows prove it; a GitHub that never answers a history read or check runs is cell 9m's, and one that holds a route's first request is cell 9r's"
       );
       break;
     }
@@ -3627,10 +3618,11 @@ function judge(
     notes.push(...historyStopProblems(lines));
     problems.push(...stopControlProblems(lines, run, clientBoundMs));
   } else if (j.kind === "hang") {
-    if (first === undefined || cell.hang === undefined) {
-      problems.push("the cell kept no read of a route GitHub never answers");
+    const hung = hungOf(cell, manifest);
+    if (first === undefined || hung === undefined) {
+      problems.push("the cell kept no read of a route GitHub held");
     } else {
-      const verdict = hangVerdict(cell.hang, dir, first, manifest, fed);
+      const verdict = hangVerdict(hung, dir, first, fed);
       problems.push(...verdict.problems);
       notes.push(...verdict.notes);
       diagnosed.push(verdict.diagnosed);
@@ -3681,6 +3673,11 @@ function judge(
   if (cell.hang !== undefined) {
     notes.push(
       `GitHub never answers ${cell.hang}: the fake holds each request of it until its caller goes away, and the server keeps production's GitHub settings (githubapp.RequestTimeout 20 s, three tries a page)`
+    );
+  }
+  if (cell.late !== undefined) {
+    notes.push(
+      `GitHub holds the first request of ${cell.late} until its caller goes away and answers the retries of a page 502: the server keeps production's GitHub settings (githubapp.RequestTimeout 20 s, three tries a page), so the read meets one try's timeout inside main's bounds`
     );
   }
   let coldRead: ColdReadFigures | null = null;
@@ -3844,7 +3841,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const server = provenance.servers[cell.server];
   if (server === undefined) throw new Error(`provenance.json names no ${cell.server} server`);
   console.log(
-    `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}${cell.template === "prior" ? " on the prior build's seed" : cell.template === "read" ? " on the head's cold read's seed" : ""}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no control delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}${cell.history === undefined ? "" : `, history case ${cell.history}`}${cell.hang === undefined ? "" : `, GitHub never answering ${cell.hang}`}${cell.coldRead === undefined ? "" : `, a ${cell.coldRead} cold read at production's latency`}`
+    `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}${cell.template === "prior" ? " on the prior build's seed" : cell.template === "read" ? " on the head's cold read's seed" : ""}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no control delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}${cell.history === undefined ? "" : `, history case ${cell.history}`}${cell.hang === undefined ? "" : `, GitHub never answering ${cell.hang}`}${cell.late === undefined ? "" : `, GitHub holding the first request of ${cell.late}`}${cell.coldRead === undefined ? "" : `, a ${cell.coldRead} cold read at production's latency`}`
   );
   const envelopes = envelopesOf(cell);
   let published: PublishedEnvelope[] = [];
@@ -4367,7 +4364,7 @@ function negativeControls(
     (value) => coldReadProblems(figuresOf(value)),
     (problem) => problem.startsWith("commit_pulls peaked at 8 in flight, want at least")
   );
-  const hungCell = "c9m-commit-pulls-head";
+  const hungCell = "c9m-compare-head";
   const hungElapsed = loadCell(hungCell)?.reads[0]?.request?.elapsed_ms;
   plant(
     `${hungCell}'s request line with elapsed_ms moved to ${answerBoundMs + 1}`,
@@ -4376,9 +4373,11 @@ function negativeControls(
     (value) => answerBoundProblems(numberOf(value)),
     (problem) => problem.includes("(elapsed_ms), past")
   );
-  for (const kind of hangKinds) {
-    const id = `c9m-${kind}-head`;
-    const hang = hangOf(kind, manifest);
+  const hungCells: readonly (readonly [string, Hang])[] = [
+    ...hangKinds.map((kind) => [`c9m-${kind}-head`, hangOf(kind, manifest)] as const),
+    ...lateKinds.map((kind) => [`c9r-${kind}-head`, lateOf(kind, manifest)] as const),
+  ];
+  for (const [id, hang] of hungCells) {
     const [read] = diagnosedOfCell(id);
     const lines = linesOfCell(id);
     const hungLogId = read?.log_id ?? "";
@@ -4392,9 +4391,10 @@ function negativeControls(
               : line
           );
     const judged = (value: JsonValue) =>
-      hungCauseProblems(objectsOf(value), hungLogId, hang.causes, hang.chained);
+      hungCauseProblems(objectsOf(value), hungLogId, hang.causes);
+    const bounds = [...new Set(hang.causes.flatMap((cause) => cause.errors))];
     plant(
-      `${id}'s log with its cause lines of the route GitHub never answered naming another dependency`,
+      `${id}'s log with its cause lines of the route GitHub held naming another dependency`,
       [id],
       hungLines((line) => ({ ...line, dependency: "the pull request heads stored at a commit" })),
       judged,
@@ -4405,9 +4405,10 @@ function negativeControls(
       [id],
       hungLines((line) => ({
         ...line,
-        error: textOf(line.error)
-          .replaceAll(githubDeadlineText, "status 500")
-          .replaceAll(ownDeadlineText, "status 500"),
+        error: bounds.reduce(
+          (error, bound) => error.replaceAll(bound, "status 500"),
+          textOf(line.error)
+        ),
       })),
       judged,
       (problem) => problem.includes("holds none of")
@@ -4795,6 +4796,7 @@ function report(): number {
     `The ${controlDelayMs} ms delay on each commit-pulls request of cells 3, 4 and 6 is a stated control, not a GitHub latency.`,
     `The ${historyLatencyMs} ms latency on each history call of cells 9a, 9b, 9c and 9q is the slowest compare page timed for pull request 10241's 6,829-commit history; every other read keeps its own cost and is timed at no measured latency.`,
     "Cell 9m's fake GitHub holds each request of the route it never answers until its caller goes away, and its servers keep production's GitHub settings (githubapp.RequestTimeout 20 s, three tries a page).",
+    "Cell 9r's fake GitHub holds the first request of its route until its caller goes away and answers a page's two retries 502, at the same settings.",
     ...(calibration === null
       ? []
       : [

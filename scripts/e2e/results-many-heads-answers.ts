@@ -1059,8 +1059,7 @@ function hungCauseText(cause: HungCause): string {
 export function hungCauseProblems(
   lines: readonly LogFields[],
   logId: string,
-  causes: readonly HungCause[],
-  chained: readonly string[]
+  causes: readonly HungCause[]
 ): string[] {
   const mine = causeLinesOf(lines, logId);
   const problems: string[] = [];
@@ -1080,15 +1079,6 @@ export function hungCauseProblems(
         `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${textOf(named[0]?.error)}`
       );
     }
-  }
-  const cut = mine.some(
-    (line) =>
-      chained.includes(textOf(line.dependency)) && textOf(line.error).includes(githubDeadlineText)
-  );
-  if (chained.length > 0 && !cut) {
-    problems.push(
-      `no cause line of ${chained.join(" or ")} holds "${githubDeadlineText}": the read's deadline cut none of its calls one after another`
-    );
   }
   return problems;
 }

@@ -222,6 +222,14 @@ func (e *historyStoppedError) Error() string {
 
 func (e *historyStoppedError) Unwrap() error { return e.cause }
 
+// HistoryCut reports whether err holds a history read that its history deadline stopped while its
+// caller still waited (WithHistoryDeadline). Only a results read's contexts carry that deadline, so
+// a history cut is a results read's alone: an intake's or a reconcile's failed history never is one.
+func HistoryCut(err error) bool {
+	var stopped *historyStoppedError
+	return errors.As(err, &stopped)
+}
+
 type historyMeterKey struct{}
 
 type historyMeter struct {
@@ -476,7 +484,9 @@ func historyOutcome(repo string, number int, options historyOptions, err error) 
 // answers and work under way, including an omitted base SHA resolved by the holder's matching
 // pull-request payload. Different explicit bases, proofs and token routes remain separate.
 // A read whose own context ends is abandoned; a waiting caller tries again on its own context.
-// A history deadline (WithHistoryDeadline) instead leaves an incomplete answer.
+// A read its history deadline (WithHistoryDeadline) stopped is kept for the rest of the holder's
+// request as that stop, never as a whole history: each later caller of the key gets the same
+// error, which HistoryCut still reports, and no process memo (CommitHistories) keeps any of it.
 // A count-bearing payload belongs to its captured history answer. The route lookup below only
 // locates that answer for a later pull-request refresh; a history reuses it only when the
 // captured head, base and attribution proof agree.

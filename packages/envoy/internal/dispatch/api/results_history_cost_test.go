@@ -25,12 +25,15 @@ import (
 )
 
 type historyPull struct {
-	number        int
-	title, body   string
-	baseRef, base string
-	commits       []historyCommit
-	pages         [][]byte
+	number         int
+	title, body    string
+	baseRef, base  string
+	commits        []historyCommit
+	pages          [][]byte
+	closed, merged bool
 }
+
+func (p *historyPull) mergeCommit() string { return fmt.Sprintf("d%03x%036x", p.number, 0) }
 
 type historyCommit struct {
 	sha, message string
@@ -73,9 +76,15 @@ func (p *historyPull) payload(counted bool) map[string]any {
 	answer := map[string]any{
 		"number": p.number, "title": p.title, "body": p.body,
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", parityRepo, p.number),
-		"state":    "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z",
+		"state":    "open", "merged": p.merged, "updated_at": "2026-11-05T07:15:08Z",
 		"head": map[string]any{"ref": "legion/x", "sha": p.head(), "repo": map[string]any{"full_name": parityRepo}},
 		"base": map[string]any{"ref": p.baseRef, "sha": p.base, "repo": map[string]any{"full_name": parityRepo}},
+	}
+	if p.closed || p.merged {
+		answer["state"] = "closed"
+	}
+	if p.merged {
+		answer["merged_at"], answer["merge_commit_sha"] = "2026-11-04T07:15:08Z", p.mergeCommit()
 	}
 	if counted {
 		answer["commits"] = len(p.commits)
@@ -716,14 +725,14 @@ func TestTheHistoryMemoAnswersEveryCredentialAlike(t *testing.T) {
 	}
 }
 
-// TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile: a writer's read of a result commit
-// GitHub names an unannounced pull request for, of 300 commits whose tenth trailers the issue, whose
-// comparison GitHub holds past the results read's GitHub deadline: the history stops there, writing
-// its line, the read answers the result not known, and the writer stores the row incomplete and
-// unread. The delivery reconcile's refresh, under no such deadline, reads the history whole and
-// stores the row with its marker and keys, and the next read answers from that row with no call of
-// the history.
-func TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile(t *testing.T) {
+// TestAHistoryStoppedAtTheDeadlineStoresNothingAndTheNextReadReadsItWhole: a writer's read of a
+// result commit GitHub names an unannounced pull request for, of 300 commits whose tenth trailers
+// the issue, whose comparison GitHub holds past the results read's GitHub deadline: the history
+// stops there, writing its line, the read answers the result not known, and the writer stores no
+// row of the pull request, releases its claim and records no answered read. Once GitHub answers,
+// the next writer's read reads the history whole, answers at the pull request, and stores the row
+// with its marker and keys, and a third read answers from that row with no call of the history.
+func TestAHistoryStoppedAtTheDeadlineStoresNothingAndTheNextReadReadsItWhole(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(historyClockStart)
 	rig := newHistoryRig(t, fixtureAppPEM(t), "STOP", onTheClock(clock, 0))
@@ -741,26 +750,63 @@ func TestAHistoryStoppedAtTheDeadlineConvergesThroughTheReconcile(t *testing.T) 
 	if line := wantHistoryStops(t, rig.logged, 1)[0]; !strings.Contains(line, "number=62") {
 		t.Errorf("the line of the stopped history names another pull request than #62: %s", line)
 	}
-	if row := readStoredHistoryRow(t, database, 62); row.complete || row.marked || row.checked {
-		t.Errorf("the writer stored #62 %s, want it incomplete and unread, for the reconcile to read", row)
-	}
+	wantNoHistoryRow(t, database, 62)
+	wantNothingRecordedAt(t, rig.discoveryRig, unheadedCommit)
 	rig.histories.letGo()
-	reconcileUntil(t, rig.stack.rig.deps, database, "the reconcile to store #62 whole", func() (storedHistoryRow, bool) {
-		row := readStoredHistoryRow(t, database, 62)
-		return row, row.complete && row.marked && row.keysAt(unheadedCommit)
-	})
+	atPull := model.CommitAtBasis + fmt.Sprintf(" pull request 62 at %.7s", unheadedCommit)
 	before := rig.histories.snapshot()
-	read, _ = rig.read(t, discoveryWriter, "the read after the reconcile")
-	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+fmt.Sprintf(" pull request 62 at %.7s", unheadedCommit))
+	read, _ = rig.read(t, discoveryWriter, "the read once GitHub answers")
+	rig.wantStands(t, read, "k1", passAtUnheaded, atPull)
+	if made := rig.histories.since(before); made[historyRoute(parityCompare, 62)] != 2 {
+		t.Errorf("the read once GitHub answers asked GitHub %v, want #62's history read whole", made)
+	}
+	if row := readStoredHistoryRow(t, database, 62); !row.complete || !row.marked || !row.keysAt(unheadedCommit) || row.issue != rig.issue {
+		t.Errorf("the read once GitHub answers stored #62 %s, want it credited to %s, complete, marked and with its keys", row, rig.issue)
+	}
+	before = rig.histories.snapshot()
+	read, _ = rig.read(t, discoveryWriter, "the third read")
+	rig.wantStands(t, read, "k1", passAtUnheaded, atPull)
 	if made := rig.histories.since(before); historyCalls(made, 62) != 0 {
-		t.Errorf("the read after the reconcile asked GitHub %v, want no call of #62's history", made)
+		t.Errorf("the third read asked GitHub %v, want no call of #62's history", made)
+	}
+}
+
+func historyRowCount(t *testing.T, database *store.Store, number int) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select count(*) from pull_request_heads where lower(repo) = lower($1) and number = $2`, parityRepo, number).Scan(&count); err != nil {
+		t.Fatalf("count the rows of %s#%d: %v", parityRepo, number, err)
+	}
+	return count
+}
+
+func wantNoHistoryRow(t *testing.T, database *store.Store, number int) {
+	t.Helper()
+	if count := historyRowCount(t, database, number); count != 0 {
+		t.Errorf("the read stored %d rows of %s#%d, want none: a history its deadline stopped stores nothing", count, parityRepo, number)
+	}
+}
+
+func wantNothingRecordedAt(t *testing.T, rig *discoveryRig, sha string) {
+	t.Helper()
+	if held := rig.served.commitPulls.Held(parityRepo, sha, rig.clock.now()); held != delivery.CommitPullUnheld {
+		t.Errorf("after the stopped read %s is held %v, want its claim released", sha, held)
+	}
+	answered, err := delivery.AnsweredCommitPulls(t.Context(), rig.stack.rig.database.Pool, []string{sha}, rig.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the stopped read recorded %v answered for every process, want nothing recorded", answered)
 	}
 }
 
 // TestASlotWaitShortensTheHistoryDeadline: a writer's read that waits for a results slot first,
 // every slot of the process taken, arms its GitHub deadline as it starts to wait. The wait takes
 // 10 s of the server's clock. Its history read, held at GitHub, then stops once the clock is 20 s
-// past the moment it started, the deadline less the wait, and its line names the wait.
+// past the moment it started, the deadline less the wait, its line names the wait, and the writer
+// stores no row of the pull request.
 func TestASlotWaitShortensTheHistoryDeadline(t *testing.T) {
 	t.Parallel()
 	const wait = 10 * time.Second
@@ -796,12 +842,14 @@ func TestASlotWaitShortensTheHistoryDeadline(t *testing.T) {
 	if got, _ := horizontest.Field(line, "results_slot_wait_ms"); got != strconv.FormatInt(wait.Milliseconds(), 10) {
 		t.Errorf("the line of the stopped history names a results slot wait of %q ms, want %d: %s", got, wait.Milliseconds(), line)
 	}
+	wantNoHistoryRow(t, rig.stack.rig.database, 62)
 }
 
 // TestARecordedResultsHistoryReadStopsAtItsDeadline: a result recorded at the head of a pull request
 // of 300 commits Dispatch holds no row of reads it through (readThroughPullRequests), whose
 // comparison GitHub holds past the read-through's GitHub deadline: the record answers once the
-// deadline passes, and leaves the pull request's row incomplete and unread for the reconcile.
+// deadline passes and stores no row of the pull request, and once GitHub answers, a results read
+// reads the history whole and compares with the pull request.
 func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(historyClockStart)
@@ -824,8 +872,13 @@ func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 	if response := testwait.Receive(t, "the record's answer", recorded); response.Code != http.StatusCreated {
 		t.Fatalf("record k1's pass: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if row := readStoredHistoryRow(t, rig.stack.rig.database, 62); row.complete || row.checked {
-		t.Errorf("the read-through stored #62 %s, want it incomplete and unread, for the reconcile to read whole", row)
+	wantNoHistoryRow(t, rig.stack.rig.database, 62)
+	rig.histories.letGo()
+	before := rig.histories.snapshot()
+	read, _ := rig.read(t, discoveryWriter, "the results read once GitHub answers")
+	wantComparedWith(t, read, "k1", fmt.Sprintf("pull request 62 at %.7s", unheadedCommit))
+	if made := rig.histories.since(before); made[historyRoute(parityCompare, 62)] != 2 {
+		t.Errorf("the results read asked GitHub %v, want #62's history read whole", made)
 	}
 }
 
