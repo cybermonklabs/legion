@@ -1,0 +1,291 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+)
+
+const (
+	ordinaryGradeRateLimit      = 15000
+	ordinaryGradeReserveFloor   = 5000
+	ordinaryGradeWriterCeiling  = 2000
+	ordinaryGradeInFlightLimit  = 4
+	ordinaryGradeForwardTimeout = 30 * time.Second
+	ordinaryGradeResetGuard     = 5 * time.Second
+)
+
+// OrdinaryGradeRateReading comes from an authenticated GitHub core rate reading for the exact
+// installation. ObservedAt is the upstream observation time and ResetAt identifies its rate window.
+type OrdinaryGradeRateReading struct {
+	InstallationID int64
+	ResetAt        time.Time
+	ObservedAt     time.Time
+	Remaining      int
+}
+
+// OrdinaryGradeBudgetLease permits one forward. Use Deadline for the request and its response body.
+// The slot stays occupied until FinishOrdinaryGradeBudget records completion, even after Deadline.
+type OrdinaryGradeBudgetLease struct {
+	Deadline       time.Time
+	installationID int64
+	id             int64
+}
+
+// OrdinaryGradeBudgetError identifies a policy refusal by Reason: unverified_rate, reserve_floor,
+// writer_ceiling or in_flight.
+type OrdinaryGradeBudgetError struct {
+	Reason string
+}
+
+func (e *OrdinaryGradeBudgetError) Error() string {
+	return "ordinary grade GitHub budget: " + e.Reason
+}
+
+type ordinaryGradeBudget struct {
+	resetAt        time.Time
+	observedAt     time.Time
+	lastFinishedAt *time.Time
+	remaining      int
+	forwards       int
+	closed         bool
+}
+
+func lockOrdinaryGradeBudget(ctx context.Context, tx pgx.Tx, installationID int64) (ordinaryGradeBudget, error) {
+	var budget ordinaryGradeBudget
+	err := tx.QueryRow(ctx, `
+		select reset_at, observed_at, last_finished_at, remaining, forwards, closed
+		from ordinary_grade_budgets where installation_id = $1 for update`, installationID,
+	).Scan(&budget.resetAt, &budget.observedAt, &budget.lastFinishedAt, &budget.remaining, &budget.forwards, &budget.closed)
+	return budget, err
+}
+
+func ordinaryGradeBudgetClockAndActive(ctx context.Context, tx pgx.Tx, installationID int64) (time.Time, int, error) {
+	var now time.Time
+	var active int
+	err := tx.QueryRow(ctx, `select clock_timestamp(), count(*) from ordinary_grade_budget_leases where installation_id = $1`, installationID).Scan(&now, &active)
+	return now, active, err
+}
+
+func (reading OrdinaryGradeRateReading) valid() bool {
+	return reading.InstallationID > 0 && reading.Remaining >= 0 && reading.Remaining <= ordinaryGradeRateLimit &&
+		!reading.ObservedAt.IsZero() && reading.ResetAt.Nanosecond() == 0 &&
+		reading.ObservedAt.Before(reading.ResetAt) && !reading.ObservedAt.Before(reading.ResetAt.Add(-time.Hour))
+}
+
+func (reading OrdinaryGradeRateReading) currentAt(now time.Time) bool {
+	return !reading.ObservedAt.After(now) && now.Before(reading.ResetAt)
+}
+
+// SeedOrdinaryGradeBudget opens a rate window from trusted installation evidence. In an open
+// window a standalone reading may omit any previous reservation, so it can only lower the
+// allowance and is discounted by the number already reserved. Rollover requires all previous
+// forwards to have finished and a reading after their completion and the prior reset.
+func (s *Store) SeedOrdinaryGradeBudget(ctx context.Context, reading OrdinaryGradeRateReading) error {
+	if !reading.valid() {
+		return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+	}
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into ordinary_grade_budgets (installation_id, reset_at, observed_at, remaining)
+			values ($1, $2, $3, $4) on conflict (installation_id) do nothing`,
+			reading.InstallationID, reading.ResetAt, reading.ObservedAt, reading.Remaining); err != nil {
+			return err
+		}
+		budget, err := lockOrdinaryGradeBudget(ctx, tx, reading.InstallationID)
+		if err != nil {
+			return err
+		}
+		now, active, err := ordinaryGradeBudgetClockAndActive(ctx, tx, reading.InstallationID)
+		if err != nil {
+			return err
+		}
+		if !reading.currentAt(now) || now.Before(budget.observedAt) {
+			return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+		}
+		if reading.ResetAt.Equal(budget.resetAt) {
+			if budget.closed {
+				return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+			}
+			remaining := min(budget.remaining, max(0, reading.Remaining-budget.forwards))
+			_, err := tx.Exec(ctx, `
+				update ordinary_grade_budgets set remaining = $2, observed_at = greatest(observed_at, $3)
+				where installation_id = $1`, reading.InstallationID, remaining, reading.ObservedAt)
+			return err
+		}
+		if reading.ResetAt.Before(budget.resetAt) || reading.ObservedAt.Before(budget.resetAt) ||
+			(budget.lastFinishedAt != nil && !reading.ObservedAt.After(*budget.lastFinishedAt)) {
+			return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+		}
+		if active != 0 {
+			return &OrdinaryGradeBudgetError{Reason: "in_flight"}
+		}
+		_, err = tx.Exec(ctx, `
+			update ordinary_grade_budgets set reset_at = $2, observed_at = $3, remaining = $4,
+				forwards = 0, closed = false, last_finished_at = null where installation_id = $1`,
+			reading.InstallationID, reading.ResetAt, reading.ObservedAt, reading.Remaining)
+		return err
+	})
+}
+
+// ReadOrdinaryGradeBudget reports the writer's current allowance for an
+// installation with a seeded rate window. Each forward still needs a reservation.
+func (s *Store) ReadOrdinaryGradeBudget(ctx context.Context, installationID int64) (remaining, writerRemaining int, err error) {
+	err = s.Pool.QueryRow(ctx, `
+		with db as (select clock_timestamp() as checked_at)
+		select remaining, $2::int - forwards
+		from ordinary_grade_budgets, db
+		where installation_id = $1 and not closed
+			and checked_at >= observed_at and checked_at < reset_at - $3::double precision * interval '1 second'`,
+		installationID, ordinaryGradeWriterCeiling, ordinaryGradeResetGuard.Seconds()).Scan(&remaining, &writerRemaining)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+	}
+	return remaining, writerRemaining, err
+}
+
+// ReserveOrdinaryGradeBudget spends a forward and holds a slot for one installation in one
+// transaction. Apply Deadline to the full outbound operation and settle the lease even if that
+// deadline passes before the caller can start. Each HTTP attempt needs its own lease.
+func (s *Store) ReserveOrdinaryGradeBudget(ctx context.Context, installationID int64) (OrdinaryGradeBudgetLease, error) {
+	return s.reserveOrdinaryGradeBudget(ctx, installationID, nil)
+}
+
+// ReserveOrdinaryGradeObservationBudget orders a leg's authorization and debit
+// against admission replacement. The caller sends only after this transaction commits.
+func (s *Store) ReserveOrdinaryGradeObservationBudget(ctx context.Context, installationID int64, observation OrdinaryGradeObservationReservation) (OrdinaryGradeBudgetLease, error) {
+	if observation.id == "" || observation.Admission.InstallationID != installationID {
+		return OrdinaryGradeBudgetLease{}, ordinarygrade.ErrForwardDenied
+	}
+	return s.reserveOrdinaryGradeBudget(ctx, installationID, &observation)
+}
+
+func (s *Store) reserveOrdinaryGradeBudget(ctx context.Context, installationID int64, observation *OrdinaryGradeObservationReservation) (OrdinaryGradeBudgetLease, error) {
+	lease := OrdinaryGradeBudgetLease{installationID: installationID}
+	var refusal error
+	reserve := func(tx pgx.Tx) error {
+		budget, err := lockOrdinaryGradeBudget(ctx, tx, installationID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+		}
+		if err != nil {
+			return err
+		}
+		sampleStarted := time.Now()
+		now, active, err := ordinaryGradeBudgetClockAndActive(ctx, tx, installationID)
+		if err != nil {
+			return err
+		}
+		if budget.closed || now.Before(budget.observedAt) {
+			return &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+		}
+		life := min(ordinaryGradeForwardTimeout, budget.resetAt.Add(-ordinaryGradeResetGuard).Sub(now))
+		if life <= 0 {
+			refusal = &OrdinaryGradeBudgetError{Reason: "unverified_rate"}
+			_, err := tx.Exec(ctx, `update ordinary_grade_budgets set closed = true where installation_id = $1`, installationID)
+			return err
+		}
+		if observation != nil {
+			var held bool
+			if err := tx.QueryRow(ctx, `select exists (select from ordinary_grade_observations
+				where admission_id = $1 and observation_id = $2 and reservation_id = $3 and expires_at = $4 and expires_at > $5)`,
+				observation.Scope.AdmissionID, observation.Scope.ObservationID, observation.id, observation.ExpiresAt, now).Scan(&held); err != nil {
+				return err
+			}
+			if !held {
+				return ordinarygrade.ErrForwardDenied
+			}
+			life = min(life, observation.ExpiresAt.Sub(now))
+		}
+		switch {
+		case budget.remaining <= ordinaryGradeReserveFloor:
+			return &OrdinaryGradeBudgetError{Reason: "reserve_floor"}
+		case budget.forwards >= ordinaryGradeWriterCeiling:
+			return &OrdinaryGradeBudgetError{Reason: "writer_ceiling"}
+		case active >= ordinaryGradeInFlightLimit:
+			return &OrdinaryGradeBudgetError{Reason: "in_flight"}
+		}
+		if _, err := tx.Exec(ctx, `
+			update ordinary_grade_budgets set forwards = forwards + 1, remaining = remaining - 1
+			where installation_id = $1`, installationID); err != nil {
+			return err
+		}
+		lease.Deadline = sampleStarted.Add(life)
+		return tx.QueryRow(ctx, `
+			insert into ordinary_grade_budget_leases (installation_id, forward_number, earlier_active, forward_deadline)
+			values ($1, $2, $3, $4) returning id`, installationID, budget.forwards+1, active, now.Add(life)).Scan(&lease.id)
+	}
+	var err error
+	if observation == nil {
+		err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, reserve)
+	} else {
+		err = s.withCurrentOrdinaryGradeAdmission(ctx, observation.Scope.AdmissionID, func(tx pgx.Tx, current ordinarygrade.InstallAdmission) error {
+			if current != observation.Admission {
+				return ordinarygrade.ErrForwardDenied
+			}
+			return reserve(tx)
+		})
+	}
+	if err != nil {
+		if lease.id != 0 {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			err = errors.Join(err, s.FinishOrdinaryGradeBudget(cleanup, lease, nil))
+		}
+		return OrdinaryGradeBudgetLease{}, err
+	}
+	if refusal != nil {
+		return OrdinaryGradeBudgetLease{}, refusal
+	}
+	return lease, nil
+}
+
+// FinishOrdinaryGradeBudget releases a slot without refund after the outbound operation and
+// body have ended. Pass nil without usable rate headers, including a failed forward. A reading
+// must come from this forward and can only lower its own installation and window's allowance.
+// Repeating settlement has no effect. A lost worker's slot requires definitive completion evidence
+// before an operator can clear it. An outstanding slot prevents the next window from opening.
+func (s *Store) FinishOrdinaryGradeBudget(ctx context.Context, lease OrdinaryGradeBudgetLease, reading *OrdinaryGradeRateReading) error {
+	if lease.id <= 0 || lease.installationID <= 0 {
+		return errors.New("invalid ordinary grade budget lease")
+	}
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		budget, err := lockOrdinaryGradeBudget(ctx, tx, lease.installationID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var forwardNumber, earlierActive int
+		err = tx.QueryRow(ctx, `
+			delete from ordinary_grade_budget_leases where installation_id = $1 and id = $2
+			returning forward_number, earlier_active`, lease.installationID, lease.id).Scan(&forwardNumber, &earlierActive)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var now time.Time
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+			return err
+		}
+		if !budget.closed && reading != nil && reading.InstallationID == lease.installationID &&
+			reading.ResetAt.Equal(budget.resetAt) && reading.valid() && reading.currentAt(now) {
+			possiblyUncounted := earlierActive + budget.forwards - forwardNumber
+			budget.remaining = min(budget.remaining, max(0, reading.Remaining-possiblyUncounted))
+			if reading.ObservedAt.After(budget.observedAt) {
+				budget.observedAt = reading.ObservedAt
+			}
+		}
+		_, err = tx.Exec(ctx, `
+			update ordinary_grade_budgets set remaining = $2, observed_at = $3, last_finished_at = greatest(last_finished_at, $4)
+			where installation_id = $1`, lease.installationID, budget.remaining, budget.observedAt, now)
+		return err
+	})
+}

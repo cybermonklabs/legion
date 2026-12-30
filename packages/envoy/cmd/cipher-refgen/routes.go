@@ -59,9 +59,9 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 		if !ok || !strings.HasPrefix(method.Sel.Name, "Method") {
 			return nil, fmt.Errorf("%s: a route's method is an http.Method constant", src.at(row))
 		}
-		pattern, ok := strLit(row.Elts[1])
+		pattern, ok := src.routePattern(row.Elts[1], map[string]bool{})
 		if !ok {
-			return nil, fmt.Errorf("%s: a route's pattern is a string literal", src.at(row))
+			return nil, fmt.Errorf("%s: a route's pattern is a string literal or a concatenation of string constants", src.at(row))
 		}
 		call, ok := row.Elts[2].(*ast.CallExpr)
 		if !ok || len(call.Args) == 0 {
@@ -218,7 +218,7 @@ func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s: authenticate has no case for %s, %s's authentication", g.src.at(authenticate), constant, r.Wrapper)
 		}
-		info, err := g.collect(g.src.fileOf(authenticate), &ast.BlockStmt{List: cc.Body}, authenticate.Type.Params)
+		info, err := g.collect(g.src.fileOf(authenticate), &ast.BlockStmt{List: cc.Body}, authenticate.Type.Params, false)
 		if err != nil {
 			return nil, err
 		}
@@ -246,7 +246,7 @@ func (g *graph) stepRefusals(name string) ([]outcome, error) {
 	case fn == nil:
 		return nil, fmt.Errorf("%s declares no %s", apiDir, name)
 	}
-	info, err := g.collect(g.src.fileOf(fn), fn.Body, fn.Type.Params)
+	info, err := g.collectFunc(fn)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +379,11 @@ type funcInfo struct {
 	declared map[string]string
 }
 
-func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (funcInfo, error) {
+func (g *graph) collectFunc(fn *ast.FuncDecl) (funcInfo, error) {
+	return g.collect(g.src.fileOf(fn), fn.Body, fn.Type.Params, ordinaryGradeForwarder(g.src.dir, fn))
+}
+
+func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList, forwardsOrdinaryGrade bool) (funcInfo, error) {
 	info := funcInfo{assigned: map[string][]ast.Expr{}, opaque: map[string]bool{}, declared: map[string]string{}}
 	if params != nil {
 		for _, field := range params.List {
@@ -470,6 +474,9 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 		case *ast.SelectorExpr:
 			switch {
 			case fun.Sel.Name == "WriteHeader":
+				if forwardsOrdinaryGrade && ordinaryGradeForwardStatus(call) {
+					return true
+				}
 				s.kind = siteSuccess
 			case fun.Sel.Name == "Get" && isQueryCall(fun.X) && len(call.Args) == 1:
 				name, ok := strLit(call.Args[0])
@@ -731,7 +738,7 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", s.at, err)
 			}
-			calleeInfo, err := cg.collect(cg.src.fileOf(callee), callee.Body, callee.Type.Params)
+			calleeInfo, err := cg.collectFunc(callee)
 			if err != nil {
 				return nil, err
 			}
@@ -848,7 +855,7 @@ func (g *graph) handlerOutcomes(r route) ([]outcome, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := hg.collect(hg.src.fileOf(fn), fn.Body, fn.Type.Params)
+	info, err := hg.collectFunc(fn)
 	if err != nil {
 		return nil, err
 	}

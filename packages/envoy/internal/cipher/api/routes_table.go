@@ -575,6 +575,24 @@ func routes() []apiRoute {
 		// see (one its own credential does not name, or whose list no longer holds its person),
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
+		// Verify and record a Linux grading installation from its experiment identity, resolved
+		// workflow pins and exact push. Requires a configured installation verifier.
+		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
+		// List verified installations and their scheduled observation tickets, cutoffs and read
+		// budgets. With exactly one admission, observation and previous query parameter, resume
+		// that installation from the previous closed observation. Requires the configured writer.
+		{http.MethodGet, ordinaryInstallRoute, sessionAuth((*server).ordinaryGradeInstalls)},
+		// Read candidate workflow runs for the named admission and observation. The start and end
+		// query parameters are RFC 3339 timestamps. Requires the configured writer.
+		{http.MethodGet, ordinaryObservationRoute + "/runs", sessionAuth((*server).ordinaryGradeRuns)},
+		// Read the current migration clearance for the exact admission and observation. The
+		// expiry is null when no clearance is active. Requires the configured writer.
+		{http.MethodGet, ordinaryObservationRoute + "/activation", sessionAuth((*server).ordinaryGradeActivation)},
+		// Read the GitHub resource permitted by the named admission and observation. Requires the
+		// configured writer. A validated response is 200 with JSON, plain text or a ZIP archive
+		// according to the resource. A verified deleted ref or missing artifact can return an
+		// empty 404, and an expired artifact can return an empty 410.
+		{http.MethodGet, ordinaryObservationRoute + "/github/{path...}", sessionAuth((*server).ordinaryGradeGitHub)},
 		// Cancel a pending request of the same owner. A body also checks the caller's session
 		// when known. The read's private-project refusals apply.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},

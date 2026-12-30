@@ -1,0 +1,402 @@
+package store_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func claimObservationInstall(t *testing.T, st *store.Store, claim ordinarygrade.InstallClaim) ordinarygrade.InstallAdmission {
+	t.Helper()
+	admission, err := st.ClaimOrdinaryGradeInstall(t.Context(), claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admission
+}
+
+func observationScope(admission ordinarygrade.InstallAdmission) ordinarygrade.ForwardScope {
+	install := admission.Install
+	return ordinarygrade.ForwardScope{
+		AdmissionID: admission.AdmissionID, ExperimentID: install.ExperimentID,
+		Repository: install.Repository, RepositoryID: install.RepositoryID, Ref: install.Ref,
+		WorkflowID: install.WorkflowID, CallerPath: install.CallerPath, CallerBlob: install.CallerBlob,
+		ProtectedWorkflow: admission.ProtectedWorkflow, ProtectedWorkflowRef: admission.ProtectedWorkflowRef,
+		WorkflowSHA: install.WorkflowSHA, Cutoff: install.Push.At().Add(time.Minute),
+		Boundary: ordinarygrade.ForwardPush{
+			ID: strconv.FormatInt(install.Push.EventID, 10), Before: install.Push.Before, After: install.Push.After,
+			Type: admission.EventType, At: install.Push.At(),
+		},
+		BoundaryPosition:        1,
+		VerifiedCallerRevisions: map[string]string{install.Push.After: install.CallerBlob},
+		GradingImages:           []string{install.GradingImage},
+	}
+}
+
+func makeObservation(t *testing.T, st *store.Store, admission ordinarygrade.InstallAdmission) store.OrdinaryGradeObservation {
+	t.Helper()
+	scope := observationScope(admission)
+	expires := ordinaryBudgetNow(t, st).Add(time.Minute)
+	obs, err := st.CreateOrdinaryGradeObservation(t.Context(), scope, expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs.Scope.ObservationID == "" || !obs.ExpiresAt.Equal(expires) {
+		t.Fatalf("created observation has ID %q and expiry %v, want a generated ID and %v", obs.Scope.ObservationID, obs.ExpiresAt, expires)
+	}
+	scope.ObservationID = obs.Scope.ObservationID
+	if !reflect.DeepEqual(scope, obs.Scope) {
+		t.Fatalf("created scope = %+v, want %+v", obs.Scope, scope)
+	}
+	return obs
+}
+
+func reserveObservation(t *testing.T, st *store.Store, scope ordinarygrade.ForwardScope) store.OrdinaryGradeObservationReservation {
+	t.Helper()
+	lease, err := st.ReserveOrdinaryGradeObservation(t.Context(), scope.AdmissionID, scope.ObservationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lease
+}
+
+func requireObservationDenied(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, ordinarygrade.ErrForwardDenied) {
+		t.Fatalf("observation error = %v, want a forward denial", err)
+	}
+}
+
+func observationSuccessor(t *testing.T, lease store.OrdinaryGradeObservationReservation, target string, answer any) []byte {
+	t.Helper()
+	f, err := ordinarygrade.NewForward(lease.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	permit, err := f.Authorize(lease.Envelope, ordinarygrade.ForwardRequest{
+		AdmissionID: lease.Scope.AdmissionID, ObservationID: lease.Scope.ObservationID,
+		Method: http.MethodGet, Target: "/repos/" + lease.Scope.Repository + target, StartedAt: lease.Scope.Cutoff,
+	})
+	if err != nil {
+		t.Fatalf("authorize fixture request %q: %v", target, err)
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, filtered, err := f.Observe(lease.Envelope, permit, ordinarygrade.ForwardResponse{Status: http.StatusOK, Body: body})
+	if err != nil || filtered.Status != http.StatusOK || bytes.Equal(next, lease.Envelope) {
+		t.Fatalf("observe fixture request %q: successor bytes %d, status %d, error %v", target, len(next), filtered.Status, err)
+	}
+	return next
+}
+
+func observationActivity(scope ordinarygrade.ForwardScope) (string, []map[string]any) {
+	push := scope.Boundary
+	return "/activity?ref=" + scope.Ref + "&per_page=100", []map[string]any{{
+		"id": push.ID, "ref": scope.Ref, "before": push.Before, "after": push.After,
+		"activity_type": push.Type, "timestamp": push.At,
+	}}
+}
+
+func closeObservationActivity(t *testing.T, st *store.Store, scope ordinarygrade.ForwardScope) []byte {
+	t.Helper()
+	activityTarget, activity := observationActivity(scope)
+	var next []byte
+	for _, step := range []struct {
+		target string
+		answer any
+	}{
+		{activityTarget, activity},
+		{"/git/ref/" + strings.TrimPrefix(scope.Ref, "refs/"), map[string]any{
+			"ref": scope.Ref, "object": map[string]any{"type": "commit", "sha": scope.Boundary.After},
+		}},
+		{activityTarget, activity},
+	} {
+		lease := reserveObservation(t, st, scope)
+		next = observationSuccessor(t, lease, step.target, step.answer)
+		if err := st.FinishOrdinaryGradeObservation(t.Context(), lease, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return next
+}
+
+func TestOrdinaryGradeObservationReservesOnceAcrossPools(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := testwait.Context(t)
+	peer, err := store.Open(ctx, st.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+	claim := ordinaryInstallClaim()
+	claim.InstallationID = ordinaryBudgetInstallation
+	admission := claimObservationInstall(t, st, claim)
+	first, second := makeObservation(t, st, admission), makeObservation(t, st, admission)
+	if first.Scope.ObservationID == second.Scope.ObservationID {
+		t.Fatal("two observations share an ID")
+	}
+	holder, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table ordinary_grade_observations in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		lease store.OrdinaryGradeObservationReservation
+		err   error
+	}
+	results := make(chan result, 2)
+	for _, client := range []*store.Store{st, peer} {
+		go func() {
+			lease, err := client.ReserveOrdinaryGradeObservation(ctx, admission.AdmissionID, first.Scope.ObservationID)
+			results <- result{lease, err}
+		}()
+	}
+	storetest.AwaitLockWaiters(t, peer.Pool, holder, 2)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var winner store.OrdinaryGradeObservationReservation
+	var successes int
+	for range 2 {
+		select {
+		case r := <-results:
+			if r.err != nil {
+				requireObservationDenied(t, r.err)
+				continue
+			}
+			successes++
+			winner = r.lease
+		case <-ctx.Done():
+			t.Fatalf("wait for concurrent reservations: %v", ctx.Err())
+		}
+	}
+	if successes != 1 || !bytes.Equal(winner.Envelope, first.Envelope) || !reflect.DeepEqual(winner.Scope, first.Scope) {
+		t.Fatalf("reservations succeeded %d times with observation ID %q, want one winner with its original state", successes, winner.Scope.ObservationID)
+	}
+
+	other := reserveObservation(t, peer, second.Scope)
+	seedOrdinaryBudget(t, st, ordinaryBudgetReading(t, st, 5001))
+	budget := reserveOrdinaryBudget(t, st)
+	refuseOrdinaryBudget(t, peer, "reserve_floor")
+	finishOrdinaryBudget(t, st, budget, nil)
+	if err := peer.AbortOrdinaryGradeObservation(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.ReserveOrdinaryGradeObservation(ctx, admission.AdmissionID, first.Scope.ObservationID); !errors.Is(err, ordinarygrade.ErrForwardDenied) {
+		t.Fatalf("unsettled observation reserve = %v, want denial", err)
+	}
+}
+
+func TestOrdinaryGradeObservationFinishesOnlyHeldRevision(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
+	obs := makeObservation(t, st, admission)
+	other := makeObservation(t, st, admission)
+	reserveObservation(t, st, other.Scope)
+	old := reserveObservation(t, st, obs.Scope)
+	if err := st.AbortOrdinaryGradeObservation(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	held := reserveObservation(t, st, obs.Scope)
+	if !bytes.Equal(held.Envelope, old.Envelope) {
+		t.Fatal("aborting without evidence changed the envelope")
+	}
+	target, answer := observationActivity(held.Scope)
+	successor := observationSuccessor(t, held, target, answer)
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, old, successor))
+	requireObservationDenied(t, st.AbortOrdinaryGradeObservation(ctx, old))
+	crossed := held
+	crossed.Scope.ObservationID = other.Scope.ObservationID
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, crossed, successor))
+	crossed = held
+	crossed.Envelope = append(bytes.Clone(held.Envelope), ' ')
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, crossed, successor))
+	if err := st.FinishOrdinaryGradeObservation(ctx, held, successor); err != nil {
+		t.Fatal(err)
+	}
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, successor))
+	next := reserveObservation(t, st, obs.Scope)
+	if !bytes.Equal(next.Envelope, successor) {
+		t.Fatal("the next reservation did not receive the exact committed successor")
+	}
+}
+
+func TestOrdinaryGradeObservationBindsSuccessorToHeldPredecessor(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
+	obs := makeObservation(t, st, admission)
+	other := makeObservation(t, st, admission)
+	held := reserveObservation(t, st, obs.Scope)
+	foreign := reserveObservation(t, st, other.Scope)
+	target, answer := observationActivity(held.Scope)
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, observationSuccessor(t, foreign, target, answer)))
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, []byte(`{}`)))
+	otherPredecessor := held
+	otherPredecessor.Envelope = append(bytes.Clone(held.Envelope), ' ')
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, observationSuccessor(t, otherPredecessor, target, answer)))
+
+	f, err := ordinarygrade.NewForward(held.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ordinarygrade.ForwardRequest{
+		AdmissionID: held.Scope.AdmissionID, ObservationID: held.Scope.ObservationID,
+		Method: http.MethodGet, Target: "/repos/" + held.Scope.Repository + target, StartedAt: held.Scope.Cutoff,
+	}
+	permit, err := f.Authorize(held.Envelope, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown, _, err := f.Observe(held.Envelope, permit, ordinarygrade.ForwardResponse{Status: http.StatusBadGateway})
+	if len(unknown) == 0 || !errors.Is(err, ordinarygrade.ErrForwardUnknown) {
+		t.Fatalf("failed upstream read = %d bytes, %v", len(unknown), err)
+	}
+	if err := st.FinishOrdinaryGradeObservation(ctx, held, unknown); err != nil {
+		t.Fatal(err)
+	}
+	current := reserveObservation(t, st, obs.Scope)
+	if !bytes.Equal(current.Envelope, unknown) {
+		t.Fatal("genuine error successor was not persisted")
+	}
+	_, err = f.Authorize(current.Envelope, request)
+	requireObservationDenied(t, err)
+}
+
+func TestOrdinaryGradeObservationRequiresCurrentAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		timestamp string
+	}{
+		{"superseded", "2025-01-16T03:00:00Z"},
+		{"ambiguous", "2025-01-15T02:00:00.123456Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.Open(t)
+			ctx := t.Context()
+			claim := ordinaryInstallClaim()
+			first := claimObservationInstall(t, st, claim)
+			obs := makeObservation(t, st, first)
+			queued := makeObservation(t, st, first)
+			active := makeObservation(t, st, first)
+			closeObservationActivity(t, st, obs.Scope)
+			held := reserveObservation(t, st, active.Scope)
+			target, answer := observationActivity(held.Scope)
+			next := observationSuccessor(t, held, target, answer)
+			claim.Install.OperationID = "example-next-operation"
+			claim.Install.Push.EventID++
+			claim.Install.Push.After = strings.Repeat("9", 40)
+			claim.Install.Push.Timestamp = tc.timestamp
+			second := claimObservationInstall(t, st, claim)
+			_, err := st.ReserveOrdinaryGradeObservation(ctx, first.AdmissionID, queued.Scope.ObservationID)
+			requireObservationDenied(t, err)
+			_, err = st.ReserveOrdinaryGradeObservation(ctx, second.AdmissionID, queued.Scope.ObservationID)
+			requireObservationDenied(t, err)
+			_, err = st.ReadOrdinaryGradeObservation(ctx, first.AdmissionID, obs.Scope.ObservationID)
+			requireObservationDenied(t, err)
+			_, err = st.ReadOrdinaryGradeObservation(ctx, second.AdmissionID, obs.Scope.ObservationID)
+			requireObservationDenied(t, err)
+			requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, next))
+			requireObservationDenied(t, st.AbortOrdinaryGradeObservation(ctx, held))
+			_, err = st.CreateOrdinaryGradeObservation(ctx, observationScope(first), ordinaryBudgetNow(t, st).Add(time.Minute))
+			requireObservationDenied(t, err)
+			if tc.name == "ambiguous" {
+				_, err = st.CreateOrdinaryGradeObservation(ctx, observationScope(second), ordinaryBudgetNow(t, st).Add(time.Minute))
+				requireObservationDenied(t, err)
+			} else {
+				makeObservation(t, st, second)
+			}
+		})
+	}
+}
+
+func TestOrdinaryGradeObservationExpiryAndClosedEvidence(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	admission := claimObservationInstall(t, st, ordinaryInstallClaim())
+	scope := observationScope(admission)
+	_, err := st.CreateOrdinaryGradeObservation(ctx, scope, ordinaryBudgetNow(t, st).Add(-time.Second))
+	requireObservationDenied(t, err)
+	wrongScope := scope
+	wrongScope.WorkflowID++
+	_, err = st.CreateOrdinaryGradeObservation(ctx, wrongScope, ordinaryBudgetNow(t, st).Add(time.Minute))
+	requireObservationDenied(t, err)
+	crossedImage := scope
+	crossedImage.GradingImages = []string{"registry.example/other@sha256:" + strings.Repeat("1", 64)}
+	_, err = st.CreateOrdinaryGradeObservation(ctx, crossedImage, ordinaryBudgetNow(t, st).Add(time.Minute))
+	requireObservationDenied(t, err)
+	oversized := scope
+	oversized.GradingImages = []string{"registry.example/" + strings.Repeat("x", 128<<10) + "@sha256:" + strings.Repeat("1", 64)}
+	_, err = st.CreateOrdinaryGradeObservation(ctx, oversized, ordinaryBudgetNow(t, st).Add(time.Minute))
+	requireObservationDenied(t, err)
+	before := ordinaryBudgetNow(t, st)
+	capped, err := st.CreateOrdinaryGradeObservation(ctx, scope, before.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := ordinaryBudgetNow(t, st)
+	if capped.ExpiresAt.Before(before.Add(15*time.Minute)) || capped.ExpiresAt.After(after.Add(15*time.Minute)) {
+		t.Fatalf("long ticket expires at %v, want 15 minutes after database creation", capped.ExpiresAt)
+	}
+	obs := makeObservation(t, st, admission)
+	_, err = st.ReadOrdinaryGradeObservation(ctx, scope.AdmissionID, obs.Scope.ObservationID)
+	requireObservationDenied(t, err)
+	closed := closeObservationActivity(t, st, obs.Scope)
+	closureLease := reserveObservation(t, st, obs.Scope)
+	f, err := ordinarygrade.NewForward(closureLease.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := f.RecordRunHints(closureLease.Envelope, nil, &ordinarygrade.ForwardMissingRun{ActivityID: scope.Boundary.ID})
+	if err != nil || bytes.Equal(later, closed) {
+		t.Fatalf("advance after closure: successor bytes %d, error %v", len(later), err)
+	}
+	if err := st.FinishOrdinaryGradeObservation(ctx, closureLease, later); err != nil {
+		t.Fatal(err)
+	}
+	other := makeObservation(t, st, admission)
+	held := reserveObservation(t, st, other.Scope)
+	target, answer := observationActivity(held.Scope)
+	next := observationSuccessor(t, held, target, answer)
+	tooLarge := append(bytes.Clone(next), bytes.Repeat([]byte{' '}, 4<<20)...)
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, tooLarge))
+	if _, err := st.Pool.Exec(ctx, `update ordinary_grade_observations set expires_at = clock_timestamp() - interval '1 second'
+		where observation_id in ($1, $2)`, obs.Scope.ObservationID, other.Scope.ObservationID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.ReserveOrdinaryGradeObservation(ctx, scope.AdmissionID, obs.Scope.ObservationID)
+	requireObservationDenied(t, err)
+	requireObservationDenied(t, st.FinishOrdinaryGradeObservation(ctx, held, next))
+	requireObservationDenied(t, st.AbortOrdinaryGradeObservation(ctx, held))
+	_, err = st.ReadOrdinaryGradeObservation(ctx, scope.AdmissionID, other.Scope.ObservationID)
+	requireObservationDenied(t, err)
+	frozen, err := st.ReadOrdinaryGradeObservation(ctx, scope.AdmissionID, obs.Scope.ObservationID)
+	if err != nil || !bytes.Equal(frozen.Envelope, closed) || !reflect.DeepEqual(frozen.Scope, obs.Scope) {
+		t.Fatalf("read closed evidence after forwarding expiry: scope ID %q, bytes %d, error %v", frozen.Scope.ObservationID, len(frozen.Envelope), err)
+	}
+	f, err = ordinarygrade.NewForward(frozen.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, err := f.Continuation(frozen.Envelope)
+	if err != nil || prior.Push != scope.Boundary || prior.Position != 1 || prior.Tip != scope.Boundary.After {
+		t.Fatalf("derive verified continuation: %+v, %v", prior, err)
+	}
+}

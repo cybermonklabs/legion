@@ -1,0 +1,983 @@
+package ordinarygrade
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	fixtureRoot          = "/repos/example/grades"
+	fixtureRef           = "refs/heads/runs/sample/progress"
+	fixtureActivity      = fixtureRoot + "/activity?ref=" + fixtureRef + "&per_page=100"
+	fixtureExactRef      = fixtureRoot + "/git/ref/heads/runs/sample/progress"
+	fixtureRun           = fixtureRoot + "/actions/runs/90"
+	fixtureJobs          = fixtureRun + "/attempts/2/jobs?per_page=100&page=1"
+	fixtureOrigin        = fixtureRun + "/attempts/1"
+	fixtureOriginJobs    = fixtureOrigin + "/jobs?per_page=100&page=1"
+	fixtureInventory     = fixtureRun + "/artifacts?per_page=100&page=1"
+	fixtureProducer      = fixtureRoot + "/actions/jobs/71/steps/9/logs"
+	fixturePublisher     = fixtureRoot + "/actions/jobs/72/steps/5/logs"
+	fixtureZIP           = fixtureRoot + "/actions/artifacts/81/zip"
+	fixtureCaller        = ".github/workflows/example.yml"
+	fixtureProtected     = "example/protected/.github/workflows/grade.yml"
+	fixtureProtectedPath = ".github/workflows/grade.yml"
+	fixtureProtectedRef  = "refs/tags/reviewed"
+)
+
+var (
+	fixtureBefore        = strings.Repeat("1", 40)
+	fixtureHead          = strings.Repeat("2", 40)
+	fixtureWorkflow      = strings.Repeat("a", 40)
+	fixtureMovedWorkflow = strings.Repeat("e", 40)
+	fixtureBlob          = strings.Repeat("b", 40)
+	fixtureImageDigest   = "sha256:" + strings.Repeat("c", 64)
+	fixtureImage         = "example.invalid/grader@" + fixtureImageDigest
+	fixtureZIPBody       = []byte("synthetic archive body")
+	fixtureZIPDigest     = fmt.Sprintf("%x", sha256.Sum256(fixtureZIPBody))
+	fixtureBoundary      = time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)
+	fixtureCreated       = fixtureBoundary.Add(2 * time.Second)
+	fixtureCutoff        = fixtureBoundary.Add(9 * time.Second)
+	fixtureStarted       = fixtureCutoff.Add(time.Second)
+)
+
+type forwardRig struct {
+	t        *testing.T
+	forward  *Forward
+	envelope []byte
+}
+
+func newForwardRig(t *testing.T, change func(*ForwardScope)) *forwardRig {
+	t.Helper()
+	scope := ForwardScope{
+		AdmissionID: "admit-synthetic", ObservationID: "observe-synthetic", ExperimentID: "sample",
+		Repository: "example/grades", RepositoryID: 42, Ref: fixtureRef,
+		WorkflowID: 11, CallerPath: fixtureCaller, CallerBlob: fixtureBlob,
+		ProtectedWorkflow: fixtureProtected, ProtectedWorkflowRef: fixtureProtectedRef, WorkflowSHA: fixtureWorkflow,
+		Cutoff: fixtureCutoff, Boundary: ForwardPush{ID: "100", Before: strings.Repeat("0", 40), After: fixtureBefore,
+			Type: "branch_creation", At: fixtureBoundary}, BoundaryPosition: 1,
+		VerifiedCallerRevisions: map[string]string{fixtureHead: fixtureBlob},
+		GradingImages:           []string{fixtureImage}, CopyLayout: "shared-v1", CopyBucket: "example-copies",
+		DownloadHosts: []string{"pipelines.actions.githubusercontent.com", "examplestorage.blob.core.windows.net"},
+	}
+	if change != nil {
+		change(&scope)
+	}
+	f, err := NewForward(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &forwardRig{t: t, forward: f, envelope: f.InitialEnvelope()}
+}
+
+func fixtureRequest(target string) ForwardRequest {
+	return ForwardRequest{AdmissionID: "admit-synthetic", ObservationID: "observe-synthetic", Method: "GET", Target: target, StartedAt: fixtureStarted}
+}
+
+func (r *forwardRig) permit(target string) ForwardPermit {
+	r.t.Helper()
+	p, err := r.forward.Authorize(r.envelope, fixtureRequest(target))
+	if err != nil {
+		r.t.Fatalf("authorize %s: %v", target, err)
+	}
+	return p
+}
+
+func (r *forwardRig) deny(target string) {
+	r.t.Helper()
+	if _, err := r.forward.Authorize(r.envelope, fixtureRequest(target)); !errors.Is(err, ErrForwardDenied) {
+		r.t.Fatalf("authorize %s = %v, want refusal", target, err)
+	}
+}
+
+func forwardJSON(value any) ForwardResponse {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return ForwardResponse{Status: 200, Body: data}
+}
+
+func (r *forwardRig) record(target string, response ForwardResponse) ForwardResponse {
+	r.t.Helper()
+	next, safe, err := r.forward.Observe(r.envelope, r.permit(target), response)
+	if err != nil {
+		r.t.Fatalf("observe %s: %v", target, err)
+	}
+	r.envelope = next
+	return safe
+}
+
+func fixtureActivityRow(id int, before, after, kind string, at time.Time) map[string]any {
+	return map[string]any{"id": id, "ref": fixtureRef, "before": before, "after": after, "activity_type": kind, "timestamp": at}
+}
+
+func fixtureTipRow() map[string]any {
+	return fixtureActivityRow(101, fixtureBefore, fixtureHead, "push", fixtureBoundary.Add(time.Second))
+}
+
+func fixtureBoundaryRow() map[string]any {
+	return fixtureActivityRow(100, strings.Repeat("0", 40), fixtureBefore, "branch_creation", fixtureBoundary)
+}
+
+func fixtureHint() ForwardRunHint {
+	return ForwardRunHint{RunID: 90, Attempt: 2, RepositoryID: 42, Ref: fixtureRef, Revision: fixtureHead,
+		WorkflowID: 11, Path: fixtureCaller, CreatedAt: fixtureCreated}
+}
+
+func (r *forwardRig) initialActivity() {
+	r.t.Helper()
+	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
+}
+
+func (r *forwardRig) hints(hints []ForwardRunHint, missing *ForwardMissingRun) {
+	r.t.Helper()
+	next, err := r.forward.RecordRunHints(r.envelope, hints, missing)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.envelope = next
+}
+
+func fixtureRunBody(attempt int) map[string]any {
+	repo := map[string]any{"id": 42, "full_name": "example/grades"}
+	return map[string]any{"id": 90, "run_number": 23, "run_attempt": attempt, "workflow_id": 11,
+		"path": fixtureCaller, "head_branch": "runs/sample/progress", "head_sha": fixtureHead, "event": "push",
+		"created_at": fixtureCreated, "repository": repo, "head_repository": repo, "status": "completed",
+		"conclusion": "success", "referenced_workflows": []any{map[string]any{
+			"path": fixtureProtected + "@reviewed", "ref": fixtureProtectedRef, "sha": fixtureWorkflow,
+		}}}
+}
+
+func fixtureRunWithWorkflowSHA(attempt int, sha string) map[string]any {
+	run := fixtureRunBody(attempt)
+	run["referenced_workflows"].([]any)[0].(map[string]any)["sha"] = sha
+	return run
+}
+
+func fixtureStep(number int, name string) map[string]any {
+	return map[string]any{"number": number, "name": name, "status": "completed", "conclusion": "success"}
+}
+
+func fixtureJob(id, attempt int, name string, steps ...map[string]any) map[string]any {
+	return map[string]any{"id": id, "run_id": 90, "run_attempt": attempt, "head_sha": fixtureHead,
+		"name": name, "status": "completed", "conclusion": "success", "steps": steps,
+		"check_run_url": fmt.Sprintf("https://api.github.com/repositories/42/check-runs/%d", id+100)}
+}
+
+func fixtureMerge(attempt int) map[string]any {
+	return fixtureJob(71, attempt, "grade / merge", fixtureStep(8, "Upload the grading result"),
+		fixtureStep(9, "Bind the uploaded grading result 81 sha256:"+fixtureZIPDigest))
+}
+
+func fixtureBinding(attempt int) map[string]any {
+	return map[string]any{"repository_id": 42, "ref": fixtureRef, "revision": fixtureHead, "run_id": 90,
+		"workflow_path": fixtureProtectedPath, "workflow_sha": fixtureWorkflow, "producer_attempt": attempt,
+		"check_run_id": 171, "artifact_id": 81, "artifact_zip_sha256": fixtureZIPDigest, "grading_image": fixtureImage,
+		"grading_image_digest": fixtureImageDigest, "result_tar_sha256": strings.Repeat("d", 64)}
+}
+
+func fixtureLog(marker string, payload map[string]any) ForwardResponse {
+	data := forwardJSON(payload).Body
+	return ForwardResponse{Status: 200, Body: []byte("2026-01-01T00:00:08.1234567Z " + marker + "=" + string(data) + "\n")}
+}
+
+func fixtureList(field string, rows ...any) ForwardResponse {
+	return forwardJSON(map[string]any{"total_count": len(rows), field: rows})
+}
+
+func (r *forwardRig) currentRun() {
+	r.t.Helper()
+	r.initialActivity()
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+}
+
+func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
+	for _, status := range []string{"queued", "in_progress"} {
+		t.Run(status, func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			r.initialActivity()
+			r.hints([]ForwardRunHint{fixtureHint()}, nil)
+			run := fixtureRunBody(2)
+			run["status"], run["conclusion"] = status, nil
+			r.record(fixtureRun, forwardJSON(run))
+			r.deny(fixtureOriginJobs)
+			r.deny(fixtureInventory)
+			active := fixtureJob(71, 2, forwardMergeJob)
+			active["status"], active["conclusion"], active["steps"] = status, nil, []any{}
+			r.record(fixtureJobs, fixtureList("jobs", active))
+			r.deny(fixtureProducer)
+			r.deny(fixtureZIP)
+		})
+	}
+	t.Run("completed merge still has no artifact scope while the run is active", func(t *testing.T) {
+		r := newForwardRig(t, nil)
+		r.initialActivity()
+		r.hints([]ForwardRunHint{fixtureHint()}, nil)
+		run := fixtureRunBody(2)
+		run["status"], run["conclusion"] = "in_progress", nil
+		r.record(fixtureRun, forwardJSON(run))
+		r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+		r.deny(fixtureProducer)
+		r.deny(fixtureInventory)
+	})
+	t.Run("unproved reusable workflow", func(t *testing.T) {
+		r := newForwardRig(t, nil)
+		r.initialActivity()
+		r.hints([]ForwardRunHint{fixtureHint()}, nil)
+		run := fixtureRunBody(2)
+		run["status"], run["conclusion"] = "queued", nil
+		delete(run, "referenced_workflows")
+		r.record(fixtureRun, forwardJSON(run))
+		r.deny(fixtureJobs)
+	})
+}
+
+func TestForwardCrossedScopeAndUnobservedCursors(t *testing.T) {
+	r := newForwardRig(t, nil)
+	for _, target := range []string{
+		"/repos/example/sibling/activity?ref=" + fixtureRef + "&per_page=100",
+		fixtureRoot + "/git/ref/heads/runs/sibling/progress",
+		fixtureActivity + "&after=invented", fixtureActivity + "&activity_type=push",
+		fixtureActivity + "&ref=" + fixtureRef, fixtureActivity + "&app=any",
+		fixtureRoot + "/actions/artifacts/81", fixtureRoot + "/actions/../activity",
+		fixtureRoot + "/%61ctivity?ref=" + fixtureRef + "&per_page=100", fixtureRun + "?",
+		"https://api.github.com" + fixtureActivity, "//api.github.com" + fixtureActivity,
+	} {
+		r.deny(target)
+	}
+	for _, change := range []func(*ForwardRequest){
+		func(q *ForwardRequest) { q.ObservationID = "another" },
+		func(q *ForwardRequest) { q.AdmissionID = "another" },
+		func(q *ForwardRequest) { q.StartedAt = fixtureCutoff.Add(-time.Second) },
+		func(q *ForwardRequest) { q.Method = "HEAD" },
+	} {
+		q := fixtureRequest(fixtureActivity)
+		change(&q)
+		if _, err := r.forward.Authorize(r.envelope, q); !errors.Is(err, ErrForwardDenied) {
+			t.Fatalf("crossed request %+v: %v", q, err)
+		}
+	}
+	first := forwardJSON([]any{fixtureTipRow()})
+	first.Header = http.Header{"Link": {`<https://api.github.com/repositories/42/activity?ref=refs%2Fheads%2Fruns%2Fsample%2Fprogress&per_page=100&after=seen%2Bcursor>; rel="next"`}}
+	r.record(fixtureActivity, first)
+	if got := r.permit(fixtureActivity + "&after=seen%2Bcursor").Target(); !strings.HasSuffix(got, "&after=seen%2Bcursor") {
+		t.Fatalf("canonical next target = %q", got)
+	}
+	r.deny(fixtureActivity + "&after=seen+cursor")
+	other := newForwardRig(t, func(s *ForwardScope) { s.ObservationID = "another" })
+	q := fixtureRequest(fixtureActivity + "&after=seen%2Bcursor")
+	q.ObservationID = "another"
+	if _, err := other.forward.Authorize(r.envelope, q); !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("crossed stored cursor: %v", err)
+	}
+	r.record(fixtureActivity+"&after=seen%2Bcursor", forwardJSON([]any{fixtureBoundaryRow()}))
+	r.deny(fixtureActivity + "&after=seen%2Bcursor")
+}
+
+func TestForwardActivityReturnsOnlyRowsInTheObservationWindow(t *testing.T) {
+	at := fixtureBoundary.Add(time.Second)
+	link := forwardNextLink(fixtureActivity + "&after=older")
+	for _, tc := range []struct {
+		name      string
+		paginated bool
+	}{
+		{"boundary and older row on the same page", false},
+		{"older row on the next page", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, func(scope *ForwardScope) {
+				scope.Boundary = ForwardPush{ID: "101", Before: fixtureBefore, After: fixtureHead, Type: "push", At: at}
+				scope.BoundaryPosition = 2
+			})
+			first := forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()})
+			if tc.paginated {
+				first = forwardJSON([]any{fixtureTipRow()})
+			}
+			first.Header = http.Header{"Link": {link}}
+			assertPage := func(target string, upstream ForwardResponse, wantIDs []int, wantLink bool) {
+				t.Helper()
+				safe := r.record(target, upstream)
+				var rows []struct{ ID int }
+				if err := json.Unmarshal(safe.Body, &rows); err != nil {
+					t.Fatalf("activity response = %s: %v", safe.Body, err)
+				}
+				gotIDs := make([]int, 0, len(rows))
+				for _, row := range rows {
+					gotIDs = append(gotIDs, row.ID)
+				}
+				if !slices.Equal(gotIDs, wantIDs) || (safe.Header.Get("Link") != "") != wantLink {
+					t.Fatalf("activity response = %s, Link %q; want IDs %v, next %t", safe.Body, safe.Header.Get("Link"), wantIDs, wantLink)
+				}
+			}
+			assertPage(fixtureActivity, first, []int{101}, tc.paginated)
+			if tc.paginated {
+				older := forwardJSON([]any{fixtureBoundaryRow()})
+				older.Header = http.Header{"Link": {forwardNextLink(fixtureActivity + "&after=even-older")}}
+				assertPage(fixtureActivity+"&after=older", older, nil, false)
+			}
+			r.record(fixtureExactRef, fixtureRefResponse(fixtureRef, fixtureHead))
+			assertPage(fixtureActivity, first, []int{101}, tc.paginated)
+			if _, err := r.forward.Continuation(r.envelope); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestForwardRejectsInvalidActivityEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body any
+		link string
+	}{
+		{"empty", []any{}, ""},
+		{"crossed ref link", []any{fixtureTipRow()}, `<https://api.github.com/repositories/42/activity?ref=refs/heads/other&per_page=100&after=x>; rel="next"`},
+		{"crossed numeric repository", []any{fixtureTipRow()}, `<https://api.github.com/repositories/743/activity?ref=` + fixtureRef + `&per_page=100&after=x>; rel="next"`},
+		{"duplicate cursor", []any{fixtureTipRow()}, `<https://api.github.com/repositories/42/activity?ref=` + fixtureRef + `&per_page=100&after=x&after=y>; rel="next"`},
+		{"no boundary", []any{fixtureTipRow()}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			response := forwardJSON(tc.body)
+			if tc.link != "" {
+				response.Header = http.Header{"Link": {tc.link}}
+			}
+			if _, _, err := r.forward.Observe(r.envelope, r.permit(fixtureActivity), response); !errors.Is(err, ErrForwardUnknown) {
+				t.Fatalf("invalid enumeration: %v", err)
+			}
+			r.deny(fixtureActivity + "&after=x")
+		})
+	}
+}
+
+func TestForwardAuthorizesOnlyTheBoundProducerZIP(t *testing.T) {
+	r := newForwardRig(t, nil)
+	for _, target := range []string{fixtureRun, fixtureJobs, fixtureProducer, fixtureInventory, fixtureZIP} {
+		r.deny(target)
+	}
+	r.currentRun()
+	r.deny(fixtureRun + "/attempts/3/jobs?per_page=100&page=1")
+	r.deny(fixtureRun + "/attempts/2/jobs?per_page=100&page=2")
+	r.deny(fixtureOrigin)
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	r.deny(fixtureRoot + "/actions/jobs/71/steps/8/logs")
+	r.deny(fixtureRoot + "/actions/jobs/171/steps/9/logs")
+	r.deny(fixtureInventory)
+	if limit := r.permit(fixtureProducer).ResponseLimit(); limit != 256<<10 {
+		t.Fatalf("protected log response limit = %d bytes, want 256 KiB", limit)
+	}
+	r.record(fixtureProducer, fixtureLog("ordinary_grade.producer", fixtureBinding(2)))
+	r.deny(fixtureZIP)
+	artifact := map[string]any{"id": 81, "expired": false, "digest": "sha256:" + fixtureZIPDigest}
+	nonproducer := map[string]any{"id": 82, "expired": false, "digest": "sha256:" + fixtureZIPDigest}
+	r.record(fixtureInventory, fixtureList("artifacts", nonproducer, artifact))
+	r.deny(fixtureRoot + "/actions/artifacts/82/zip")
+	r.deny(fixtureRoot + "/actions/artifacts/83/zip")
+	if limit := r.permit(fixtureZIP).ResponseLimit(); limit != 32<<20 {
+		t.Fatalf("live archive response limit = %d bytes, want 32 MiB", limit)
+	}
+	r.record(fixtureZIP, ForwardResponse{Status: 200, Body: fixtureZIPBody})
+	r.deny(fixtureZIP)
+}
+
+func TestForwardAcceptsProtectedTagAfterMove(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	run := fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)
+	run["referenced_workflows"].([]any)[0].(map[string]any)["path"] = fixtureProtected + "@" + fixtureProtectedRef
+	r.record(fixtureRun, forwardJSON(run))
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	binding := fixtureBinding(2)
+	binding["workflow_sha"] = fixtureMovedWorkflow
+	r.record(fixtureProducer, fixtureLog("ordinary_grade.producer", binding))
+	r.record(fixtureInventory, fixtureList("artifacts", map[string]any{
+		"id": 81, "expired": false, "digest": "sha256:" + fixtureZIPDigest,
+	}))
+	r.record(fixtureZIP, ForwardResponse{Status: 200, Body: fixtureZIPBody})
+}
+
+func TestForwardProducerRejectsInstallSHAAfterTagMove(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.record(fixtureRun, forwardJSON(fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)))
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	r.rejectResponse(fixtureProducer, fixtureLog("ordinary_grade.producer", fixtureBinding(2)))
+	r.deny(fixtureInventory)
+}
+
+func TestForwardRequiresCallerProofForJobsAndPinnedWorkflowForLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*ForwardScope)
+		patch     func(map[string]any)
+	}{
+		{name: "unverified caller blob", configure: func(s *ForwardScope) { delete(s.VerifiedCallerRevisions, fixtureHead) }},
+		{name: "invalid workflow SHA", patch: func(run map[string]any) {
+			run["referenced_workflows"].([]any)[0].(map[string]any)["sha"] = strings.Repeat("0", 40)
+		}},
+		{name: "wrong workflow path", patch: func(run map[string]any) {
+			run["referenced_workflows"].([]any)[0].(map[string]any)["path"] = "example/protected/.github/workflows/other.yml@reviewed"
+		}},
+		{name: "wrong workflow repository", patch: func(run map[string]any) {
+			run["referenced_workflows"].([]any)[0].(map[string]any)["path"] = "example/sibling/.github/workflows/grade.yml@reviewed"
+		}},
+		{name: "branch ref with matching tag suffix", patch: func(run map[string]any) {
+			run["referenced_workflows"].([]any)[0].(map[string]any)["ref"] = "refs/heads/reviewed"
+		}},
+		{name: "direct commit reference", patch: func(run map[string]any) {
+			run["referenced_workflows"].([]any)[0].(map[string]any)["path"] = fixtureProtected + "@" + fixtureWorkflow
+		}},
+		{name: "missing workflow evidence", patch: func(run map[string]any) {
+			delete(run, "referenced_workflows")
+		}},
+		{name: "ambiguous workflow evidence", patch: func(run map[string]any) {
+			workflows := run["referenced_workflows"].([]any)
+			run["referenced_workflows"] = append(workflows, workflows[0])
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, tc.configure)
+			r.initialActivity()
+			r.hints([]ForwardRunHint{fixtureHint()}, nil)
+			run := fixtureRunBody(2)
+			if tc.patch != nil {
+				tc.patch(run)
+			}
+			r.record(fixtureRun, forwardJSON(run))
+			if tc.configure != nil {
+				r.deny(fixtureJobs)
+				return
+			}
+			r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+			r.deny(fixtureProducer)
+		})
+	}
+}
+
+func TestForwardColdOriginRequiresExplicitPublicationRecovery(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))))
+	r.deny(fixtureOrigin)
+	r.deny(fixtureOriginJobs)
+	r.deny(fixtureProducer)
+	binding := fixtureBinding(1)
+	binding["workflow_sha"] = fixtureMovedWorkflow
+	r.record(fixturePublisher, fixtureRecoveryLog(binding))
+	r.deny(fixtureOriginJobs)
+	r.record(fixtureOrigin, forwardJSON(fixtureRunWithWorkflowSHA(1, fixtureMovedWorkflow)))
+	r.record(fixtureOriginJobs, fixtureList("jobs", fixtureMerge(1)))
+	r.record(fixtureProducer, fixtureLog("ordinary_grade.producer", binding))
+	r.permit(fixtureInventory)
+}
+
+func TestForwardColdOriginRejectsDifferentResolvedWorkflowSHA(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))))
+	r.record(fixturePublisher, fixtureRecoveryLog(fixtureBinding(1)))
+	r.rejectResponse(fixtureOrigin, forwardJSON(fixtureRunWithWorkflowSHA(1, fixtureMovedWorkflow)))
+	r.deny(fixtureOriginJobs)
+}
+
+func fixtureRecoveryLog(binding map[string]any) ForwardResponse {
+	return fixtureLog("ordinary_grade.publication", map[string]any{
+		"mode": "recover", "publication_attempt": 2, "experiment_id": "sample", "producer": binding,
+		"bucket": "example-copies", "object": "results/example/grades/shared-v1/42/sample/" + fixtureHead + "/run-90-1.json",
+		"generation": 4, "result_sha256": strings.Repeat("e", 64),
+	})
+}
+
+func TestForwardDiscoveryReconstructsExactMissingPushQuery(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	const route = fixtureRoot + "/actions/workflows/11/runs?branch=runs%2Fsample%2Fprogress&event=push&created=2026-01-01T00%3A00%3A02Z..2026-01-01T00%3A00%3A10Z&per_page=100&page=1&head_sha="
+	r.deny(route + fixtureHead)
+	r.hints(nil, &ForwardMissingRun{ActivityID: "101"})
+	discovery, err := r.forward.DiscoveryTarget(r.envelope)
+	const expectedQuery = fixtureRoot + "/actions/workflows/11/runs?branch=runs%2Fsample%2Fprogress&created=2026-01-01T00%3A00%3A02Z..2026-01-01T00%3A00%3A10Z&event=push&head_sha="
+	if err != nil || discovery != expectedQuery+fixtureHead+"&page=1&per_page=100" {
+		t.Fatalf("discovery target = %q, %v", discovery, err)
+	}
+	r.deny(route + fixtureBefore)
+	r.deny(route + fixtureHead + "&exclude_pull_requests=true")
+	r.deny(strings.Replace(route+fixtureHead, "00%3A00%3A10Z", "00%3A00%3A11Z", 1))
+	r.record(route+fixtureHead, fixtureList("workflow_runs", fixtureRunBody(2)))
+	r.permit(fixtureRun)
+	r.deny(fixtureJobs)
+	hints, err := r.forward.RunHints(r.envelope)
+	if err != nil || len(hints) != 1 || hints[0] != fixtureHint() {
+		t.Fatalf("verified discovery hints = %+v, %v", hints, err)
+	}
+	changed := fixtureRunBody(2)
+	changed["run_number"] = 24
+	r.rejectResponse(fixtureRun, forwardJSON(changed))
+}
+
+func TestForwardDiscoveryDistinguishesEmptyResultsFromMissingEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		complete   bool
+	}{
+		{"complete", `{"total_count":0,"workflow_runs":[]}`, true},
+		{"missing count", `{"workflow_runs":[]}`, false},
+		{"missing results", `{"total_count":0}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			r.initialActivity()
+			r.hints(nil, &ForwardMissingRun{ActivityID: "101"})
+			target, err := r.forward.DiscoveryTarget(r.envelope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := ForwardResponse{Status: http.StatusOK, Body: []byte(tc.body)}
+			if !tc.complete {
+				r.rejectResponse(target, response)
+				return
+			}
+			r.record(target, response)
+			r.deny(target)
+			hints, err := r.forward.RunHints(r.envelope)
+			if err != nil || hints == nil || len(hints) != 0 {
+				t.Fatalf("verified empty discovery returned %#v, %v", hints, err)
+			}
+		})
+	}
+}
+
+type forwardRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f forwardRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestForwardDownloadStripsCredentialsAndRedactsSignedURL(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	p := r.permit(fixtureProducer)
+	const secret = "synthetic-signed-value"
+	upstream, err := http.NewRequest(http.MethodGet, "https://api.github.com"+fixtureProducer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream.Header.Set("Authorization", "Bearer synthetic")
+	upstream.Header.Set("Proof", "synthetic")
+	upstream.AddCookie(&http.Cookie{Name: "fixture", Value: "synthetic"})
+	redirect := &http.Response{Request: upstream, StatusCode: 302, Header: http.Header{
+		"Location":   {"https://examplestorage.blob.core.windows.net/container/log?sig=" + secret},
+		"Set-Cookie": {"unexpected=credential"}, "Proof": {"private"}, "Authorization": {"Bearer private"},
+	}}
+	called := 0
+	transport := forwardRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		called++
+		if request.Method != http.MethodGet || len(request.Header) != 0 || request.URL.Query().Get("sig") != secret {
+			t.Fatal("storage request changed or acquired upstream headers")
+		}
+		return &http.Response{StatusCode: 200, Header: redirect.Header.Clone(), Body: io.NopCloser(strings.NewReader("binding log")), Request: request}, nil
+	})
+	got, err := r.forward.FollowDownload(context.Background(), p, redirect, transport)
+	if err != nil || got.Status != 200 || string(got.Body) != "binding log" || called != 1 || got.Header.Get("Location") != "" || got.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("sanitized response = %+v, %v, storage calls %d", got, err, called)
+	}
+	for _, location := range []string{"http://examplestorage.blob.core.windows.net/container/log?sig=" + secret,
+		"https://examplestorage.blob.core.windows.net.evil.invalid/container/log?sig=" + secret,
+		"https://another.blob.core.windows.net/container/log?sig=" + secret,
+		"https://user@examplestorage.blob.core.windows.net/container/log?sig=" + secret} {
+		redirect.Header.Set("Location", location)
+		_, err := r.forward.FollowDownload(context.Background(), p, redirect, transport)
+		if err == nil || strings.Contains(err.Error(), secret) || called != 1 {
+			t.Fatalf("unsafe redirect result: %v, storage calls %d", err, called)
+		}
+	}
+	redirect.Header.Set("Location", "https://examplestorage.blob.core.windows.net/container/log?sig="+secret)
+	_, err = r.forward.FollowDownload(context.Background(), p, redirect, forwardRoundTripFunc(func(q *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("transport error for %s", q.URL)
+	}))
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("transport error leaked the signed URL: %v", err)
+	}
+}
+
+func TestForwardRejectsSignedRedirectFromDifferentRequest(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	upstream, err := http.NewRequest(http.MethodGet, "https://api.github.com"+fixtureRoot+"/actions/jobs/71/steps/8/logs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := &http.Response{Request: upstream, StatusCode: 302, Header: http.Header{
+		"Location": {"https://examplestorage.blob.core.windows.net/container/log?sig=synthetic"},
+	}}
+	transport := forwardRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("storage contacted for crossed redirect")
+		return nil, nil
+	})
+	if _, err := r.forward.FollowDownload(context.Background(), r.permit(fixtureProducer), redirect, transport); !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("crossed redirect: %v", err)
+	}
+}
+
+func (r *forwardRig) rejectResponse(target string, response ForwardResponse) {
+	r.t.Helper()
+	next, safe, err := r.forward.Observe(r.envelope, r.permit(target), response)
+	if len(next) == 0 || safe.Status != 0 || len(safe.Body) != 0 || !errors.Is(err, ErrForwardUnknown) {
+		r.t.Fatalf("invalid response for %s: successor size %d, status %d, error %v", target, len(next), safe.Status, err)
+	}
+	r.envelope = next
+	r.deny(target)
+}
+
+func TestForwardPermitCannotCommitAcrossEnvelopeRevisions(t *testing.T) {
+	r := newForwardRig(t, nil)
+	p := r.permit(fixtureActivity)
+	r.initialActivity()
+	if next, _, err := r.forward.Observe(r.envelope, p, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()})); len(next) != 0 || !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("stale permit accepted: %v", err)
+	}
+}
+
+func TestForwardDeniesJobsUntilAllCandidateOrdinalsAreVerified(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	later := fixtureHint()
+	later.RunID, later.Attempt = 91, 1
+	r.hints([]ForwardRunHint{fixtureHint(), later}, nil)
+	r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+	r.deny(fixtureJobs)
+	const laterRun = fixtureRoot + "/actions/runs/91"
+	row := fixtureRunBody(1)
+	row["id"], row["run_number"] = 91, 24
+	r.record(laterRun, forwardJSON(row))
+	r.deny(fixtureJobs)
+	r.permit(laterRun + "/attempts/1/jobs?per_page=100&page=1")
+}
+
+func TestForwardRunMustBeInsideTheCutoff(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	row := fixtureRunBody(2)
+	row["created_at"] = fixtureCutoff.Add(time.Second)
+	r.rejectResponse(fixtureRun, forwardJSON(row))
+}
+
+func TestForwardRejectsNonadjacentBindingStep(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(71, 2, "grade / merge",
+		fixtureStep(7, "Upload the grading result"), fixtureStep(9, "Bind the uploaded grading result 81 sha256:"+fixtureZIPDigest))))
+	r.deny(fixtureProducer)
+}
+
+func TestForwardRefusesInventoryDigestDifferentFromBinding(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.record(fixtureJobs, fixtureList("jobs", fixtureMerge(2)))
+	r.record(fixtureProducer, fixtureLog("ordinary_grade.producer", fixtureBinding(2)))
+	r.rejectResponse(fixtureInventory, fixtureList("artifacts", map[string]any{
+		"id": 81, "expired": false, "digest": "sha256:" + strings.Repeat("f", 64),
+	}))
+	r.deny(fixtureZIP)
+}
+
+func TestForwardJobsPageRequiresObservedSequentialLink(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	steps := fixtureStep(1, "synthetic")
+	jobs := make([]any, 0, 100)
+	jobs = append(jobs, fixtureMerge(2))
+	for i := range 99 {
+		jobs = append(jobs, fixtureJob(1000+i, 2, "other job", steps))
+	}
+	page := forwardJSON(map[string]any{"total_count": 101, "jobs": jobs})
+	page.Header = http.Header{"Link": {`<https://api.github.com/repositories/42/actions/runs/90/attempts/2/jobs?page=2&per_page=100>; rel="next"`}}
+	r.record(fixtureJobs, page)
+	r.deny(fixtureProducer)
+	r.deny(fixtureRun + "/attempts/2/jobs?per_page=100&page=3")
+	r.record(fixtureRun+"/attempts/2/jobs?per_page=100&page=2", forwardJSON(map[string]any{
+		"total_count": 101, "jobs": []any{fixtureJob(1099, 2, "other job", steps)},
+	}))
+	r.permit(fixtureProducer)
+}
+
+func TestForwardClosesOnlyAfterRefActivityAndFeedChecks(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.currentRun()
+	r.deny(fixtureRun)
+	const exactRef = fixtureRoot + "/git/ref/heads/runs/sample/progress"
+	r.record(exactRef, forwardJSON(map[string]any{
+		"ref": fixtureRef, "object": map[string]any{"type": "commit", "sha": fixtureHead},
+	}))
+	r.deny(exactRef)
+	r.deny(fixtureJobs)
+	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
+	r.deny(fixtureRun)
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+	r.deny(fixtureRun)
+}
+
+func TestForwardClosingRunRejectsResolvedWorkflowChange(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.record(fixtureRun, forwardJSON(fixtureRunWithWorkflowSHA(2, fixtureMovedWorkflow)))
+	r.record(fixtureRoot+"/git/ref/heads/runs/sample/progress", forwardJSON(map[string]any{
+		"ref": fixtureRef, "object": map[string]any{"type": "commit", "sha": fixtureHead},
+	}))
+	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
+	r.hints([]ForwardRunHint{fixtureHint()}, nil)
+	r.rejectResponse(fixtureRun, forwardJSON(fixtureRunWithWorkflowSHA(2, strings.Repeat("f", 40))))
+}
+
+func TestForwardContinuationUsesOldestPushAtNewestTimestamp(t *testing.T) {
+	r := newForwardRig(t, func(s *ForwardScope) { s.BoundaryPosition = 12 })
+	tip := strings.Repeat("3", 40)
+	at := fixtureBoundary.Add(time.Second)
+	rows := []any{fixtureActivityRow(102, fixtureHead, tip, "push", at), fixtureTipRow(), fixtureBoundaryRow()}
+	r.record(fixtureActivity, forwardJSON(rows))
+	r.closeForwardActivity(rows, tip)
+	original := bytes.Clone(r.envelope)
+	got, err := r.forward.Continuation(r.envelope)
+	want := ForwardContinuation{
+		RepositoryID: 42, Ref: fixtureRef, Position: 13, Tip: tip, Cutoff: fixtureCutoff,
+		From: r.forward.scope.Boundary, FromPosition: 12,
+		Push: ForwardPush{ID: "101", Before: fixtureBefore, After: fixtureHead, Type: "push", At: at},
+	}
+	if err != nil || got != want {
+		t.Fatalf("continuation = %+v, %v, want %+v", got, err, want)
+	}
+	if !bytes.Equal(r.envelope, original) {
+		t.Fatal("reading a continuation changed the evidence")
+	}
+}
+
+func TestForwardContinuationDoesNotAdvanceAcrossSameSecondBoundary(t *testing.T) {
+	at := fixtureBoundary.Add(time.Second)
+	r := newForwardRig(t, func(s *ForwardScope) { s.Boundary.At, s.BoundaryPosition = at, 8 })
+	boundary := fixtureActivityRow(100, strings.Repeat("0", 40), fixtureBefore, "branch_creation", at)
+	rows := []any{fixtureTipRow(), boundary}
+	r.record(fixtureActivity, forwardJSON(rows))
+	r.closeForwardActivity(rows, fixtureHead)
+	got, err := r.forward.Continuation(r.envelope)
+	if err != nil || got.Position != 8 || got.Push.ID != "100" || got.Tip != fixtureHead {
+		t.Fatalf("same-second boundary advanced: %+v, %v", got, err)
+	}
+}
+
+func TestForwardContinuationRejectsUnclosedOrCrossedEvidence(t *testing.T) {
+	r := newForwardRig(t, nil)
+	for _, stage := range []string{"empty", "activity", "ref"} {
+		switch stage {
+		case "activity":
+			r.initialActivity()
+		case "ref":
+			r.record(fixtureExactRef, fixtureRefResponse(fixtureRef, fixtureHead))
+		}
+		if _, err := r.forward.Continuation(r.envelope); !errors.Is(err, ErrForwardUnknown) {
+			t.Fatalf("continuation after %s = %v, want unknown", stage, err)
+		}
+	}
+	r.record(fixtureActivity, forwardJSON([]any{fixtureTipRow(), fixtureBoundaryRow()}))
+	for _, cross := range []func(*ForwardScope){
+		func(s *ForwardScope) { s.ObservationID = "crossed-observation" },
+		func(s *ForwardScope) { s.Ref = "refs/heads/other" },
+		func(s *ForwardScope) { s.RepositoryID = 43 },
+		func(s *ForwardScope) { s.BoundaryPosition = 2 },
+	} {
+		other := newForwardRig(t, cross)
+		if _, err := other.forward.Continuation(r.envelope); !errors.Is(err, ErrForwardDenied) {
+			t.Fatalf("crossed continuation = %v, want denial", err)
+		}
+	}
+}
+
+func TestForwardContinuationRejectsChangedOrOutOfOrderActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		breakEvidence func(*forwardRig)
+	}{
+		{name: "crossed live ref", breakEvidence: func(r *forwardRig) {
+			r.initialActivity()
+			r.rejectResponse(fixtureExactRef, fixtureRefResponse("refs/heads/other", fixtureHead))
+		}},
+		{name: "changed live tip", breakEvidence: func(r *forwardRig) {
+			r.initialActivity()
+			r.rejectResponse(fixtureExactRef, fixtureRefResponse(fixtureRef, fixtureBefore))
+		}},
+		{name: "changed closing activity", breakEvidence: func(r *forwardRig) {
+			r.initialActivity()
+			r.record(fixtureExactRef, fixtureRefResponse(fixtureRef, fixtureHead))
+			r.rejectResponse(fixtureActivity, forwardJSON([]any{fixtureBoundaryRow()}))
+		}},
+		{name: "out of order opening activity", breakEvidence: func(r *forwardRig) {
+			r.rejectResponse(fixtureActivity, forwardJSON([]any{fixtureBoundaryRow(), fixtureTipRow()}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			tc.breakEvidence(r)
+			if got, err := r.forward.Continuation(r.envelope); err == nil || got.Position != 0 {
+				t.Fatalf("invalid continuation = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestForwardContinuationRejectsMissingOrOverflowedPosition(t *testing.T) {
+	r := newForwardRig(t, func(s *ForwardScope) { s.BoundaryPosition = math.MaxInt64 - 1 })
+	missing := r.forward.scope
+	missing.BoundaryPosition = 0
+	if _, err := NewForward(missing); !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("missing boundary position = %v", err)
+	}
+	tip := strings.Repeat("3", 40)
+	rows := []any{fixtureActivityRow(102, fixtureHead, tip, "push", fixtureBoundary.Add(time.Second)), fixtureTipRow(), fixtureBoundaryRow()}
+	r.record(fixtureActivity, forwardJSON(rows))
+	r.closeForwardActivity(rows, tip)
+	if got, err := r.forward.Continuation(r.envelope); !errors.Is(err, ErrForwardUnknown) || got.Position != 0 {
+		t.Fatalf("overflowed continuation = %+v, %v", got, err)
+	}
+}
+
+func TestForwardContinuationSurvivesRunFeedOverflow(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	overfull := make([]ForwardRunHint, 33)
+	for i := range overfull {
+		overfull[i] = fixtureHint()
+		overfull[i].RunID += int64(i)
+	}
+	next, err := r.forward.RecordRunHints(r.envelope, overfull, nil)
+	if !errors.Is(err, ErrForwardUnknown) || len(next) == 0 {
+		t.Fatalf("overfull run feed = %v, want unknown", err)
+	}
+	r.envelope = next
+	r.deny(fixtureRun)
+	if _, err := r.forward.RecordRunHints(r.envelope, []ForwardRunHint{fixtureHint()}, nil); !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("overflow accepted a replacement feed: %v", err)
+	}
+	r.closeForwardActivity([]any{fixtureTipRow(), fixtureBoundaryRow()}, fixtureHead)
+	got, err := r.forward.Continuation(r.envelope)
+	if err != nil || got.Position != 2 || got.Push.ID != "101" || got.Tip != fixtureHead {
+		t.Fatalf("activity-only continuation = %+v, %v", got, err)
+	}
+}
+
+func TestForwardContinuationSurvivesDiscoveryOverflow(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	hints := make([]ForwardRunHint, 32)
+	for i := range hints {
+		hints[i] = fixtureHint()
+		hints[i].RunID = 1000 + int64(i)
+		hints[i].Revision = fixtureBefore
+		hints[i].CreatedAt = fixtureBoundary
+	}
+	r.hints(hints, &ForwardMissingRun{ActivityID: "101"})
+	target, err := r.forward.DiscoveryTarget(r.envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.permit(fixtureRoot + "/actions/runs/1000")
+	r.rejectResponse(target, fixtureList("workflow_runs", fixtureRunBody(2)))
+	r.deny(fixtureRoot + "/actions/runs/1000")
+	r.deny(fixtureRun)
+	assertForwardActivityOnly(t, r)
+}
+
+func TestForwardContinuationSurvivesUnprovedExactRun(t *testing.T) {
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	hint := fixtureHint()
+	other := hint
+	other.RunID = 91
+	r.hints([]ForwardRunHint{hint, other}, nil)
+	row := fixtureRunBody(2)
+	row["created_at"] = fixtureBoundary
+	r.rejectResponse(fixtureRun, forwardJSON(row))
+	r.deny(fixtureRoot + "/actions/runs/91")
+	assertForwardActivityOnly(t, r)
+}
+
+func assertForwardActivityOnly(t *testing.T, r *forwardRig) {
+	t.Helper()
+	r.deny(fixtureJobs)
+	r.deny(fixtureOrigin)
+	r.deny(fixtureInventory)
+	r.deny(fixtureProducer)
+	r.deny(fixturePublisher)
+	r.deny(fixtureZIP)
+	r.permit(fixtureExactRef)
+	if _, err := r.forward.RunHints(r.envelope); !errors.Is(err, ErrForwardUnknown) {
+		t.Fatalf("sealed run hints = %v, want unknown", err)
+	}
+	if _, err := r.forward.RecordRunHints(r.envelope, []ForwardRunHint{fixtureHint()}, nil); !errors.Is(err, ErrForwardDenied) {
+		t.Fatalf("sealed activity accepted a replacement feed: %v", err)
+	}
+	if _, err := r.forward.Continuation(r.envelope); !errors.Is(err, ErrForwardUnknown) {
+		t.Fatalf("unclosed activity = %v, want unknown", err)
+	}
+	r.closeForwardActivity([]any{fixtureTipRow(), fixtureBoundaryRow()}, fixtureHead)
+	got, err := r.forward.Continuation(r.envelope)
+	if err != nil || got.Position != 2 || got.Push.ID != "101" || got.Tip != fixtureHead {
+		t.Fatalf("activity-only continuation = %+v, %v", got, err)
+	}
+	r.deny(fixtureRun)
+}
+
+func TestForwardContinuationExcludesOnlyTheExactPriorPushRun(t *testing.T) {
+	r := newForwardRig(t, func(scope *ForwardScope) {
+		scope.Boundary = ForwardPush{ID: "101", Before: fixtureBefore, After: fixtureHead,
+			Type: "push", At: fixtureBoundary.Add(time.Second)}
+		scope.BoundaryPosition = 2
+	})
+	r.initialActivity()
+	prior := fixtureHint()
+	prior.RunID, prior.Revision, prior.CreatedAt = 89, fixtureBefore, r.forward.scope.Boundary.At
+	r.hints([]ForwardRunHint{prior, fixtureHint()}, nil)
+	hints, err := r.forward.RunHints(r.envelope)
+	if err != nil || len(hints) != 1 || hints[0] != fixtureHint() {
+		t.Fatalf("resumed run hints = %+v, %v", hints, err)
+	}
+	r.deny(fixtureRoot + "/actions/runs/89")
+	r.permit(fixtureRun)
+}
+
+func TestForwardContinuationCarriesVerifiedRefDeletion(t *testing.T) {
+	r := newForwardRig(t, nil)
+	zero := strings.Repeat("0", 40)
+	rows := []any{fixtureActivityRow(101, fixtureBefore, zero, "branch_deletion", fixtureBoundary.Add(time.Second)), fixtureBoundaryRow()}
+	r.record(fixtureActivity, forwardJSON(rows))
+	r.record(fixtureExactRef, ForwardResponse{Status: http.StatusNotFound})
+	r.record(fixtureActivity, forwardJSON(rows))
+	got, err := r.forward.Continuation(r.envelope)
+	if err != nil || got.Position != 2 || got.Push.Type != "branch_deletion" || got.Tip != zero {
+		t.Fatalf("deleted ref continuation = %+v, %v", got, err)
+	}
+}
+
+func fixtureRefResponse(ref, tip string) ForwardResponse {
+	return forwardJSON(map[string]any{"ref": ref, "object": map[string]any{"type": "commit", "sha": tip}})
+}
+
+func (r *forwardRig) closeForwardActivity(rows []any, tip string) {
+	r.t.Helper()
+	r.record(fixtureExactRef, fixtureRefResponse(fixtureRef, tip))
+	r.record(fixtureActivity, forwardJSON(rows))
+}
