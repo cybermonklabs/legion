@@ -190,6 +190,75 @@ func TestTheEngineSeesWhatNoLoggerOfGoTells(t *testing.T) {
 	w.expect("no further edit")
 }
 
+// A test that starts a program finds that the kernel refuses it, and passes. Then the one thing changes on which that rested, and
+// the same start would do something else.
+func TestARefusedStartOfAProgramCountsByWhyItWasRefused(t *testing.T) {
+	const works = "#!/bin/sh\necho it runs\n"
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func start(t *testing.T, name string) {
+	out, err := exec.Command(name).CombinedOutput()
+	t.Logf("%s %v", out, err)
+}
+
+func TestNoRight(t *testing.T) { start(t, "./no-right") }
+
+func TestShut(t *testing.T) { start(t, "./shut/tool") }
+
+func TestNotThere(t *testing.T) { start(t, "./late") }
+
+func TestNoInterpreter(t *testing.T) { start(t, "./script") }
+
+func TestSearched(t *testing.T) {
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", here+"/one:"+here+"/two")
+	start(t, "searched")
+}
+`,
+		"no-right": works, "shut/tool": works, "one/searched": "#!/bin/sh\necho the first one\n", "two/searched": works,
+	})
+	at := func(name string) string { return filepath.Join(w.root, name) }
+	may := func(name string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(at(name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.write("script", "#!"+at("interpreter")+"\n")
+	may("script", 0o755)
+	may("shut/tool", 0o755)
+	may("two/searched", 0o755)
+	may("shut", 0o600)
+	t.Cleanup(func() { may("shut", 0o755) })
+	w.settled()
+	w.expect("no edit")
+
+	may("no-right", 0o755)
+	w.expect("the right to run the program", "TestNoRight")
+	may("shut", 0o755)
+	w.expect("a way into the directory of the program", "TestShut")
+	w.write("late", works)
+	w.expect("a program where none was", "TestNotThere")
+	if err := os.Symlink("/bin/true", at("interpreter")); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("the interpreter of the script", "TestNoInterpreter")
+	may("one/searched", 0o755)
+	w.expect("the right to run the first one of its name in PATH", "TestSearched")
+	w.expect("no further edit")
+}
+
 // A run that is not watched, and in which nobody vouches, makes no record, and uses those of the watched runs.
 func TestARunThatIsNotWatchedUsesTheRecordsOfWatchedOnes(t *testing.T) {
 	w := lookersIn(t)
