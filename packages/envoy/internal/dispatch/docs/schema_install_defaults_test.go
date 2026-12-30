@@ -45,6 +45,19 @@ func installCalloutDefaults(t *testing.T, kind, title any) {
 	}
 }
 
+func installCalloutWithoutTitle(t *testing.T) {
+	t.Helper()
+	schema := calloutDefaults(t, nil, nil)
+	for index := range schema.Types {
+		if typ := &schema.Types[index]; typ.Name == "callout" {
+			typ.Attributes = slices.DeleteFunc(slices.Clone(typ.Attributes), func(attribute pmdoc.BlockAttribute) bool { return attribute.Name == "title" })
+		}
+	}
+	if err := pmdoc.Install(schema); err != nil {
+		t.Errorf("install the schema whose callouts have no title: %v", err)
+	}
+}
+
 func installAtSchemaCheck(t *testing.T, service *Service, at int32, install func()) {
 	t.Helper()
 	var checks atomic.Int32
@@ -247,7 +260,10 @@ func TestACloseThatWritesNothingReadsItsDocumentAgainAfterAnInstallMovesADefault
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing.T) {
-	for _, test := range []struct {
+	installNote := func(t *testing.T) { installCalloutDefaults(t, "note", nil) }
+	installWarning := func(t *testing.T) { installCalloutDefaults(t, "warning", nil) }
+	withoutKind := func(tree *pmdoc.Node) { delete(tree.Children[0].Attrs.Block, "kind") }
+	steps := []struct {
 		name string
 		open func(t *testing.T, service *Service, id string, version int)
 		held func(t *testing.T, service *Service, id string, asked, version int) bool
@@ -266,51 +282,85 @@ func TestAVersionRenderedAgainIsJudgedForItsApprovalByTheTextItStores(t *testing
 			}
 			return requested == version
 		}},
+	}
+	for _, row := range []struct {
+		name, opens       string
+		edit              func(tree *pmdoc.Node)
+		flag              func(ask pmdoc.AskView)
+		stage, then, step func(t *testing.T)
+		says              string
+		holds             bool
+	}{
+		{name: "its text says another kind than its tree", opens: `kind="warning"`, edit: withoutKind, stage: installNote, then: installWarning, says: ` kind="note"`},
+		{name: "its text says the approved kind", opens: `kind="warning"`, stage: installNote, says: ` kind="warning"`, holds: true},
+		{name: "its text says a language that a parse cuts", opens: `kind="warning"`, edit: func(tree *pmdoc.Node) {
+			tree.Children[1].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some("go extra")}
+		}, stage: installNote, says: "```go extra\n"},
+		{name: "an install during the step brings the approved spelling back", opens: `kind="note"`, edit: withoutKind, step: installNote, says: ":::callout{#c1}\n", holds: true},
+		{name: "its tree flags the question", opens: `kind="warning"`, flag: func(ask pmdoc.AskView) { ask.SetInvalid("the question has no text") }, step: installNote, says: ` kind="warning"`},
+		{name: "an install during the step withdraws an attribute that it holds", opens: `kind="warning" title="Draft"`, step: installCalloutWithoutTitle, says: ` title="Draft"`},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
-			service, id := newResidentReadService(t, ":::callout{#c1 kind=\"warning\"}\nInside the callout.\n:::\n\n"+
-				":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
-			settleNow(service, id)
-			asked, approved := newestVersion(t, service, id)
-			if !strings.Contains(approved, ` kind="warning"`) || strings.Contains(approved, ` state="open"`) {
-				t.Fatalf("version %d holds %q, want the callout's kind and no state of the question", asked, approved)
-			}
-			test.open(t, service, id, asked)
-			editAsBrowserPeer(t, service, id, 1, reuseBob, func(tree *pmdoc.Node) *pmdoc.Node {
-				delete(tree.Children[0].Attrs.Block, "kind")
-				tree.Children[1].Attrs.Block["state"] = "open"
-				return tree
-			})
-			waitForLandedAppends(t, service, id)
-			installAtSchemaCheck(t, service, 1, func() { installCalloutDefaults(t, "note", nil) })
-			if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
-				tree := liveTree(t, service, id)
-				markdown, offsets, err := renderTreeWithOffsets(tree)
-				if err != nil {
-					return err
+		for _, step := range steps {
+			t.Run(row.name+"/"+step.name, func(t *testing.T) {
+				pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
+				service, id := newResidentReadService(t, ":::callout{#c1 "+row.opens+"}\nInside the callout.\n:::\n\n```go\nrun()\n```\n\n"+
+					":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
+				service.SetFormGate(formKept)
+				settleNow(service, id)
+				storeEarlierReleasesVersion(t, service, id)
+				asked, approved := newestVersion(t, service, id)
+				if !strings.Contains(approved, " "+row.opens+"}") || !strings.Contains(approved, ` state="open"`) {
+					t.Fatalf("version %d holds %q, want the callout's attributes and the question's state", asked, approved)
 				}
-				made, err := service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
-				if err != nil {
-					return err
-				}
-				ledgerFrom(ctx).fixed = true
-				installCalloutDefaults(t, "warning", nil)
-				_, err = service.writeVersionTx(ctx, tx, id, made.rendered, reuseBob, &versionWrite{
-					authors: []model.Actor{reuseBob}, settlement: true, staged: &made,
+				step.open(t, service, id, asked)
+				editAsBrowserPeer(t, service, id, 1, reuseBob, func(tree *pmdoc.Node) *pmdoc.Node {
+					delete(tree.Children[2].Attrs.Block, "state")
+					if row.edit != nil {
+						row.edit(tree)
+					}
+					return tree
 				})
-				return err
-			}); err != nil {
-				t.Fatalf("store the version between the two installs: %v", err)
-			}
-			version, stored := newestVersion(t, service, id)
-			if version != asked+1 || !strings.Contains(stored, ` kind="note"`) || !strings.Contains(stored, ` state="open"`) {
-				t.Fatalf("version %d holds %q, want version %d with the first installed default and the question's state", version, stored, asked+1)
-			}
-			if test.held(t, service, id, asked, version) {
-				t.Errorf("version %d, whose text says kind=\"note\", holds what version %d was given, whose text says kind=\"warning\"", version, asked)
-			}
-		})
+				waitForLandedAppends(t, service, id)
+				if row.stage != nil {
+					installAtSchemaCheck(t, service, 1, func() { row.stage(t) })
+				}
+				if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+					tree := liveTree(t, service, id)
+					if row.flag != nil {
+						row.flag(pmdoc.AskOf(tree.Children[2]))
+					}
+					markdown, offsets, err := renderTreeWithOffsets(tree)
+					if err != nil {
+						return err
+					}
+					made, err := service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
+					if err != nil {
+						return err
+					}
+					if row.step != nil {
+						installAtSchemaCheck(t, service, 1, func() { row.step(t) })
+					} else {
+						ledgerFrom(ctx).fixed = true
+					}
+					if row.then != nil {
+						row.then(t)
+					}
+					_, err = service.writeVersionTx(ctx, tx, id, made.rendered, reuseBob, &versionWrite{
+						authors: []model.Actor{reuseBob}, settlement: true, staged: &made,
+					})
+					return err
+				}); err != nil {
+					t.Fatalf("store the version: %v", err)
+				}
+				version, stored := newestVersion(t, service, id)
+				if version != asked+1 || !strings.Contains(stored, row.says) || strings.Contains(stored, ` state="open"`) {
+					t.Fatalf("version %d holds %q, want version %d with %q and without the question's state", version, stored, asked+1, row.says)
+				}
+				if held := step.held(t, service, id, asked, version); held != row.holds {
+					t.Errorf("version %d holds what version %d was given: %t, want %t", version, asked, held, row.holds)
+				}
+			})
+		}
 	}
 }
 

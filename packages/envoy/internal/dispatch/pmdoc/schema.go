@@ -499,17 +499,15 @@ func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
-		if _, present := attrs[attr.Name]; present {
+		if _, present := attrs[attr.Name]; present || !m.writesDefault(typ.Name, attr) {
 			continue
 		}
-		if value, ok := writtenDefault(typ, attr); ok {
-			if attrs == nil {
-				attrs = make(BlockValues, len(typ.Attributes))
-			}
-			attrs[attr.Name] = value
+		if attrs == nil {
+			attrs = make(BlockValues, len(typ.Attributes))
 		}
+		attrs[attr.Name] = cloneSchemaValue(attr.Default)
 	}
 	return attrs
 }
