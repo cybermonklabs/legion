@@ -5015,6 +5015,14 @@ that path must pass that parameter: PgBouncer refuses a startup parameter it doe
 `track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves
 the broker at the database's default isolation.
 
+**Processors for the login's database.**
+After a restart of the hub every session signs in again at once.
+A sign-in costs that database about 0.4 ms of processor time with Dispatch's list and a stored list of projects, and about 0.2 ms on the mail path `legacy` without them.
+So 21,700 sign-ins within three seconds, at two auth pods, took up to 4 processors.
+A database with 8 let every one of them in.
+With 2, the auth service refused thousands, since more than 1,024 waited at a pod, and those clients had to try again.
+A larger `BROKER_NATS_PATH_POOL_SIZE` does not help there: 32 connections refused more than 8.
+
 **A reread that reaches every pod, draining ones included.** `POST /v1/secrets/{name}/reread`
 rereads the secret on the pod the load balancer picked and then, once that pod has put the tags it
 read in force (a session's `200` answer, a `503 REQUEST_ENDED` whose request ended during the value

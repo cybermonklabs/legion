@@ -1,6 +1,0 @@
-kind: Added
-body: |
-  When Dispatch takes a project, a membership or a person away, the auth service can find
-  the connections at the hub that still act on it and end them.
-  A connection that has the right again stays.
-  This is not switched on yet; configuration and the running access-list follower are not wired in.

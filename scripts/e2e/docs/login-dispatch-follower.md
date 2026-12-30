@@ -41,6 +41,9 @@ Run on the build service, not in the shared issue pod.
 Never use the sessions database.
 The server must use `fsync=on`, `full_page_writes=on` and `synchronous_commit=on`.
 The driver records these settings and the duration of 1,000 serial commits.
+Give a full load 8 processors for PostgreSQL and 16 for the driver and the auth services.
+At its peak the load uses about 4 of PostgreSQL's.
+With 2 processors for PostgreSQL the candidate refuses thousands of sign-ins, and the run then says that the database is too small, not that the candidate is slow.
 
 ```sh
 bash scripts/e2e/login-dispatch-follower.sh \

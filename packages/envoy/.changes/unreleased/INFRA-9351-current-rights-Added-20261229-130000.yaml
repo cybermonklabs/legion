@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  Add the login's token-neutral current-rights comparison and verified reopening of Dispatch's
-  access list. The comparison preserves token restrictions, reversible holds and unknown
-  membership, and treats a recreated project key by its current visibility. These packages
-  do not yet run a follower or change live admission.
-time: 2026-12-29T13:00:00Z
-custom:
-  Issue: INFRA-9351

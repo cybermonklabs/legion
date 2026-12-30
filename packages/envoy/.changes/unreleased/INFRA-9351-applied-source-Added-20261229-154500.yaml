@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The login's database has a table for Dispatch's signed list of who may see which project,
-  `dispatch_access_state`, and the login can store that list together with the losses that it brings.
-  Nothing fills or reads the table yet, so nothing changes for a running stack.
-time: 2026-12-29T15:45:00Z
-custom:
-  Issue: INFRA-9351

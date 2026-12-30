@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  The NATS auth service follows Dispatch's signed list of who may see which project. Whoever loses a
+  project, full membership or, by a hold, every right is off the hub within ten seconds, and gets in
+  again only with what is left. Whoever keeps the right stays connected. Each sign-in is judged by the
+  same list, on both mail paths.
+  `BROKER_NATS_ACCESS_LIST_KEYS` names the public keys that Dispatch signs with, and switches this on.
+  It needs `BROKER_PROJECT_ACCESS_URL` and a Dispatch that answers `POST /api/v2/access/list`. Set it once
+  every auth pod runs this release and Dispatch serves the route, and take it away first to go back.
+  Connections are cut only where `BROKER_NATS_SERVER_NAMES` is set; elsewhere they stay until their login
+  ends.
+  While Dispatch gives no usable answer, a login with a private or preparing project, or of a limited
+  member, ends ten minutes after the last one. The others go on.
+  `broker_nats_access_list_answers_total` and `broker_nats_access_list_failures_total` count how each
+  question ended, and an alert on
+  `time() - max(broker_nats_access_list_contact_timestamp_seconds) > 60` sees within a minute that the list
+  no longer arrives. The broker's guide says what to do for each cause.
+
+  A session on `native` keeps its place when its person loses or gets back a project, as long as its
+  program asks for the same projects. The list of what it may see then gets a new id.
+time: 2026-12-30T01:05:00Z
+custom:
+    Issue: INFRA-9351
