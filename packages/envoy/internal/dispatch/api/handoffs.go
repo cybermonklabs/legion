@@ -49,13 +49,14 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 	s.recordHandoffInput(w, r, actor, phase, input)
 }
 
-func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := s.BearerSessionActor(r, actor, input.Actor)
+func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, caller model.Actor, phase string, input createHandoffInput) {
+	actor, err := s.BearerSessionActor(r, caller, input.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	stepSession, err := s.handoffStepSession(r, actor, input.StepSession)
+	key := r.PathValue("key")
+	stepSession, err := handoffStepSession(caller, key, actor, input.StepSession)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -65,7 +66,7 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
+	handoff, err := s.recordHandoff(r.Context(), key, phase, text, actor, stepSession)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -88,16 +89,15 @@ func handoffBodyText(body *string) (string, error) {
 	return text, nil
 }
 
-func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {
+func handoffStepSession(caller model.Actor, key string, author model.Actor, supplied *string) (*string, error) {
 	if supplied == nil {
 		return nil, nil
 	}
-	key := r.PathValue("key")
-	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOf(key)}
-	if !author.Proven || author.ID != daemon.ID || !s.IsIssueDaemon(r, daemon, key) {
+	daemon := core.LegionDaemonSessionOf(key)
+	if !author.Proven || author.ID != daemon || !core.OwnDaemonCaller(caller, daemon) {
 		return nil, core.Errorf(apicode.HandoffForbidden,
 			"step_session is written by %s, the Legion daemon of the issue's own project, on its own broker token holding %s, naming the session of the step the handoff reports; this write records %s %s",
-			daemon.ID, model.ScopeLegionStatus, author.Kind, author.ID)
+			daemon, model.ScopeLegionStatus, author.Kind, author.ID)
 	}
 	if strings.TrimSpace(*supplied) == "" {
 		return nil, core.Errorf(apicode.HandoffInput,
@@ -200,6 +200,17 @@ const handoffByIDQuery = `
 	`
 
 func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string) {
-	core.WriteError(w, r, apicode.HandoffInput,
-		fmt.Sprintf("%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule))
+	err := handoffPhaseError(phase)
+	core.WriteError(w, r, err.Code, err.Message)
+}
+
+func handoffPhaseError(phase string) *apicode.Refused {
+	return core.InputErrorf("phase", apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
+}
+
+func handoffPhaseRefusal(phase string) error {
+	if !handoffPhasePattern.MatchString(phase) {
+		return handoffPhaseError(phase)
+	}
+	return nil
 }

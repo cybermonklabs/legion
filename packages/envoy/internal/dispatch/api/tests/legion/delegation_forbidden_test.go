@@ -430,7 +430,6 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		}
 	})
 
-	// byte for byte (withinProjectScope's document check answers projectScopeRefusal), so the
 	t.Run("own private project document hidden from the subject's person", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewDelegationAPIRig(t)

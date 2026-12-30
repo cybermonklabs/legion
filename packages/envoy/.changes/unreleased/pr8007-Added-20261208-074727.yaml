@@ -7,8 +7,8 @@ body: |-
   after it is canceled. Each process opens its stream with a random execution ID, writes a
   checkpoint each minute, and closes it at an orderly shutdown. `cmd/github-native-cost` reads an
   approved `github-native-cost-manifest/v1` interval with the shared reader
-  `githubrate.ReadNativeCost`, and prints JSON with PASS (exit 0), FAIL (exit 3), or UNKNOWN (exit 4)
-  when the evidence is incomplete.
+  `githubreceipts.ReadNativeCost`, and prints JSON with PASS (exit 0), FAIL (exit 3), or UNKNOWN
+  (exit 4) when the evidence is incomplete.
   The merge window's conflict query now asks GitHub for its `rateLimit { cost }`.
   The `github_rate_reading` line and its own-call counts do not change.
 time: 2026-12-08T07:47:27Z

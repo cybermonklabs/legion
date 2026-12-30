@@ -121,7 +121,6 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	pair := newProcessPairOnClock(t, nil, fake)
-	serveTwoBuilds(t, pair.database)
 	ctx := context.Background()
 	b := pair.taskB
 	if err := b.warmLiveDocument(ctx, pair.artifactID); err != nil {
@@ -148,7 +147,7 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	waitForLandedAppends(t, b, pair.artifactID)
 	fake.AwaitArmedAt(t, "task B's settlement of bob's edit", fake.Now().Add(b.settle))
 	fake.Advance(b.settle)
-	const resolved = `#unheard-close urgency="med" multiple="false" state="resolved"`
+	const unstated = `#unheard-close urgency="med" multiple="false"}`
 	testwait.Until(t, "task B's timer to settle the document on the closed issue", func() (string, bool) {
 		version, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID)
 		owed, err := settlementPending(t.Context(), pair.database.Pool, pair.artifactID)
@@ -163,8 +162,8 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	if rows := askRowCount(t, pair.taskA, pair.artifactID, "unheard-close"); rows != 0 {
 		t.Fatalf("the block written on the closed issue has %d ask rows, want none", rows)
 	}
-	if _, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID); !strings.Contains(markdown, resolved) {
-		t.Fatalf("the settled version reads:\n%s\nwant the block saved resolved: %s", markdown, resolved)
+	if _, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID); !strings.Contains(markdown, unstated) {
+		t.Fatalf("the settled version reads:\n%s\nwant the block saved with no state: %s", markdown, unstated)
 	}
 	recorded, err := readRecordedAskAuthors(ctx, pair.database.Pool, pair.artifactID)
 	if err != nil {

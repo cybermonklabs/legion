@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,7 +43,7 @@ func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return ""
 }
 
-func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
@@ -68,7 +70,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	if !writer.ProvesProjectDaemon(writer.CallerProject) {
 		return authority, errReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return authority, err
 	}
@@ -110,7 +112,10 @@ func (s *server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
 	return false
 }
 
-func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession bool) (string, error) {
+func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession, teamAbsentWhenLocked bool) (string, error) {
+	if teamAbsentWhenLocked {
+		return "", errTaskTeamIssue
+	}
 	architect, err := core.CurrentTaskArchitect(ctx, tx, input.TeamIssue)
 	if err != nil {
 		return "", err
@@ -161,7 +166,7 @@ func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string,
 		return nil
 	}
 	current, err := core.ActiveTaskTeamRun(ctx, q, issue, attempt.TeamProject, attempt.TeamRun)
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) || err == nil && current != expected {
 		return core.ErrReportStale
 	}
@@ -187,7 +192,7 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 			}
 		}
 		if err := source.require(ctx, tx, slot.ID); err != nil {
-			var refusal *core.ApiError
+			var refusal *apicode.Refused
 			if !errors.As(err, &refusal) {
 				return err
 			}
@@ -370,7 +375,7 @@ func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact 
 	if err != nil || !basis.Approved {
 		return basis, err
 	}
-	request, err := docs.OpenApprovalAsk(ctx, tx, artifact)
+	request, err := asks.OpenRequestUnchecked(ctx, tx, artifact)
 	if err != nil || request == nil {
 		return basis, err
 	}
@@ -397,4 +402,27 @@ func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, previous, curren
 		}
 	}
 	return nil
+}
+
+func judgeTaskSpecCitations(ctx context.Context, q core.Queryer, approved model.Artifact) (*core.RuleAtCall, error) {
+	if approved.IssueKey == nil {
+		return nil, nil
+	}
+	plan, err := workflowstore.NewestPlan(ctx, q, *approved.IssueKey)
+	if err != nil || !plan.TaskForm() || plan.Document == nil {
+		return nil, err
+	}
+	if _, err = core.ReadTaskSpecCitations(ctx, q, *plan.Document); err == nil {
+		return nil, nil
+	}
+	code, unreadable := docs.RefusalCode(err)
+	var refusal *apicode.Refused
+	if errors.As(err, &refusal) {
+		code, unreadable = refusal.Code, true
+	}
+	if !unreadable {
+		return nil, err
+	}
+	return core.RuleAtCallOf(code, "an approval that changes which tasks of the issue are ready reads the requirements that its selected plan names, "+
+		"and this build of Dispatch cannot read them"), nil
 }

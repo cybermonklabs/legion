@@ -1,9 +1,7 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 
@@ -37,6 +35,10 @@ func callerRuleScopes(rule core.Caller) core.Scopes {
 
 func callerRuleAlternative(rule core.Caller) core.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative
+}
+
+func callerRuleRaisesFence(rule core.Caller) bool {
+	return core.CallerKindFactsOf(rule.Kind).FenceRefuses != nil
 }
 
 func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []string {
@@ -77,6 +79,8 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 		switch {
 		case facts.SocketGate != nil:
 			refused = append(refused, name+": its caller rule is "+kind+", a socket's rule, whose gate no row of the table mounts")
+		case facts.FenceRefuses != nil && route.Method == http.MethodGet:
+			refused = append(refused, name+": its caller rule is "+kind+", whose gate stands where a write's fence check does, and it is a read")
 		case facts.Path != "" && !core.PatternNames(route.Pattern, facts.Path):
 			refused = append(refused, name+": its caller rule is "+kind+", whose gate reads {"+facts.Path+"}, and its path names none")
 		case facts.NoCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || core.KeyedMethod(route) || route.IDs != nil && core.Resolves(*route.IDs)):
@@ -96,7 +100,6 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 	if facts.NoCredential {
 		return next
 	}
-	scopes, alternative := facts.Scopes, facts.Alternative
 	if facts.ScopeRefuses != nil {
 		next = s.refusingGate(route, facts.ScopeRefuses, next)
 	}
@@ -104,22 +107,16 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		actor, _, _ := core.AdmittedCallerOf(r)
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
-		lacked := -1
-		if !(alternative == core.ControllerRuleForAPI && provesControllerSession(actor)) {
-			lacked = slices.IndexFunc(scopes, func(scope string) bool {
-				return !actor.Credential.Holds(scope)
-			})
-		}
+		refusal := callerScopesRefusal(actor, facts)
 		timed.Stop()
-		if lacked >= 0 {
-			core.RefuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+		if refusal != nil {
+			s.WriteHandlerError(w, r, refusal)
 			return
 		}
 		next(w, r)
 	})
 	if route.Sight == core.SightProjectSettingsForAPI {
-		admitted = s.HoldOpenViewer("limited members cannot change project settings", admitted)
+		admitted = s.HoldOpenViewer(projectSettingsRefusal, admitted)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := core.AuthTimeOf(r.Context())
@@ -133,6 +130,15 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		caller := core.ResolvedCaller{Actor: actor, Human: human}
 		admitted(w, core.AdmitCaller(r, caller))
 	}
+}
+
+const projectSettingsRefusal = "limited members cannot change project settings"
+
+func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
+	if facts.Alternative == core.ControllerRuleForAPI && provesControllerSession(actor) {
+		return nil
+	}
+	return core.RouteScopeRefusal(actor.Credential, facts.Scopes)
 }
 
 func (s *server) gateCallerRule(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {

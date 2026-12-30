@@ -161,7 +161,12 @@ func run() error {
 	}
 	env = append(env, "TEST_TMPDIR="+filepath.Join(logs, "restored"))
 	restoreEnv := append(slices.Clone(env), "CLICKHOUSE_INTERSERVER_PORT="+ports[5], "CLICKHOUSE_PAUSE_VIEWS=1")
-	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error { return telemetrytest.RestoreFixture(ctx, url, *out) }); err != nil {
+	if err := serve(*launcher, restoreEnv, log, url, func(<-chan error) error {
+		if err := requireMergesHeld(ctx, admin); err != nil {
+			return err
+		}
+		return telemetrytest.RestoreFixture(ctx, url, *out)
+	}); err != nil {
 		return err
 	}
 	restart := append(env, "CLICKHOUSE_INTERSERVER_PORT="+ports[6])
@@ -181,6 +186,17 @@ func fillStore(ctx context.Context, admin *telemetry.Client, path string) error 
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("fill the store from %s: %w", path, err)
 		}
+	}
+	return nil
+}
+
+func requireMergesHeld(ctx context.Context, admin *telemetry.Client) error {
+	limit, err := admin.Query(ctx, "SELECT value FROM system.replicated_merge_tree_settings WHERE name = 'max_replicated_merges_in_queue' FORMAT TabSeparated")
+	if err != nil {
+		return fmt.Errorf("read the restored server's merge limit: %w", err)
+	}
+	if limit = strings.TrimSpace(limit); limit != "0" {
+		return fmt.Errorf("the restored server holds max_replicated_merges_in_queue at %q, want 0: it did not read hold-merges.xml", limit)
 	}
 	return nil
 }

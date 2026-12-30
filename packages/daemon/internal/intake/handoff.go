@@ -154,6 +154,10 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
 	}
+	if err := readRemadeFailures(ctx, pool, spec.Project, logical, remade); err != nil {
+		names.close()
+		return nil, err
+	}
 	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade}
 	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
 }
@@ -195,7 +199,6 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.undecodable(ctx, message, metadata, err)
 	}
 	decoded := decodedMessage{Source: handoff.Envelope.Source, EventID: handoff.Envelope.EventID}
-	mayHaveFailed := run.mayHaveFailed(metadata)
 	if metadata.NumDelivered >= 2 {
 		if decided, handled := run.noteRedelivery(ctx, message, metadata, decoded); decided {
 			return handled
@@ -210,7 +213,7 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.failed(ctx, message, metadata, decoded, nakOutcome("hand-off not recorded; it is delivered again", "nak hand-off", err))
 	}
-	return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
+	return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
 }
 
 func handoffOn(subject, token string, data []byte) (Handoff, error) {

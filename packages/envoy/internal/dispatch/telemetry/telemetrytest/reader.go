@@ -376,7 +376,16 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 		_ = command.Process.Kill()
 		<-ended
 	}
-	if err := awaitReader(t, address, ended, &waited); err != nil {
+	waiting := true
+	defer func() {
+		if waiting {
+			kill(t)
+			t.Log(s.readerLogSummary(t))
+		}
+	}()
+	err := awaitReader(t, address, ended, &waited)
+	waiting = false
+	if err != nil {
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}

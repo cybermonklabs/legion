@@ -154,11 +154,11 @@ func (v *readsOneIssue) seeds() {
 		// On a store that holds its views, this first refresh starts tree_fact_rows_refresh.
 		needViews(t, store, treeFactsRefresh)
 		refreshView(t, store, treeFactsRefresh)
-		if got := timelineRows(t, store, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
+		if got := store.Query(t, telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
 			t.Errorf("the 32-link tree on the volume store: got %q", got)
 		}
 		query := rootsQuery("issue_roots", issues, at)
-		rows := timelineRows(t, store, "SELECT count() FROM ("+query+")")
+		rows := store.Query(t, telemetrytest.DispatchReader, "SELECT count() FROM ("+query+")")
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}

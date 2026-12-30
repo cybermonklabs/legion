@@ -51,6 +51,16 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_disk": struct(
+        label = "//bazel/postgres:server_dispatch_disk",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+        },
+        data = [],
+    ),
     "postgres_dispatch_client": struct(
         label = "//bazel/postgres:server_dispatch_client",
         env = {
@@ -250,6 +260,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_phase_session_end": struct(
+        label = "//bazel/clickhouse:server_before_phase_session_end",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261227063300",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_phase_session_end.http}",
         },
         data = [],
     ),
