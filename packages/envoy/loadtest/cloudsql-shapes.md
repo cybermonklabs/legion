@@ -30,6 +30,9 @@ The vectors are counted before the servers get the embedder (vectors-before.json
 `void.embed.vectors_dropped` gives how many were cleared or stand under another identity, and any voids the run.
 A run at the head's build starts its servers with the settings production's deployment sets for its shape, each by production's rule from the shape's table entry, on the first start and on each restart: `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` the smaller of a quarter of the tier's memory R and 7/12 of R less its `shared_buffers` (Cloud SQL's default, taken as a third of R), `DISPATCH_MEANING_GRAPH_BUILD_CPUS` an eighth of its vCPUs (at least 1), `DISPATCH_MEANING_GRAPH_BUILD_WORKERS` 0, `DISPATCH_MEANING_PREWARM_SCOPE` the shape's scope and `DISPATCH_MEANING_PREWARM_SESSIONS` the largest count whose reads stay within a quarter of the disk's read IOPS and a quarter of its read throughput.
 `shape` sets each only where the build's `envoy-dispatch settings` lists it (`--production-env`); shape.json's `production_env` and run.json's `production_settings` record each value, its rule, whether it was set, and why not. A shape's table entry sets none of them itself, and the base's control takes none.
+Every run, the base's control too, and every prepared copy also take `DISPATCH_VERSION_PASS` at the campaign's `-version-pass`, `on` or `off`: production's value on the day of the calibration, which has no default.
+A copy prepared by hand takes it with `--production-env`, and so do `failover` and `tenfold` with `--dispatch-env`.
+A run whose run.json holds no value of it, or whose build at the head did not take it, does not count, and SHAPES.md's *Version pass* column shows each run's value, with `not taken` for a build that lists no such setting and `not confirmed` for a run that ended before its shape.json.
 Each shape's table entry sets `DISPATCH_MEANING_VECTOR_ARMS` to `on` in its `dispatch_env`, and the campaign refuses a table that does not: without it the server's searches read none of the `meaning_vectors` tables a run measures.
 shape.json's `index_upkeep`, which run.json carries, records what the server's index upkeep did over the whole run, from every step's Dispatch pod logs, each line once (`loadgen upkeep-lines`): the pods whose upkeep loop started, whether its rebuilder started, each statement started and each rebuild ended with the table and graph it names, the refusals by guard with the last one's reading, the pods that had no gauge, and the gauge's last state (read with its reading, failing since when, or never read), with whether the run set the upkeep's tables; a build that lists no `DISPATCH_INDEX_UPKEEP_TABLES` is recorded as having no index upkeep. It changes no verdict.
 `loadgen shapes-report` posts beside each run's lines (shapes.json's `index_upkeep`, SHAPES.md's index upkeep table) each rebuild the index upkeep started in the run's measured hour, the judge's window of those lines (report.json's `run.window`, the measured step's meta.json `window_start` to `window_end`), with the table, the graph, the pod and the end that pod logged before it started that graph again, if any; a run that names none says why: no rebuild started in that hour, the build has no index upkeep, the run set no upkeep tables, the record was lost, or shape.json holds none.
@@ -553,23 +556,28 @@ Where several quotas set a line, the one that leaves the least decides; a quota 
 
 ## The servers of a run
 
-The shape table's `fleet` gives every run's Dispatch servers: `args`, flags of `up`, `places`, how many runs go at once, and `larger`, the fleet of the one run that repeats a run void for a server's CPU.
+The shape table's `fleet` gives every run's Dispatch servers: `args`, flags of `up`, `places`, how many runs go at once, `differences`, how these servers differ from production's and why, and `larger`, the fleet of the one run that repeats a run void for a server's CPU.
+Each run's record and the Fleet column of the report carry `differences`.
 For ten times production's requests:
 
 ```json
-{"name": "three-full", "places": 2,
- "args": ["--layout", "all", "--dispatch-replicas", "3", "--dispatch-cpu", "9", "--dispatch-memory", "24Gi", "--sql-proxy-cpu", "4", "--sql-proxy-memory", "2Gi"],
- "larger": {"name": "three-full-larger", "places": 2,
-  "args": ["--layout", "all", "--dispatch-replicas", "3", "--dispatch-cpu", "16", "--dispatch-memory", "24Gi", "--sql-proxy-cpu", "8", "--sql-proxy-memory", "2Gi"]}}
+{"name": "three-web-two-workers", "places": 2,
+ "args": ["--layout", "split", "--api-replicas", "3", "--api-cpu", "9", "--api-memory", "24Gi",
+  "--worker-replicas", "2", "--worker-cpu", "16", "--worker-memory", "47Gi", "--sql-proxy-cpu", "4", "--sql-proxy-memory", "2Gi"],
+ "differences": ["a worker has 16 CPU where production's has 9: a lease puts a loop's whole work on one worker, and a throttled worker would hide load from the database"],
+ "larger": {"name": "three-web-two-workers-larger", "places": 2,
+  "args": ["--layout", "split", "--api-replicas", "3", "--api-cpu", "16", "--api-memory", "24Gi",
+   "--worker-replicas", "2", "--worker-cpu", "16", "--worker-memory", "47Gi", "--sql-proxy-cpu", "8", "--sql-proxy-memory", "2Gi"],
+  "differences": ["a worker has 16 CPU where production's has 9: a lease puts a loop's whole work on one worker, and a throttled worker would hide load from the database",
+   "a web server has 16 CPU where production's has 9: the run repeats one that was void for a server's CPU"]}}
 ```
 
-Each server has its own four search slots, connection pools and caches, so one server of the same CPUs makes searches wait that several servers answer at once.
-9 CPUs and 24Gi are the size of each of production's servers that answer requests.
+As in production, the servers that answer requests run apart from the workers, and each has the memory of its role there: 24Gi for a web server and 47Gi for a worker.
+Each web server has its own four search slots, connection pools and caches, so one server of the same CPUs makes searches wait that several servers answer at once.
+9 CPUs are the size of each of production's web servers.
 One server used 8.4 CPUs at its p95 minute at ten times, so three of 9 hold the load, and two of them do while the third is gone.
-Every server runs every role: a loop under a lease runs in one of them at a time, and each one runs the prewarm of the meaning graphs for itself.
-
-A build that has the roles can run as production does, with servers that answer requests apart from the workers: `--layout split --api-replicas 3 --api-cpu 9 --api-memory 24Gi --worker-replicas 2 --worker-cpu 16 --worker-memory 12Gi`, with the same proxies.
-A worker gets more CPUs than production's 9, since a lease puts a loop's whole work on one of the two.
+**Difference from production:** a worker has 16 CPUs and not production's 9, since a lease puts a loop's whole work on one of the two, and a throttled worker would hide load from the database.
+A build without the roles is refused: each of its servers would run every role.
 
 Two parts of a step show an uneven or a partial view of several servers.
 Service `dispatch` gives each connection, not each request, to a server, so read each server's `void.dispatch.<pod>.cpu_p95` for an uneven share.
