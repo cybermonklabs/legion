@@ -74,6 +74,7 @@ export const CONTROL_ROWS = [
   "decision",
   "held",
   "icons",
+  "icons-files",
   "icons-more",
   "icons-solid",
   "icons-bar",
