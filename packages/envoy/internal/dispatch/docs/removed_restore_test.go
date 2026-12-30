@@ -70,9 +70,9 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 			}
 		}
 		versionEvents[id] = asThePreviousBuild(t, issue.database, "DOC-1", func(context.Context, pgx.Tx) (model.Event, error) {
-			return model.Event{Type: "artifact.version", Actor: agentOfTheReleaseBefore, Payload: map[string]any{
-				"artifact_id": issue.spec, "name": "spec.md", "version": map[string]any{"number": number},
-			}}, nil
+			return model.ArtifactVersion.New(model.Event{}, agentOfTheReleaseBefore, model.ArtifactVersionEventPayload{
+				ArtifactID: issue.spec, Name: "spec.md", Version: model.Version{Number: number},
+			}), nil
 		})
 		return number
 	}
@@ -270,9 +270,9 @@ func TestAnAnswerersOwnLaterDropOfHerAnsweredAskStays(t *testing.T) {
 		t.Fatalf("record version %d as alice's: %v", dropped, err)
 	}
 	event := asThePreviousBuild(t, issue.database, "DOC-1", func(context.Context, pgx.Tx) (model.Event, error) {
-		return model.Event{Type: "artifact.version", Actor: alice, Payload: map[string]any{
-			"artifact_id": issue.spec, "name": "spec.md", "version": map[string]any{"number": dropped},
-		}}, nil
+		return model.ArtifactVersion.New(model.Event{}, alice, model.ArtifactVersionEventPayload{
+			ArtifactID: issue.spec, Name: "spec.md", Version: model.Version{Number: dropped},
+		}), nil
 	})
 
 	result := issue.run(false)

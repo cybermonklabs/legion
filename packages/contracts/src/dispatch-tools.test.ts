@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
+import { goValueLists } from "../scripts/gen-go-value-lists";
 import { ISSUE_TITLE_MAX } from "./dispatch-api";
 import {
   DISPATCH_HANDOFF_BODY_MAX,
@@ -68,6 +71,28 @@ function argumentDescription(name: string, field: string): string {
   >;
   const argument = fields[field];
   return argument?.description ?? argument?.unwrap?.().description ?? "";
+}
+
+function goListValues(goPackage: string, name: string): string[] {
+  const directory = join(import.meta.dir, "../../envoy/internal/dispatch", goPackage);
+  for (const file of readdirSync(directory)) {
+    if (!file.endsWith(".go") || file.endsWith("_test.go")) continue;
+    const source = readFileSync(join(directory, file), "utf8");
+    const entries = source.match(new RegExp(`^var ${name} = \\[\\]string\\{([^}]*)\\}$`, "m"))?.[1];
+    if (entries === undefined) continue;
+    return entries
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== "")
+      .map((entry) => {
+        const text = entry.startsWith('"')
+          ? entry
+          : source.match(new RegExp(`^const ${entry} = (".*")$`, "m"))?.[1];
+        if (text === undefined) throw new Error(`${file} declares no string constant ${entry}`);
+        return JSON.parse(text);
+      });
+  }
+  throw new Error(`no file of ${directory} declares the list ${name}`);
 }
 
 const validCalls = {
@@ -266,6 +291,15 @@ describe("dispatchToolSpecs", () => {
         left.order - right.order || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
     );
     expect(names).toEqual(byOrderThenName.map((spec) => spec.name));
+  });
+
+  test("each list that the generated Go tools take from Go holds this package's values, in its order", () => {
+    expect(goValueLists.size).toBeGreaterThan(0);
+    for (const [values, list] of goValueLists) {
+      expect(goListValues(list.package, list.name), `${list.package}.${list.name}`).toEqual([
+        ...values,
+      ]);
+    }
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1127,7 +1161,9 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", labels_add: ["x".repeat(41)] }).success).toBe(false);
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toContain("labels_add goes without labels.");
-    expect(argumentDescription("dispatch_issue_update", "labels")).toContain("Use labels or labels_add, not both.");
+    expect(argumentDescription("dispatch_issue_update", "labels")).toContain(
+      "Use labels or labels_add, not both."
+    );
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1189,9 +1225,7 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([refusal]);
     }
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
-    expect(update.validation?.message).toEndWith(
-      "Omit all other update fields."
-    );
+    expect(update.validation?.message).toEndWith("Omit all other update fields.");
   });
 
   test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
