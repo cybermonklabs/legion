@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Button, type ButtonProps } from "./Button";
+import { CONTROL_TARGET } from "./control-size";
 import { TooltipsOff } from "./TooltipsOff";
 
 test("a button is a native button of type button that runs its press", () => {
@@ -13,20 +14,23 @@ test("a button is a native button of type button that runs its press", () => {
 });
 
 // If this test fails because it is brittle, delete it.
-test("a compact secondary button keeps the narrow-screen target and native focus outline", () => {
+test("a compact secondary button keeps the narrow-screen target and the shared focus ring", () => {
   render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
   expect(button.className).toBe(
-    "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled"
+    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`
   );
+  expect(button.className).toContain("justify-center");
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
-test("a small secondary button keeps the native focus outline", () => {
+test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
   expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).not.toContain("outline");
+  expect(button.className).toContain("focus-visible:outline-focus");
+  expect(button.className).toContain(CONTROL_TARGET);
+  expect(button.className).toContain("whitespace-nowrap");
 });
 
 test.each([
@@ -131,6 +135,22 @@ for (const [state, held] of [
     expect(sent).not.toHaveBeenCalled();
   });
 }
+
+test("a press on a held submit button asks for nothing in a form that validates its own values", () => {
+  const sent = mock(() => {});
+  const asked = mock(() => {});
+  render(
+    <form noValidate onSubmit={sent}>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button pending type="submit">
+        Add source
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+  expect(asked).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(
