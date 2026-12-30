@@ -75,22 +75,29 @@ func sweepDelete(table, spent string, key ...string) string {
 		delete from ` + table + ` t using spent where ` + strings.Join(same, " and ")
 }
 
-const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
-	where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) order by expires_at, signature limit $1`
+// refreshTokenOver holds for a token that is of no use by itself. It is spent once no token of its family is good any more.
+const refreshTokenOver = `(not active or expires_at <= now() or grace_until < now())`
 
-const sweepRefreshDelete = `with spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any($1)
-	and (not t.active or t.expires_at <= now() or t.grace_until < now())
-	and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
-		and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
-	for update of t skip locked)
-	delete from oauth_refresh_tokens t using spent where t.signature = spent.signature`
+// sweepRefreshPage deletes the spent ones of the next $1 refresh tokens, and answers how many it looked at, the last of them and where the pass ends.
+// The signatures stay in the database: a sweep looks at every token, and nearly all of them stay.
+const sweepRefreshPage = `with page as materialized (select signature, expires_at, ` + refreshTokenOver + ` as over from oauth_refresh_tokens
+		where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) and expires_at <= coalesce($4::timestamptz, 'infinity')
+		order by expires_at, signature limit $1),
+	spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any(array(select signature from page where over))
+		and ` + refreshTokenOver + `
+		and not exists (select 1 from oauth_refresh_tokens r where r.request_id = t.request_id
+			and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
+		for update of t skip locked),
+	gone as (delete from oauth_refresh_tokens t using spent where t.signature = spent.signature)
+	select count(*), max(expires_at), coalesce(max(signature) filter (where expires_at = (select max(expires_at) from page)), ''),
+		coalesce($4, (select max(expires_at) from oauth_refresh_tokens)) from page`
 
 // sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
 // A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
 const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', true)`
 
 // deleteSpent sends the setting and the delete together, in one transaction and one trip to the database.
-func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, error) {
+func (s *Store) deleteSpent(ctx context.Context, sql string, batch int) (int64, error) {
 	var both pgx.Batch
 	var deleted int64
 	both.Queue(sweepPlans)
@@ -105,6 +112,8 @@ func (s *Store) deleteSpent(ctx context.Context, sql string, batch any) (int64, 
 type sweepCursor struct {
 	expiresAt pgtype.Timestamptz
 	signature string
+	// passEnds is the last expiry of a token that was there when the pass began. Without it, a pass never ends while a page of new tokens comes in at each sweep.
+	passEnds pgtype.Timestamptz
 }
 
 func (s *Store) Sweep(ctx context.Context) error {
@@ -122,32 +131,21 @@ func (s *Store) Sweep(ctx context.Context) error {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
 	for range sweepMaxBatches {
-		rows, err := s.db(ctx).Query(ctx, sweepRefreshCandidates, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature)
-		if err != nil {
+		var looked int
+		var last sweepCursor
+		var both pgx.Batch
+		both.Queue(sweepPlans)
+		both.Queue(sweepRefreshPage, sweepBatch, s.sweepAt.expiresAt, s.sweepAt.signature, s.sweepAt.passEnds).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&looked, &last.expiresAt, &last.signature, &last.passEnds)
+		})
+		if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
 			return fmt.Errorf("sweep refresh tokens: %w", err)
 		}
-		var signatures []string
-		next := s.sweepAt
-		for rows.Next() {
-			if err := rows.Scan(&next.signature, &next.expiresAt); err != nil {
-				rows.Close()
-				return fmt.Errorf("sweep refresh tokens: %w", err)
-			}
-			signatures = append(signatures, next.signature)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("sweep refresh tokens: %w", err)
-		}
-		if len(signatures) > 0 {
-			if _, err := s.deleteSpent(ctx, sweepRefreshDelete, signatures); err != nil {
-				return fmt.Errorf("sweep refresh tokens: %w", err)
-			}
-		}
-		if len(signatures) < sweepBatch {
+		if looked < sweepBatch {
 			s.sweepAt = sweepCursor{}
 			break
 		}
-		s.sweepAt = next
+		s.sweepAt = last
 	}
 	return nil
 }
@@ -188,6 +186,29 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
+// findByKeys goes out in one batch with a read that finds its rows by their keys, and ends with their transaction.
+// Without it, a plan that was kept while the table was small reads the whole table for each key once it is full.
+const findByKeys = `select set_config('enable_seqscan', 'off', true)`
+
+// ReadByKey reads the row that sql finds by key, and its error wraps pgx.ErrNoRows where there is none.
+func ReadByKey(ctx context.Context, db Querier, sql, key string, into ...any) error {
+	var both pgx.Batch
+	var missing error
+	both.Queue(findByKeys)
+	both.Queue(sql, key).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(into...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// pgx drops the prepared statements of a batch that fails.
+			missing, err = err, nil
+		}
+		return err
+	})
+	if err := db.SendBatch(ctx, &both).Close(); err != nil {
+		return err
+	}
+	return missing
 }
 
 type txKey struct{}
@@ -731,27 +752,27 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 	if len(signatures) == 0 {
 		return read, nil
 	}
-	rows, err := s.db(ctx).Query(ctx, `select t.position, state.request, state.active
+	var both pgx.Batch
+	both.Queue(findByKeys)
+	both.Queue(`select t.position, state.request, state.active
 		from unnest($1::text[]) with ordinality as t(signature, position)
-		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures)
-	if err != nil {
+		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures).Query(func(rows pgx.Rows) error {
+		decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
+		undecoded := make(chan tokenRow, decoders)
+		var decoding sync.WaitGroup
+		for range decoders {
+			decoding.Go(func() {
+				for row := range undecoded {
+					s.decodeTokenRow(ctx, row)
+				}
+			})
+		}
+		err := readTokenRows(rows, read, newSession, undecoded)
+		decoding.Wait()
+		return err
+	})
+	if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
 		return nil, fmt.Errorf("read token sessions: %w", err)
-	}
-	defer rows.Close()
-	decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
-	undecoded := make(chan tokenRow, decoders)
-	var decoding sync.WaitGroup
-	for range decoders {
-		decoding.Go(func() {
-			for row := range undecoded {
-				s.decodeTokenRow(ctx, row)
-			}
-		})
-	}
-	err = readTokenRows(rows, read, newSession, undecoded)
-	decoding.Wait()
-	if err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -795,21 +816,18 @@ func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.
 			active   bool
 		)
 		if err := rows.Scan(&position, &raw, &active); err != nil {
-			return fmt.Errorf("read token sessions: %w", err)
+			return err
 		}
 		if position < 1 || position > int64(len(read)) {
-			return fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+			return fmt.Errorf("the statement answered position %d of %d signatures", position, len(read))
 		}
 		if given[position-1] {
-			return fmt.Errorf("read token sessions: the statement answered position %d twice", position)
+			return fmt.Errorf("the statement answered position %d twice", position)
 		}
 		given[position-1] = true
 		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read token sessions: %w", err)
-	}
-	return nil
+	return rows.Err()
 }
 
 func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) error {
@@ -857,7 +875,7 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 		raw    []byte
 		active bool
 	)
-	err := s.db(ctx).QueryRow(ctx, query, signature).Scan(&raw, &active)
+	err := ReadByKey(ctx, s.db(ctx), query, signature, &raw, &active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, oauth2.ErrNotFound
 	}
