@@ -13,8 +13,9 @@
 // project's event, and the outbox publishes only those.
 //
 // The pass that finds the fleet agreeing on its own commit is also where a change that must wait
-// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
-// cutover, which commits with that agreement in the same transaction.
+// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's requeue of the
+// search items a build before named with a '/' in a word, and its delivery-rank cutover, which
+// commit with that agreement in the same transaction.
 package startup
 
 import (
@@ -84,9 +85,16 @@ type BuildLists struct {
 
 // announceRetry is how long Run waits before its next pass after a pass that left something it
 // could do undone, which no notification will announce the end of: its announce failed, its
-// announce or its publish found another process holding announceLock, or an announcement it could
-// publish is still unpublished because its bus is down or its publish failed.
+// announce or its publish found another process holding announceLock, Deps.Agreed answered
+// ErrAgreedUndone, or an announcement it could publish is still unpublished because its bus is down
+// or its publish failed.
 const announceRetry = 5 * time.Second
+
+// ErrAgreedUndone, wrapped in the error Deps.Agreed answers, says that Agreed left a part of its work
+// undone and took that part's writes back itself, so what tx holds may commit: the pass commits it
+// with the announcement, runs what Agreed answered to run after the commit, logs the error, and
+// passes again after announceRetry, when Agreed tries the part again.
+var ErrAgreedUndone = errors.New("the work done once the fleet agrees on a build left a part undone")
 
 // statementTimeout bounds one pass's announcing transaction, and the read of a pass at a lapse, so
 // a database that has stopped answering costs a pass and not the loop: the pass asks for its retry
@@ -164,10 +172,12 @@ type Deps struct {
 	// the announcement such a pass inserts, and whether or not it inserts one: at the moment the
 	// fleet first agrees on this build, and again at each later pass while it still does. What it
 	// writes in tx commits with the agreement the pass read, or not at all: an error rolls the
-	// whole transaction back, the announcement with it, and the next pass tries again. It answers
-	// what to run once the transaction has committed (nil for nothing), such as handing the events
-	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
-	// (api.DeliveryRankCutover), so this package imports no part of the API server.
+	// whole transaction back, the announcement with it, and the next pass tries again, except one
+	// that wraps ErrAgreedUndone. It answers what to run once the transaction has committed (nil for
+	// nothing), such as handing the events it appended to the broker. cmd/dispatch sets it to the
+	// requeue of the search items a build before named with a '/' in a word
+	// (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover (api.DeliveryRankCutover),
+	// so this package imports no part of the API server.
 	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
@@ -244,17 +254,17 @@ func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLo
 
 // pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry
 // from now where its announce failed, where its announce or its publish found another process
-// holding announceLock, or where an announcement this process could publish is still unpublished
-// because its bus is down or its publish failed; else, or sooner, the earliest lapse of a live
-// process's heartbeat, as announce read it; and no time where neither is due. A process with no
-// publisher retries no publish: every process is woken by the announcement's insert, and one whose
-// bus answers publishes it.
+// holding announceLock, where Deps.Agreed left a part undone (ErrAgreedUndone), or where an
+// announcement this process could publish is still unpublished because its bus is down or its
+// publish failed; else, or sooner, the earliest lapse of a live process's heartbeat, as announce
+// read it; and no time where neither is due. A process with no publisher retries no publish: every
+// process is woken by the announcement's insert, and one whose bus answers publishes it.
 func (a *Announcer) pass(ctx context.Context) time.Time {
 	read, err := a.announce(ctx)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: announce the server fleet's build; the pass retries", "error", err)
 	}
-	retry := err != nil || !read.decided
+	retry := err != nil || !read.decided || read.undone
 	// A fleet with nothing to publish costs no publishing transaction. A pass whose announce
 	// failed cannot tell, so it tries.
 	if (read.unpublished || err != nil) && a.deps.Publisher != nil {
@@ -327,7 +337,8 @@ type announced struct {
 	// decided on heartbeated after.
 	cutoff time.Time
 	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
-	lapse time.Time
+	lapse  time.Time
+	undone bool
 }
 
 // announce reads, in one statement (passRead), the latest announcement, whether any is
@@ -374,7 +385,10 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 		commit, agreed = servedByEvery(live)
 		if agreed && commit == a.deps.Commit {
 			if a.deps.Agreed != nil {
-				if committed, err = a.deps.Agreed(ctx, tx); err != nil {
+				if committed, err = a.deps.Agreed(ctx, tx); errors.Is(err, ErrAgreedUndone) {
+					slog.Warn("dispatch: act on every live server process serving one build; the pass retries what it left undone", "commit", commit, "error", err)
+					read.undone = true
+				} else if err != nil {
 					return announced{}, fmt.Errorf("act on every live server process serving %s: %w", commit, err)
 				}
 			}
