@@ -198,6 +198,14 @@ impl<'a> Closures<'a> {
         }
     }
 
+    /// As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
+    fn ends(&self, ran: &mut Ran) {
+        if let Some(clock) = &self.clock {
+            settle(&clock.paths(&ran.wrote()));
+            ran.said_at = Some(clock.take(&ran.wrote()));
+        }
+    }
+
     pub fn times(&self, question: &Question) -> usize {
         self.asked.borrow().iter().filter(|(_, asked)| asked == question).count()
     }
@@ -291,16 +299,15 @@ impl Plugin for Closures<'_> {
         let is_slow = units.iter().any(|one| self.slowest.as_ref() == Some(&one.unit));
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
-            // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
-            if let Some(clock) = &self.clock {
-                settle(&clock.paths(&ran.wrote()));
-                ran.said_at = Some(clock.take(&ran.wrote()));
-            }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
-            let events = if self.slowest.as_ref() == Some(&unit.unit) { &mut self.last } else { &mut self.events };
-            events.push_back(Event::Ran(ran));
+            if self.slowest.as_ref() == Some(&unit.unit) {
+                self.last.push_back(Event::Ran(ran));
+            } else {
+                self.ends(&mut ran);
+                self.events.push_back(Event::Ran(ran));
+            }
         }
         let events = if is_slow { &mut self.last } else { &mut self.events };
         if !self.shared.is_empty() {
@@ -315,9 +322,13 @@ impl Plugin for Closures<'_> {
         if event.is_some() || until.is_some() {
             return Ok(event);
         }
-        let event = self.last.pop_front();
+        let mut event = self.last.pop_front();
         if event.is_some() {
             self.asked_by_slowest.get_or_insert(self.asked.borrow().len());
+        }
+        // It ends now, and could write until now.
+        if let Some(Event::Ran(ran)) = &mut event {
+            self.ends(ran);
         }
         Ok(event)
     }

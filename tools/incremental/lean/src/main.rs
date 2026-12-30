@@ -135,6 +135,8 @@ fn run(options: Options) -> Result<u8> {
     drop(start);
     let before = options.is_check.then(|| Before::of(&store));
     let mut engine = Engine::with(world, store, Some(&mut plugin), Maker::default(), ready)?;
+    // Compile-time code can write where Lean's records do not say so.
+    engine.look_back();
     if options.is_from_runs {
         engine.compare_with_runs();
     }

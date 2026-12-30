@@ -1,8 +1,8 @@
 //! Watches through seccomp user notification: the kernel holds each stopped call, the recorder reads what it asks for and
-//! tells the kernel to go on. Nothing traces the work, so the work can trace.
+//! tells the kernel to go on. Nothing traces the work for that, so the work can trace.
 
 use crate::child::{self, Keeper};
-use crate::guard::{ERESTARTNOINTR, Guard, wake};
+use crate::guard::{ERESTARTNOINTR, Guard, Told, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
@@ -139,8 +139,17 @@ impl Shared {
                 self.hold_fast(call.id);
             }
         }
+        // Before the answer, so that the thread stops behind its call and before its program goes on.
+        let is_awaited = self.world.awaits(tid, call.nr);
+        let told = self.world.guard.get().filter(|_| is_awaited).and_then(|guard| guard.tells(tid, call.nr, call.ip));
+        if told.is_some() && self.is_hasty {
+            self.hold_fast(call.id);
+        }
         // ENOENT here: the caller died in the meantime, so its call never ran.
         unsafe { ioctl(self.listener, SEND as _, &raw const answer) };
+        if is_awaited {
+            self.world.ended(tid, told.as_ref().and_then(Told::gave));
+        }
     }
 
     /// Only one can trace a process. So the guard lets it go before one of the work traces it.

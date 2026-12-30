@@ -396,6 +396,50 @@ fn a_unit_has_what_a_link_leads_to_whose_directory_a_unit_of_the_run_made() {
     assert!(wrong.is_empty(), "{} of {}: {wrong:#?}", wrong.len(), cases.len());
 }
 
+/// `points` makes a directory with a link to what `a` made, or to what `b` makes. `reads` reads through the link and nobody
+/// said so. In the run in which the link leads to `b` for the first time, `b` waits for `slow` and writes last, after `reads`
+/// was kept on what `b` had made before. No output is at a new path, and `reads` has what the link leads to all the same.
+#[test]
+fn a_unit_is_decided_again_where_a_link_that_a_unit_made_leads_to_the_output_of_a_later_one() {
+    let scratch = Scratch::new();
+    for (file, text) in [("to", "a"), ("in", "same"), ("fixed", "")] {
+        scratch.write(file, text);
+    }
+    let run = |name: &str| {
+        let (asked, to) = match name {
+            "points" => (file("to"), "dir"),
+            "a" => (file("fixed"), "out/a"),
+            "slow" => (file("in"), "out/slow"),
+            "b" => (file("in"), "out/b"),
+            _ => (file("dir/link"), "read"),
+        };
+        match name {
+            "points" => {
+                fs::create_dir_all(scratch.path("dir")).unwrap();
+                let _ = fs::remove_file(scratch.path("dir/link"));
+                symlink(format!("../out/{}", scratch.read("to")), scratch.path("dir/link")).unwrap();
+            }
+            "a" => scratch.write(to, "same"),
+            "slow" | "b" => scratch.write(to, &scratch.read("in")),
+            _ => scratch.write(to, &at(&scratch, "dir/link")),
+        }
+        with_path(done(name, vec![Asked::Alone(asked)]), if name == "points" { "tree" } else { "out" }, to)
+    };
+    let units = vec![unit("points"), unit("a"), unit("slow"), needs("b", &["slow"]), needs("reads", &["points", "a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let kept = scratch.drive(&mut plugin);
+    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
+    scratch.write("to", "b");
+    scratch.write("in", "other");
+    (plugin.takes, plugin.slowest) = (4, Some("slow".to_owned()));
+    plugin.without_run.borrow_mut().clear();
+    let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
+    let was_kept = plugin.without_run.borrow().iter().any(|(_, one)| one.unit == "reads" && one.end == KEPT);
+    assert!(was_kept, "it was kept while `slow` ran, or this shows nothing: {ends:?}");
+    assert_eq!(scratch.read("read"), "other", "{ends:?}");
+}
+
 /// `m` makes `out/d0/m`, and `r` reads it by this path. `links/d1` leads to `out/d1`, and `..` after it leads up out of that
 /// directory: while `out/d1` is not there, the path leads nowhere, and a unit that puts its output into `out/d1` makes it
 /// lead to `out/d0/m`.

@@ -685,7 +685,13 @@ pub fn watched(
     let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
     let parts: Vec<PathBuf> = ran.parts.iter().flat_map(|part| &part.files).map(|path| root.join(path)).collect();
     let Some(seen) = process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
-    let asked = |used: Vec<(Question, Answer)>| used.into_iter().map(|(question, answer)| Asked::Got(question, answer));
+    // The recorder says that the work named a path below a place by its whole path; the engine says where the place is.
+    let asked = |used: Vec<(Question, Answer)>| {
+        used.into_iter().map(|(question, answer)| match question {
+            Question::Place(_) => Asked::Alone(question),
+            _ => Asked::Got(question, answer),
+        })
+    };
     events.push_back(Event::Stamps(seen.stamps));
     for (name, used) in seen.lists {
         events.push_back(Event::Shared(name, asked(used).collect()));

@@ -443,6 +443,7 @@ mod watched {
             Ask::Others(path, own) => Question::OthersIn(path, own),
             Ask::May(path, what) => Question::May(path, what),
             Ask::Host(name) => Question::Host(name),
+            Ask::Place(name) => Question::Place(name),
         }
     }
 
