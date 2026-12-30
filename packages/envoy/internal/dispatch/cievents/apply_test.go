@@ -15,9 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const fakeKind = "check_suite"
@@ -522,5 +524,41 @@ func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
 	}
 	if results[1].Parked != ParkedUndecodable {
 		t.Errorf("the message that does not decode = %+v, want parked undecodable", results[1])
+	}
+}
+
+// A write fence that the listener stores in the copy stream decodes as CopyFenceKind whatever its
+// data, and its apply acknowledges it with no refusal, no park and no write. A fence subject on the
+// notification stream, one with no key, and one with a token more are still refused for their
+// subject (the control). Mutant: subjectKind without the fence case (the fence is refused for its
+// subject; fails).
+func TestAWriteFenceOfTheCopyStreamIsAcknowledgedAlone(t *testing.T) {
+	t.Parallel()
+	fence := Raw{
+		Subject: cievidence.CopiesFenceSubjectPrefix + "fence-key", Data: []byte("not an envelope"), Stream: cievidence.CopiesStream,
+		StreamEpoch: applyEpoch, StreamSeq: 7, PublishedAt: published(7),
+	}
+	if msg, err := Decode(fence); err != nil || msg.Kind != CopyFenceKind {
+		t.Fatalf("the fence decodes as kind %q, %v; want %s and no error", msg.Kind, err, CopyFenceKind)
+	}
+	pool := storetest.Open(t).Pool
+	results := applyCommitted(t, pool, Default(), fence)
+	if len(results) != 1 || results[0].Kind != CopyFenceKind || results[0].Outcome != Acknowledge || results[0].Refused != "" ||
+		results[0].Parked != "" || results[0].Err != nil || len(results[0].Applied) != 0 {
+		t.Fatalf("the fence's apply = %+v; want it acknowledged with nothing refused, parked or applied", results)
+	}
+	if row, parked := readParked(t, pool, applyEpoch, 7); parked {
+		t.Fatalf("the fence is parked as %+v, want no row", row)
+	}
+	for _, raw := range []Raw{
+		{Subject: fence.Subject, Data: fence.Data, Stream: testnatsstream.NotificationsStream, StreamEpoch: applyEpoch, StreamSeq: 8},
+		{Subject: cievidence.CopiesFenceSubjectPrefix, Data: fence.Data, Stream: cievidence.CopiesStream, StreamEpoch: applyEpoch, StreamSeq: 9},
+		{Subject: cievidence.CopiesFenceSubjectPrefix + "fence.key", Data: fence.Data, Stream: cievidence.CopiesStream, StreamEpoch: applyEpoch, StreamSeq: 10},
+	} {
+		_, err := Decode(raw)
+		var refused *Refusal
+		if !errors.As(err, &refused) || refused.Reason != RefusedSubject {
+			t.Errorf("%s on %s: %v, want refused for its subject", raw.Subject, raw.Stream, err)
+		}
 	}
 }

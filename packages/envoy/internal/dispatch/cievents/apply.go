@@ -79,6 +79,12 @@ const (
 	RefusedReceipt   = "receipt"
 )
 
+// CopyFenceKind is the kind of a write fence that the listener stores in the CI copy stream, under
+// cievidence.CopiesFenceSubjectPrefix and so under dispatch-ci's filter: each copy's publish names
+// a fence's last sequence, so a copy lands only in the stream incarnation its receipt names. A fence
+// holds no CI event, so the intake acknowledges it and applies, parks, refuses and logs nothing.
+const CopyFenceKind = "ci_copy_fence"
+
 // Refusal is the error of a message that is refused, with the reason (Refused*).
 type Refusal struct {
 	Reason string
@@ -107,6 +113,9 @@ func subjectKind(raw Raw) string {
 		return ""
 	}
 	if raw.Stream == cievidence.CopiesStream {
+		if key, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesFenceSubjectPrefix); ok && key != "" && !strings.Contains(key, ".") {
+			return CopyFenceKind
+		}
 		if rest, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesSubjectPrefix); ok {
 			tokens := strings.Split(rest, ".")
 			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" && ciCopyKind(tokens[2]) && tokens[3] != "" {
@@ -182,8 +191,9 @@ type Result struct {
 
 // Decode reads raw as the message its handlers apply (Message). A message under a subject outside
 // dispatch-ci's filters is refused (a *Refusal); applyOne also refuses one whose dedupe key is
-// applied already. The kind is the subject's token after ci (notifications.github.<owner>.<repo>.
-// ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
+// applied already. A write fence of the copy stream decodes as CopyFenceKind, its data unread, and
+// applyOne acknowledges it alone. The kind is the subject's token after ci (notifications.github.
+// <owner>.<repo>.ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
 // decoded as the delivery it stands for: its original delivery's id as its claim, its parked
 // message's pair and publish time, its original body as the envelope's payload, its GitHub copy
 // subject as the envelope's topic, and Replayed true. A message whose envelope or repair payload
@@ -198,6 +208,9 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if msg.Kind == "" {
 		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
+	}
+	if msg.Kind == CopyFenceKind {
+		return msg, nil
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -345,6 +358,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
+	}
+	if err == nil && msg.Kind == CopyFenceKind {
+		return Result{Kind: msg.Kind}, nil
 	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
