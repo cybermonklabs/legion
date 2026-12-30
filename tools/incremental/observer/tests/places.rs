@@ -1,5 +1,8 @@
 //! The record says which programs learned where the root is, and a piped process can write its errors into its output.
 
+mod common;
+
+use common::copy;
 use observer::{Ask, Seen, Settings, Way};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -76,16 +79,14 @@ fn the_record_names_the_programs_that_learned_where_the_root_is() {
 /// program by that path, and is named.
 #[test]
 fn the_start_of_the_work_names_no_program() {
-    let copy = |place: &Path| {
-        std::fs::copy("/bin/true", place.join("t")).unwrap();
-    };
+    let t = |place: &Path| copy("/bin/true", &place.join("t"));
     for way in ways() {
-        let (_, seen, _) = run_with(&["{d}/t"], way, false, "/usr/bin:/bin", copy);
+        let (_, seen, _) = run_with(&["{d}/t"], way, false, "/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::new(), "{way:?}: given by its whole path");
         assert!(!asks_the_place(&seen), "{way:?}");
-        let (_, seen, _) = run_with(&["t"], way, false, "{d}:/usr/bin:/bin", copy);
+        let (_, seen, _) = run_with(&["t"], way, false, "{d}:/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::new(), "{way:?}: found in PATH");
-        let (_, seen, _) = run_with(&["/bin/sh", "-c", "{d}/t"], way, false, "/usr/bin:/bin", copy);
+        let (_, seen, _) = run_with(&["/bin/sh", "-c", "{d}/t"], way, false, "/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::from([real("/bin/sh")]), "{way:?}: sh started it");
         assert!(asks_the_place(&seen), "{way:?}");
     }
