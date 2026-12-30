@@ -246,14 +246,6 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
-	if _, err := s.Pool.Exec(ctx, `
-		create function try_lock_then_fail(k bigint) returns boolean language plpgsql as $$
-		begin
-			perform pg_try_advisory_lock(k);
-			raise exception 'failed after taking the lock';
-		end $$`); err != nil {
-		t.Fatalf("create the function that tries a lock and then fails: %v", err)
-	}
 	config := s.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	opened, err := pgxpool.NewWithConfig(ctx, config)
@@ -310,10 +302,6 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			t.Logf("backend %d held its first lock and waited for its second; pg_cancel_backend sent, client context live", pid)
 			return err
 		}},
-		{name: "a try (TrySessionLock)", key: 41002, take: func(_ *testing.T, ctx context.Context, conn *pgxpool.Conn, key int64) error {
-			_, err := TrySessionLock(ctx, conn, `select try_lock_then_fail($1::pg_catalog.int8)`, key)
-			return err
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn, err := single.Acquire(ctx)
@@ -323,16 +311,11 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			t.Cleanup(conn.Release)
 			pid := conn.Conn().PgConn().PID()
 			err = row.take(t, ctx, conn, row.key)
-			var pgErr *pgconn.PgError
-			if row.key == 41001 {
-				if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
-					t.Fatalf("the statement answered %v, want PostgreSQL SQLSTATE 57014 with the client context live", err)
-				}
-				if ctx.Err() != nil {
-					t.Fatalf("the client context ended: %v, want it live after PostgreSQL SQLSTATE 57014", ctx.Err())
-				}
-			} else if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || !strings.Contains(pgErr.Message, "failed after taking the lock") {
-				t.Fatalf("the statement answered %v, want the function's own failure", err)
+			if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
+				t.Fatalf("the statement answered %v, want PostgreSQL SQLSTATE 57014 with the client context live", err)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("the client context ended: %v, want it live after PostgreSQL SQLSTATE 57014", ctx.Err())
 			}
 			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, ReadSQLState(err).PgError().Code)
 			conn.Release()
@@ -563,10 +546,9 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 		args []any
 		pool *Pool
 	}{
-		{"the decision step", `select pg_advisory_lock($1)`, []any{int64(41009)}, legacyPool},
 		{"a document room", `select pg_advisory_lock(hashtext($1))`, []any{"dispatch-test-session-room"}, legacyPool},
 		{"a GraphQL slot", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}, legacyPool},
-		{"a qualified decision step bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
+		{"a qualified integer key bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
 		{"a qualified room bypasses public shadows", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, []any{"dispatch-test-session-room"}, pool},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -599,6 +581,7 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 		pid := conn.Conn().PgConn().PID()
 		for _, sql := range []string{
 			`select pg_advisory_lock(41011::pg_catalog.int8)`,
+			`select pg_advisory_lock($1)`,
 			`select pg_catalog.pg_advisory_lock(hashtext($1::pg_catalog.text))`,
 			`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::text))`,
 			`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('key:' || $1::pg_catalog.text))`,

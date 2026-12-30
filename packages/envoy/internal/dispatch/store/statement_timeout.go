@@ -194,7 +194,6 @@ func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
 
 var sessionLockExecutionOnlyStatements = [...]string{
 	`select pg_advisory_lock(hashtext($1))`,
-	`select pg_advisory_lock($1)`,
 	`select pg_advisory_lock(` + graphQLSlotSQLKey + `)`,
 }
 
@@ -242,16 +241,6 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 		return closeSession(conn, err)
 	}
 	return nil
-}
-
-// TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether
-// it took the lock. Where sql fails it closes conn's session, as ExecSessionLockWait does.
-func TrySessionLock(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) (bool, error) {
-	var locked bool
-	if err := conn.QueryRow(ctx, sql, args...).Scan(&locked); err != nil {
-		return false, closeSession(conn, err)
-	}
-	return locked, nil
 }
 
 func closeSession(conn *pgxpool.Conn, err error) error {
