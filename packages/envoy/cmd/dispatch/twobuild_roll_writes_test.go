@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -186,7 +188,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 		t.Errorf("Postgres detected %d deadlock(s) in the database while the two builds wrote it (pg_stat_database.deadlocks), want none", deadlocks)
 	}
 	for _, process := range []*dispatchProcess{previous, current} {
-		for _, failure := range []string{"40P01", "deadlock detected"} {
+		for _, failure := range []string{pgerrcode.DeadlockDetected, "deadlock detected"} {
 			if lines := process.linesMatching(logLineStarting("").where(fmt.Sprintf("holding %q", failure), func(line dispatchlog.Line) bool {
 				return strings.Contains(line.Raw, failure)
 			})); len(lines) > 0 {
