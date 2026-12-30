@@ -260,7 +260,7 @@ function takeStored(
   random: () => number
 ): Follows {
   const { list, added } = answer;
-  const told = stillTold(state, list, call, [...call.add, ...added]);
+  const told = stillTold(state, list, call, call.add);
   const removals = newRemovals(told, list.taken_off);
   const adopted = tell(adopt(state, list, true), told, removals, list, call);
   const { changes, answered, made } = settle(state, call, answer, now, random);
@@ -278,7 +278,7 @@ function takeStored(
         saved: new Map(
           [...adopted.saved].filter(
             ([topic, notice]) =>
-              !added.includes(topic) &&
+              (told.has(topic) || !added.includes(topic)) &&
               (call.notices.get(topic) !== notice || isNamedByOther(told.get(topic), list))
           )
         ),
