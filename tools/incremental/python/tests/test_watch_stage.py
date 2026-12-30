@@ -44,7 +44,8 @@ from incremental_watch import _c_code, _explain, _hooks, _library, _places, _sta
 type Finish = Callable[..., watch.Record]
 OF_EACH = {
     *("earlier", "earlier_variables", "earlier_searched", "began", "ended", "as_of", "got"),
-    *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed", "may", "may_write"),
+    *("wrote_in", "found_in", "own_changed", "own_seen", "own_listed", "own_lists"),
+    *("may", "may_write"),
 }
 
 
@@ -2582,6 +2583,61 @@ def test_that_a_directory_is_there_which_it_made_is_no_find(
     assert (record["own_changed"], record["own_seen"], record["links"]) == (["out/"], [], [])
 
 
+LISTS: dict[str, tuple[str, list[str] | None]] = {
+    "none": ("", []),
+    "that directory": ("os.listdir('data/given')", ["data/given"]),
+    "one below it": ("next(os.scandir('data/given/more'))", ["data/given/more"]),
+    "by a link": ("os.listdir('led')", ["data/given"]),
+    "the root": ("os.listdir('.')", ["."]),
+    "one that it did not declare": ("os.listdir('notes')", ["notes"]),
+    "by the host": ("host.lists('data/given')", ["data/given"]),
+    "for a package": (
+        "list(importlib.metadata.distributions(path=['data/given']))",
+        ["data/given"],
+    ),
+    "and something that nobody heard": ("os.listdir('.'); open('log', 'a').write('x')", None),
+}
+
+
+@pytest.mark.parametrize("case", LISTS)
+def test_which_names_it_had_is_said_where_it_adds_one_to_what_it_declared(
+    case: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """A name that somebody put there and took away left no trace: the stage changed the directory."""
+    (root / "data/given/more").mkdir(parents=True)
+    (root / "data/given/more/one.txt").touch()
+    (root / "led").symlink_to("data/given")
+    (root / "notes").mkdir()
+    (root / "log").touch()
+    code = compile(
+        "import os\ndef lists(path): return os.listdir(path)", str(root / "host/a.py"), "exec"
+    )
+    host = types.ModuleType("host")
+    exec(code, vars(host))
+    line, lists = LISTS[case]
+
+    def work() -> None:
+        pathlib.Path("data/given/before.txt").touch()
+        exec(line, {"os": os, "host": host, "importlib": importlib})
+        pathlib.Path("data/given/after.txt").touch()
+
+    files, dirs = ["data/given/more/one.txt"], ["data/given", "data/given/more"]
+    record = stage(work, files=files, dirs=dirs)
+    assert record["own_lists"] == lists
+
+
+def test_which_names_it_had_is_not_said_where_it_adds_none(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+
+    def work() -> None:
+        os.listdir("data")
+        pathlib.Path("made.txt").touch()
+
+    assert stage(work, dirs=["data"])["own_lists"] is None
+
+
 def test_a_root_that_is_a_link_leads_to_no_library(
     root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3235,6 +3291,7 @@ def test_the_words_of_a_record() -> None:
         "own_changed": [],
         "own_seen": [],
         "own_listed": [],
+        "own_lists": None,
     }
     assert watch.explain(record) == [
         "words.txt: it read; pipeline.input('words.txt') declares it",

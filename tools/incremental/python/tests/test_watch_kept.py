@@ -1060,7 +1060,7 @@ def test_a_copy_leads_to_a_thing_that_stays(
     it = eval(value, vars(tables))
     source = f"def uses(): return {use}\ndef other(): return 1\n"
 
-    def copy() -> dict[str, Any]:
+    def copy() -> dict[str, object]:
         space = {"__name__": "main", "__file__": str(root / "main.py"), "it": it}
         space |= {"table": tables.table, "kept": tables.kept}
         exec(compile(source, str(root / "main.py"), "exec"), space)
@@ -1261,6 +1261,22 @@ def test_what_a_stage_declared_counts_for_a_later_one_if_a_module_keeps_it(
     assert (later["files"], later["earlier"]) == (["own.txt"], ["own.txt"])
     assert later["as_of"] == {"own.txt": first["began"]}
     assert declares(root, lambda: None, "own.txt")["files"] == []
+
+
+def test_the_names_that_an_earlier_stage_had_are_said_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load("names = None", "kept")
+    (root / "notes").mkdir()
+    (root / "data").mkdir()
+    stage(lambda: setattr(kept, "names", os.listdir("notes")))
+    for asks, lists in ((lambda: kept.names, ["notes"]), (lambda: None, [])):
+        watch.begin(str(root), str(root / ".scratch"), dirs=[str(root / "data")])
+        asks()
+        (root / "data/own").touch()
+        watch.pause()
+        assert watch.finish_stage()["own_lists"] == lists
+        (root / "data/own").unlink()
 
 
 @pytest.mark.usefixtures("installed")
