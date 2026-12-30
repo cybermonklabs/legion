@@ -434,6 +434,8 @@ mod tests {
     /// waited for.
     #[test]
     fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
+        // A process that starts holds what this one has open until its program starts, so no other test may open then.
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
         let mut child = Child { pid: other.id().cast_signed(), pipes: None, go: go.into(), said, waited: false };
