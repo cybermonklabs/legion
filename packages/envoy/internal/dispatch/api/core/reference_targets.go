@@ -2,11 +2,8 @@ package core
 
 import (
 	"context"
-
 	"errors"
-
 	"maps"
-
 	"slices"
 	"strings"
 
@@ -42,31 +39,48 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		parsed[index] = ref
 	}
 	ctx = WithRequestViewer(ctx, caller)
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
+	var names map[refs.Target]refs.TargetName
+	var named []refs.Target
+	var ambiguous []bool
+	var capturedTexts map[refs.Target]string
+	var short []refs.ShortID
+	for index, ref := range parsed {
+		if id, ok := refs.MessageReferencePrefix(ref); ok {
+			if short == nil {
+				short = make([]refs.ShortID, len(parsed))
+			}
+			short[index] = id
+		}
 	}
-	who.Viewer = &viewer
-	ambiguous, err := s.wholeReferences(ctx, who, parsed)
-	if err != nil {
-		return nil, err
+	if short != nil {
+		var err error
+		ctx, who, named, names, ambiguous, capturedTexts, err = s.shortMessageTargetNames(ctx, who, parsed, short)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		viewer, err := s.RequestViewer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		who.Viewer = &viewer
+		pool := s.Deps.Store.Pool
+		ambiguous, err = s.wholeReferences(ctx, pool, who, parsed, nil)
+		if err != nil {
+			return nil, err
+		}
+		named = referenceTargetAddresses(parsed, ambiguous)
+		read, err := refs.PrepareTargetNames(ctx, pool, who, named, s.Deps.Origins)
+		if err != nil {
+			return nil, err
+		}
+		names = read.Resolve(ctx, refs.ConversationsOf(ctx))
 	}
 	answers := make([]displaymodel.ReferenceTarget, len(raw))
-	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
-		if ambiguous != nil && ambiguous[index] {
-			answers[index].Ambiguous = true
-			continue
-		}
-		target, _ := refs.TargetOf(ref)
-		named[index] = target
+		answers[index].Ambiguous = ambiguous[index]
 	}
-	read, err := refs.PrepareTargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
-	if err != nil {
-		return nil, err
-	}
-	names := read.Resolve(ctx, refs.ConversationsOf(ctx))
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {
@@ -98,11 +112,97 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 		answer.Pin = nil
 	}
-	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
+	if err := s.blockTrees(ctx, who, answers, named, trees, capturedTexts); err != nil {
 		return nil, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+func referenceTargetAddresses(references []text.Ref, ambiguous []bool) []refs.Target {
+	named := make([]refs.Target, len(references))
+	for index, ref := range references {
+		if !ambiguous[index] {
+			named[index], _ = refs.TargetOf(ref)
+		}
+	}
+	return named
+}
+
+func (s *Server) shortMessageTargetNames(ctx context.Context, who model.Actor, references []text.Ref, short []refs.ShortID) (
+	context.Context, model.Actor, []refs.Target, map[refs.Target]refs.TargetName, []bool, map[refs.Target]string, error,
+) {
+	conversations := refs.ConversationsOf(ctx)
+	var prefixes refs.PreparedMessagePrefixes
+	var names refs.Prepared[map[refs.Target]refs.TargetName]
+	var ambiguous []bool
+	var texts map[refs.Target]string
+	held, err := s.ReadMessageSnapshot(ctx, func(ctx context.Context, tx OneTripTx, viewer model.Viewer) error {
+		who.Viewer = &viewer
+		var err error
+		ambiguous, err = s.wholeReferences(ctx, tx, who, references, short)
+		if err != nil {
+			return err
+		}
+		prefixes, err = refs.PrepareMessagePrefixes(ctx, tx, &who, refs.Viewer{
+			Conversations: conversations, Origins: s.Deps.Origins, Projects: viewer,
+		}, short)
+		if err != nil {
+			return err
+		}
+		var targets, blocks []refs.Target
+		seen := make(map[refs.Target]bool)
+		add := func(ref text.Ref) {
+			target, ok := refs.TargetOf(ref)
+			if ok && !seen[target] {
+				seen[target] = true
+				targets = append(targets, target)
+				if target.Kind == refs.ItemMessage.BlockKind() {
+					blocks = append(blocks, target)
+				}
+			}
+		}
+		for index, ref := range references {
+			switch id := short[index]; {
+			case id.Kind == "message":
+				for _, whole := range prefixes.PossibleIDs(id) {
+					ref.ID = whole
+					add(ref)
+				}
+			case !ambiguous[index]:
+				add(ref)
+			}
+		}
+		names, err = refs.PrepareTargetNames(ctx, tx, who, targets, s.Deps.Origins)
+		if err != nil {
+			return err
+		}
+		texts, _, err = refs.BlockTexts(ctx, tx, who, blocks)
+		return err
+	})
+	if err != nil {
+		return ctx, who, nil, nil, nil, nil, err
+	}
+	matches, err := prefixes.Resolve(held, conversations)
+	if err != nil {
+		return ctx, who, nil, nil, nil, nil, err
+	}
+	for index, id := range short {
+		switch found := matches[id]; len(found) {
+		case 0:
+		case 1:
+			references[index].ID = found[0].ID
+		default:
+			ambiguous[index] = true
+		}
+	}
+	named := referenceTargetAddresses(references, ambiguous)
+	for index, id := range short {
+		if id.Kind == "message" && len(matches[id]) == 0 {
+			named[index] = refs.Target{}
+		}
+	}
+	return held, who, named, names.ResolveWithOwnership(held, conversations, !prefixes.SessionDenied), ambiguous, texts, nil
 }
 
 func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *texttrees.Reader) error {
@@ -143,10 +243,14 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 	})
 }
 
-func (s *Server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
+func (s *Server) wholeReferences(ctx context.Context, q Queryer, who model.Actor, references []text.Ref, skip []refs.ShortID) ([]bool, error) {
+	ambiguous := make([]bool, len(references))
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
 	for index, ref := range references {
+		if skip != nil && skip[index].Kind == "message" {
+			continue
+		}
 		block := ref.Kind == "block" && ref.Item == ""
 		kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 		if ok && mentions.IsIDPrefix(written) {
@@ -155,21 +259,16 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 		}
 	}
 	if len(asked) == 0 {
-		return nil, nil
+		return ambiguous, nil
 	}
-	projects, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.Deps.Store.Pool, &who, refs.Viewer{Conversations: ReferencePrefixConversations(ctx), Origins: s.Deps.Origins, Projects: projects}, asked)
+	whole, many, err := refs.ResolvePrefixes(ctx, q, &who, refs.Viewer{
+		Conversations: refs.ConversationsOf(ctx), Origins: s.Deps.Origins, Projects: *who.Viewer,
+	}, asked)
 	if err != nil {
 		return nil, err
 	}
 	for index, id := range short {
 		if many[id] {
-			if ambiguous == nil {
-				ambiguous = make([]bool, len(references))
-			}
 			ambiguous[index] = true
 			continue
 		}
@@ -186,7 +285,7 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 	return ambiguous, nil
 }
 
-func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *texttrees.Reader) error {
+func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []displaymodel.ReferenceTarget, named []refs.Target, trees *texttrees.Reader, captured map[refs.Target]string) error {
 	if trees == nil {
 		return nil
 	}
@@ -204,10 +303,17 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if len(blocks) == 0 {
 		return nil
 	}
-	texts, documents, err := refs.BlockTexts(ctx, s.Deps.Store.Pool, who, blocks)
+	live := blocks
+	if captured != nil {
+		live = slices.DeleteFunc(slices.Clone(blocks), func(target refs.Target) bool {
+			return target.Kind == refs.ItemMessage.BlockKind()
+		})
+	}
+	texts, documents, err := refs.BlockTexts(ctx, s.Deps.Store.Pool, who, live)
 	if err != nil {
 		return err
 	}
+	maps.Copy(texts, captured)
 	var placing, held []refs.DocumentBlock
 	var targets []refs.Target
 	var wholes []string

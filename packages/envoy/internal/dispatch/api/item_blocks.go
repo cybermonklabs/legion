@@ -49,6 +49,11 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 }
 
 func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+	if read, found := shortMessageReadOf(ctx, id); kind == refs.ItemMessage && found && read.blocks != nil {
+		conversations := refs.ConversationsOf(ctx)
+		conversations.CheckSession = nil
+		return read.blocks.answer(refs.WithConversations(ctx, conversations))
+	}
 	var b pgx.Batch
 	read, err := s.queueItemBlocks(ctx, &b, who, kind, id)
 	if err != nil {

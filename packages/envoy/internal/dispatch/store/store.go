@@ -372,7 +372,7 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
+		20261222175303, 20261222175305, 20261222175310, 20261230135603:
 		return true
 	}
 	return false

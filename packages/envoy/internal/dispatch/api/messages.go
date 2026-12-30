@@ -291,10 +291,16 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := texttrees.Wanted(r)
-	read, err := s.readMessage(r.Context(), who, r.PathValue("key"), r.PathValue("id"), trees)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var read messageRead
+	if saved, ok := shortMessageReadOf(r.Context(), r.PathValue("id")); ok {
+		read = s.shapeShortMessageRead(r.Context(), saved, trees)
+	} else {
+		var err error
+		read, err = s.readMessage(r.Context(), who, r.PathValue("key"), r.PathValue("id"), trees)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, trees)
 	core.WriteJSON(w, http.StatusOK, read)
@@ -318,6 +324,13 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
 	ctx := r.Context()
+	if saved, ok := shortMessageReadOf(ctx, id); ok {
+		read := s.shapeShortMessageRead(ctx, saved, texttrees.Wanted(r))
+		if refs.ConversationsOf(ctx).NeedsSession(saved.root.IssueKey) {
+			accesslog.NoteActingSession(ctx, session)
+		}
+		return read, true
+	}
 	var rootID string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
 		select id::text from thread where in_reply_to is null
@@ -410,6 +423,7 @@ func (s *server) conversationRead(r *http.Request, caller model.Actor, session s
 	if conversations.Every || session == "" {
 		return conversations
 	}
+	conversations.SessionOwner = core.NamedConversationOwnerLogin(caller, session)
 	var once sync.Once
 	var refusal error
 	conversations.CheckSession = func(ctx context.Context) error {
@@ -445,6 +459,24 @@ func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 	return reads[0], nil
 }
 
+func (s *server) shapeShortMessageRead(ctx context.Context, saved *shortMessageRead, trees bool) messageRead {
+	reader := s.ReadDisplayTrees(ctx, trees)
+	var read messageRead
+	shapeMessageThread(reader, &read, saved.root, saved.replies)
+	if saved.replacementTarget != "" {
+		target, _ := model.ParseRoute(saved.replacementTarget)
+		read.ReplacedSession = target.ID
+	}
+	reader.Resolve()
+	return read
+}
+
+func shapeMessageThread(reader *texttrees.Reader, read *messageRead, root model.Message, replies []model.Message) {
+	read.Message.Message = root
+	read.Message.Shape(reader)
+	read.Replies = core.ShapedMessages(replies, reader)
+}
+
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
 	deliveries, replies, err := s.HydrateMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
 	if err != nil {
@@ -454,9 +486,7 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	reads := make([]messageRead, len(roots))
 	for index, root := range roots {
 		root.Deliveries = deliveries[root.ID]
-		reads[index].Message.Message = root
-		reads[index].Message.Shape(reader)
-		reads[index].Replies = core.ShapedMessages(replies[root.ID], reader)
+		shapeMessageThread(reader, &reads[index], root, replies[root.ID])
 	}
 	reader.Resolve()
 	return reads, nil

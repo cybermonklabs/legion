@@ -4,10 +4,10 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strconv"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Conversations defines which message threads one request may read. A thread belongs to
@@ -101,7 +101,13 @@ func (p Prepared[T]) complete(allowed map[conversationRecipient]bool) T {
 
 // Resolve checks a participating session's ownership and resolves successors after the SQL phase.
 func (p Prepared[T]) Resolve(ctx context.Context, conversations Conversations) T {
-	if len(p.recipients) == 0 || conversations.CheckSession != nil && conversations.CheckSession(ctx) != nil {
+	owned := len(p.recipients) == 0 || conversations.CheckSession == nil || conversations.CheckSession(ctx) == nil
+	return p.ResolveWithOwnership(ctx, conversations, owned)
+}
+
+// ResolveWithOwnership uses ownership already captured by the caller's database read.
+func (p Prepared[T]) ResolveWithOwnership(ctx context.Context, conversations Conversations, owned bool) T {
+	if len(p.recipients) == 0 || !owned {
 		return p.complete(nil)
 	}
 	allowed := make(map[conversationRecipient]bool, len(p.recipients))
@@ -155,85 +161,81 @@ func prepared[T any](recipients recipientSet, finish func(map[conversationRecipi
 	return Prepared[T]{recipients: slices.Collect(maps.Keys(recipients)), finish: finish}
 }
 
-func conversationSQL(seed, id, session string) (threads, columns string) {
-	threads, columns, _ = conversationSQLWithLimits(seed, id, session, 0, 0)
-	return threads, columns
-}
-
-func conversationSQLWithLimits(seed, id, session string, ancestorLimit, replyLimit int) (threads, columns, exhausted string) {
-	seedAuthor, nextAuthor, innerAuthor := "", "", ""
-	if replyLimit > 0 {
-		seedAuthor, nextAuthor, innerAuthor = ", d.author", ", m.author", ", author"
+func conversationSQL(seed, id, session, ownerDenied string) (threads, columns string) {
+	participates := func(alias string) string {
+		return alias + `.in_reply_to is not null and ` + alias + `.author->>'kind' = 'session' and ` + alias + `.author->>'id' = ` + session
 	}
-	// Each parent lookup uses the message key. The scalar projection below builds
-	// one map for the statement so that returning a row never scans the walk again.
-	threads = `conversation_up as (
-			select d.id as candidate, d.id as node, d.issue_key, d.target, d.in_reply_to` + seedAuthor + ` from (` + seed + `) d
+	seedReply, parentReply, parentAuthor := "false", "false", ""
+	if session != "" {
+		seedReply, parentReply, parentAuthor = participates("d"), participates("m"), ", author"
+	}
+	threads = `conversation_up(candidate, node, issue_key, target, in_reply_to, own_reply) as (
+			select d.id, d.id, d.issue_key, d.target, d.in_reply_to, ` + seedReply + ` from (` + seed + `) d
 			union
-			select u.candidate, m.id, m.issue_key, m.target, m.in_reply_to` + nextAuthor + `
+			select u.candidate, m.id, m.issue_key, m.target, m.in_reply_to, ` + parentReply + `
 			from conversation_up u
 			cross join lateral (
-				select id, issue_key, target, in_reply_to` + innerAuthor + ` from messages where id = u.in_reply_to limit 1
+				select id, issue_key, target, in_reply_to` + parentAuthor + ` from messages where id = u.in_reply_to limit 1
 			) m
-		)`
-	ancestors, ancestorScan, ancestorExhausted := conversationWalkLimit("conversation_up", ancestorLimit)
-	threads += ancestorScan + `,
-		conversation_root as (select candidate, node, issue_key, target from ` + ancestors + ` where in_reply_to is null),
-		conversation_evidence as (
+		), conversation_root as (
+			select candidate,
+			       (min(node::text) filter (where in_reply_to is null))::uuid as node,
+			       min(issue_key) filter (where in_reply_to is null) as issue_key,
+			       min(target) filter (where in_reply_to is null) as target,
+			       bool_or(own_reply) as own_reply
+			from conversation_up group by candidate having bool_or(in_reply_to is null)
+		), conversation_evidence as (
 			select jsonb_object_agg(candidate::text, jsonb_build_object('issue', issue_key, 'target', target, 'root', node)) as by_id
 			from conversation_root
 		)`
 	root := `((select by_id from conversation_evidence) -> (` + id + `)::text)`
-	exhausted = `(` + ancestorExhausted + ` and (` + root + `->>'root') is null)`
 	columns = `, ` + root + `->>'issue'`
 	if session == "" {
-		return threads, columns + `, null::text, false`, exhausted
+		return threads, columns + `, null::text, false`
 	}
-	// Candidates in the same direct thread share the same participation evidence.
-	// Start with each distinct root and visit its replies using the reply index.
-	replyRoots, knownParticipants := `r.issue_key is null`, ""
-	if replyLimit > 0 {
-		threads += `, known_participants as (
-				select distinct r.node as root from ` + ancestors + ` u join conversation_root r using (candidate)
-				where u.in_reply_to is not null and u.author->>'kind' = 'session' and u.author->>'id' = ` + session + `
-			)`
-		replyRoots += ` and r.target is distinct from ('session:' || ` + session + `)
-			and not exists (select 1 from known_participants k where k.root = r.node)`
-		knownParticipants = ` union select root from known_participants`
-	}
-	threads += `, conversation_replies as (
-			select distinct r.node as root, r.node, null::jsonb as author from conversation_root r where ` + replyRoots + `
-			union all
-			select t.root, reply.id, reply.author
-			from conversation_replies t
+	threads += `, known_participants as (
+			select distinct node as root from conversation_root where issue_key is null and own_reply
+		), undecided_roots as materialized (
+			select distinct r.node from conversation_root r
+			where r.issue_key is null and r.target is distinct from ('session:' || ` + session + `)
+			  and not (` + ownerDenied + `)
+			  and not exists (select 1 from known_participants k where k.root = r.node)
+		), own_reply_up(node, in_reply_to) as (
+			select m.id, m.in_reply_to from messages m
+			where exists (select 1 from undecided_roots) and ` + participates("m") + `
+			union
+			select parent.id, parent.in_reply_to from own_reply_up u
 			cross join lateral (
-				select id, author from messages where in_reply_to = t.node offset 0
-			) reply
-		)`
-	replies, replyScan, replyExhausted := conversationWalkLimit("conversation_replies", replyLimit)
-	threads += replyScan + `,
-		conversation_participation as (
-			select jsonb_object_agg(root::text, true) as by_root
-			from (
-				select distinct root from ` + replies + `
-				where author->>'kind' = 'session' and author->>'id' = ` + session + knownParticipants + `
+				select id, in_reply_to from messages where id = u.in_reply_to limit 1
+			) parent
+		), conversation_participation as (
+			select jsonb_object_agg(root::text, true) as by_root from (
+				select root from known_participants
+				union
+				select r.node from undecided_roots r join own_reply_up u
+					on u.node = r.node and u.in_reply_to is null
 			) replied
 		)`
 	replied := `coalesce((select by_root from conversation_participation) ? (` + root + `->>'root'), false)`
-	if replyLimit > 0 {
-		exhausted += ` or (` + replyExhausted + ` and (` + root + `->>'root') is not null
-			and (` + root + `->>'issue') is null and (` + root + `->>'target') is distinct from ('session:' || ` + session + `)
-			and not ` + replied + `)`
-	}
-	return threads, columns + `, ` + root + `->>'target', ` + replied, exhausted
+	return threads, columns + `, ` + root + `->>'target', ` + replied
 }
 
-func conversationWalkLimit(walk string, limit int) (read, cte, exhausted string) {
-	if limit == 0 {
-		return walk, "", "false"
+// MessageThreadRoots reads the actual roots of the named messages in one statement.
+func MessageThreadRoots(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
+	walk, _ := conversationSQL(`select id, issue_key, target, in_reply_to from messages where id = any($1::text[]::uuid[])`, "id", "", "false")
+	rows, err := q.Query(ctx, `with recursive `+walk+`
+		select candidate::text, node::text from conversation_root`, ids)
+	if err != nil {
+		return nil, err
 	}
-	read = walk + "_read"
-	cte = `, ` + read + ` as materialized (select * from ` + walk + ` limit ` + strconv.Itoa(limit+1) + `)`
-	exhausted = `(select count(*) from ` + read + `) > ` + strconv.Itoa(limit)
-	return read, cte, exhausted
+	defer rows.Close()
+	roots := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id, root string
+		if err := rows.Scan(&id, &root); err != nil {
+			return nil, err
+		}
+		roots[id] = root
+	}
+	return roots, rows.Err()
 }

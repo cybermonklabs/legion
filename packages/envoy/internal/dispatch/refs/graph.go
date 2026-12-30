@@ -947,7 +947,16 @@ func Nodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Targ
 
 // PrepareNodes captures the batch named by the targets before completing conversation admission.
 func PrepareNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (Prepared[map[Target]model.GraphNode], error) {
-	resolved, err := prepareNodes(ctx, q, who, true, noScopes, targetRows(targets))
+	return prepareTargetNodes(ctx, q, who, targets, noScopes)
+}
+
+// PrepareReferenceNodes captures reference nodes with the named scopes their response uses.
+func PrepareReferenceNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (Prepared[map[Target]model.GraphNode], error) {
+	return prepareTargetNodes(ctx, q, who, targets, allScopes)
+}
+
+func prepareTargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, scopes nodeScopes) (Prepared[map[Target]model.GraphNode], error) {
+	resolved, err := prepareNodes(ctx, q, who, true, scopes, targetRows(targets))
 	if err != nil {
 		return Prepared[map[Target]model.GraphNode]{}, err
 	}
@@ -2148,7 +2157,7 @@ func DirectMessageReference(ctx context.Context, q store.Queryer, who model.Acto
 	if err != nil {
 		return false, err
 	}
-	threads, _ := conversationSQL(`select id, issue_key, target, in_reply_to from messages where id = $1::uuid`, "m.id", "")
+	threads, _ := conversationSQL(`select id, issue_key, target, in_reply_to from messages where id = $1::uuid`, "m.id", "", "false")
 	var direct bool
 	err = q.QueryRow(ctx, `with recursive `+threads+`
 		select root.issue_key is null from conversation_root root join messages m on m.id = root.candidate
@@ -2180,7 +2189,7 @@ func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		if issue == "" && conversations.Session != "" {
 			session = binder(&args)(conversations.Session)
 		}
-		threads, conversation = conversationSQL(`select id, issue_key, target, in_reply_to from messages where id = any(`+listedUUIDs+`)`, "m.id", session)
+		threads, conversation = conversationSQL(`select id, issue_key, target, in_reply_to, author from messages where id = any(`+listedUUIDs+`)`, "m.id", session, "false")
 	}
 	with := withQueries(storedWith, threads)
 	if threads != "" {

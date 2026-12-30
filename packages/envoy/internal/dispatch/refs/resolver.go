@@ -245,6 +245,15 @@ func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, o
 	return "", Scope{}, "", false
 }
 
+// MessageReferencePrefix finds a short message ID in a message or one of its blocks.
+func MessageReferencePrefix(ref text.Ref) (ShortID, bool) {
+	kind, scope, id, ok := PrefixScope(mentions.Prefix{Ref: ref})
+	if !ok || kind != "message" || !mentions.IsIDPrefix(id) {
+		return ShortID{}, false
+	}
+	return ShortID{Kind: kind, Scope: scope, Prefix: id}, true
+}
+
 func (r *Reader) failed(what string, err error) {
 	slog.Error("dispatch: could not "+what+"; it is indexed as it is written",
 		"kind", r.kind, "id", r.id, "error", err)

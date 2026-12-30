@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -42,17 +42,37 @@ func (route ApiRoute) AnswersAmbiguousID() bool {
 	})
 }
 
-// ReferencePrefixConversations lets a current References read check session ownership
-// in the same statement as its message candidates.
-func ReferencePrefixConversations(ctx context.Context) refs.Conversations {
-	conversations := refs.ConversationsOf(ctx)
-	if !conversations.Every && conversations.Session != "" {
-		caller, _, _ := AdmittedCallerIn(ctx)
-		if owner := namedConversationOwner(caller, conversations.Session); owner != nil {
-			conversations.SessionOwner = model.CanonicalLogin(*owner)
-		}
+// NamedConversationOwnerLogin is the owner used to check a named session in the candidate statement.
+func NamedConversationOwnerLogin(caller model.Actor, session string) string {
+	if owner := namedConversationOwner(caller, session); owner != nil {
+		return model.CanonicalLogin(*owner)
 	}
-	return conversations
+	return ""
+}
+
+// OneTripTx lets loaders batch their statements on an existing transaction.
+type OneTripTx struct {
+	pgx.Tx
+	Pool *store.Pool
+}
+
+func (t OneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.Pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
+}
+
+// ReadMessageSnapshot prepares a short-message read on one database snapshot.
+func (s *Server) ReadMessageSnapshot(ctx context.Context, prepare func(context.Context, OneTripTx, model.Viewer) error) (context.Context, error) {
+	pool := s.Deps.Store.Pool
+	snapshot := ctx
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		held, viewer, err := SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		snapshot = held
+		return prepare(held, OneTripTx{Tx: tx, Pool: pool}, viewer)
+	})
+	return snapshot, err
 }
 
 func (s *Server) WholeID(

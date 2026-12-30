@@ -719,6 +719,85 @@ func TestMessagePrefixUsesTheSameStateForSessionOwnership(t *testing.T) {
 	requireCandidate(database.Pool, after)
 }
 
+func TestMessagePrefixChecksOwnershipForAParticipantWithoutARootRecipient(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const (
+		issue   = "CORE-1"
+		session = "prefix-reader"
+		root    = "bf000000-0000-4000-8000-000000000001"
+		direct  = "bf100000-0000-4000-8000-000000000001"
+		issueID = "bf100000-0000-4000-8000-000000000002"
+	)
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		// A normal write requires a target for a direct root. Exercise admission
+		// without that evidence in the isolated fixture.
+		if _, err := tx.Exec(ctx, `alter table messages drop constraint messages_issue_or_target`); err != nil {
+			t.Fatal(err)
+		}
+		insertPrefixMessage(t, tx, root, nil, prefixMessageAuthor, "Direct root with no recipient", nil, nil)
+		insertPrefixMessage(t, tx, direct, new(issue), `{"kind":"session","id":"prefix-reader"}`, "Private reply", nil, new(root))
+		insertPrefixMessage(t, tx, issueID, new(issue), prefixMessageAuthor, "Readable issue message", nil, nil)
+		if _, err := tx.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'alice')`, session); err != nil {
+			t.Fatal(err)
+		}
+	})
+	viewer := Viewer{Projects: everyProject, Conversations: Conversations{Session: session, SessionOwner: "alice"}}
+	short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: "bf100000"}
+	if _, err := ResolvePrefix(ctx, database.Pool, prefixReader, short.Kind, short.Scope, short.Prefix, viewer); err != nil {
+		var ambiguous *ErrPrefixAmbiguous
+		if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 ||
+			ambiguous.Candidates[0].ID != direct || ambiguous.Candidates[1].ID != issueID {
+			t.Fatalf("owned session must see both matches in order: %v", err)
+		}
+	} else {
+		t.Fatal("owned session's prefix must be ambiguous")
+	}
+	if tag, err := database.Pool.Exec(ctx, `update session_owners set login = 'bob' where session_id = $1`, session); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("transfer the named session: %s, %v", tag, err)
+	}
+	candidate, err := ResolvePrefix(ctx, database.Pool, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+	if err != nil || candidate.ID != issueID {
+		t.Errorf("foreign session resolved %q with %v, want only %s", candidate.ID, err, issueID)
+	}
+	candidates, ambiguous, err := ResolvePrefixes(ctx, database.Pool, &prefixReader, viewer, []ShortID{short})
+	if err != nil || ambiguous[short] || candidates[short].ID != issueID {
+		t.Errorf("foreign session batch resolved %q, ambiguous=%t with %v, want only %s", candidates[short].ID, ambiguous[short], err, issueID)
+	}
+}
+
+func TestAMessagePrefixCannotProveParticipationInAReplyCycle(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const (
+		issue   = "CORE-1"
+		session = "prefix-reader"
+		parent  = "bf200000-0000-4000-8000-000000000001"
+		reply   = "bf300000-0000-4000-8000-000000000001"
+		issueID = "bf300000-0000-4000-8000-000000000002"
+	)
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		insertPrefixMessage(t, tx, parent, new(issue), prefixMessageAuthor, "First message in the cycle", nil, nil)
+		insertPrefixMessage(t, tx, reply, new(issue), `{"kind":"session","id":"prefix-reader"}`, "The reader's reply in the cycle", nil, new(parent))
+		insertPrefixMessage(t, tx, issueID, new(issue), prefixMessageAuthor, "Readable issue message", nil, nil)
+		if tag, err := tx.Exec(ctx, `update messages set in_reply_to = $1::uuid where id = $2::uuid`, reply, parent); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("close the test reply cycle: %s, %v", tag, err)
+		}
+	})
+	viewer := Viewer{Projects: everyProject, Conversations: Conversations{Session: session}}
+	short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: "bf300000"}
+	candidate, err := ResolvePrefix(ctx, database.Pool, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+	if err != nil || candidate.ID != issueID {
+		t.Errorf("session's prefix in a reply cycle resolved %q with %v, want only %s", candidate.ID, err, issueID)
+	}
+}
+
 func TestMessagePrefixBoundsWorkAcrossUnreadableSuccessorCandidates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -820,6 +899,95 @@ func TestMessagePrefixKeepsProvenParticipationWithManyOffPrefixReplies(t *testin
 	candidates, ambiguous, err := ResolvePrefixes(ctx, database.Pool, &prefixReader, viewer, []ShortID{short})
 	if err != nil || ambiguous[short] || candidates[short].ID != match {
 		t.Errorf("batch prefix resolved %q, ambiguous=%t with %v, want %s", candidates[short].ID, ambiguous[short], err, match)
+	}
+}
+
+func TestReferencesReadsOwnRepliesOnlyForAnUndecidedDirectRoot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const (
+		issue         = "CORE-1"
+		session       = "plan-reader"
+		issueMessage  = "c5100000-0000-4000-8000-000000000001"
+		directRoot    = "c5200001-0000-4000-8000-000000000001"
+		directMessage = "c5200000-0000-4000-8000-000000000002"
+		participant   = "c5200001-0000-4000-8000-000000000003"
+		unrelatedRoot = "c5300000-0000-4000-8000-000000000001"
+	)
+	peer := "session:plan-other"
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, issue, "CORE")
+		insertPrefixMessage(t, tx, issueMessage, new(issue), prefixMessageAuthor, "Issue message", nil, nil)
+		insertPrefixMessage(t, tx, directRoot, nil, prefixMessageAuthor, "Direct root with a different recipient", &peer, nil)
+		insertPrefixMessage(t, tx, unrelatedRoot, nil, prefixMessageAuthor, "Unrelated direct root", &peer, nil)
+		insertPrefixMessage(t, tx, directMessage, new(issue), prefixMessageAuthor, "Direct thread's matching reply", nil, new(directRoot))
+		insertPrefixMessage(t, tx, participant, new(issue), `{"kind":"session","id":"plan-reader"}`, "Other reply by the named reader", nil, new(directRoot))
+		if _, err := tx.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'alice')`, session); err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(ctx, `
+			insert into messages (id, issue_key, author, body, in_reply_to)
+			select ('c5400000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, $1,
+			       jsonb_build_object('kind', 'session', 'id', case when n <= 25 then $3::text else 'outside-' || n::text end),
+			       'Reply in another thread', $2::uuid
+			from generate_series(1, 10000) n
+		`, issue, unrelatedRoot, session); err != nil || tag.RowsAffected() != 10000 {
+			t.Fatalf("seed the unrelated replies: %s: %v", tag, err)
+		}
+	})
+	if _, err := database.Pool.Exec(ctx, `analyze messages`); err != nil {
+		t.Fatal(err)
+	}
+	viewer := Viewer{Projects: everyProject, Conversations: Conversations{Session: session, SessionOwner: "alice"}}
+	for _, probe := range []struct {
+		name, prefix, want string
+		scansOwnReplies    bool
+	}{
+		{"issue-only", "c5100000", issueMessage, false},
+		{"undecided-direct", "c5200000", directMessage, true},
+	} {
+		for _, batch := range []bool{false, true} {
+			short := ShortID{Kind: "message", Scope: Scope{IssueKey: issue}, Prefix: probe.prefix}
+			trace := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}, stopAfter: 3}
+			var got string
+			var err error
+			if batch {
+				var ambiguous map[ShortID]bool
+				var candidates map[ShortID]Candidate
+				candidates, ambiguous, err = ResolvePrefixes(ctx, trace, &prefixReader, viewer, []ShortID{short})
+				if ambiguous[short] {
+					t.Fatalf("%s returned an ambiguous batch result", probe.name)
+				}
+				got = candidates[short].ID
+			} else {
+				var candidate Candidate
+				candidate, err = ResolvePrefix(ctx, trace, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
+				got = candidate.ID
+			}
+			if err != nil || got != probe.want || len(trace.statements) != 1 {
+				t.Fatalf("%s batch=%t read %q in %d statements: %v", probe.name, batch, got, len(trace.statements), err)
+			}
+			statement := explaintest.Statement{SQL: trace.statements[0].sql, Args: trace.statements[0].args}
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+				var loops float64
+				var indexes int
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Index == "messages_session_replies" {
+						indexes++
+						loops += node.Loops
+					}
+				}
+				t.Logf("%s batch=%t %s: %d own-reply index nodes and %.0f actual loops", probe.name, batch, mode, indexes, loops)
+				t.Logf("own-reply gate raw plan %s %t %s: %q", probe.name, batch, mode, string(plan))
+				if indexes != 1 || (loops > 0) != probe.scansOwnReplies {
+					t.Errorf("%s batch=%t %s: own-reply index nodes=%d loops=%.0f, want one node with positive loops=%t",
+						probe.name, batch, mode, indexes, loops, probe.scansOwnReplies)
+				}
+			}
+		}
 	}
 }
 

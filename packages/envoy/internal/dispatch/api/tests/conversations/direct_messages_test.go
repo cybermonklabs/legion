@@ -457,6 +457,351 @@ func TestReferencesReadAnIssueReplyByItsMovedRootsConversation(t *testing.T) {
 	}
 }
 
+type messageReferenceRoute struct {
+	version  string
+	resource string
+}
+
+func messageReferenceRoutes() []messageReferenceRoute {
+	return []messageReferenceRoute{
+		{"v1", "references"}, {"v1", "reference-targets"},
+		{"v2", "references"}, {"v2", "reference-targets"},
+	}
+}
+
+func (r messageReferenceRoute) path(ref string) string {
+	key := "to"
+	if r.resource == "reference-targets" {
+		key = "ref"
+	}
+	return "/api/" + r.version + "/" + r.resource + "?" + url.Values{key: {ref}}.Encode()
+}
+
+func (r messageReferenceRoute) targets(t *testing.T, response *httptest.ResponseRecorder) []displaymodel.ReferenceTarget {
+	t.Helper()
+	if r.version == "v1" {
+		return apitest.DecodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	}
+	return apitest.DecodeBody[core.Page[displaymodel.ReferenceTarget]](t, response).Items
+}
+
+type messageReferenceWant struct {
+	id, text, authorKind, authorID string
+}
+
+func (r messageReferenceRoute) requireResult(t *testing.T, response *httptest.ResponseRecorder, base, written, block string, want messageReferenceWant) {
+	t.Helper()
+	apitest.WantStatus(t, "read "+written, response, http.StatusOK)
+	canonical := base + want.id
+	id, kind := want.id, "message"
+	if block != "" {
+		id, kind = "message/"+id+"#"+block, "block"
+		canonical += "#b-" + block
+	}
+	if r.resource == "reference-targets" {
+		targets := r.targets(t, response)
+		if len(targets) != 1 {
+			t.Fatalf("read %s returned %d targets, want one: %s", written, len(targets), response.Body)
+		}
+		target := targets[0]
+		if target.Ref != written || target.Kind != kind || target.Gone || target.Ambiguous ||
+			target.Name != want.text || target.Author == nil || target.Author.Kind != want.authorKind || target.Author.ID != want.authorID {
+			t.Fatalf("read %s did not name %s %q by %s:%s: %s", written, kind, want.text, want.authorKind, want.authorID, response.Body)
+		}
+		return
+	}
+	node := apitest.DecodeBody[core.GraphReferencesRead](t, response).Node
+	if node.Kind != kind || node.ID != id || node.Ref != canonical ||
+		len(node.MadeBy) != 1 || node.MadeBy[0].Kind != want.authorKind || node.MadeBy[0].ID != want.authorID {
+		t.Fatalf("read %s did not return %s %s at %s by %s:%s: %s", written, kind, id, canonical, want.authorKind, want.authorID, response.Body)
+	}
+	if block != "" && (node.Parent == nil || node.Parent.ID != want.id || node.BlockID != block || node.Text != want.text) {
+		t.Fatalf("read %s did not return block %s of %s with text %q: %s", written, block, want.id, want.text, response.Body)
+	}
+}
+
+func (r messageReferenceRoute) requireAbsentBlock(t *testing.T, response *httptest.ResponseRecorder, written string) {
+	t.Helper()
+	if r.resource == "references" {
+		apitest.WantStatus(t, "read the absent block", response, http.StatusNotFound)
+		if code := apitest.ResponseCode(t, response); code != "NOT_FOUND" {
+			t.Fatalf("absent block returned %s, want NOT_FOUND: %s", code, response.Body)
+		}
+		return
+	}
+	apitest.WantStatus(t, "name the absent block", response, http.StatusOK)
+	targets := r.targets(t, response)
+	if len(targets) != 1 || targets[0].Ref != written || targets[0].Kind != "block" || !targets[0].Gone ||
+		targets[0].Ambiguous || targets[0].Name != "" || targets[0].Author != nil {
+		t.Fatalf("absent block did not return one gone, nameless target: %s", response.Body)
+	}
+}
+
+const insertSnapshotMessageBlock = `
+	insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+	values ($1::uuid, $2, 'message/' || $1::uuid::text || '#' || $2, $3, 'paragraph', $4, $5, now(), now())`
+
+func TestMessageReferencesKeepTheSelectedReplyAcrossAParentAccessSwap(t *testing.T) {
+	t.Parallel()
+	for _, route := range messageReferenceRoutes() {
+		t.Run(route.version+"/"+route.resource, func(t *testing.T) {
+			checkReferenceParentAccessSwap(t, route, "", false)
+		})
+	}
+}
+
+func TestMessageBlockReferencesKeepTheSelectedParentAndTextAcrossAnAccessSwap(t *testing.T) {
+	t.Parallel()
+	for _, route := range messageReferenceRoutes() {
+		t.Run(route.version+"/"+route.resource, func(t *testing.T) {
+			checkReferenceParentAccessSwap(t, route, "b1", false)
+		})
+	}
+}
+
+func TestMessageBlockReferencesKeepAnAbsentBlockAbsentAcrossAParentAccessSwap(t *testing.T) {
+	t.Parallel()
+	for _, route := range messageReferenceRoutes() {
+		t.Run(route.version+"/"+route.resource, func(t *testing.T) {
+			checkReferenceParentAccessSwap(t, route, "b2", true)
+		})
+	}
+}
+
+func checkReferenceParentAccessSwap(t *testing.T, route messageReferenceRoute, block string, absentBefore bool) {
+	t.Helper()
+	rig := newMessageReadCommitRig(t, testserver.TestServerOptions{})
+	const originalRoot = "ab000001-0000-4000-8000-000000000001"
+	const replacementRoot = "ab000001-0000-4000-8000-000000000002"
+	const prefix = "ab010100"
+	original := messageReferenceWant{"ab010100-0000-4000-8000-000000000002", "The original note is ready.", "session", "s-original-writer"}
+	replacement := messageReferenceWant{"ab010100-0000-4000-8000-000000000001", "The replacement note is ready.", "session", "s-replacement-writer"}
+	const originalAfter = "The original note has changed."
+	const replacementBefore = "The replacement note is still private."
+	apitest.SeedExec(t, rig.writer, "two parents with opposite access and two issue-keyed replies", `
+		insert into messages (id, issue_key, target, in_reply_to, author, body)
+		values ($1::uuid, $3, 'session:s-private', null, $4::jsonb, 'Original parent.'),
+		       ($2::uuid, null, 'session:s-private', null, $4::jsonb, 'Replacement parent.'),
+		       ($5::uuid, $3, null, $1::uuid, jsonb_build_object('kind', 'session', 'id', $6::text), $7),
+		       ($8::uuid, $3, null, $2::uuid, jsonb_build_object('kind', 'session', 'id', $9::text), $10)
+	`, originalRoot, replacementRoot, rig.issue, apitest.IdPrefixAuthor, original.id, original.authorID, original.text,
+		replacement.id, replacement.authorID, replacementBefore)
+	if block != "" {
+		apitest.SeedExec(t, rig.writer, "index the original reply's paragraph", insertSnapshotMessageBlock,
+			original.id, "b1", 0, apitest.Sha256Hex(original.text), original.text)
+		apitest.SeedExec(t, rig.writer, "index the replacement reply's paragraph", insertSnapshotMessageBlock,
+			replacement.id, block, 0, apitest.Sha256Hex(replacementBefore), replacementBefore)
+		markSnapshotMessageBlocksCurrent(t, rig.writer, original.id, original.text)
+		markSnapshotMessageBlocksCurrent(t, rig.writer, replacement.id, replacementBefore)
+	}
+	base := "dispatch://" + rig.issue + "/message/"
+	short := base + prefix
+	if block != "" {
+		short += "#b-" + block
+	}
+	caller := apitest.BearerCaller("a bearer without a session", "agent-token", "")
+	read := func() *httptest.ResponseRecorder {
+		return apitest.ReadDirectAs(rig.handler, caller, route.path(short), false)
+	}
+	before := read()
+	if absentBefore {
+		route.requireAbsentBlock(t, before, short)
+	} else {
+		route.requireResult(t, before, base, short, block, original)
+	}
+	rig.arm(func(tx pgx.Tx) error {
+		ctx := t.Context()
+		if err := updateMessageReadRows(ctx, tx, 2, `
+			update messages set issue_key = case when id = $2::uuid then $3::text end
+			where id in ($1::uuid, $2::uuid)
+		`, originalRoot, replacementRoot, rig.issue); err != nil {
+			return err
+		}
+		if block == "" {
+			return updateMessageReadRows(ctx, tx, 1, `update messages set body = $2 where id = $1::uuid`, replacement.id, replacement.text)
+		}
+		if err := updateMessageReadRows(ctx, tx, 2, `
+			update messages set body = case when id = $1::uuid then $3::text else $4::text end
+			where id in ($1::uuid, $2::uuid)
+		`, original.id, replacement.id, originalAfter, replacement.text); err != nil {
+			return err
+		}
+		if err := updateMessageReadRows(ctx, tx, 2, `
+			update message_blocks set
+				excerpt = case when message_id = $1::uuid then $3::text else $4::text end,
+				text_sha256 = case when message_id = $1::uuid then $5::text else $6::text end
+			where message_id in ($1::uuid, $2::uuid)
+		`, original.id, replacement.id, originalAfter, replacement.text,
+			apitest.Sha256Hex(originalAfter), apitest.Sha256Hex(replacement.text)); err != nil {
+			return err
+		}
+		return updateMessageReadRows(ctx, tx, 2, `
+			update message_block_state s set body_sha256 = b.text_sha256, owed_at = null
+			from message_blocks b where s.message_id = b.message_id and s.message_id in ($1::uuid, $2::uuid)
+		`, original.id, replacement.id)
+	})
+	spanning := read()
+	rig.requireCommit(t)
+	after := read()
+	route.requireResult(t, after, base, short, block, replacement)
+	requireMessageReadSwap(t, before, spanning, after)
+}
+
+const setSnapshotMessageBlockState = `update message_block_state set body_sha256 = $2, owed_at = null where message_id = $1::uuid`
+
+func markSnapshotMessageBlocksCurrent(t *testing.T, writer *store.Store, id, body string) {
+	t.Helper()
+	apitest.SeedExec(t, writer, "mark the message block index current", setSnapshotMessageBlockState, id, apitest.Sha256Hex(body))
+}
+
+func TestMessageBlockReferencesKeepAnAbsentBlockAbsentAcrossItsCreation(t *testing.T) {
+	t.Parallel()
+	for _, route := range messageReferenceRoutes() {
+		t.Run(route.version+"/"+route.resource, func(t *testing.T) {
+			rig := newMessageReadCommitRig(t, testserver.TestServerOptions{})
+			const prefix, id = "ab020200", "ab020200-0000-4000-8000-000000000001"
+			const first, newBlock = "The first paragraph exists.", "The new paragraph is ready."
+			apitest.SeedExec(t, rig.writer, "an issue message with one indexed paragraph", `
+				insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
+			`, id, rig.issue, apitest.IdPrefixAuthor, first)
+			apitest.SeedExec(t, rig.writer, "index the first paragraph", insertSnapshotMessageBlock, id, "b1", 0, apitest.Sha256Hex(first), first)
+			markSnapshotMessageBlocksCurrent(t, rig.writer, id, first)
+			base := "dispatch://" + rig.issue + "/message/"
+			short := base + prefix + "#b-b2"
+			caller := apitest.BearerCaller("a bearer without a session", "agent-token", "")
+			read := func() *httptest.ResponseRecorder {
+				return apitest.ReadDirectAs(rig.handler, caller, route.path(short), false)
+			}
+			before := read()
+			route.requireAbsentBlock(t, before, short)
+			rig.arm(func(tx pgx.Tx) error {
+				ctx := t.Context()
+				if err := updateMessageReadRows(ctx, tx, 1, `update messages set body = $2 where id = $1::uuid`,
+					id, first+"\n\n"+newBlock); err != nil {
+					return err
+				}
+				if err := updateMessageReadRows(ctx, tx, 1, insertSnapshotMessageBlock, id, "b2", 1, apitest.Sha256Hex(newBlock), newBlock); err != nil {
+					return err
+				}
+				return updateMessageReadRows(ctx, tx, 1, setSnapshotMessageBlockState, id, apitest.Sha256Hex(first+"\n\n"+newBlock))
+			})
+			spanning := read()
+			rig.requireCommit(t)
+			after := read()
+			route.requireResult(t, after, base, short, "b2", messageReferenceWant{id, newBlock, "user", "alice"})
+			requireMessageReadSwap(t, before, spanning, after)
+		})
+	}
+}
+
+func TestShortMessageReferencesReachAnIssueRootBeyondTheAncestorLimit(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "DEEP")
+	issue := apitest.SeedLegionIssue(t, database, "DEEP", 1, "An issue conversation with a deep reply", "a", nil, "")
+	const prefix, id = "ab030300", "ab030300-0000-4000-8000-000000000001"
+	const body = "The deep issue reply is visible."
+	parent := seedLongMessageThread(t, database, issue, "ab030301", 1024)
+	apitest.SeedExec(t, database, "the sole matching reply 1025 ancestors below its issue root", `
+		insert into messages (id, issue_key, in_reply_to, author, body, created_at)
+		values ($1::uuid, $2, $3::uuid, $4::jsonb, $5, $6)
+	`, id, issue, parent, apitest.IdPrefixAuthor, body, time.Unix(0, 0).UTC())
+	caller := apitest.BearerCaller("a bearer without a session", "agent-token", "")
+	compareDeepMessageReferences(t, handler, caller, issue, prefix, messageReferenceWant{id, body, "user", "alice"})
+	t.Run("v1/issue-message", func(t *testing.T) {
+		base := "/api/v1/issues/" + issue + "/messages/"
+		whole := apitest.WantStatus(t, "read the issue reply by its whole ID",
+			apitest.ReadDirectAs(handler, caller, base+id, false), http.StatusOK)
+		answer := apitest.DecodeBody[struct{ Message model.Message }](t, whole)
+		if answer.Message.ID != id || answer.Message.Body != body {
+			t.Fatalf("whole-ID issue read did not return %s with text %q: %s", id, body, whole.Body)
+		}
+		short := apitest.ReadDirectAs(handler, caller, base+prefix, false)
+		t.Logf("short-ID replay: status=%d body=%q", short.Code, short.Body.String())
+		requireSameMessageRead(t, "short issue message vs whole-ID issue message", whole.Code, whole.Body.String(), short.Code, short.Body.String())
+	})
+}
+
+func TestShortMessageReferencesReachAParticipantBeyondTheReplyLimit(t *testing.T) {
+	t.Parallel()
+	listener := apitest.NewRoleRouteListener(t)
+	listener.Replace("s-old-recipient", "s-replacement")
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL})
+	apitest.CreateTestProject(t, handler, "DEEP")
+	issue := apitest.SeedLegionIssue(t, database, "DEEP", 1, "A direct conversation with a deep participant", "a", nil, "")
+	const prefix, id = "ab040400", "ab040400-0000-4000-8000-000000000001"
+	const body, participant = "The reply on the other branch is visible.", "s-deep-participant"
+	root := apitest.ChosenID("ab040401", 0)
+	parent := seedLongMessageThread(t, database, issue, "ab040401", 1025)
+	apitest.SeedExec(t, database, "one short match next to the branch with the participant's only reply", `
+		insert into messages (id, issue_key, in_reply_to, author, body, created_at)
+		values ($1::uuid, $2, $3::uuid, $4::jsonb, $5, $9),
+		       ($6::uuid, $2, $7::uuid, jsonb_build_object('kind', 'session', 'id', $8::text), 'The participant replies here.', $9)
+	`, id, issue, root, apitest.IdPrefixAuthor, body, apitest.ChosenID("ab040401", 1026), parent, participant, time.Unix(0, 0).UTC())
+	apitest.SeedExec(t, database, "move just the root to the original recipient", `
+		update messages set issue_key = null, target = 'session:s-old-recipient' where id = $1::uuid
+	`, root)
+	caller := apitest.BearerCaller("the deep participant", "agent-token", participant)
+	path := "/api/v1/messages/" + id
+	whole := apitest.WantStatus(t, "read the whole-ID thread as the deep participant", apitest.ReadDirectAs(handler, caller, path, false), http.StatusOK)
+	thread := apitest.DecodeBody[struct {
+		Message         model.Message
+		Replies         []model.Message
+		ReplacedSession string `json:"replaced_session"`
+	}](t, whole)
+	if thread.Message.ID != root || thread.Message.Target == nil || *thread.Message.Target != "session:s-old-recipient" ||
+		thread.ReplacedSession != "" || !slices.ContainsFunc(thread.Replies, func(reply model.Message) bool {
+		return reply.ID == apitest.ChosenID("ab040401", 1026) && reply.Author.Kind == "session" && reply.Author.ID == participant
+	}) {
+		t.Fatalf("whole-ID message did not return root %s with the deep participant's own reply and no replacement", root)
+	}
+	successor := apitest.BearerCaller("the listener's actual successor", "agent-token", "s-replacement")
+	replaced := apitest.WantStatus(t, "read the whole-ID thread as the recipient's replacement",
+		apitest.ReadDirectAs(handler, successor, path, false), http.StatusOK)
+	if got := apitest.DecodeBody[map[string]any](t, replaced)["replaced_session"]; got != "s-old-recipient" {
+		t.Fatalf("whole-ID replacement control recorded %v, want s-old-recipient", got)
+	}
+	compareDeepMessageReferences(t, handler, caller, issue, prefix, messageReferenceWant{id, body, "user", "alice"})
+}
+
+func seedLongMessageThread(t *testing.T, database *store.Store, issue, ancestorPrefix string, replies int) string {
+	t.Helper()
+	apitest.SeedExec(t, database, "a root and its off-prefix thread", `
+		insert into messages (id, issue_key, in_reply_to, author, body, created_at)
+		select ($1 || '-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, $2,
+		       case when n > 0 then ($1 || '-0000-4000-8000-' || lpad((n-1)::text, 12, '0'))::uuid end,
+		       $3::jsonb, case when n = 0 then 'The original conversation root.' else 'An off-prefix reply.' end,
+		       $5::timestamptz + n * interval '1 second'
+		from generate_series(0, $4::integer) n
+	`, ancestorPrefix, issue, apitest.IdPrefixAuthor, replies, time.Unix(0, 0).UTC())
+	return apitest.ChosenID(ancestorPrefix, replies)
+}
+
+func compareDeepMessageReferences(t *testing.T, handler http.Handler, caller apitest.DirectReadCaller, issue, prefix string, want messageReferenceWant) {
+	t.Helper()
+	base := "dispatch://" + issue + "/message/"
+	short, canonical := base+prefix, base+want.id
+	for _, route := range messageReferenceRoutes() {
+		t.Run(route.version+"/"+route.resource, func(t *testing.T) {
+			whole := apitest.ReadDirectAs(handler, caller, route.path(canonical), false)
+			route.requireResult(t, whole, base, canonical, "", want)
+			body := whole.Body.String()
+			if route.resource == "reference-targets" {
+				if strings.Count(body, canonical) != 1 {
+					t.Fatalf("whole-ID target must echo its spelling exactly once: %s", body)
+				}
+				body = strings.Replace(body, canonical, short, 1)
+			}
+			response := apitest.ReadDirectAs(handler, caller, route.path(short), false)
+			t.Logf("short-ID replay: status=%d body=%q", response.Code, response.Body.String())
+			requireSameMessageRead(t, "deep short ID vs whole-ID oracle", whole.Code, body, response.Code, response.Body.String())
+			if response.Code == http.StatusOK {
+				route.requireResult(t, response, base, short, "", want)
+			}
+		})
+	}
+}
+
 func TestUnreadableRepliesDoNotCrowdOutAReadableMessagePrefix(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
@@ -589,6 +934,28 @@ func TestUnreadableRepliesDoNotCrowdOutAReadableMessagePrefix(t *testing.T) {
 			}
 		})
 	}
+
+	const crowdedPrefix = "e0000025"
+	readableID = apitest.ChosenID(crowdedPrefix, 26)
+	apitest.SeedExec(t, database, "one issue message after 25 earlier replies in a different prefix", `
+		insert into messages (id, issue_key, author, body, in_reply_to)
+		select ($1 || '-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, $2,
+		       jsonb_build_object('kind', 'session', 'id', $3::text), $4, $5::uuid
+		from generate_series(1, 25) n
+		union all
+		select $6::uuid, $2, $7::jsonb, $8, null::uuid
+	`, crowdedPrefix, issue.Key, hiddenAuthor, hiddenExcerpt, root.ID, readableID, apitest.IdPrefixAuthor, readableBody)
+	for n := 1; n <= 25; n++ {
+		hidden = append(hidden, apitest.ChosenID(crowdedPrefix, n))
+	}
+	targetRefs = []string{baseRef + crowdedPrefix, baseRef + otherPrefix}
+	singlePath = "/references?" + url.Values{"to": {targetRefs[0]}}.Encode()
+	batchPath = "/reference-targets?" + url.Values{"ref": targetRefs}.Encode()
+	outside := caller
+	caller = apitest.BearerCaller("a bearer without a session", "agent-token", "")
+	checkReads("25_earlier_unreadable_replies")
+	caller = outside
+	checkReads("25_earlier_unreadable_replies_with_session")
 }
 
 // An edge whose other end is a direct message is listed only to a caller its conversation admits
@@ -911,6 +1278,23 @@ func TestTheListenerIsAskedWhoReplacedARecipientWithNoTransactionOpen(t *testing
 		}
 		checkCalls(t, calls, "s-z-last")
 	})
+	const replyPrefix, replyID = "ab070700", "ab070700-0000-4000-8000-000000000001"
+	const replyText = "The dashboard is in the meeting notes."
+	apitest.SeedExec(t, fixture, "an issue-keyed short reply under the issue-less direct root", `
+		insert into messages (id, issue_key, author, body, in_reply_to)
+		values ($1::uuid, $2, '{"kind":"session","id":"s-old"}'::jsonb, $3, $4::uuid)
+	`, replyID, rig.Issue, replyText, direct)
+	base := "dispatch://" + rig.Issue + "/message/"
+	for _, route := range messageReferenceRoutes() {
+		t.Run("short_reply/"+route.version+"/"+route.resource, func(t *testing.T) {
+			ref := base + replyPrefix
+			response, calls := capture(t, func() *httptest.ResponseRecorder {
+				return get(t, route.path(ref), "s-new")
+			})
+			checkCalls(t, calls, "s-old")
+			route.requireResult(t, response, base, ref, "", messageReferenceWant{replyID, replyText, "session", "s-old"})
+		})
+	}
 }
 
 // A session's reply to a human's direct message is unread for that human until they read it or

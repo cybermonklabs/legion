@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -480,42 +481,54 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			}
 		})
 	}
-	t.Run("optional index pending", func(t *testing.T) {
-		ctx := testwait.Context(t)
-		db := storetest.Open(t)
-		env := stepEnvironment(t, db)
-		delete(env, "DISPATCH_MIGRATE_STEP")
-		migrateSQL(t, db, `drop index legion_current_tree_above;
-			delete from schema_migrations where version = 20261221211037;`)
-		holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer holder.Close(context.Background())
-		snapshot, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = snapshot.Rollback(context.Background()) }()
-		if _, err := snapshot.Exec(ctx, `select pg_current_snapshot()`); err != nil {
-			t.Fatal(err)
-		}
-		p := stepProcess(t, db, env)
-		p.awaitLoggedLine(t, p.listeningWant())
-		testwait.Eventually(t, "the optional index's build waiting for the older snapshot", func() bool {
-			return migrateRead[bool](t, db, `select exists (select from pg_stat_progress_create_index
-				where datname = current_database() and relid = 'legion_current'::regclass
-				and phase = 'waiting for old snapshots' and current_locker_pid = $1)`, holder.PgConn().PID())
+	for _, index := range []struct {
+		label, name, table string
+		version            int
+	}{
+		{"optional index pending", "legion_current_tree_above", "legion_current", 20261221211037},
+		{"message reply index pending", "messages_session_replies", "messages", 20261230135603},
+	} {
+		t.Run(index.label, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			delete(env, "DISPATCH_MIGRATE_STEP")
+			migrateSQL(t, db, `drop index `+pgx.Identifier{index.name}.Sanitize())
+			migrateSQL(t, db, `delete from schema_migrations where version = $1`, index.version)
+			holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Close(context.Background())
+			snapshot, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = snapshot.Rollback(context.Background()) }()
+			if _, err := snapshot.Exec(ctx, `select pg_current_snapshot()`); err != nil {
+				t.Fatal(err)
+			}
+			p := stepProcess(t, db, env)
+			p.awaitLoggedLine(t, p.listeningWant())
+			testwait.Eventually(t, "the optional index's build waiting for the older snapshot", func() bool {
+				return migrateRead[bool](t, db, `select exists (select from pg_stat_progress_create_index
+				where datname = current_database() and relid = $2::regclass
+				and phase = 'waiting for old snapshots' and current_locker_pid = $1)`, holder.PgConn().PID(), index.table)
+			})
+			pending := []string{fmt.Sprintf("migration %d_%s", index.version, index.name)}
+			testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
+				return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
+			})
+			if err := snapshot.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitReadyz(t, p)
+			if !migrateRead[bool](t, db, `select exists (select from pg_index
+				where indexrelid = to_regclass($1) and indisvalid and indisready and indislive)`, index.name) {
+				t.Fatalf("%s is not ready after the release reports ready", index.name)
+			}
 		})
-		pending := []string{"migration 20261221211037_legion_current_tree_above"}
-		testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
-			return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
-		})
-		if err := snapshot.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		waitReadyz(t, p)
-	})
+	}
 }
 
 func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {

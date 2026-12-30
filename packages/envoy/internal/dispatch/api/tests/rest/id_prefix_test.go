@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type idPrefixFixture struct {
@@ -790,6 +791,115 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	if wrongKind.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusedAnswer](t, wrongKind).Code != "INVALID_KIND" {
 		t.Fatalf("a kind that is no reference source: status=%d body=%s, want 400 INVALID_KIND",
 			wrongKind.Code, wrongKind.Body.String())
+	}
+}
+
+func TestQuestionSourcePrefixUsesTheCandidateStateForNamedSessionOwnership(t *testing.T) {
+	t.Parallel()
+	const session, prefix = "question-prefix-reader", "b9000001"
+	for _, route := range []struct {
+		name string
+		path func(id string) string
+	}{
+		{"questions", func(id string) string {
+			return "/api/v1/references/questions?" + url.Values{"kind": {"message"}, "id": {id}}.Encode()
+		}},
+		{"asks", func(id string) string {
+			return "/api/v2/asks?" + url.Values{"source": {"message:" + id}}.Encode()
+		}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			fixture := storetest.Open(t)
+			tracer := storetest.NewCommitBetweenReads("first_candidates")
+			settle := clocktest.Held()
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+				Store: fixture, Tracer: tracer, DocumentClock: settle,
+			})
+			type source struct {
+				issue, document, ask string
+			}
+			seedSource := func(n int, project, text string) source {
+				t.Helper()
+				issue := apitest.CreateInteractionIssue(t, handler, project, text, "# Spec\n\nA passage.")
+				runCreatedSpecSettlement(t, settle, fixture, issue.PrimaryArtifactID)
+				ask := apitest.ChosenID("b9000002", n)
+				apitest.SeedExec(t, fixture, "a spec version holding a question block", `
+					insert into artifact_versions (artifact_id, number, markdown)
+					values ($1::uuid, (select max(number) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
+				`, issue.PrimaryArtifactID, "# Spec\n\n:::ask{#q1}\n"+text+"\n:::\n")
+				apitest.SeedExec(t, fixture, "the question settled on that spec", `
+					insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
+					values ($1::uuid, $2, $3::jsonb, $4, $5::uuid, 'q1')
+				`, ask, issue.Key, apitest.IdPrefixAuthor, text, issue.PrimaryArtifactID)
+				apitest.SeedAskOpenedEvent(t, fixture, issue.Key, ask)
+				return source{issue: issue.Key, document: issue.PrimaryArtifactID, ask: ask}
+			}
+			before := seedSource(1, "QMA", "Which trail starts at the river?")
+			after := seedSource(2, "QMB", "Which trail ends at the village?")
+			root := apitest.ChosenID("b9000003", 1)
+			first, second := apitest.ChosenID(prefix, 1), apitest.ChosenID(prefix, 2)
+			apitest.SeedExec(t, fixture, "two message prefix matches with different conversation access", `
+				insert into messages (id, issue_key, author, body, target, in_reply_to)
+				values ($1::uuid, null, $2::jsonb, 'Private thread', $3, null),
+				       ($4::uuid, $5, $2::jsonb, 'First question source', null, $1),
+				       ($6::uuid, null, $2::jsonb, 'Second question source', 'session:someone-else', null)
+			`, root, apitest.IdPrefixAuthor, "session:"+session, first, before.issue, second)
+			apitest.SeedExec(t, fixture, "Alice owns the named session", `
+				insert into session_owners (session_id, login) values ($1, 'alice')
+			`, session)
+			caller := apitest.BearerCaller("Alice without the person scope", testserver.PersonalTokenOwnedBy(t, fixture, "alice"), session)
+			read := func(id string) *httptest.ResponseRecorder {
+				return apitest.ReadDirectAs(handler, caller, route.path(id), false)
+			}
+			check := func(stage string, response *httptest.ResponseRecorder, want source) {
+				t.Helper()
+				if response.Code != http.StatusOK {
+					t.Errorf("%s status=%d body=%s, want document %s and ask %s", stage, response.Code, response.Body, want.document, want.ask)
+					return
+				}
+				answer := apitest.DecodeBody[struct {
+					Document  string `json:"document"`
+					Questions []struct {
+						Ask string `json:"ask"`
+					} `json:"questions"`
+					Items []struct {
+						ID string `json:"id"`
+					} `json:"items"`
+				}](t, response)
+				var asks []string
+				for _, question := range answer.Questions {
+					asks = append(asks, question.Ask)
+				}
+				for _, item := range answer.Items {
+					asks = append(asks, item.ID)
+				}
+				if answer.Document != want.document || !slices.Equal(asks, []string{want.ask}) {
+					t.Errorf("%s answers document %q and asks %v, want document %s and ask %s", stage, answer.Document, asks, want.document, want.ask)
+				}
+			}
+			check("whole first source", read(first), before)
+			check("initial short source", read(prefix), before)
+			tracer.Arm(func() {
+				var moved, transferred int
+				err := fixture.Pool.QueryRow(t.Context(), `
+					with moved as (
+						update messages set issue_key = $2 where id = $1::uuid returning id
+					), transferred as (
+						update session_owners set login = 'bob' where session_id = $3 returning session_id
+					)
+					select (select count(*) from moved), (select count(*) from transferred)
+				`, second, after.issue, session).Scan(&moved, &transferred)
+				if err != nil || moved != 1 || transferred != 1 {
+					t.Fatalf("move the second source and transfer ownership: %d, %d, %v", moved, transferred, err)
+				}
+			})
+			check("spanning short source", read(prefix), before)
+			if !tracer.Fired() {
+				t.Fatal("the candidate statement did not trigger the owner transfer")
+			}
+			check("whole replacement source", read(second), after)
+			check("fresh short source", read(prefix), after)
+		})
 	}
 }
 

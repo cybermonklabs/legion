@@ -55,7 +55,6 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 	for _, read := range []func() error{
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, origins, found) },
 		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, origins, found) },
-		func() error { return messageShortIDCandidates(ctx, q, who, viewer, messages, found) },
 		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, origins, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, found) },
@@ -63,6 +62,17 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		if err := read(); err != nil {
 			return nil, nil, err
 		}
+	}
+	messageRead, err := PrepareMessagePrefixes(ctx, q, who, viewer, messages)
+	if err != nil {
+		return nil, nil, err
+	}
+	messageMatches, err := messageRead.Resolve(ctx, viewer.Conversations)
+	if err != nil {
+		return nil, nil, err
+	}
+	for id, candidates := range messageMatches {
+		found[id] = candidates
 	}
 	whole = make(map[ShortID]Candidate, len(order))
 	var many *ErrPrefixAmbiguous
@@ -138,19 +148,109 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 var ErrMessagePrefixTooBroad = errors.New("the prefix matches too many messages you cannot read in this lookup. Write more of the message ID")
 
 const messagePrefixProbeLimit = 100
-const messagePrefixReplyLimit = 1024
 
-func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
+type messagePrefixMatch struct {
+	candidate Candidate
+	recipient conversationRecipient
+}
+
+// PreparedMessagePrefixes holds candidate and ownership evidence from one SQL statement.
+type PreparedMessagePrefixes struct {
+	matches       map[ShortID][]messagePrefixMatch
+	overBudget    map[ShortID]bool
+	recipients    recipientSet
+	SessionDenied bool
+}
+
+// Candidate selects one message with the usual single-prefix ambiguity and absence errors.
+func (p PreparedMessagePrefixes) Candidate(ctx context.Context, conversations Conversations, id ShortID) (Candidate, error) {
+	found, err := p.Resolve(ctx, conversations)
+	if err != nil {
+		return Candidate{}, err
+	}
+	return choosePrefixCandidate(id.Kind, id.Prefix, found[id])
+}
+
+// PossibleIDs returns the messages that can still be the unique answer to id.
+func (p PreparedMessagePrefixes) PossibleIDs(id ShortID) []string {
+	if p.overBudget[id] {
+		return nil
+	}
+	var definite string
+	pending := make(map[string]int)
+	for _, match := range p.matches[id] {
+		if match.recipient.target != "" {
+			pending[match.recipient.target]++
+		} else if definite != "" {
+			return nil
+		} else {
+			definite = match.candidate.ID
+		}
+	}
+	if definite != "" {
+		return []string{definite}
+	}
+	var possible []string
+	for _, match := range p.matches[id] {
+		if pending[match.recipient.target] == 1 {
+			possible = append(possible, match.candidate.ID)
+		}
+	}
+	return possible
+}
+
+// ReplacementTarget returns the root recipient that a selected message required the reader to replace.
+func (p PreparedMessagePrefixes) ReplacementTarget(id ShortID, messageID string) string {
+	for _, match := range p.matches[id] {
+		if match.candidate.ID == messageID {
+			return match.recipient.target
+		}
+	}
+	return ""
+}
+
+// Resolve finishes candidate selection from captured rows and any successor replies.
+func (p PreparedMessagePrefixes) Resolve(ctx context.Context, conversations Conversations) (map[ShortID][]Candidate, error) {
+	if len(p.matches) == 0 && len(p.overBudget) == 0 {
+		return nil, nil
+	}
+	read := prepared(p.recipients, func(allowed map[conversationRecipient]bool) map[ShortID][]Candidate {
+		found := make(map[ShortID][]Candidate, len(p.matches))
+		for id, matches := range p.matches {
+			for _, match := range matches {
+				if len(found[id]) == prefixCandidateLimit {
+					break
+				}
+				if match.recipient.allowed(allowed) {
+					found[id] = append(found[id], match.candidate)
+				}
+			}
+		}
+		return found
+	})
+	found := read.ResolveWithOwnership(ctx, conversations, !p.SessionDenied)
+	for id := range p.overBudget {
+		if len(found[id]) < prefixCandidateLimit {
+			return nil, ErrMessagePrefixTooBroad
+		}
+	}
+	return found, nil
+}
+
+// PrepareMessagePrefixes reads all requested message prefixes without resolving successors.
+func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID) (PreparedMessagePrefixes, error) {
+	seen := make(map[ShortID]bool, len(ids))
 	var ordered []ShortID
 	var lows, highs, issues []string
 	for _, id := range ids {
-		if low, high, ok := uuidRange(id.Prefix); ok {
+		if low, high, ok := uuidRange(id.Prefix); ok && id.Kind == "message" && !seen[id] && id.Scope.Version == 0 && id.Scope.Document == "" {
+			seen[id] = true
 			ordered = append(ordered, id)
 			lows, highs, issues = append(lows, low), append(highs, high), append(issues, id.Scope.IssueKey)
 		}
 	}
 	if len(ordered) == 0 {
-		return nil
+		return PreparedMessagePrefixes{}, nil
 	}
 	args := queryArgs{values: []any{lows, highs, issues}}
 	documents := ""
@@ -198,7 +298,7 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		candidates = `select * from first_candidates union all ` + rest
 	}
 
-	threads, columns, selected := "", `, null::text, null::text, false, false`, "candidates"
+	threads, columns, selected := "", `, null::text, null::text, false`, "candidates"
 	ownerDenied := "false"
 	if restricted {
 		budgetJoin = ` left join over_budget b on b.n = p.n`
@@ -206,41 +306,39 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		session := ""
 		if conversations.Session != "" {
 			session = args.param(conversations.Session)
+			if conversations.SessionOwner != "" {
+				owner := args.param(conversations.SessionOwner)
+				threads = `, prefix_session_owner as materialized (
+					select ` + access.SessionOfAnotherPersonSQL(session, owner) + ` as denied
+				)`
+				ownerDenied = `(select denied from prefix_session_owner)`
+			}
 		}
-		ancestorLimit := max(messagePrefixReplyLimit, 2*(messagePrefixProbeLimit+1)*len(ordered))
-		replyLimit := 0
-		if session != "" {
-			replyLimit = messagePrefixReplyLimit
-		}
-		walk, evidence, walkExhausted := conversationSQLWithLimits(
-			`select distinct id, issue_key, target, in_reply_to, author from candidates`, "c.id", session, ancestorLimit, replyLimit)
-		threads = `, ` + walk + `, over_budget as (
+		walk, evidence := conversationSQL(
+			`select distinct id, issue_key, target, in_reply_to, author from candidates`, "c.id", session, ownerDenied)
+		threads += `, ` + walk + `, over_budget as (
 				select n from candidates group by n having count(*) > ` + strconv.Itoa(messagePrefixProbeLimit) + `
 			), with_roots (
-				n, id, issue_key, body, target, in_reply_to, author, edited_at, deleted_at, deleted_by, root_issue, root_target, did_reply, incomplete
-			) as (select c.*` + evidence + `, ` + walkExhausted + ` from candidates c)`
-		columns, selected = `, c.root_issue, c.root_target, coalesce(c.did_reply, false), coalesce(c.incomplete, false)`, "with_roots"
-		if !checkSuccessors {
-			filter, partition := `root_issue is not null or incomplete`, `n`
-			if session != "" {
-				filter += ` or did_reply or root_target = ` + args.param("session:"+conversations.Session)
-				if conversations.CheckSession != nil {
-					partition += `, root_issue is null`
-				}
+				n, id, issue_key, body, target, in_reply_to, author, edited_at, deleted_at, deleted_by, root_issue, root_target, did_reply
+			) as (select c.*` + evidence + ` from candidates c)`
+		columns = `, c.root_issue, c.root_target, coalesce(c.did_reply, false)`
+		filter := `root_issue is not null`
+		if session != "" {
+			direct := `did_reply or root_target = ('session:' || ` + session + `)`
+			if checkSuccessors {
+				direct += ` or root_target <> ''`
 			}
+			filter += ` or (not (` + ownerDenied + `) and (` + direct + `))`
+		}
+		if checkSuccessors {
+			threads += `, admitted as (select * from with_roots where ` + filter + `)`
+		} else {
 			threads += `, ranked as (
-					select *, row_number() over (partition by ` + partition + ` order by id) as rank
-					from with_roots
-					where ` + filter + `
+					select *, row_number() over (partition by n order by id) as rank
+					from with_roots where ` + filter + `
 				), admitted as (select * from ranked where rank <= ` + prefixLimit + `)`
-			selected = "admitted"
 		}
-		if conversations.SessionOwner != "" {
-			sessionID := args.param(strings.TrimSpace(conversations.Session))
-			owner := args.param(conversations.SessionOwner)
-			ownerDenied = `case when c.root_issue is null and c.root_target is not null then ` + access.SessionOfAnotherPersonSQL(sessionID, owner) + ` else false end`
-			conversations.CheckSession = nil
-		}
+		selected = "admitted"
 	}
 	rows, err := q.Query(ctx, `with recursive `+fromPrefix+`, candidates as (`+candidates+`)`+threads+`
 		select p.n, coalesce(c.id::text, ''), c.issue_key, coalesce(i.project_key, ''), coalesce(c.body, ''),
@@ -249,78 +347,53 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		left join issues i on i.key = c.issue_key
 		order by p.n, c.id`, args.values...)
 	if err != nil {
-		return fmt.Errorf("read the messages that %d short ids name: %w", len(ordered), err)
+		return PreparedMessagePrefixes{}, fmt.Errorf("read the messages that %d short ids name: %w", len(ordered), err)
 	}
 	defer rows.Close()
-	type match struct {
-		id         ShortID
-		candidate  Candidate
-		recipient  conversationRecipient
-		reads      bool
-		incomplete bool
+	result := PreparedMessagePrefixes{
+		matches:    make(map[ShortID][]messagePrefixMatch, len(ordered)),
+		overBudget: make(map[ShortID]bool),
 	}
-	var matches []match
-	var recipients recipientSet
-	overBudget := make([]bool, len(ordered))
+	conversations.CheckSession = nil
 	for rows.Next() {
 		var ordinal int64
 		var id, project, body string
 		var issueKey, named, rootIssue, rootTarget *string
-		var replied, sessionDenied, incomplete, budgetExceeded bool
+		var replied, budgetExceeded bool
 		var marks postMarks
 		fields := append(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...),
-			&rootIssue, &rootTarget, &replied, &incomplete, &sessionDenied, &budgetExceeded)
+			&rootIssue, &rootTarget, &replied, &result.SessionDenied, &budgetExceeded)
 		if viewer.Documents {
 			fields = append(fields, &named)
 		}
 		if err := rows.Scan(fields...); err != nil {
-			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ordered), err)
+			return PreparedMessagePrefixes{}, fmt.Errorf("scan the messages that %d short ids name: %w", len(ordered), err)
 		}
 		short := ordered[ordinal-1]
-		overBudget[ordinal-1] = budgetExceeded
-		if id == "" || sessionDenied {
+		if budgetExceeded {
+			result.overBudget[short] = true
+		}
+		if id == "" {
 			continue
 		}
 		recipient, reads := conversations.rootAdmission(rootIssue, rootTarget, replied)
-		if incomplete && !reads {
-			matches = append(matches, match{id: short, incomplete: true})
-		}
 		if !reads {
 			continue
 		}
 		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
 		if err != nil {
-			return err
+			return PreparedMessagePrefixes{}, err
 		}
-		recipients.add(recipient)
+		result.recipients.add(recipient)
 		if viewer.Documents {
 			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
 		}
-		matches = append(matches, match{short, candidate, recipient, true, incomplete})
+		result.matches[short] = append(result.matches[short], messagePrefixMatch{candidate, recipient})
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return PreparedMessagePrefixes{}, err
 	}
-	rows.Close()
-	read := prepared(recipients, func(allowed map[conversationRecipient]bool) error {
-		for _, hit := range matches {
-			if len(found[hit.id]) == prefixCandidateLimit {
-				continue
-			}
-			if hit.reads && hit.recipient.allowed(allowed) {
-				found[hit.id] = append(found[hit.id], hit.candidate)
-			} else if hit.incomplete {
-				return ErrMessagePrefixTooBroad
-			}
-		}
-		for index, exceeded := range overBudget {
-			if exceeded && len(found[ordered[index]]) < prefixCandidateLimit {
-				return ErrMessagePrefixTooBroad
-			}
-		}
-		return nil
-	})
-	return read.Resolve(ctx, conversations)
+	return result, nil
 }
 
 func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {

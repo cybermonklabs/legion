@@ -111,6 +111,14 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
+			if read, held := shortMessageReadOf(r.Context(), r.PathValue("id")); held {
+				if read.sightRefusal != nil {
+					s.WriteMissingMessage(w, r, read.sightRefusal)
+				} else {
+					next(w, r)
+				}
+				return
+			}
 			caller, human, _ := core.AdmittedCallerOf(r)
 			if browserRefusedLater(route, human) {
 				next(w, r)

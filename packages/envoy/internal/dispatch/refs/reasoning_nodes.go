@@ -445,8 +445,8 @@ func currentParentSQL(kindExpr, idExpr, credential string, results bool, viewer 
 		if item == ItemMessage {
 			document, owned = `null::uuid`, ` and (addressed.kind = '`+string(item)+`' or parent_item.issue_key is not null)`
 			if session != nil {
-				roots, fields := conversationSQL(`select parent_item.id, parent_item.issue_key, parent_item.target, parent_item.in_reply_to`,
-					"parent_item.id", *session)
+				roots, fields := conversationSQL(`select parent_item.id, parent_item.issue_key, parent_item.target, parent_item.in_reply_to, parent_item.author`,
+					"parent_item.id", *session, "false")
 				threads = ` left join lateral (with recursive ` + roots + ` select parent_item.id` + fields +
 					`) thread(candidate, root_issue, root_target, replied) on true`
 				columns = `, thread.root_issue, thread.root_target, thread.replied`

@@ -184,12 +184,13 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 }
 
 func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
-	if scope.Version != 0 || scope.Document != "" {
-		return nil, nil
-	}
 	short := ShortID{Kind: "message", Scope: scope, Prefix: prefix}
-	found := make(map[ShortID][]Candidate, 1)
-	if err := messageShortIDCandidates(ctx, q, who, viewer, []ShortID{short}, found); err != nil {
+	read, err := PrepareMessagePrefixes(ctx, q, who, viewer, []ShortID{short})
+	if err != nil {
+		return nil, err
+	}
+	found, err := read.Resolve(ctx, viewer.Conversations)
+	if err != nil {
 		return nil, err
 	}
 	return found[short], nil

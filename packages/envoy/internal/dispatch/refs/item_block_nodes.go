@@ -141,8 +141,8 @@ func loadMessageBlockNodes(read *nodeRead, kind string, _ bool, ids []string, no
 		if conversations.Session != "" {
 			session = binder(&args)(conversations.Session)
 		}
-		with, columns = conversationSQL(`select distinct m.id, m.issue_key, m.target, m.in_reply_to
-			from message_blocks b join messages m on m.id = b.message_id where b.node_id = any($1)`, "m.id", session)
+		with, columns = conversationSQL(`select distinct m.id, m.issue_key, m.target, m.in_reply_to, m.author
+			from message_blocks b join messages m on m.id = b.message_id where b.node_id = any($1)`, "m.id", session, "false")
 		with = `with recursive ` + with
 	}
 	read.queue("message block", with+`

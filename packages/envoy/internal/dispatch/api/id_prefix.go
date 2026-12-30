@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -51,6 +54,15 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 		if !ok {
 			return
 		}
+		if id != "" && entry.Kind == "message" && !itemNotFound(entry, id).none && readsShortMessageThread(route) {
+			r, err := s.resolveShortMessageRead(r, route, id, actor)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+			} else {
+				handler(w, r)
+			}
+			return
+		}
 		r, seen, resolved, err := s.RequestViewerOf(r)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
@@ -70,6 +82,184 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			handler(w, r)
 		}
 	}
+}
+
+func readsShortMessageThread(route core.ApiRoute) bool {
+	if route.Method != http.MethodGet {
+		return false
+	}
+	switch strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version)) {
+	case "/issues/{key}/messages/{id}", "/messages/{id}", "/messages/{id}/blocks", "/messages/{id}/history", "/messages/{id}/corrections":
+		return true
+	}
+	return false
+}
+
+type shortMessageReadKey struct{}
+
+type shortMessageRead struct {
+	id                string
+	root              model.Message
+	replies           []model.Message
+	blocks            *queuedItemBlocks
+	replacementTarget string
+	sightRefusal      error
+}
+
+func shortMessageReadOf(ctx context.Context, id string) (*shortMessageRead, bool) {
+	read, _ := ctx.Value(shortMessageReadKey{}).(*shortMessageRead)
+	return read, read != nil && read.id == id
+}
+
+func (s *server) resolveShortMessageRead(r *http.Request, route core.ApiRoute, prefix string, caller model.Actor) (*http.Request, error) {
+	short := refs.ShortID{Kind: "message", Prefix: prefix}
+	if route.IDs.WithinIssue {
+		short.Scope.IssueKey = r.PathValue("key")
+	}
+	pattern := strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))
+	withThread := pattern == "/messages/{id}" || route.IDs.WithinIssue
+	withBlocks := pattern == "/messages/{id}/blocks" ||
+		route.Version == core.ApiV2 && withThread && slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks")
+	ctx := core.WithRequestViewer(r.Context(), caller)
+	conversations := refs.ConversationsOf(ctx)
+	var prefixes refs.PreparedMessagePrefixes
+	var reads map[string]*shortMessageRead
+	held, err := s.ReadMessageSnapshot(ctx, func(ctx context.Context, tx core.OneTripTx, viewer model.Viewer) error {
+		recorded := caller.Recorded()
+		prefixViewer := viewer
+		if access.SeesEveryRow(viewer) {
+			prefixViewer = *model.ServerViewer
+		}
+		var err error
+		prefixes, err = refs.PrepareMessagePrefixes(ctx, tx, &recorded, refs.Viewer{
+			Conversations: conversations, Origins: s.Deps.Origins, Projects: prefixViewer, Documents: true,
+		}, []refs.ShortID{short})
+		if err != nil {
+			return err
+		}
+		ids := prefixes.PossibleIDs(short)
+		if len(ids) == 0 {
+			return nil
+		}
+		reads, err = s.prepareShortMessageReads(ctx, tx, caller, ids, route.IDs.WithinIssue, withThread, withBlocks)
+		if err != nil {
+			return err
+		}
+		_, human, _ := core.AdmittedCallerOf(r)
+		if !browserRefusedLater(route, human) && !s.sightPassesUnread(route, r.PathValue("key"), caller, human, viewer, true) {
+			for id, read := range reads {
+				path := core.StepPath{"id": id, "key": r.PathValue("key")}
+				read.sightRefusal, err = sightRowRefusal(ctx, tx, route, path, caller, viewer)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return r, err
+	}
+	candidate, err := prefixes.Candidate(held, conversations, short)
+	if errors.Is(err, pgx.ErrNoRows) {
+		missing := itemNotFound(*route.IDs, prefix)
+		message := missing.message
+		if message == "" {
+			message = fmt.Sprintf("no message whose id starts with %q", prefix)
+		}
+		return r, &apicode.Refused{Code: missing.code, Message: message}
+	}
+	if err != nil {
+		return r, err
+	}
+	read := reads[candidate.ID]
+	if read == nil {
+		return r, pgx.ErrNoRows
+	}
+	read.replacementTarget = prefixes.ReplacementTarget(short, candidate.ID)
+	r = r.WithContext(context.WithValue(held, shortMessageReadKey{}, read))
+	r.SetPathValue("id", candidate.ID)
+	return r, nil
+}
+
+func (s *server) prepareShortMessageReads(ctx context.Context, tx core.OneTripTx, caller model.Actor, ids []string, withinIssue, withThread, withBlocks bool) (map[string]*shortMessageRead, error) {
+	var threadRoots map[string]string
+	if withinIssue {
+		threadRoots = make(map[string]string, len(ids))
+		for _, id := range ids {
+			threadRoots[id] = id
+		}
+	} else {
+		var err error
+		threadRoots, err = refs.MessageThreadRoots(ctx, tx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	unique := make(map[string]bool, len(threadRoots))
+	for _, root := range threadRoots {
+		unique[root] = true
+	}
+	roots, err := readShortMessageRoots(ctx, tx, slices.Sorted(maps.Keys(unique)))
+	if err != nil {
+		return nil, err
+	}
+	var replies map[string][]model.Message
+	if withThread && len(roots) != 0 {
+		var deliveries map[string][]model.MessageDelivery
+		deliveries, replies, err = s.HydrateMessageThreadRows(ctx, tx, caller, roots)
+		if err != nil {
+			return nil, err
+		}
+		for index := range roots {
+			roots[index].Deliveries = deliveries[roots[index].ID]
+		}
+	}
+	byRoot := make(map[string]model.Message, len(roots))
+	for _, root := range roots {
+		byRoot[root.ID] = root
+	}
+	reads := make(map[string]*shortMessageRead, len(threadRoots))
+	var batch pgx.Batch
+	for id, rootID := range threadRoots {
+		root, found := byRoot[rootID]
+		if found {
+			read := &shortMessageRead{id: id, root: root, replies: replies[rootID]}
+			if withBlocks {
+				read.blocks, err = s.queueItemBlocks(ctx, &batch, caller, refs.ItemMessage, id)
+				if err != nil {
+					return nil, err
+				}
+			}
+			reads[id] = read
+		}
+	}
+	if batch.Len() != 0 {
+		if err := tx.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
+			return nil, err
+		}
+	}
+	return reads, nil
+}
+
+func readShortMessageRoots(ctx context.Context, q core.Queryer, ids []string) ([]model.Message, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select `+core.MessageColumns+` from messages where id = any($1::text[]::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	roots := make([]model.Message, 0, len(ids))
+	for rows.Next() {
+		root, err := core.ScanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, root)
+	}
+	return roots, rows.Err()
 }
 
 func shortIDs(entry core.IdRoute, path core.PathValues) (id, blockID string) {

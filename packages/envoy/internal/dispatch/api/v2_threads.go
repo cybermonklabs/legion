@@ -510,7 +510,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.RequireMessageV2(w, r, id) {
+	if _, held := shortMessageReadOf(r.Context(), id); !held && !s.RequireMessageV2(w, r, id) {
 		return
 	}
 	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r))
@@ -555,7 +555,7 @@ func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.RequireMessageV2(w, r, id) {
+	if _, held := shortMessageReadOf(r.Context(), id); !held && !s.RequireMessageV2(w, r, id) {
 		return
 	}
 	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r)); !ok {

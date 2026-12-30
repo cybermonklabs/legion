@@ -152,6 +152,338 @@ func TestReferenceReadMembersShareTheListenerReplyAndDecideForTheirOwnSessions(t
 	}
 }
 
+type messageReadCommitRig struct {
+	handler     http.Handler
+	writer      *store.Store
+	commits     *storetest.CommitBetweenReads
+	ctx         context.Context
+	issue       string
+	mutationErr error
+}
+
+func newMessageReadCommitRig(t *testing.T, options testserver.TestServerOptions) *messageReadCommitRig {
+	t.Helper()
+	writer := storetest.Open(t)
+	commits := storetest.NewCommitBetweenReads("first_candidates")
+	options.Store = storetest.Reopened(t, writer, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = commits
+	})
+	handler, _, _ := testserver.NewTestServer(t, options)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A short message read during a commit", "A spec.")
+	return &messageReadCommitRig{handler: handler, writer: writer, commits: commits, ctx: t.Context(), issue: issue.Key}
+}
+
+func (r *messageReadCommitRig) arm(mutate func(pgx.Tx) error) {
+	r.commits.Arm(func() {
+		r.mutationErr = pgx.BeginFunc(r.ctx, r.writer.Pool, mutate)
+	})
+}
+
+func (r *messageReadCommitRig) requireCommit(t *testing.T) {
+	t.Helper()
+	if !r.commits.Fired() {
+		t.Fatal("the short-message candidate read closed without firing the commit hook")
+	}
+	if r.mutationErr != nil {
+		t.Fatalf("the hook fired but the second pool did not commit the state change: %v", r.mutationErr)
+	}
+}
+
+func updateMessageReadRows(ctx context.Context, tx pgx.Tx, want int64, query string, args ...any) error {
+	result, err := tx.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", query, err)
+	}
+	if result.RowsAffected() != want {
+		return fmt.Errorf("%s changed %d rows, want %d", query, result.RowsAffected(), want)
+	}
+	return nil
+}
+
+func requireSameMessageRead(t *testing.T, what string, wantStatus int, wantBody string, status int, body string) {
+	t.Helper()
+	if status != wantStatus || body != wantBody {
+		t.Errorf("%s:\n got %d %s\nwant %d %s", what, status, body, wantStatus, wantBody)
+	}
+}
+
+func requireMessageReadSwap(t *testing.T, before, spanning, after *httptest.ResponseRecorder) {
+	t.Helper()
+	if before.Code == after.Code && before.Body.String() == after.Body.String() {
+		t.Fatalf("the stable reads did not distinguish the two states: %d %s", before.Code, before.Body)
+	}
+	t.Logf("fresh read after the commit: %d %s", after.Code, after.Body)
+	requireSameMessageRead(t, "read across the commit vs stable read before it",
+		before.Code, before.Body.String(), spanning.Code, spanning.Body.String())
+}
+
+const (
+	ownerSwapSession       = "s-reader"
+	ownerSwapRoot          = "ab050501-0000-4000-8000-000000000001"
+	ownerSwapPrefix        = "ab050500"
+	ownerSwapOriginal      = "ab050500-0000-4000-8000-000000000001"
+	ownerSwapOriginalText  = "The named reader's direct reply."
+	ownerSwapOriginalEdit  = "The original reply's earlier text."
+	ownerSwapNew           = "ab050500-0000-4000-8000-000000000002"
+	ownerSwapNewText       = "The new issue message."
+	ownerSwapNewEdit       = "The new message's earlier text."
+	ownerSwapCompanion     = "ab050501-0000-4000-8000-000000000002"
+	ownerSwapCompanionText = "An issue message outside the swap."
+)
+
+func seedMessageReadOwnerSwap(t *testing.T, rig *messageReadCommitRig) string {
+	t.Helper()
+	apitest.SeedExec(t, rig.writer, "the original message under a real direct root and the replacement outside issue scope", `
+		insert into messages (id, issue_key, target, in_reply_to, author, body)
+		values ($1::uuid, null, 'session:s-reader', null, $7::jsonb, 'The original direct root.'),
+		       ($2::uuid, $5, null, $1::uuid, $7::jsonb, $6),
+		       ($3::uuid, null, 'session:someone-else', null, '{"kind":"session","id":"s-other-writer"}'::jsonb, $8),
+		       ($4::uuid, $5, null, null, $7::jsonb, $9)
+	`, ownerSwapRoot, ownerSwapOriginal, ownerSwapNew, ownerSwapCompanion, rig.issue, ownerSwapOriginalText,
+		apitest.IdPrefixAuthor, ownerSwapNewText, ownerSwapCompanionText)
+	apitest.SeedExec(t, rig.writer, "the named session belongs to Alice before the request",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, ownerSwapSession)
+	return testserver.PersonalTokenOwnedBy(t, rig.writer, "alice")
+}
+
+func armMessageReadOwnerSwap(rig *messageReadCommitRig) {
+	rig.arm(func(tx pgx.Tx) error {
+		if err := updateMessageReadRows(rig.ctx, tx, 1, `
+			update session_owners set login = 'bob' where session_id = $1 and login = 'alice'
+		`, ownerSwapSession); err != nil {
+			return err
+		}
+		return updateMessageReadRows(rig.ctx, tx, 1, `
+			update messages set issue_key = $2 where id = $1::uuid and issue_key is null
+		`, ownerSwapNew, rig.issue)
+	})
+}
+
+func TestMessageReferencesKeepTheSelectedReplyAcrossASessionOwnerSwap(t *testing.T) {
+	t.Parallel()
+	for _, route := range messageReferenceRoutes() {
+		t.Run(route.version+"/"+route.resource, func(t *testing.T) {
+			rig := newMessageReadCommitRig(t, testserver.TestServerOptions{})
+			token := seedMessageReadOwnerSwap(t, rig)
+			caller := apitest.BearerCaller("Alice's personal token naming the reader", token, ownerSwapSession)
+			base := "dispatch://" + rig.issue + "/message/"
+			short := base + ownerSwapPrefix
+			read := func() *httptest.ResponseRecorder {
+				return apitest.ReadDirectAs(rig.handler, caller, route.path(short), false)
+			}
+			before := read()
+			route.requireResult(t, before, base, short, "", messageReferenceWant{ownerSwapOriginal, ownerSwapOriginalText, "user", "alice"})
+			armMessageReadOwnerSwap(rig)
+			spanning := read()
+			rig.requireCommit(t)
+			after := read()
+			route.requireResult(t, after, base, short, "", messageReferenceWant{ownerSwapNew, ownerSwapNewText, "session", "s-other-writer"})
+			requireMessageReadSwap(t, before, spanning, after)
+		})
+	}
+}
+
+func TestMessageReferencesCheckOwnershipWhenTheDirectRootHasNoRecipient(t *testing.T) {
+	t.Parallel()
+	rig := newMessageReadCommitRig(t, testserver.TestServerOptions{})
+	token := seedMessageReadOwnerSwap(t, rig)
+	apitest.SeedExec(t, rig.writer, "allow this fixture's direct root to have no recipient",
+		`alter table messages drop constraint messages_issue_or_target`)
+	apitest.SeedExec(t, rig.writer, "clear the recipient of the direct root",
+		`update messages set target = null where id = $1::uuid`, ownerSwapRoot)
+	apitest.SeedExec(t, rig.writer, "make the named reader a direct participant and scope the other match to the issue", `
+		update messages
+		set author = case when id = $1::uuid then jsonb_build_object('kind', 'session', 'id', $4::text) else author end,
+		    issue_key = $3
+		where id in ($1::uuid, $2::uuid)
+	`, ownerSwapOriginal, ownerSwapNew, rig.issue, ownerSwapSession)
+	caller := apitest.BearerCaller("Alice's personal token naming the reader", token, ownerSwapSession)
+	base := "dispatch://" + rig.issue + "/message/"
+	short := base + ownerSwapPrefix
+	for _, route := range messageReferenceRoutes() {
+		t.Run("owned/"+route.version+"/"+route.resource, func(t *testing.T) {
+			response := apitest.ReadDirectAs(rig.handler, caller, route.path(short), false)
+			if route.resource == "references" {
+				apitest.WantStatus(t, "a prefix shared by the direct reply and issue message", response, http.StatusConflict)
+				apitest.Carries(t, response.Body.String(), "ID_AMBIGUOUS", ownerSwapOriginal, ownerSwapOriginalText, ownerSwapNew)
+				return
+			}
+			apitest.WantStatus(t, "report one ambiguous target", response, http.StatusOK)
+			targets := route.targets(t, response)
+			if len(targets) != 1 || targets[0].Ref != short || !targets[0].Ambiguous || !targets[0].Gone ||
+				targets[0].Name != "" || targets[0].Author != nil {
+				t.Fatalf("the owned session's short reference should return one ambiguous target: %s", response.Body)
+			}
+		})
+	}
+	if tag, err := rig.writer.Pool.Exec(t.Context(), `
+		update session_owners set login = 'bob' where session_id = $1 and login = 'alice'
+	`, ownerSwapSession); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("transfer the named session: %s, %v", tag, err)
+	}
+	for _, route := range messageReferenceRoutes() {
+		t.Run("foreign/"+route.version+"/"+route.resource, func(t *testing.T) {
+			response := apitest.ReadDirectAs(rig.handler, caller, route.path(short), false)
+			for _, private := range []string{ownerSwapRoot, ownerSwapOriginal, ownerSwapOriginalText, ownerSwapSession} {
+				if strings.Contains(response.Body.String(), private) {
+					t.Errorf("the response exposed %q from the direct conversation: %s", private, response.Body)
+				}
+			}
+			route.requireResult(t, response, base, short, "", messageReferenceWant{ownerSwapNew, ownerSwapNewText, "session", "s-other-writer"})
+		})
+	}
+}
+
+func TestCombinedReferenceReadsKeepTheSelectedReplyAcrossASessionOwnerSwap(t *testing.T) {
+	t.Parallel()
+	for _, resource := range []string{"references", "reference-targets"} {
+		t.Run(resource, func(t *testing.T) {
+			rig := newMessageReadCommitRig(t, testserver.TestServerOptions{})
+			token := seedMessageReadOwnerSwap(t, rig)
+			caller := apitest.BearerCaller("Alice's personal token naming the reader", token, ownerSwapSession)
+			batchCaller := apitest.BearerCaller("Alice's personal token for the combined read", token, "")
+			route := messageReferenceRoute{"v1", resource}
+			base := "dispatch://" + rig.issue + "/message/"
+			short, whole := base+ownerSwapPrefix, base+ownerSwapCompanion
+			shortPath, wholePath := route.path(short), route.path(whole)
+			members := []string{shortPath + "&session=" + ownerSwapSession, wholePath + "&session=" + ownerSwapSession}
+			read := func(path string) *httptest.ResponseRecorder {
+				return apitest.ReadDirectAs(rig.handler, caller, path, false)
+			}
+			batch := func() []api.ReferenceReadForTest {
+				response := apitest.ReadDirectAs(rig.handler, batchCaller, apitest.ReferenceReadsOf("v2", members...), false)
+				apitest.WantStatus(t, "read the short and whole v1 members of the v2 batch", response, http.StatusOK)
+				items := apitest.DecodeBody[core.Page[api.ReferenceReadForTest]](t, response).Items
+				if len(items) != len(members) || items[0].Read != members[0] || items[1].Read != members[1] {
+					t.Fatalf("combined read returned the wrong member paths: %s", response.Body)
+				}
+				return items
+			}
+			before := read(shortPath)
+			route.requireResult(t, before, base, short, "", messageReferenceWant{ownerSwapOriginal, ownerSwapOriginalText, "user", "alice"})
+			stable := read(wholePath)
+			route.requireResult(t, stable, base, whole, "", messageReferenceWant{ownerSwapCompanion, ownerSwapCompanionText, "user", "alice"})
+			armMessageReadOwnerSwap(rig)
+			spanning := batch()
+			rig.requireCommit(t)
+			after := read(shortPath)
+			route.requireResult(t, after, base, short, "", messageReferenceWant{ownerSwapNew, ownerSwapNewText, "session", "s-other-writer"})
+			fresh := batch()
+			if before.Body.String() == after.Body.String() {
+				t.Fatalf("the stable short reads did not distinguish the two states: %s", before.Body)
+			}
+			checkMember := func(what string, control *httptest.ResponseRecorder, member api.ReferenceReadForTest) {
+				t.Helper()
+				requireSameMessageRead(t, what, control.Code, strings.TrimSpace(control.Body.String()), member.Status, string(member.Body))
+			}
+			checkMember("short v1 member across the commit vs stable read before it", before, spanning[0])
+			checkMember("whole-ID v1 member across the commit", stable, spanning[1])
+			checkMember("fresh short v1 member vs stable read after the commit", after, fresh[0])
+			checkMember("fresh whole-ID v1 member", stable, fresh[1])
+			t.Logf("fresh short v1 member after the commit: %d %s", fresh[0].Status, fresh[0].Body)
+		})
+	}
+}
+
+func TestOrdinaryShortMessageReadsKeepTheirThreadAcrossASessionOwnerSwap(t *testing.T) {
+	t.Parallel()
+	for _, cell := range []struct{ version, suffix string }{
+		{"v1", ""}, {"v2", ""}, {"v1", "/blocks"}, {"v1", "/history"}, {"v2", "/corrections"},
+	} {
+		t.Run(cell.version+"/messages"+cell.suffix, func(t *testing.T) {
+			logged, logger := apitest.ServerLog()
+			listener := apitest.NewRoleRouteListener(t)
+			rig := newMessageReadCommitRig(t, testserver.TestServerOptions{Logger: logger, EnvoyURL: listener.Server.URL})
+			token := seedMessageReadOwnerSwap(t, rig)
+			switch cell.suffix {
+			case "/blocks":
+				seedOwnerSwapBlocks(t, rig)
+			case "/history", "/corrections":
+				apitest.SeedExec(t, rig.writer, "different previous bodies for the two matching messages", `
+					insert into post_body_history (message_id, body, edited_by)
+					values ($1::uuid, $2, $5::jsonb), ($3::uuid, $4, $5::jsonb)
+				`, ownerSwapOriginal, ownerSwapOriginalEdit, ownerSwapNew, ownerSwapNewEdit, apitest.IdPrefixAuthor)
+			}
+			caller := apitest.BearerCaller("Alice's personal token naming the reader", token, ownerSwapSession)
+			read := func(id string) (*httptest.ResponseRecorder, string) {
+				t.Helper()
+				start := len(apitest.AccessLines(t, logged))
+				response := apitest.ReadDirectAs(rig.handler, caller, "/api/"+cell.version+"/messages/"+id+cell.suffix, false)
+				return response, apitest.OneAccessLogLine(t, logged, start)
+			}
+			before, beforeAudit := read(ownerSwapPrefix)
+			whole, _ := read(ownerSwapOriginal)
+			requireOwnerSwapOrdinaryMessage(t, cell.version, cell.suffix, whole, ownerSwapRoot, ownerSwapOriginal, ownerSwapOriginalText, ownerSwapOriginalEdit)
+			requireSameMessageRead(t, "stable short read vs whole-ID original", whole.Code, whole.Body.String(), before.Code, before.Body.String())
+			apitest.Carries(t, beforeAudit, "caller_kind=session", "caller="+ownerSwapSession, "credential=token:alice")
+			armMessageReadOwnerSwap(rig)
+			spanning, spanningAudit := read(ownerSwapPrefix)
+			rig.requireCommit(t)
+			after, afterAudit := read(ownerSwapPrefix)
+			requireOwnerSwapOrdinaryMessage(t, cell.version, cell.suffix, after, ownerSwapNew, ownerSwapNew, ownerSwapNewText, ownerSwapNewEdit)
+			apitest.Carries(t, afterAudit, "caller_kind=token", "caller=alice")
+			requireMessageReadSwap(t, before, spanning, after)
+			apitest.Carries(t, spanningAudit, "caller_kind=session", "caller="+ownerSwapSession, "credential=token:alice")
+		})
+	}
+}
+
+func seedOwnerSwapBlocks(t *testing.T, rig *messageReadCommitRig) {
+	t.Helper()
+	for _, message := range []struct{ id, body string }{
+		{ownerSwapOriginal, ownerSwapOriginalText}, {ownerSwapNew, ownerSwapNewText},
+	} {
+		sum := apitest.Sha256Hex(message.body)
+		apitest.SeedExec(t, rig.writer, "index the message's only paragraph", insertSnapshotMessageBlock, message.id, "b1", 0, sum, message.body)
+		markSnapshotMessageBlocksCurrent(t, rig.writer, message.id, message.body)
+	}
+}
+
+func requireOwnerSwapOrdinaryMessage(t *testing.T, version, suffix string, response *httptest.ResponseRecorder, root, id, body, earlier string) {
+	t.Helper()
+	apitest.WantStatus(t, "read the message selected in a stable state", response, http.StatusOK)
+	switch suffix {
+	case "/blocks":
+		blocks := apitest.DecodeBody[displaymodel.ItemBlocks](t, response)
+		if blocks.Item.ID != id || !blocks.Indexed || len(blocks.Blocks) != 1 || blocks.Blocks[0].ID != "b1" || blocks.Blocks[0].Text != body {
+			t.Fatalf("blocks did not return the one paragraph of %s with text %q: %s", id, body, response.Body)
+		}
+	case "/history", "/corrections":
+		type historyEntry struct{ Body string }
+		answer := apitest.DecodeBody[struct{ Entries, Items []historyEntry }](t, response)
+		got := answer.Entries
+		if suffix == "/corrections" {
+			got = answer.Items
+		}
+		if len(got) != 1 || got[0].Body != earlier {
+			t.Fatalf("correction history of %s did not return the previous text %q: %s", id, earlier, response.Body)
+		}
+	default:
+		answer := apitest.DecodeBody[struct {
+			model.Message
+			Root    model.Message `json:"message"`
+			Replies []model.Message
+		}](t, response)
+		gotRoot := answer.Message
+		if version == "v1" {
+			gotRoot = answer.Root
+		}
+		if gotRoot.ID != root {
+			t.Fatalf("read selected %s but did not return root %s: %s", id, root, response.Body)
+		}
+		got := gotRoot
+		if root != id {
+			if len(answer.Replies) != 1 {
+				t.Fatalf("read of %s returned %d replies, want just the matching reply: %s", root, len(answer.Replies), response.Body)
+			}
+			got = answer.Replies[0]
+		}
+		if got.ID != id || got.Body != body {
+			t.Fatalf("thread did not contain message %s with text %q: %s", id, body, response.Body)
+		}
+	}
+}
+
 func TestMessageBlockAndLensReadsUseTheConversationDecision(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
