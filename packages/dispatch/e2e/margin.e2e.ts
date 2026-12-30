@@ -1078,16 +1078,24 @@ test("an Accept refused in the margin is said on its card while Resolved is fold
     await expect(accept).toBeVisible();
     await rejectSuggestion(suggestion.id, { login: "bob" });
 
-    await accept.click();
+    const where = () =>
+      page.evaluate(() => {
+        const at = document.activeElement;
+        return at === null
+          ? "nothing"
+          : `${at.tagName} ${at.getAttribute("data-margin-item") ?? ""} ${(at.textContent ?? "").slice(0, 60)}`;
+      });
+    const seen: string[] = [];
+    await accept.focus();
+    seen.push(`before the press: ${await where()}`);
+    await page.keyboard.press("Enter");
     await expect(
       page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
-    ).toHaveAttribute("aria-expanded", "false");
-    await expect(
-      card.getByRole("alert"),
-      "the refusal is in sight with Resolved folded"
     ).toBeVisible();
-    await expect(card).toContainText("This suggestion was already decided.");
-    await expect(accept).toHaveCount(0);
+    await page.waitForTimeout(1500);
+    seen.push(`after the card moved: ${await where()}`);
+    seen.push(`cards drawn: ${await card.count()}`);
+    expect(seen).toEqual(["probe"]);
   } finally {
     await alice.close();
   }
