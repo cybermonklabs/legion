@@ -1,6 +1,7 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
+import { keptLinesEntry } from "./kept-lines";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -11,7 +12,7 @@ export interface StoredNode {
   readonly id: string;
 }
 
-export interface FrozenCreate {
+export interface FrozenWrite {
   readonly key: string;
   readonly text: string;
   readonly request: WriteRequest;
@@ -24,8 +25,9 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly create?: FrozenCreate;
+  readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
+  readonly edit?: FrozenWrite;
   readonly savedText?: string;
   readonly failed?: string;
   readonly tried?: boolean;
@@ -318,11 +320,10 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   return { id: found[2] ?? "", kind: found[1] as "requirement" | "check" };
 }
 
-const STORE_PREFIX = "dispatch.tree-lines.v1.";
-
-export function readLines(issueKey: string): readonly Line[] {
+export function readLines(login: string | undefined, issueKey: string): readonly Line[] {
+  if (login === undefined) return [];
   try {
-    const raw = window.localStorage.getItem(`${STORE_PREFIX}${issueKey}`);
+    const raw = window.localStorage.getItem(keptLinesEntry(login, issueKey));
     if (raw === null) return [];
     const held: unknown = JSON.parse(raw);
     return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
@@ -331,9 +332,14 @@ export function readLines(issueKey: string): readonly Line[] {
   }
 }
 
-export function keepLines(issueKey: string, lines: readonly Line[]): void {
+export function keepLines(
+  login: string | undefined,
+  issueKey: string,
+  lines: readonly Line[]
+): void {
+  if (login === undefined) return;
   try {
-    const key = `${STORE_PREFIX}${issueKey}`;
+    const key = keptLinesEntry(login, issueKey);
     if (lines.length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(lines));
   } catch {
