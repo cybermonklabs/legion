@@ -338,6 +338,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+  Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
 
 - A named invocation binds one authenticated key owner's opaque id to a digest and a generation in Postgres.
   Its logical step keys address generation-scoped rows in the existing keyed-write engine, never the owner's plain-key rows.
