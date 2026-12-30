@@ -324,8 +324,6 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	return claim, "", nil
 }
 
-// refuseLiveRebuild refuses the rebuild where cause names who may hold the document, or where a
-// process of another build serves: that process takes no notice of a replaced history.
 func (s *Service) refuseLiveRebuild(ctx context.Context, tx pgx.Tx, artifactID, cause string) error {
 	oneBuild, err := processes.EveryLiveServes(ctx, tx, s.buildCommit)
 	if err != nil {

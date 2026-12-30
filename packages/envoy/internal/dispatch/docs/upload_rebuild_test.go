@@ -50,17 +50,30 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
 
-	var let func()
-	var loaded <-chan error
-	refused("a room loading here after the cold read", upload(func() {
-		let, loaded = holdRoomLoad(t, service, artifactID)
-	}), roomOpenHere, closeThenUpload)
-	let()
-	if err := testwait.Receive(t, "the room's load to return once its hook was let go", loaded); err != nil {
-		t.Fatalf("load the document's room: %v", err)
-	}
-	if err := service.Evict(ctx, artifactID); err != nil {
-		t.Fatalf("close the document's room: %v", err)
+	for _, row := range []struct {
+		name, next string
+		deploying  bool
+	}{
+		{"a room loading here after the cold read", closeThenUpload, false},
+		{"a room loading here after the cold read, during a deploy", uploadAfterDeploy, true},
+	} {
+		var let func()
+		var loaded <-chan error
+		gone := func() {}
+		refused(row.name, upload(func() {
+			if row.deploying {
+				gone = registerProcess(t, service.store, service.buildCommit+"-next")
+			}
+			let, loaded = holdRoomLoad(t, service, artifactID)
+		}), roomOpenHere, row.next)
+		gone()
+		let()
+		if err := testwait.Receive(t, "the room's load to return once its hook was let go", loaded); err != nil {
+			t.Fatalf("load the document's room: %v", err)
+		}
+		if err := service.Evict(ctx, artifactID); err != nil {
+			t.Fatalf("close the document's room: %v", err)
+		}
 	}
 
 	if err := upload(func() {}); err != nil {

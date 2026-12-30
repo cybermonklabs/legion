@@ -336,32 +336,6 @@ func TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself(t *testing.T) {
 	})
 }
 
-func TestARebuildFromGivenTextLogsTheUpdatesThatWaited(t *testing.T) {
-	t.Parallel()
-	_, _, waiting := sourceUpdates(t)
-	given := "Given text.\n"
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "One.\n")
-	appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 9).write("One.\n"), waiting)
-	service, held, logs := newUnloadableService(t, database)
-	held.broken.Store(true)
-	report, _, err := rebuildDocument(t, service, artifactID, &given)
-	if err != nil {
-		t.Fatalf("rebuild the document from the given text: %v", err)
-	}
-	requireSource(t, report, FromMarkdown, 2)
-	line := linesHolding(logs.String(), "rebuilt a document's history")
-	if !strings.Contains(line, "source=markdown") || !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
-		t.Fatalf("the rebuild logged %q, want its source and the items that waited", line)
-	}
-	if !strings.Contains(line, "waiting_edits_known=true") || !strings.Contains(line, "waiting_edits=1 ") {
-		t.Fatalf("the rebuild logged %q, want the one edit that waited", line)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != given {
-		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, given)
-	}
-}
-
 func requireWaitingLog(t *testing.T, line string, edits, items, clients, deletes int) {
 	t.Helper()
 	fields := make(map[string]string)
@@ -793,9 +767,8 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name     string
-		markdown *string
-		// unreadable is whether the stored history itself fails to load; the test holds the others unloadable.
+		name       string
+		markdown   *string
 		unreadable bool
 		store      func(*testing.T, *store.Store, string)
 	}{

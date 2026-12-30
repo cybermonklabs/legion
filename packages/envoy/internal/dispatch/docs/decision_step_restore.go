@@ -128,14 +128,13 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 				"approved_version", superseded.Approval.ApprovedVersion, "carries_version", superseded.CarriesVersionText(),
 				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
-		for _, rebuilt := range result.Rebuilt {
-			if !dryRun {
-				continue
+		if dryRun {
+			for _, rebuilt := range result.Rebuilt {
+				s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
+					"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
+					"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
+					"replaced_history_clients", rebuilt.ReplacedHistoryClients, "dry_run", dryRun)
 			}
-			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
-				"issue", issue, "room", rebuilt.Artifact, "removed_updates", rebuilt.RemovedUpdates,
-				"removed_snapshots", rebuilt.RemovedSnapshots, "head", rebuilt.Head,
-				"replaced_history_clients", rebuilt.ReplacedHistoryClients, "dry_run", dryRun)
 		}
 		pass.Done = append(pass.Done, result)
 	}

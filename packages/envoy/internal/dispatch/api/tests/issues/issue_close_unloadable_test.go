@@ -130,6 +130,7 @@ func requireRebuildWaitsForAnotherBuild(t *testing.T, f testserver.RepairFixture
 		t.Fatalf("register a process of another build: %v", err)
 	}
 	writes := apitest.ReadDocumentWrites(t, f.Database, document)
+	updates := storedUpdatesOf(t, f, document)
 	versions := versionHashes(t, f.Database, document)
 	room := storedRoomState(t, f, document)
 	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
@@ -138,6 +139,9 @@ func requireRebuildWaitsForAnotherBuild(t *testing.T, f testserver.RepairFixture
 	}
 	if after := apitest.ReadDocumentWrites(t, f.Database, document); after != writes {
 		t.Fatalf("the refused rebuild changed the stored history of %s from %+v to %+v", document, writes, after)
+	}
+	if after := storedUpdatesOf(t, f, document); after != updates {
+		t.Fatalf("the refused rebuild left the stored updates of %s at %s, want %s", document, after, updates)
 	}
 	if after := versionHashes(t, f.Database, document); !slices.Equal(after, versions) {
 		t.Fatalf("the refused rebuild changed the versions of %s from %v to %v", document, versions, after)
@@ -203,22 +207,7 @@ func TestARebuildBesideAnotherBuildAnswersDocumentLiveAndKeepsTheStoredUpdates(t
 	document := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding during a deploy", "Context\n").PrimaryArtifactID
 	testserver.AwaitSettled(t, f.Database, document)
 	testserver.MakeDocumentUnloadable(t, f, document)
-	if _, err := f.Database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'another-build', $1, $2, now() + interval '1 hour', $3)
-	`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
-		t.Fatalf("register a process of another build: %v", err)
-	}
-	stored := storedUpdatesOf(t, f, document)
-
-	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
-	if refused.Code != http.StatusConflict {
-		t.Fatalf("rebuild beside another build: status=%d body=%s", refused.Code, refused.Body.String())
-	}
-	apitest.WantCode(t, refused, "DOCUMENT_LIVE")
-	if after := storedUpdatesOf(t, f, document); after != stored {
-		t.Fatalf("the refused rebuild left the stored updates %s, want %s", after, stored)
-	}
+	requireRebuildWaitsForAnotherBuild(t, f, document)
 }
 
 func storedUpdatesOf(t *testing.T, f testserver.RepairFixture, document string) string {

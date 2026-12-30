@@ -223,11 +223,13 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 		if err := updates(ctx, func(update []byte) error {
 			rest, err := crdt.DiffUpdateV1(update, made)
 			if err != nil {
-				return fmt.Errorf("read parked document update: %w", err)
+				return fmt.Errorf("%w: read parked document update: %w", errUnfoldable, err)
 			}
 			parts = append(parts, rest)
 			return nil
-		}); err != nil {
+		}); errors.Is(err, errUnfoldable) {
+			return nil, nil, err, nil
+		} else if err != nil {
 			return nil, nil, nil, err
 		}
 		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
