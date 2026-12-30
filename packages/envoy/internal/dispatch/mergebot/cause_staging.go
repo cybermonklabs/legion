@@ -64,7 +64,7 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 	}
 	var failures map[string][]baseFailure
 	for _, b := range base {
-		if (!b.Build.valid() && b.Job != job) || !slices.Equal(b.File.BazelOptions, options) {
+		if b.Job != job || !slices.Equal(b.File.BazelOptions, options) {
 			continue
 		}
 		if failures == nil {
