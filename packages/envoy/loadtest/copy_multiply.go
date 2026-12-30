@@ -1813,7 +1813,7 @@ func (mp *copyMultiplier) reserveNumbers(ctx context.Context, tables []string) e
 					return fmt.Errorf("record the span of %s.%s: %w", table, c.Name, err)
 				}
 				if _, err := tx.Exec(ctx, `select setval($1::regclass, greatest($2::bigint, pg_sequence_last_value($1::regclass), 1))`,
-					*seq, span*int64(mp.rec.Multiple)); err != nil {
+					*seq, span); err != nil {
 					return fmt.Errorf("move the sequence of %s.%s above its replicas: %w", table, c.Name, err)
 				}
 			}
