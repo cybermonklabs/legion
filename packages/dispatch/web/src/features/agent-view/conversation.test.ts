@@ -734,6 +734,21 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
+  test("a row names its writer to everybody but the writer, also when both look at the same row", () => {
+    const frame = deliveredCard("u20", undefined, "Look at this");
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        ...frame,
+        message: { ...(frame as { message: object }).message, author: { id: "ana", kind: "user" } },
+      },
+    ]);
+    const [forBen] = toThreadMessages(state, "ben");
+    const [forAna] = toThreadMessages(state, "ana");
+    expect(forBen?.metadata).toBeDefined();
+    expect(forAna?.metadata).toBeUndefined();
+    expect(toThreadMessages(state, "ana")[0]).toBe(forAna);
+  });
+
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";

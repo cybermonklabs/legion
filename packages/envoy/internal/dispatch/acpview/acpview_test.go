@@ -335,6 +335,24 @@ func TestAViewThatDoesNotReadAllLinesStillHasTheState(t *testing.T) {
 	}
 }
 
+func TestAReplaySaysHowFarItGoes(t *testing.T) {
+	t.Parallel()
+	plan := func(step string) string {
+		return `{"sessionUpdate":"plan","entries":[{"content":"` + step + `","priority":"high","status":"pending"}]}`
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), plan("Read"), person("d1", "Go on."))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	first := v.replay()
+	page := newScreen(t).apply(first.Frames)
+	old := page.seqs["plan"]
+	l.say(programSession, plan("Write"))
+	v.waitFor("the new plan", page, func() bool { return page.seqs["plan"] > old })
+	if first.Seq < old || first.Seq >= page.seqs["plan"] {
+		t.Errorf("the replay goes to %d, its plan is %d and the next one %d", first.Seq, old, page.seqs["plan"])
+	}
+}
+
 func TestSubagents(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)

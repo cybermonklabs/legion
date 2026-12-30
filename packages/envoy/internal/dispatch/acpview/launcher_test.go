@@ -367,6 +367,7 @@ func (v *viewer) waitFor(what string, page *screen, holds func() bool) {
 
 type replayFrame struct {
 	SessionID    string            `json:"session_id"`
+	Seq          int64             `json:"seq"`
 	Frames       []json.RawMessage `json:"frames"`
 	Earlier      *string           `json:"earlier"`
 	Conversation struct {

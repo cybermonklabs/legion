@@ -679,6 +679,7 @@ func (v *view) deliver(frame agentstream.Frame) {
 type replay struct {
 	V            int               `json:"v"`
 	SessionID    string            `json:"session_id"`
+	Seq          int64             `json:"seq"`
 	Frames       []json.RawMessage `json:"frames"`
 	Conversation conversationFrame `json:"conversation"`
 	Earlier      *string           `json:"earlier"`
@@ -709,7 +710,7 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	}
 	shown := f.page(v.source.rows, size)
 	whole := replay{
-		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Frames: slices.Concat(shown.frames, state),
+		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Seq: f.head("", f.last).Seq, Frames: slices.Concat(shown.frames, state),
 		Conversation: conversationFrame{f.head("conversation", 0), f.log.name},
 	}
 	if !shown.start {
