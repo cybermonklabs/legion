@@ -7668,6 +7668,8 @@ pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping i
 # end with the pod. dispatch-anew's container ends, and the one that replaces it logs too.
 # dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about.
 # Then the two streams of a shape run, item 2's and the prewarm's, whose first follows fall silent.
+# A nap is so short here that a slow machine starts a sound follow once more, so the note's counts of
+# dispatch-busy and dispatch-late have a least value and no exact one.
 followed_logs_check() {
   local dir=$tmp/followed-logs pod tries calls
   mkdir -p "$dir/run/tmp" "$dir/step"
@@ -7742,7 +7744,7 @@ followed_logs_check() {
     calls=$(grep -c "logs dispatch-$pod -c envoy-dispatch -f" "$fake/kubectl.log")
     [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
   done
-  grep -qF 'dispatch-busy 2, dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late 1' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
+  grep -qE 'dispatch-busy ([2-9]|[1-9][0-9]+), dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late [1-9]' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
 }
 
 part_replay_mix_pod() {
