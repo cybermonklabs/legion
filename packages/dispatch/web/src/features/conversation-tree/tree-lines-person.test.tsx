@@ -3,11 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { draftStoresSignedOut } from "../conversation/unsent-drafts";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
-import { KEY } from "./tree-fixtures";
+import type { ConversationNode } from "./conversation-wire";
+import { KEY, READER, treeNode } from "./tree-fixtures";
 import type { LineKind } from "./tree-lines";
 import { type TreeLines, useTreeLines } from "./useTreeLines";
 
@@ -21,6 +22,7 @@ interface Sent {
   readonly login: string | undefined;
   readonly method: string;
   readonly path: string;
+  readonly under: string | undefined;
 }
 
 type Answer = () => Promise<unknown>;
@@ -40,6 +42,7 @@ const refused =
 interface SentBody {
   readonly body?: string;
   readonly question?: string;
+  readonly under?: string;
   readonly ops?: readonly { readonly text?: string }[];
 }
 
@@ -55,6 +58,7 @@ function server(answer: Answer) {
       login: bounds.login,
       method: request.method,
       path: request.path,
+      under: request.body.under,
       words: request.body.body ?? request.body.question ?? request.body.ops?.[0]?.text ?? "",
     });
     return state.answer();
@@ -62,23 +66,44 @@ function server(answer: Answer) {
   return { restore: () => send.mockRestore(), sent, state };
 }
 
+interface Shown {
+  readonly at: number;
+}
+
+type View = RenderHookResult<TreeLines, Shown>;
+
 function open(login: string) {
   const client = new QueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
-  const treeNow = { current: assembleTree([]) };
+  const tree = { nodes: [] as ConversationNode[] };
+  const treeNow = { current: assembleTree(tree.nodes) };
   const reads = { count: 0 };
+  const shown = { at: 0, shut: false };
   const readAgain = () => {
     reads.count += 1;
+    setTimeout(() => {
+      if (shown.shut) return;
+      treeNow.current = assembleTree(tree.nodes);
+      shown.at += 1;
+      act(() => view.rerender({ at: shown.at }));
+    }, 5);
   };
-  const view = renderHook(() => useTreeLines({ issueKey: KEY, login, readAgain, treeNow }), {
-    wrapper: ({ children }: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
-  return { client, reads, view };
+  const view: View = renderHook(
+    ({ at }: Shown) => useTreeLines({ issueKey: KEY, login, readAgain, readAt: at, treeNow }),
+    {
+      initialProps: { at: shown.at },
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  const unmount = view.unmount;
+  view.unmount = () => {
+    shown.shut = true;
+    unmount();
+  };
+  return { client, reads, tree, view };
 }
-
-type View = RenderHookResult<TreeLines, unknown>;
 
 function writeOne(view: View, words: string, kind: LineKind = "post"): string {
   let key = "";
@@ -421,6 +446,165 @@ for (const kind of ["post", "question"] as const) {
         expect(alice.view.result.current.lines[0]?.savedText).toBe(`The ${kind}, in other words.`)
       );
       expect(alice.view.result.current.lines[0]?.failed).toBeUndefined();
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+const committed: Answer = async () => {
+  await Bun.sleep(1);
+  throw new ApiError(409, { code: "KEY_COMMITTED", error: "Made before its answer was lost." });
+};
+
+const notKept: Answer = async () => {
+  await Bun.sleep(1);
+  throw new AnswerNotKeptError("ANSWER_NOT_KEPT", 201, "Made; its answer was not kept.");
+};
+
+const STORED = { post: "comment", question: "ask", requirement: "requirement" } as const;
+
+function madeRow(kind: keyof typeof STORED, words: string, id = "n1"): ConversationNode {
+  return treeNode({
+    author: [READER],
+    id,
+    kind: STORED[kind],
+    made_at: "2026-12-30T10:00:00Z",
+    text: words,
+  });
+}
+
+for (const [kind, landing, answer] of [
+  ["post", "KEY_COMMITTED", committed],
+  ["question", "KEY_COMMITTED", committed],
+  ["requirement", "KEY_COMMITTED", committed],
+  ["post", "ANSWER_NOT_KEPT", notKept],
+] as const) {
+  test(`a new ${kind} whose second try is answered ${landing} counts as saved: the tree is read again, the line stands for the row it made, nothing says it failed, and nothing sends it again`, async () => {
+    const { restore, sent, state } = server(lost);
+    try {
+      const alice = open("alice");
+      writeOne(alice.view, `The ${kind}.`, kind);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      const reads = alice.reads.count;
+      alice.tree.nodes = [madeRow(kind, `The ${kind}.`)];
+      state.answer = answer;
+      await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5_000 });
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.stored).toEqual({ id: "n1", kind: STORED[kind] })
+      );
+      const line = alice.view.result.current.lines[0];
+      expect(line?.savedText).toBe(`The ${kind}.`);
+      expect(line?.failed).toBeUndefined();
+      expect(alice.reads.count).toBeGreaterThan(reads);
+      alice.view.unmount();
+
+      const again = open("alice");
+      await rest(50);
+      expect(sent).toHaveLength(2);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+test("a new post answered KEY_COMMITTED whose row the next read of the tree does not hold leaves the lines, and nothing sends it again", async () => {
+  const { restore, sent, state } = server(lost);
+  try {
+    const alice = open("alice");
+    writeOne(alice.view, "The post.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    state.answer = committed;
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5_000 });
+    await waitFor(() => expect(wordsOf(alice.view)).toEqual([]));
+    alice.view.unmount();
+
+    const again = open("alice");
+    await rest(50);
+    expect(wordsOf(again.view)).toEqual([]);
+    expect(sent).toHaveLength(2);
+    again.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("words typed into a new post while its KEY_COMMITTED landing waits for the tree go out as an edit of the row it made", async () => {
+  const { restore, sent, state } = server(lost);
+  try {
+    const alice = open("alice");
+    const key = writeOne(alice.view, "The post.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    alice.tree.nodes = [madeRow("post", "The post.")];
+    state.answer = committed;
+    rewrite(alice.view, key, "The post, and more.");
+    await waitFor(() =>
+      expect(sent.at(-1)).toMatchObject({ method: "PATCH", words: "The post, and more." })
+    );
+    expect(sent.map(({ method }) => method)).toEqual(["POST", "POST", "PATCH"]);
+    expect(sent[1]?.key).toBe(sent[0]?.key as string);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("a line written under a new post waits for it, and goes under the row it made once its KEY_COMMITTED landing finds that row", async () => {
+  const { restore, sent, state } = server(lost);
+  try {
+    const alice = open("alice");
+    const parent = writeOne(alice.view, "The post.");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    let child = "";
+    act(() => {
+      child = alice.view.result.current.open({ after: null, parent });
+    });
+    act(() => alice.view.result.current.type(child, "The reply."));
+    act(() => alice.view.result.current.leave(child));
+    await rest(20);
+    expect(sent).toHaveLength(1);
+    alice.tree.nodes = [madeRow("post", "The post.")];
+    state.answer = committed;
+    await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
+    expect(sent[1]).toEqual(sent[0] as Sent);
+    expect(sent[2]).toMatchObject({
+      method: "POST",
+      under: `dispatch://${KEY}/comment/n1`,
+      words: "The reply.",
+    });
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+for (const [kind, landing, answer] of [
+  ["post", "KEY_COMMITTED", committed],
+  ["question", "KEY_COMMITTED", committed],
+  ["post", "ANSWER_NOT_KEPT", notKept],
+] as const) {
+  test(`an edit of a ${kind} whose second try is answered ${landing} counts as saved: its words are the saved ones, the tree is read again, and nothing says it failed or sends it again`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      const alice = open("alice");
+      const key = await storedLine(alice.view, `The ${kind}.`, kind);
+      state.answer = lost;
+      rewrite(alice.view, key, `The ${kind}, in other words.`);
+      await waitFor(() => expect(sent).toHaveLength(2));
+      const reads = alice.reads.count;
+      state.answer = answer;
+      await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.savedText).toBe(`The ${kind}, in other words.`)
+      );
+      const line = alice.view.result.current.lines[0];
+      expect(line?.failed).toBeUndefined();
+      expect(line?.edit).toBeUndefined();
+      expect(alice.reads.count).toBeGreaterThan(reads);
+      await rest(50);
+      expect(sent).toHaveLength(3);
       alice.view.unmount();
     } finally {
       restore();

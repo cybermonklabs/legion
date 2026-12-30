@@ -1,4 +1,5 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
@@ -171,6 +172,18 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
 }
 
+export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
+  const gone = lines.find((each) => each.key === key);
+  if (gone === undefined) return lines;
+  return lines
+    .filter((each) => each.key !== key)
+    .map((each) => {
+      if (each.after === key) return { ...each, after: gone.after, parent: gone.parent };
+      if (each.parent !== key) return each;
+      return { ...each, after: each.after ?? gone.after, parent: gone.parent };
+    });
+}
+
 export function underAddress(
   issueKey: string,
   parent: string | null,
@@ -318,6 +331,42 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   const found = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/u.exec(address);
   if (found === null) return undefined;
   return { id: found[2] ?? "", kind: found[1] as "requirement" | "check" };
+}
+
+const STORED_KIND: Readonly<Record<LineKind, StoredNode["kind"]>> = {
+  check: "check",
+  post: "comment",
+  question: "ask",
+  requirement: "requirement",
+};
+
+export function landedRow(
+  tree: AssembledTree,
+  line: Line,
+  login: string | undefined,
+  lines: readonly Line[]
+): StoredNode | undefined {
+  const words = line.create?.text.trim();
+  if (words === undefined || login === undefined) return undefined;
+  const kind = STORED_KIND[line.kind];
+  const claimed = new Set(
+    lines.flatMap((each) => (each.stored === undefined ? [] : [storedRowId(each.stored)]))
+  );
+  let found: TreeRow | undefined;
+  for (const row of tree.rows.values()) {
+    if (row.kind === "answer" || row.node.kind !== kind || row.text !== words) continue;
+    if (claimed.has(row.id) || row.by?.kind !== "user" || row.by.id !== login) continue;
+    const before = found?.at ?? null;
+    const newer =
+      found === undefined ||
+      (before !== null &&
+        row.at !== null &&
+        isTimestamp(before) &&
+        isTimestamp(row.at) &&
+        compareTimestamps(row.at, before) > 0);
+    if (newer) found = row;
+  }
+  return found === undefined ? undefined : { id: found.node.id, kind };
 }
 
 export function readLines(login: string | undefined, issueKey: string): readonly Line[] {

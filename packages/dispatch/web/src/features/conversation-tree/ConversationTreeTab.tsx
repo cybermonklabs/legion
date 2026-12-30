@@ -135,7 +135,14 @@ export default function ConversationTreeTab({
     (key: string, stored: StoredNode) => created.current(key, stored),
     []
   );
-  const lines = useTreeLines({ issueKey, login: reader, onCreated, readAgain, treeNow });
+  const lines = useTreeLines({
+    issueKey,
+    login: reader,
+    onCreated,
+    readAgain,
+    readAt: read.readAt,
+    treeNow,
+  });
   const { drop } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);

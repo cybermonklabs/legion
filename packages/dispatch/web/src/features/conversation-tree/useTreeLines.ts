@@ -2,7 +2,15 @@ import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, isKeyInFlight, isUnauthorized, type WriteRequest } from "../../api/client";
+import {
+  AnswerNotKeptError,
+  ApiError,
+  api,
+  isKeyCommitted,
+  isKeyInFlight,
+  isUnauthorized,
+  type WriteRequest,
+} from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AssembledTree } from "./assemble";
 import {
@@ -13,6 +21,7 @@ import {
   keepLines,
   type Line,
   type LineKind,
+  landedRow,
   needsFailsWhen,
   newLineKey,
   onlyAKind,
@@ -25,6 +34,7 @@ import {
   storedRowId,
   underAddress,
   withOpened,
+  withoutLine,
 } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -79,12 +89,14 @@ export function useTreeLines({
   issueKey,
   login,
   treeNow,
+  readAt,
   readAgain,
   onCreated,
 }: {
   readonly issueKey: string;
   readonly login: string | undefined;
   readonly treeNow: RefObject<AssembledTree>;
+  readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
 }): TreeLines {
@@ -101,6 +113,9 @@ export function useTreeLines({
   const again = useRef(new Set<string>());
   const pauses = useRef(new Map<string, number>());
   const retries = useRef(new Map<string, { timer: number; tries: number }>());
+  const unseen = useRef(new Map<string, { readonly readAt: number; readonly again: boolean }>());
+  const readAtNow = useRef(readAt);
+  readAtNow.current = readAt;
 
   const commit = useCallback(
     (change: (before: readonly Line[]) => readonly Line[]) => {
@@ -147,6 +162,21 @@ export function useTreeLines({
     [lineOf]
   );
 
+  const goOn = useCallback(
+    (key: string) => {
+      const held = lineOf(key);
+      if (held?.stored === undefined) return;
+      if (held.kind === "post" && held.text !== held.savedText) saveNow.current(key);
+      for (const child of linesNow.current) {
+        const waits = child.parent === key || child.after === key;
+        if (waits && child.key !== live && child.stored === undefined) {
+          saveNow.current(child.key);
+        }
+      }
+    },
+    [lineOf, live]
+  );
+
   const save = useCallback(
     (key: string, resumed = false): void => {
       const line = lineOf(key);
@@ -158,6 +188,11 @@ export function useTreeLines({
       }
       if (flying.current.has(key)) {
         again.current.add(key);
+        return;
+      }
+      const waiting = unseen.current.get(key);
+      if (waiting !== undefined) {
+        unseen.current.set(key, { ...waiting, again: true });
         return;
       }
       window.clearTimeout(retries.current.get(key)?.timer);
@@ -211,26 +246,38 @@ export function useTreeLines({
         sentText = edit.text;
       }
       flight(key, true);
-      let ended: "stored" | "failed" | "not theirs" = "failed";
+      let ended: "stored" | "failed" | "not theirs" | "unseen" = "failed";
+      const saved = (made: StoredNode | undefined): void => {
+        ended = "stored";
+        retries.current.delete(key);
+        if (creating) {
+          patch(key, { failed: undefined, savedText: sentText, stored: made });
+          if (made !== undefined) onCreated?.(key, made);
+        } else {
+          patch(key, { edit: undefined, failed: undefined, savedText: sentText });
+        }
+        readAgain();
+      };
       api
         .send(request, { key: writeKey, login })
         .then(
-          (answer) => {
-            ended = "stored";
-            retries.current.delete(key);
-            if (creating) {
-              const stored = storedFrom(line.kind, answer);
-              patch(key, { failed: undefined, savedText: sentText, stored });
-              if (stored !== undefined) onCreated?.(key, stored);
-            } else {
-              patch(key, { edit: undefined, failed: undefined, savedText: sentText });
-            }
-            readAgain();
-          },
+          (answer) => saved(creating ? storedFrom(line.kind, answer) : undefined),
           (error: unknown) => {
             if (isNotTheirSignIn(error)) {
               ended = "not theirs";
               void askSignInAgain(client);
+              return;
+            }
+            if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) {
+              if (!creating) {
+                saved(undefined);
+                return;
+              }
+              ended = "unseen";
+              retries.current.delete(key);
+              unseen.current.set(key, { again: false, readAt: readAtNow.current });
+              patch(key, { failed: undefined });
+              readAgain();
               return;
             }
             const outright = refusedOutright(error);
@@ -251,32 +298,26 @@ export function useTreeLines({
         .finally(() => {
           flight(key, false);
           const askedAgain = again.current.delete(key);
+          const landing = unseen.current.get(key);
+          if (ended === "unseen" && landing !== undefined) {
+            if (askedAgain) unseen.current.set(key, { ...landing, again: true });
+            return;
+          }
           const held = lineOf(key);
           if (held === undefined || ended === "not theirs") return;
           if (askedAgain) {
             save(key);
             return;
           }
-          if (ended === "failed") return;
-          if (held.stored !== undefined && held.kind === "post" && held.text !== held.savedText) {
-            save(key);
-          }
-          if (held.stored !== undefined) {
-            for (const child of linesNow.current) {
-              const waits = child.parent === key || child.after === key;
-              if (waits && child.key !== live && child.stored === undefined) {
-                save(child.key);
-              }
-            }
-          }
+          if (ended === "stored") goOn(key);
         });
     },
     [
       client,
       flight,
+      goOn,
       issueKey,
       lineOf,
-      live,
       login,
       onCreated,
       parentRowOf,
@@ -373,20 +414,38 @@ export function useTreeLines({
     (key: string) => {
       window.clearTimeout(pauses.current.get(key));
       window.clearTimeout(retries.current.get(key)?.timer);
-      commit((before) => {
-        const gone = before.find((line) => line.key === key);
-        return before
-          .filter((line) => line.key !== key)
-          .map((line) =>
-            line.after === key && gone !== undefined
-              ? { ...line, after: gone.after, parent: gone.parent }
-              : line
-          );
-      });
+      commit((before) => withoutLine(before, key));
       setLive((now) => (now === key ? null : now));
     },
     [commit]
   );
+
+  useEffect(() => {
+    for (const [key, landing] of unseen.current) {
+      if (landing.readAt === readAt) continue;
+      unseen.current.delete(key);
+      const line = lineOf(key);
+      if (line?.create === undefined || line.stored !== undefined) continue;
+      const made = landedRow(treeNow.current, line, login, linesNow.current);
+      if (made !== undefined) {
+        patch(key, { failed: undefined, savedText: line.create.text, stored: made });
+        onCreated?.(key, made);
+        if (landing.again) saveNow.current(key);
+        else goOn(key);
+        continue;
+      }
+      if (line.text.trim() !== line.create.text.trim()) {
+        patch(key, { create: undefined });
+        saveNow.current(key);
+        continue;
+      }
+      const waiting = linesNow.current.filter((each) => each.parent === key || each.after === key);
+      remove(key);
+      for (const each of waiting) {
+        if (each.key !== live && each.stored === undefined) saveNow.current(each.key);
+      }
+    }
+  }, [goOn, lineOf, live, login, onCreated, patch, readAt, remove, treeNow]);
 
   const leave = useCallback(
     (key: string) => {
