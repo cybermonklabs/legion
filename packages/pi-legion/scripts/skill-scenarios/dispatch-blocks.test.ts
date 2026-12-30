@@ -133,6 +133,10 @@ test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
     const module = apiModule(WITH_REQUEST);
+    writeFileSync(
+      path.join(module, "internal/dispatch/api/asks.go"),
+      'package api\nfunc parseAskListState(r *http.Request) (string, error) { return "all", nil }\nfunc (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) { return model.AnchorPosition{}, nil }\n'
+    );
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
