@@ -672,6 +672,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )
 
@@ -855,6 +856,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/cistore:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
 )
 

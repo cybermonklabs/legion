@@ -346,6 +346,7 @@ go_test(
         "unique_strings_test.go",
         "unowned_test.go",
         "waiting_rule_test.go",
+        "waits_backoff_test.go",
         "window_acceptance_test.go",
         "window_approval_check_test.go",
         "window_boot_test.go",
@@ -404,6 +405,7 @@ go_test(
         anchored(WINDOW_UNREAD),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep

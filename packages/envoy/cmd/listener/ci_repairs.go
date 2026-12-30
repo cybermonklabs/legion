@@ -31,6 +31,7 @@ type ciRepairsClient interface {
 
 type ciRepairsStore interface {
 	RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
+	RecordListedSuiteHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error)
 	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error)
 	NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error)
@@ -246,7 +247,11 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation 
 			r.unread("the record takes no such suite", answer, nil)
 			return eventline.AckAck
 		}
-		records, err := r.store.RecordHeld(ctx, observation)
+		record := r.store.RecordHeld
+		if answer.Reason == contracts.RepairColdStart {
+			record = r.store.RecordListedSuiteHeld
+		}
+		records, err := record(ctx, observation)
 		return r.written(answer, changedRecords(records), err)
 	}
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
@@ -255,7 +260,7 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation 
 		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound)) && answer.Attempt > 0 {
 			_, attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
-				SuiteID: observation.SuiteID, JobID: observation.CheckRunID, Attempt: answer.Attempt,
+				JobID: observation.CheckRunID, Attempt: answer.Attempt,
 			})
 			if attemptErr != nil && (err == nil || !errors.Is(attemptErr, contracts.ErrCIRecordBound)) {
 				err = attemptErr
@@ -308,12 +313,12 @@ func (a ciAnswer) attributes() []any {
 	if a.CIRepair == nil {
 		return attributes
 	}
-	kind := a.Kind
+	kind, named := a.Kind, a.Kind != contracts.GithubLaneStartCoverKind
 	if !contracts.CILaneKind(kind) {
-		kind = "unknown"
+		kind, named = "unknown", false
 	}
 	attributes = append(attributes, "kind", kind, "repo", a.Repo, "object_id", a.ObjectID, "reason", a.Reason, "status", a.Status, "attempt", a.Attempt)
-	if namedByItsHead := kind == contracts.GithubLaneStartCoverKind; !namedByItsHead {
+	if named {
 		attributes = append(attributes, "object_name", a.ObjectName)
 	}
 	if contracts.ValidCommitID(a.HeadSHA) {

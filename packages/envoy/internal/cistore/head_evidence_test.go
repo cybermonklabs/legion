@@ -326,3 +326,55 @@ func TestHeadEvidenceBatchWritesFittingPrefixBeforeItsDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestWhatFitsBesideAStatusTooLargeIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	const at, later = "2026-11-19T15:36:00Z", "2026-11-19T15:45:00Z"
+	h := statusHead
+	tooLarge := h.status("ci/large", "success", later)
+	tooLarge.Description = strings.Repeat("x", maxRecordBytes)
+	for _, tc := range []struct {
+		name     string
+		count    int
+		before   int
+		suites   []contracts.CIObservation
+		statuses []contracts.StatusObservation
+	}{
+		{name: "a new result of a settled head", count: 1, before: 1, statuses: []contracts.StatusObservation{tooLarge, h.status("ci/build", "failure", later)}},
+		{name: "the run count that a head waits for", suites: []contracts.CIObservation{completedSuite(h, "501", 1, at)}, statuses: []contracts.StatusObservation{tooLarge}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMissedRig(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			read := func() {
+				t.Helper()
+				if _, err := (&Writer{store: r.store}).RecordHeadEvidence(ctx, evidenceHead(h), tc.suites, tc.statuses); err != nil {
+					t.Fatal(err)
+				}
+				awaitRowAtStored(t, r.store, h)
+				runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			}
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", tc.count, at))
+			if got := r.settle(h); got != tc.before {
+				t.Fatalf("the head published %d settlements before the read, want %d", got, tc.before)
+			}
+			read()
+			if got := r.pub.count(); got != tc.before {
+				t.Fatalf("the head published %d settlements before the quiet time after the read ended, want %d", got, tc.before)
+			}
+			for range 2 {
+				if got := r.settle(h); got != tc.before+1 {
+					t.Fatalf("after the read the head published %d settlements in all, want %d", got, tc.before+1)
+				}
+				read()
+			}
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if _, held := st.Statuses["ci/large"]; held || st.Overflowed || len(r.settled().Statuses) != len(tc.statuses)-1 || st.Suites["501"].LatestRuns != 1 {
+				t.Fatalf("the record holds suites %+v, %d statuses and overflow=%t, want what fits without the status past the bound", st.Suites, len(st.Statuses), st.Overflowed)
+			}
+		})
+	}
+}

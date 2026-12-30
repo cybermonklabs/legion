@@ -29,11 +29,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -431,10 +432,11 @@ func (g *rulesGitHub) serveSuites(w http.ResponseWriter, r *http.Request, repo, 
 		id := fmt.Sprint(listed["id"])
 		suite, held := byID[id]
 		if !held {
-			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"]}
+			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"], "latest_check_runs_count": 0}
 			byID[id] = suite
 			suites = append(suites, suite)
 		}
+		suite["latest_check_runs_count"] = suite["latest_check_runs_count"].(int) + 1
 		switch {
 		case run["status"] != "completed":
 			suite["status"], suite["conclusion"] = "in_progress", nil
@@ -542,7 +544,7 @@ type rulesServer struct {
 	github    *rulesGitHub
 	listener  *rulesListener
 	natsURL   string
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	leases    *pgx.Conn
 
 	env      map[string]string
@@ -560,7 +562,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	database := storetest.Open(t)
 	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
@@ -568,7 +570,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListener(t, natsURL)
-	publisher, err := bus.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -607,22 +609,22 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	return lines[before].Raw
 }
 
-func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
+func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cirecord.State, bool) {
 	t.Helper()
 	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
 }
 
-func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cistore.State, bool) {
+func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cirecord.State, bool) {
 	t.Helper()
-	key := cistore.Key(owner, name, strconv.Itoa(number), head)
+	key := cirecord.Key(owner, name, strconv.Itoa(number), head)
 	entry, err := records.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return cistore.State{}, false
+		return cirecord.State{}, false
 	}
 	if err != nil {
 		t.Fatalf("read the CI record %s: %v", key, err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		t.Fatalf("decode the CI record %s: %v: %s", key, err, entry.Value())
 	}
@@ -635,7 +637,7 @@ func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, iss
 		state, found := attemptsRecord(t, records, number, head)
 		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
 	})
-	testnats.AwaitConsumed(t, s.publisher.JS(), bus.Stream, bus.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
+	testnats.AwaitConsumed(t, s.publisher.JS(), testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take every envelope")
 	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
 		var due int
 		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&due)
@@ -1212,7 +1214,7 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")

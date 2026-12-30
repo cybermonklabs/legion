@@ -69,9 +69,10 @@ notifications.github.<owner>.<repo>.readiness                an event that can c
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-The webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
+With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
 The daemon subscribes to this subject so it can recheck the affected value on demand.
+While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
 
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
 names that kind in the kind position, the token after the repository. For example,
@@ -175,6 +176,20 @@ and every `legion-verdict` run: the App's suite is the empty one GitHub makes on
 another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
 run: it stays in the settlement's `statuses` as an entry of its own.
 
+The payload's `check_run_details` lists distinct current or unresolved check runs, including runs with the same name.
+Each detail keeps its own outcome, check-run id, App, suite, URL, and recorded workflow identity.
+`run_counts` counts current outcomes and unresolved membership; `failing_checks` links current failed runs.
+`superseded_run_ids` names the recorded runs that others replaced; a run in neither it nor `check_run_details` is not shown to be replaced.
+The short summary uses the run-level census, and says that the result is incomplete before any count where a run is unresolved.
+The existing `check_runs`, status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility data, not evidence that every run passed.
+
+Derive counts from complete readable nonempty details, even when supplied counts are unreadable.
+Absent, empty, null, or unreadable details mean unknown run-level counts and result, even beside green legacy fields.
+Only successful current entries in a complete readable nonempty detail list support an all-passed report.
+A GitHub Actions suite holds settlement until its newest attempt has completed and GitHub's own run count shows that every member is recorded.
+A run of a rerun that still reads unfinished after that is listed and counted as running or queued, and where a webhook has written the record the listener asks Dispatch to read its result from GitHub.
+[Ordering pull request check settlements](https://github.com/cybermonklabs/legion/blob/main/skills/envoy/references/check-settlement.md) says how a consumer counts, keeps and orders these runs.
+
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
 A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,
@@ -268,7 +283,7 @@ it`, counts the deliveries that asked the store (`reads`), those that found a re
 that failed (`failed`).
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
-attempt with that attempt's start. Each record it changes logs a `github recorded` line with
+attempt with that attempt's start and end. Each record it changes logs a `github recorded` line with
 `pr`, that record's pull request, `suite_id`, `workflow_event`, `attempt` and `held="true"`; a
 record past its bounds logs `github ci suite event record refused`. While the listener's copy does not
 follow the store, it finds the records in the same way as above, and only a failed request gives the
@@ -303,29 +318,36 @@ The precheck and post-create application of pending attempts are separate.
 If a new fault interrupts the latter, an ERROR names the pending key; that error does not
 retry the delivery or prove later recovery.
 
-Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
-record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
-superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
-(`trimmed_attempt`) and the highest check run it dropped (`trimmed_through`), and logs
-`ci record trimmed the runs of superseded check suites to stay within its bound` with `suites` and
-`runs`. A suite keeps its runs where they can still decide a check: for each job name, workflow
-file and event, the suite of the newest run, the suite of the newest completed run that was not
-skipped (a reader falls back to it if a newer run that has not completed ends skipped), the newest
-suite of each, and each suite that can supply the newest skipped run; a suite that
-holds a check's current run, a ci-ok run from before ci-ok's evidence end, a run that has not
-completed, two jobs of one name in one attempt, or runs of one name that did not conclude alike
-and that its attempts do not place apart; a suite whose workflow facts or path the record lacks;
-and a suite the record does not hold whole. A webhook delivery of a run, or of its job attempt
-or dropped-run note, or the listener's repair of a dropped run and its job attempt, at or below
-the suite's `trimmed_through` changes nothing, so a late or
-repeated delivery cannot put a dropped run back; a whole listing read from GitHub can, and the
-write trims again if it must. A later attempt of a trimmed suite, or a completion that counts
-more runs, is checked for its runs again. Where nothing is left to trim,
-the record keeps none of the delivery's observation and is marked overflowed; where the mark
-itself would pass the bound, the record also drops its run history, which no reader reads from an
+Each CI record has a bound of 384 KiB. A write that would take a record past it stores the record's
+run list compressed, as `packed_runs`: every check run with its result, its link, its times and its
+attempt. The record drops no run, so a run that a later one replaced keeps its own result and link
+where a further re-run makes it current again. A packed record says `runs_whole` false beside the
+list and holds a suite `packed_runs` that never completes. So a listener that cannot read the list
+settles nothing from the record, while it still records the head's deliveries, and a Dispatch that
+cannot read it takes no CI result from the record. Two readers need no list, since the record holds
+the newest run of each check name beside it: the merge window, where CI events do not serve Dispatch,
+and the copy that Dispatch keeps of a merged commit's runs. A record has no whole run list where it
+holds that suite and no packed list that can be read, where an entry of the list names no run, where
+the list takes more than 4 MiB unpacked, and where an earlier build dropped the runs of a suite and
+marked it `trimmed_attempt` or `trimmed_through`. Dispatch then takes no CI result from the record,
+though those two readers still take its newest run of each check name, and a completed suite that
+lacks its runs holds the head, until a listing of the head brings the runs back. Until then this
+listener writes the suite `packed_runs` in the record, so that no earlier listener settles what is
+left.
+
+A head's settlement has a bound of its own, 983,040 bytes, and lists each current run and the id of
+each replaced one. A head with several thousand check runs can pass it while its packed record still
+fits. The listener shortens no settlement to make it fit, so such a head gets none at all, not even
+one that gives each check name's newest run alone. Where the settlement or the packed record would
+pass its bound, or the list takes more than 4 MiB unpacked and so is not packed, the record keeps
+none of the delivery's observation and is marked overflowed; where the mark itself would pass the
+bound, the record also drops its run history, which no reader reads from an
 overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
-bytes, to at most 393,234 bytes: the bucket sets no value limit of its own, and the NATS server's
-`max_payload` is 1,048,576 bytes. The refusal logs `github ci record refused` (or its `suite`, `suite event` or
+bytes, to at most 393,234 bytes. The bucket sets no value limit of its own, and the NATS server's
+`max_payload` is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request
+are writes of the record too: one that would take it past its bound marks it overflowed in the same
+way, publishes nothing and logs `ci record refused a settlement's mark past its bound` once. A
+delivery's refusal logs `github ci record refused` (or its `suite`, `suite event` or
 `status` form), the line the webhook-refused alarm counts, whose error names the record's key,
 `<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
 of it would meet the same full record. A redelivery that meets the refusal again logs the line
@@ -1166,7 +1188,8 @@ notification topic.
   how to read it.
 - **A repeat after a crash:** a crash can make the session show a message again; it is never lost.
   An Oh My Pi session shows a message again where its transcript did not hold it yet, and adds a line that begins `This may be a repeat`.
-  A task subagent also gets a saved message again if it had not answered it, with the same repeat line.
+  A task subagent that stops before its model has answered a message to its own address gets that message once more, with the same line.
+  If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
   A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.
@@ -1585,6 +1608,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_MERGE_WINDOW_APP_ID` | Read with `github`: Dispatch's numeric GitHub App id, the App that posts the merge window's runs. Only the listener marks a run, and only when its name is `merge-window` and this App posted it; Dispatch's CI reconcile marks no run and, where Dispatch has `DISPATCH_APP_ID`, keeps this App's `merge-window` runs out of a record's runs by App (`checks_by_app`). On a settled head a marked run re-arms the record, and the listener settles the head again, naming the run. Unset or blank, the listener marks no run. A record's newest run of the name keeps the mark it holds at every write of the same `CheckRunID`, including an absent mark; an older run the record keeps beside it takes the mark from any copy that carries one. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. Give it Dispatch's `DISPATCH_APP_ID`. |
 | `ENVOY_MERGE_BOT_APP_ID` | Read with `github`: the numeric id of the GitHub App that posts the merge bot's `merge-bot` runs. Only the listener marks a run as the merge bot's own, and only when its name is `merge-bot` and this App posted it; the record keeps the mark as `merge_bot`, and the listener logs `merge bot run marked` with the head and the run id when a delivery that names the pull request marks its newest run of that name. Dispatch's CI reconcile marks no run and keeps the `merge-bot` runs of App 5341240, the App it posts them from, out of a record's runs by App (`checks_by_app`). The run passes only after the head's group passed, so a marked run re-arms nothing unless the record's newest run of its name is unmarked: it takes no claim away and settles no settled head again. Unset or blank, the listener marks no run. A record's newest run of the name keeps the mark it holds at every write of the same `CheckRunID`, including an absent mark; an older run the record keeps beside it takes the mark from any copy that carries one. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. A listener or Dispatch replica of an earlier release drops `merge_bot`, after which the run re-arms a settled head as an ordinary run: set it in an apply of its own, after every listener and Dispatch replica runs the release that keeps the mark, and unset it before rolling the listener below that release. |
 | `ENVOY_GITHUB_MENTION_TRIGGER` | The mention that publishes a `.mention` event. Defaults to `@legion`. |
+| `ENVOY_GITHUB_REPOSITORY_CACHE` | Read with `github`: `on` publishes a repository's moved branch, rename, transfer or new default branch once more on `notifications.github.repository_cache`, for the daemons. Unset by default. Where Dispatch copies the bus to ClickHouse, set it only once the migrations `20261228093907` and `20261229200410` are recorded: before them, each branch push adds a lasting extra row to `events.github_deliveries`. Any other value refuses the start. |
 | `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, and each `workflow_run` delivery, of every action (`requested`, `in_progress`, `completed`) and whether or not it names a pull request, on `notifications.ci.<owner>.<repo>.workflow_run`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. A run is stored after its `notifications.github` envelopes, which are as they are with the switch unset, so a failure of the CI lane holds back none of them, and GitHub's redelivery republishes them as duplicates the notification stream drops. A delivery whose body holds no `workflow_job` or `workflow_run` object, as its `X-GitHub-Event` names, is answered `422` and not stored, since the signature does not cover that header. The webhook listener alone publishes there: every other listener's NATS user is denied the lane, and Dispatch's user, whose grant still holds it, publishes nothing there. At start the listener creates `ENVOY_CI_EVENTS` and ClickHouse's durable `clickhouse-ci` exactly as their topology row declares them when the hub lacks them; a hub that holds either keeps it as it is, and the listener logs each way it differs from the row. The durable has no replica count of its own and keeps as many copies as the stream, so a held stream of fewer copies still takes it. With `ENVOY_STREAMS_OPERATOR_MADE=1` the listener creates no stream: a hub that lacks `ENVOY_CI_EVENTS` ends the start, naming the topology Job (`envoy-infra topology apply`), which makes it from its table; on the stream that Job made, the listener still creates `clickhouse-ci` when the hub lacks it. No other failure of that read or create ends the start: every pod of the machine connects as one NATS user and would fail alike, so the listener stays up and not ready, serves no webhook, and tries again, logging at each try a grant that refuses the call (`CI events stream refused by the NATS grant; retrying`, naming the refused subject), an answer from the hub's cluster state, as while the stream has no leader or a hub server restarts (`start refused by the NATS cluster's state; retrying`), and any other failure (`CI events stream read or create failed; retrying`). The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the event, delivery, repository, job or run, its run's attempt and head commit without the body; a reader skips a marker or reads that job or run from GitHub. `envoy_webhook_ci_lane_total` counts each delivery by `event`, `action` and `result`. Unset or blank, the listener stores no `workflow_job`, publishes `workflow_run` on GitHub's lane alone and makes no call on the stream or its durable. Any other value refuses startup. |
 | `ENVOY_GITHUB_MERGE_STATE_FORM` | Read with `github`: `on` stores each copy of a pull request's merge state on `notifications.github._._.merge_state.<session_id>.<owner>.<repo>.<n>`, which only that session receives. Unset, the default, stores it on the session's inbox, `notifications.agent.<session_id>`. The message id is the same on both, so a change of the setting tells no session twice of one head. Set it only when every listener that serves sessions, edges included, delivers that subject, and when the webhook listener's NATS user may publish under `notifications.github.`. Any other value refuses startup. |
 | `ENVOY_SLACK_SIGNING_SECRET` | Required with `slack`: the Slack app's signing secret. |
@@ -1636,7 +1660,7 @@ whether or not its answer cache had room for them, and `envoy_listener_broker_to
 the answers that cache holds at most (44,000). The capacity must stay at least twice the peak.
 Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
 listener answer is kept until the moment the listener sent its introspection, on its own clock,
-plus the answer's `valid_for`, at most eight seconds.
+plus `min(valid_for, 6 seconds)`.
 
 A listener that raises a bucket to `ENVOY_NATS_REPLICAS` copies needs
 `$JS.API.STREAM.UPDATE.KV_<bucket>` for that bucket; the `envoy-infra` grant for a listener includes it.

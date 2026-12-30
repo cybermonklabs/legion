@@ -96,6 +96,7 @@ nocursor_session_id="ses_e2e_local_nocursor"
 readonly nocursor_session_id
 
 readonly envelopes_file="${out_dir}/envelopes.jsonl"
+readonly first_session_envelopes_file="${out_dir}/first-session-envelopes.jsonl"
 readonly resume_records_file="${out_dir}/resume-records.txt"
 readonly session_frames_file="${out_dir}/session-frames.jsonl"
 readonly session_offers_file="${out_dir}/session-offers.jsonl"
@@ -165,6 +166,13 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  # This run checks nothing of the listener's own stop, and once the bus is down, as it is after
+  # the bus-down answers, a listener asked to stop waits out its whole grace (stopHTTPGrace, 10 s)
+  # for a session entry rewrite that bus will never take. So the listener is ended at once.
+  if [[ -n "$listener_pid" ]] && kill -0 "$listener_pid" 2>/dev/null; then
+    kill -KILL "$listener_pid" 2>/dev/null || true
+    wait "$listener_pid" 2>/dev/null || true
+  fi
   for pid in $(jobs -p) "$subscriber_pid" "$standin_pid" "$nocursor_session_pid" "$session_pid" "$listener_pid" "$nats_pid"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
@@ -290,7 +298,10 @@ printf 'provisioning NATS with the buckets a listener copies\n'
 "$fixturebuckets_binary" -url "$nats_url"
 
 start_listener() {
-  PORT="${E2E_PORT:-0}" \
+  # The bus-down answers are asked for twice side by side by one sender, so a sender limit taken
+  # from the caller's environment could answer one of them 429; this listener runs with none.
+  env -u ENVOY_SENDER_MESSAGES_PER_MINUTE -u ENVOY_SENDER_MESSAGE_BURST \
+    PORT="${E2E_PORT:-0}" \
     ENVOY_MACHINE_ID=e2e-local \
     NATS_URLS="$nats_url" \
     ENVOY_WEBHOOKS=github \
@@ -1249,6 +1260,78 @@ fi
 printf 'resume record: the delete recorded floor %s for %s, and its new consumer starts at %s\n' \
   "$resume_floor" "$session_id" "$consumer_start"
 
+printf 'opening the no-cursor window on %s\n' "$nocursor_session_id"
+start_session_standin "$nocursor_session_id" "$nocursor_frames_file" "$nocursor_cursor_file" \
+  "$nocursor_ready_fifo" "$nocursor_session_log_file" "$nocursor_offers_file"
+nocursor_session_pid=$standin_pid
+
+nocursor_delivery_request="$(jq -nc --arg epoch "e2e-local-nocursor-$$" '{consumer:true,epoch:$epoch}')"
+readonly nocursor_delivery_request
+nocursor_subscribe_body="$(jq -nc \
+  --arg session_id "$nocursor_session_id" \
+  --arg dir "/tmp/envoy-e2e-local-nocursor" \
+  --arg title "Envoy local acceptance, no ledger" \
+  --argjson delivery "$nocursor_delivery_request" \
+  '{session_id:$session_id,dir:$dir,title:$title,topics:[],driving:true,self_subscribed:true,delivery:$delivery}')"
+readonly nocursor_subscribe_body
+jq -e '.delivery | has("resume") | not' <<<"$nocursor_subscribe_body" >/dev/null || {
+  printf 'ERR: the no-cursor registration carries a resume point, and this window exists to send none.\n' >&2
+  exit 1
+}
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  "${listener_url}/v1/interests/subscribe" -d "$nocursor_subscribe_body" >"$nocursor_subscribe_response_file"
+jq -e --arg session_id "$nocursor_session_id" \
+  '.delivery.mode == "consumer" and .delivery.subject == ("notifications.envoy.deliver." + $session_id)' \
+  "$nocursor_subscribe_response_file" >/dev/null || {
+  printf 'ERR: the no-cursor registration of %s was not answered the session consumer it asked for.\n' "$nocursor_session_id" >&2
+  cat "$nocursor_subscribe_response_file" >&2
+  exit 1
+}
+
+nocursor_message="No-cursor window summary."
+readonly nocursor_message
+nocursor_send_body="$(jq -nc \
+  --arg session_id "$nocursor_session_id" \
+  --arg message "$nocursor_message" \
+  '{source:"agent",source_session:"octocat",target_session:$session_id,message:$message}')"
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  "${listener_url}/v1/messages/send" -d "$nocursor_send_body" >"$nocursor_send_response_file"
+wait_for_consumer_frame_count 1 "$nocursor_frames_file"
+printf 'no-cursor window: %s took the message as one frame of its own consumer\n' "$nocursor_session_id"
+
+wait_for_acks_settled "$nocursor_session_id" "$nocursor_offers_file" "the clean stop of the no-cursor window"
+curl -fsS -X DELETE "${listener_url}/v1/sessions/${nocursor_session_id}" >/dev/null
+wait_for_unregistered "$nocursor_session_id" "$nocursor_registry_response_file"
+printf 'no-cursor window: the clean stop removed the registration of %s\n' "$nocursor_session_id"
+
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  "${listener_url}/v1/interests/subscribe" -d "$nocursor_subscribe_body" >"$nocursor_relaunch_response_file"
+jq -e '.delivery.mode == "consumer"' "$nocursor_relaunch_response_file" >/dev/null || {
+  printf 'ERR: the no-cursor relaunch of %s was not answered a consumer delivery.\n' "$nocursor_session_id" >&2
+  cat "$nocursor_relaunch_response_file" >&2
+  exit 1
+}
+nocursor_record="$(grep -F "notifications.envoy.resume.${nocursor_session_id} " "$resume_records_file" | tail -n 1)" || true
+if [[ -z "$nocursor_record" ]]; then
+  printf 'ERR: the clean stop of %s deleted its consumer without recording a resume floor; the records seen were:\n' "$nocursor_session_id" >&2
+  cat "$resume_records_file" >&2
+  exit 1
+fi
+nocursor_floor="$(printf '%s' "${nocursor_record#* }" | jq -r 'if (.floor | type) == "number" and (.stream_id | length) > 0 then .floor else empty end')"
+nocursor_start="$(jq -r '.delivery.consumer_start // empty' "$nocursor_relaunch_response_file")"
+if [[ -z "$nocursor_floor" || "$nocursor_start" != "$((nocursor_floor + 1))" ]]; then
+  printf 'ERR: the consumer created for %s after its clean stop starts at %s, not %s, the sequence after the floor its delete recorded (%s)\n' \
+    "$nocursor_session_id" "${nocursor_start:-none}" "$((${nocursor_floor:-0} + 1))" "$nocursor_record" >&2
+  cat "$nocursor_relaunch_response_file" >&2
+  exit 1
+fi
+# From here the relaunched no-cursor session is watched for 5 s for a frame it must not take. The
+# GitHub deliveries and the checks of the first session's frames run inside that window, since no
+# message of theirs is the no-cursor session's; the window's own sleep runs beside them and is
+# waited for before its frames are read.
+sleep 5 &
+nocursor_window_sleep_pid=$!
+
 post_github issue_comment "${fixture_dir}/issue-comment-created.json"
 post_github issue_comment "${fixture_dir}/issue-comment-edited.json"
 post_github issue_comment "${fixture_dir}/issue-comment-pr-created.json"
@@ -1277,7 +1360,17 @@ post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.
 post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
 post_github push "${fixture_dir}/push.json"
-wait_for_consumer_frame_count 24
+post_github pull_request "${fixture_dir}/e2e-same-name-pull-request-opened.json"
+post_github check_run "${fixture_dir}/e2e-same-name-experiment-check-queued.json"
+post_github check_run "${fixture_dir}/e2e-same-name-grade-check-queued.json"
+post_github workflow_run "${fixture_dir}/e2e-same-name-experiment-workflow-completed.json"
+post_github workflow_run "${fixture_dir}/e2e-same-name-grade-workflow-completed.json"
+post_github check_run "${fixture_dir}/e2e-same-name-experiment-check-failed.json"
+post_github check_run "${fixture_dir}/e2e-same-name-grade-check-passed.json"
+post_github check_suite "${fixture_dir}/e2e-same-name-experiment-suite-completed.json"
+post_github check_suite "${fixture_dir}/e2e-same-name-grade-suite-completed.json"
+wait_for_topic_count "notifications.github.example-org.example-repo.pr.43.checks" 1
+wait_for_consumer_frame_count 26
 
 if grep -q 'Unkept role delivery.' "$session_frames_file"; then
   printf 'ERR: a message published with keep false reached the role claimant; nothing should have been kept.\n' >&2
@@ -1301,7 +1394,7 @@ jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${rol
   and (map(select(.topic == $role_topic)) | length) == 2
   and (map(select(.topic == $lapsed_role_topic)) | length) == 1
   and (map(select(.topic == $unkept_role_topic)) | length) == 0
-  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 18
+  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 20
 ' "$session_frames_file" >/dev/null || {
   printf 'ERR: the session did not take its GitHub deliveries, its three direct messages carrying one expects_reply vocabulary, its two reviewer-role forwards and the one copy kept for the lapsed role from its consumer, with nothing for the unkept one.\n' >&2
   exit 1
@@ -1342,26 +1435,88 @@ fi
 printf 'consumer offers: the transport offered %s frames to %s, %s of them a second time, and the session wrote %s\n' \
   "$session_offer_lines" "$session_id" "$session_offer_repeats" "$session_frame_lines"
 
+# The first session's render and its checks read the run's envelopes without the one message that
+# the no-cursor window sent.
+readonly nocursor_topic="notifications.agent.${nocursor_session_id}"
+jq -Rr --arg topic "$nocursor_topic" 'select((fromjson | .topic) != $topic)' "$envelopes_file" >"$first_session_envelopes_file"
+nocursor_envelopes="$(jq -s --arg topic "$nocursor_topic" '[.[] | select(.topic == $topic)] | length' "$envelopes_file")"
+if [[ "$nocursor_envelopes" != "1" ]]; then
+  printf 'ERR: the run holds %s envelopes on %s, want the one message that the no-cursor window sent.\n' "$nocursor_envelopes" "$nocursor_topic" >&2
+  exit 1
+fi
+
 (
   cd "$repo_root/packages/envoy-client"
-  E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
-    E2E_SESSION_ID="$session_id" bun -e '
+  E2E_ENVELOPES_FILE="$first_session_envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
+    E2E_SESSION_FRAMES_FILE="$session_frames_file" E2E_SESSION_ID="$session_id" bun -e '
+      import assert from "node:assert/strict";
       import { readFileSync, writeFileSync } from "node:fs";
       import { renderInbound } from "@legion/envoy-client/delivery";
+      import { decode } from "@toon-format/toon";
 
       const envelopesFile = process.env.E2E_ENVELOPES_FILE;
       const renderedTSFile = process.env.E2E_RENDERED_TS_FILE;
+      const sessionFramesFile = process.env.E2E_SESSION_FRAMES_FILE;
       const sessionID = process.env.E2E_SESSION_ID;
-      if ([envelopesFile, renderedTSFile, sessionID].some((value) => value === undefined)) {
+      if ([envelopesFile, renderedTSFile, sessionFramesFile, sessionID].some((value) => value === undefined)) {
         throw new Error("renderer configuration is invalid");
       }
       const envelopes = readFileSync(envelopesFile, "utf8").trim().split("\n").filter(Boolean);
+      const sameNameTopic = "notifications.github.example-org.example-repo.pr.43.checks";
+      const published = envelopes.filter((raw) => JSON.parse(raw).topic === sameNameTopic);
+      assert.equal(published.length, 1, "same-named checks must publish one complete settlement");
+      const event = JSON.parse(published[0]);
+      const data = JSON.parse(event.payload);
+      assert.equal(data.sha, "3333333333333333333333333333333333333333");
+      assert.deepEqual(data.check_run_details, [
+        {
+          name: "test", id: 101, status: "completed", conclusion: "failure", group: "failed",
+          disposition: "current", app_id: 15368, check_suite_id: "501",
+          workflow: "experiment-tests", workflow_path: ".github/workflows/experiment-tests.yaml",
+          workflow_event: "pull_request", workflow_run_id: "701",
+          url: "https://example.invalid/example-org/example-repo/runs/101",
+        },
+        {
+          name: "test", id: 102, status: "completed", conclusion: "success", group: "passed",
+          disposition: "current", app_id: 15368, check_suite_id: "502",
+          workflow: "grade-tests", workflow_path: ".github/workflows/grade-tests.yaml",
+          workflow_event: "pull_request", workflow_run_id: "702",
+          url: "https://example.invalid/example-org/example-repo/runs/102",
+        },
+      ], "published details must retain both same-named workflow results");
+      assert.deepEqual(data.run_counts, {
+        passed: 1, failed: 1, cancelled: 0, skipped: 0, running: 0, queued: 0, unresolved: 0,
+      });
+      assert.deepEqual(data.failing_checks, [
+        { name: "test", url: "https://example.invalid/example-org/example-repo/runs/101" },
+      ], "failing_checks must link the failed run, not the higher-ID success");
+      assert.equal(Number(/(\d+) passed\b/.exec(event.payload_summary)?.[1]), 1);
+      assert.equal(Number(/(\d+) failed\b/.exec(event.payload_summary)?.[1]), 1);
+      assert.deepEqual(data.check_runs, [
+        { name: "test", id: 102, conclusion: "success", app_id: 15368 },
+      ], "legacy check_runs must keep one sorted entry per name");
+      assert.deepEqual(data.passed, { count: 1, checks: ["test"] });
+      assert.deepEqual(data.failed, { count: 0, checks: [] });
+
+      const frames = readFileSync(sessionFramesFile, "utf8").trim().split("\n").filter(Boolean);
+      const consumed = frames.filter((raw) => JSON.parse(raw).topic === sameNameTopic);
+      assert.equal(consumed.length, 1, "the session must consume the same-name settlement once");
+      assert.equal(consumed[0], published[0], "the session must consume the exact published envelope");
+      const sessionCard = renderInbound(consumed[0], sessionID);
+      assert.equal(sessionCard.skip, false);
+      assert.equal(sessionCard.payloadShownAsText, undefined);
+      const shown = decode(sessionCard.content).envoy.message;
+      assert.deepEqual(shown.check_run_details, data.check_run_details,
+        "generic TOON rendering must retain both run identities and outcomes");
+      assert.deepEqual(shown.run_counts, data.run_counts);
+      assert.deepEqual(shown.failing_checks, data.failing_checks);
+      console.log("PASS: same-named checks retain failed 101/experiment-tests/701 and passed 102/grade-tests/702 through signed webhooks, publication, the session consumer and TOON rendering");
       const rendered = envelopes.map((raw) => renderInbound(raw, sessionID).content);
       writeFileSync(renderedTSFile, `${rendered.join("\n\n")}\n`);
     '
 )
 
-E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
+E2E_ENVELOPES_FILE="$first_session_envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
   E2E_SESSION_ID="$session_id" bun -e '
     import { readFileSync } from "node:fs";
 
@@ -1527,72 +1682,7 @@ E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
     console.log("PASS: topic set, structured payloads, checks settlement, and what renderInbound shows a session match the local acceptance contract");
   '
 
-printf 'opening the no-cursor window on %s\n' "$nocursor_session_id"
-start_session_standin "$nocursor_session_id" "$nocursor_frames_file" "$nocursor_cursor_file" \
-  "$nocursor_ready_fifo" "$nocursor_session_log_file" "$nocursor_offers_file"
-nocursor_session_pid=$standin_pid
-
-nocursor_delivery_request="$(jq -nc --arg epoch "e2e-local-nocursor-$$" '{consumer:true,epoch:$epoch}')"
-readonly nocursor_delivery_request
-nocursor_subscribe_body="$(jq -nc \
-  --arg session_id "$nocursor_session_id" \
-  --arg dir "/tmp/envoy-e2e-local-nocursor" \
-  --arg title "Envoy local acceptance, no ledger" \
-  --argjson delivery "$nocursor_delivery_request" \
-  '{session_id:$session_id,dir:$dir,title:$title,topics:[],driving:true,self_subscribed:true,delivery:$delivery}')"
-readonly nocursor_subscribe_body
-jq -e '.delivery | has("resume") | not' <<<"$nocursor_subscribe_body" >/dev/null || {
-  printf 'ERR: the no-cursor registration carries a resume point, and this window exists to send none.\n' >&2
-  exit 1
-}
-curl -fsS -X POST -H 'Content-Type: application/json' \
-  "${listener_url}/v1/interests/subscribe" -d "$nocursor_subscribe_body" >"$nocursor_subscribe_response_file"
-jq -e --arg session_id "$nocursor_session_id" \
-  '.delivery.mode == "consumer" and .delivery.subject == ("notifications.envoy.deliver." + $session_id)' \
-  "$nocursor_subscribe_response_file" >/dev/null || {
-  printf 'ERR: the no-cursor registration of %s was not answered the session consumer it asked for.\n' "$nocursor_session_id" >&2
-  cat "$nocursor_subscribe_response_file" >&2
-  exit 1
-}
-
-nocursor_message="No-cursor window summary."
-readonly nocursor_message
-nocursor_send_body="$(jq -nc \
-  --arg session_id "$nocursor_session_id" \
-  --arg message "$nocursor_message" \
-  '{source:"agent",source_session:"octocat",target_session:$session_id,message:$message}')"
-curl -fsS -X POST -H 'Content-Type: application/json' \
-  "${listener_url}/v1/messages/send" -d "$nocursor_send_body" >"$nocursor_send_response_file"
-wait_for_consumer_frame_count 1 "$nocursor_frames_file"
-printf 'no-cursor window: %s took the message as one frame of its own consumer\n' "$nocursor_session_id"
-
-wait_for_acks_settled "$nocursor_session_id" "$nocursor_offers_file" "the clean stop of the no-cursor window"
-curl -fsS -X DELETE "${listener_url}/v1/sessions/${nocursor_session_id}" >/dev/null
-wait_for_unregistered "$nocursor_session_id" "$nocursor_registry_response_file"
-printf 'no-cursor window: the clean stop removed the registration of %s\n' "$nocursor_session_id"
-
-curl -fsS -X POST -H 'Content-Type: application/json' \
-  "${listener_url}/v1/interests/subscribe" -d "$nocursor_subscribe_body" >"$nocursor_relaunch_response_file"
-jq -e '.delivery.mode == "consumer"' "$nocursor_relaunch_response_file" >/dev/null || {
-  printf 'ERR: the no-cursor relaunch of %s was not answered a consumer delivery.\n' "$nocursor_session_id" >&2
-  cat "$nocursor_relaunch_response_file" >&2
-  exit 1
-}
-nocursor_record="$(grep -F "notifications.envoy.resume.${nocursor_session_id} " "$resume_records_file" | tail -n 1)" || true
-if [[ -z "$nocursor_record" ]]; then
-  printf 'ERR: the clean stop of %s deleted its consumer without recording a resume floor; the records seen were:\n' "$nocursor_session_id" >&2
-  cat "$resume_records_file" >&2
-  exit 1
-fi
-nocursor_floor="$(printf '%s' "${nocursor_record#* }" | jq -r 'if (.floor | type) == "number" and (.stream_id | length) > 0 then .floor else empty end')"
-nocursor_start="$(jq -r '.delivery.consumer_start // empty' "$nocursor_relaunch_response_file")"
-if [[ -z "$nocursor_floor" || "$nocursor_start" != "$((nocursor_floor + 1))" ]]; then
-  printf 'ERR: the consumer created for %s after its clean stop starts at %s, not %s, the sequence after the floor its delete recorded (%s)\n' \
-    "$nocursor_session_id" "${nocursor_start:-none}" "$((${nocursor_floor:-0} + 1))" "$nocursor_record" >&2
-  cat "$nocursor_relaunch_response_file" >&2
-  exit 1
-fi
-sleep 5
+wait "$nocursor_window_sleep_pid"
 if [[ "$(wc -l <"$nocursor_frames_file")" != "1" ]]; then
   printf 'ERR: %s wrote %s frames after a registration carrying no resume, not the one this window pins: it took a message twice. A session writes a frame once, whatever the transport offers it.\n' \
     "$nocursor_session_id" "$(wc -l <"$nocursor_frames_file")" >&2
@@ -1643,34 +1733,15 @@ printf 'no-cursor window: the clean stop of %s recorded floor %s, its registrati
 printf 'stopping NATS for the bus-down answers\n'
 stop_nats
 
-printf 'posting a direct message with the bus down\n'
+printf 'posting a direct message with the bus down, and sending through the real client beside it\n'
+# Each send waits out the listener's send budget (3.5 s an attempt) on a bus that does not answer,
+# and neither reads what the other does, so the two run side by side.
 curl --max-time 5 -sS -o "$bus_down_response_file" -D "$bus_down_headers_file" \
   -w '%{http_code}\n%{time_total}\n' \
   -X POST -H 'Content-Type: application/json' \
-  "${listener_url}/v1/messages/send" -d "$direct_body" >"$bus_down_result_file"
-{ IFS= read -r bus_down_status; IFS= read -r bus_down_seconds; } <"$bus_down_result_file"
-if [[ "$bus_down_status" != 503 ]]; then
-  printf 'ERR: a send with the bus down answered HTTP %s, not 503.\n' "$bus_down_status" >&2
-  cat "$bus_down_response_file" >&2
-  exit 1
-fi
-jq -e '.error | startswith("envoy: the message bus did not answer")' "$bus_down_response_file" >/dev/null || {
-  printf 'ERR: the bus-down body does not name the bus as the reason.\n' >&2
-  cat "$bus_down_response_file" >&2
-  exit 1
-}
-grep -qiE '^retry-after:[[:space:]]*1[[:space:]]*$' "$bus_down_headers_file" || {
-  printf 'ERR: the bus-down answer carries no Retry-After: 1 header.\n' >&2
-  cat "$bus_down_headers_file" >&2
-  exit 1
-}
-if ((${bus_down_seconds%%[.,]*} >= 5)); then
-  printf 'ERR: the bus-down answer took %s seconds, past the sending client deadline.\n' "$bus_down_seconds" >&2
-  exit 1
-fi
-printf 'bus-down send: HTTP %s in %s seconds\n' "$bus_down_status" "$bus_down_seconds"
+  "${listener_url}/v1/messages/send" -d "$direct_body" >"$bus_down_result_file" &
+bus_down_curl_pid=$!
 
-printf 'sending through the real client with the bus down\n'
 (
   cd "$repo_root/packages/envoy-client"
   E2E_LISTENER_URL="$listener_url" E2E_SESSION_ID="$session_id" \
@@ -1716,5 +1787,27 @@ printf 'sending through the real client with the bus down\n'
       console.log(`client refusal: ${record.name} ${record.status} ${record.message}`);
     '
 )
+wait "$bus_down_curl_pid"
+{ IFS= read -r bus_down_status; IFS= read -r bus_down_seconds; } <"$bus_down_result_file"
+if [[ "$bus_down_status" != 503 ]]; then
+  printf 'ERR: a send with the bus down answered HTTP %s, not 503.\n' "$bus_down_status" >&2
+  cat "$bus_down_response_file" >&2
+  exit 1
+fi
+jq -e '.error | startswith("envoy: the message bus did not answer")' "$bus_down_response_file" >/dev/null || {
+  printf 'ERR: the bus-down body does not name the bus as the reason.\n' >&2
+  cat "$bus_down_response_file" >&2
+  exit 1
+}
+grep -qiE '^retry-after:[[:space:]]*1[[:space:]]*$' "$bus_down_headers_file" || {
+  printf 'ERR: the bus-down answer carries no Retry-After: 1 header.\n' >&2
+  cat "$bus_down_headers_file" >&2
+  exit 1
+}
+if ((${bus_down_seconds%%[.,]*} >= 5)); then
+  printf 'ERR: the bus-down answer took %s seconds, past the sending client deadline.\n' "$bus_down_seconds" >&2
+  exit 1
+fi
+printf 'bus-down send: HTTP %s in %s seconds\n' "$bus_down_status" "$bus_down_seconds"
 
 printf 'PASS: an absent destination, the listener request records and a bus that did not answer are each refused by name\n'

@@ -72,7 +72,7 @@ var ListenerLogSignals = []LogSignal{
 		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so " +
 			"every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, " +
 			"`status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). " +
-			"A CI record past its bound with nothing to trim overflows, never settles and is answered 200. " +
+			"A CI record past its bound once packed overflows, never settles and is answered 200. " +
 			"A GitHub delivery is counted at its first refusal in each listener task; " +
 			"Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged " +
 			"`redelivery <delivery>: <action> refused` and not counted. Read " +
@@ -151,8 +151,7 @@ var ListenerLogSignals = []LogSignal{
 			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
 			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
 			"the alarm clears after one five-minute period even if it is still missing. " +
-			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
-			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
+			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover. Read %s for the bucket.",
 	},
 	{
 		alarm:  "interest-row-held",

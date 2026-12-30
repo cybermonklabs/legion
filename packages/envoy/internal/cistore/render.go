@@ -1,6 +1,8 @@
 package cistore
 
 import (
+	"cmp"
+	"encoding/hex"
 	"slices"
 	"sort"
 	"strconv"
@@ -93,6 +95,9 @@ type Summary struct {
 	FailingChecks        []FailingCheck    `json:"failing_checks"`
 	Statuses             []StatusRef       `json:"statuses,omitempty"`
 	ConcludedRuns        []ConcludedRunRef `json:"concluded_runs,omitempty"`
+	CheckRunDetails      []CheckRunDetail  `json:"check_run_details,omitempty"`
+	RunCounts            *RunCounts        `json:"run_counts,omitempty"`
+	SupersededRunIDs     []uint64          `json:"superseded_run_ids,omitempty"`
 }
 
 type ConcludedRunRef struct {
@@ -131,8 +136,12 @@ func statusFailed(state string) bool {
 }
 
 func SummaryOf(s State) Summary {
+	sum, _, _ := summaryOf(s)
+	return sum
+}
+
+func summaryOf(s State) (sum Summary, reported, current []projectedRun) {
 	groups := map[category][]string{}
-	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
 	for key, check := range s.Checks {
@@ -145,24 +154,17 @@ func SummaryOf(s State) Summary {
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)
-		if category == catFailed {
-			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
-		}
 		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
 			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
 			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
 		}
 	}
-	sort.Slice(failingChecks, func(i, j int) bool {
-		if failingChecks[i].Name == failingChecks[j].Name {
-			return failingChecks[i].URL < failingChecks[j].URL
-		}
-		return failingChecks[i].Name < failingChecks[j].Name
-	})
+	view := projectRuns(s)
+	snapshot := s.snapshotOf(view)
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
-	sum := Summary{
+	sum = Summary{
 		Kind:             "checks",
 		Repo:             s.Owner + "/" + s.Repo,
 		RepositoryID:     s.RepositoryID,
@@ -172,16 +174,17 @@ func SummaryOf(s State) Summary {
 		CheckRuns:        checkRuns,
 		CheckRunsByApp:   s.summaryAppRuns(checkRuns),
 		Generation:       s.Generation,
-		Snapshot:         s.Hash(),
+		Snapshot:         hex.EncodeToString(snapshot[:]),
 		Failed:           failed,
 		Running:          group(groups[catRunning]),
 		Passed:           group(groups[catPassed]),
 		Queued:           group(groups[catQueued]),
 		Cancelled:        group(groups[catCancelled]),
 		Skipped:          group(groups[catSkipped]),
-		FailingChecks:    failingChecks,
 		ConcludedRuns:    concludedRuns,
 	}
+	seen := observed(s, view)
+	sum.reportRuns(s, seen)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {
@@ -192,7 +195,26 @@ func SummaryOf(s State) Summary {
 	if s.EmittedCount > 0 {
 		sum.SupersededSettlement = "true"
 	}
-	return sum
+	return sum, seen.runs, view.runs
+}
+
+func (s *Summary) reportRuns(st State, view runView) {
+	runs := view.runs
+	s.CheckRunDetails = runDetails(st, runs)
+	s.SupersededRunIDs = nil
+	for _, id := range view.superseded {
+		s.SupersededRunIDs = append(s.SupersededRunIDs, uint64(id))
+	}
+	s.RunCounts = countsOf(s.CheckRunDetails)
+	s.FailingChecks = make([]FailingCheck, 0)
+	for _, run := range runs {
+		if !run.unresolved && classify(*run.Check) == catFailed {
+			s.FailingChecks = append(s.FailingChecks, FailingCheck{Name: run.Name, URL: run.URL})
+		}
+	}
+	slices.SortFunc(s.FailingChecks, func(a, b FailingCheck) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.URL, b.URL))
+	})
 }
 
 func group(names []string) StatusGroup {

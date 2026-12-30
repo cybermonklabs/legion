@@ -192,7 +192,7 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 		own := run(100, row.app, "failure", completed)
 		foreign := run(101, "15368", "success", completed.Add(time.Minute))
 		head := contracts.CIHead{Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA}
-		if _, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{own, foreign}); err != nil {
+		if _, err := writer.RecordHeadRuns(t.Context(), head, cirecord.HeadListing{Runs: []contracts.CIObservation{own, foreign}}); err != nil {
 			t.Fatalf("record App %s's %s run beside another App's newer run: %v", row.app, row.name, err)
 		}
 		entry, err := bucket.Get(cirecord.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))
