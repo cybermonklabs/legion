@@ -91,10 +91,8 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				edit.Payload["parent"] = nil
 				history = []busEvent{first, second, todo, edit}
 			}
-			if !tc.fresh {
-				for _, event := range history {
-					r.store(event)
-				}
+			for _, event := range history {
+				r.store(event)
 			}
 			r.board.show(key, "todo")
 			revision := history[len(history)-1].Seq
@@ -124,11 +122,6 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 					return true
 				}
 				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
-					if tc.fresh {
-						t.Errorf("fresh queued todo made an unnecessary history request: %s", req.URL)
-						_ = json.NewEncoder(w).Encode([]json.RawMessage{})
-						return true
-					}
 					revision, err := strconv.ParseInt(after, 10, 64)
 					if err != nil {
 						t.Errorf("invalid event page cursor %q: %v", after, err)

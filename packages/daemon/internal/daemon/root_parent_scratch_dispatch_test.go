@@ -218,34 +218,41 @@ func TestAnEditThatLinksARootPassesNoUnseenVerifiedClose(t *testing.T) {
 	}
 }
 
-func TestASessionsTodoResumesNoRootUnderAParentOfItsProject(t *testing.T) {
+func TestASessionsTodoResumesARootOnlyUnderATaskOfAnotherProject(t *testing.T) {
 	t.Parallel()
-	const root = "LEGION-430"
-	parent := "LEGION-431"
+	const root, own, other = "LEGION-430", "LEGION-431", "ACME-2"
 	for _, tc := range []struct {
-		name  string
-		mover dispatch.Actor
-		held  string
+		name   string
+		parent string
+		bound  bool
+		mover  dispatch.Actor
+		held   string
 	}{
-		{name: "the session that parked the root", mover: nativeManager, held: root},
-		{name: "control: a person", mover: nativePerson},
+		{name: "a task of its own project binds the root", parent: own, bound: true, mover: nativeManager, held: root},
+		{name: "a plain parent of its own project", parent: own, mover: nativeManager, held: root},
+		{name: "a plain parent of another project", parent: other, mover: nativeManager, held: root},
+		{name: "control: a task of another project binds the root", parent: other, bound: true, mover: nativeManager},
+		{name: "control: a person under a plain parent of another project", parent: other, mover: nativePerson},
+		{name: "control: a person under a task of its own project", parent: own, bound: true, mover: nativePerson},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: root, Parent: &parent, Title: root, Phase: phase.Implementing, Generation: 1, Status: "backlog",
+				Project: "LEGION", Tree: root, Parent: &tc.parent, Title: root, Phase: phase.Implementing, Generation: 1, Status: "backlog",
 				DispatchStatus: "backlog", Rank: "A", LastDispatchSeq: 2, HandedOver: true})
 			if _, err := pool.Exec(ctx, `update issues set stopped_by = key, stop_actor = $2, stop_seq = 2 where key = $1`,
 				root, record.StopActorOf(nativeManager.Kind, nativeManager.ID, false)); err != nil {
 				t.Fatalf("seed the session's stop of %s: %v", root, err)
 			}
 			board := &nativeStopBoard{events: map[int64]json.RawMessage{
-				1003: nativeStatusMove(root, 3, tc.mover, "todo", map[string]any{"parent": parent}),
+				1003: nativeStatusMove(root, 3, tc.mover, "todo", map[string]any{"parent": tc.parent}),
 			}}
-			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 3,
-				Parent: &dispatch.WorkflowTaskReference{Issue: parent}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 3}
+			if tc.bound {
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: tc.parent, TaskKey: "default/work"}
+			}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
@@ -383,10 +390,7 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 				}, row: dispatch.Issue{Key: root, Project: "LEGION", Title: root, Status: "in_progress",
 					HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/widgets"}}
 				show := func(seq int64, status, under string) {
-					snapshot.Revision, snapshot.Status, snapshot.Parent = seq, status, nil
-					if under != "" {
-						snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: under}
-					}
+					snapshot.Revision, snapshot.Status = seq, status
 					board.row.LastSeq, board.row.Status, board.row.Parent = seq, status, record.ParentOf(under)
 				}
 				var queue *taskIssueQueue
@@ -832,10 +836,6 @@ func (r *parentRootOrderRig) show(seq int64) {
 	}
 	issue := fact.(intake.DispatchIssue)
 	r.snapshot.Revision, r.snapshot.Status, r.snapshot.Labeled = seq, issue.Status, issue.HandedOver
-	r.snapshot.Parent = nil
-	if issue.Parent != "" {
-		r.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.Parent}
-	}
 	for i := range r.board.listed {
 		if r.board.listed[i].Key == writeChild {
 			r.board.listed[i].Status, r.board.listed[i].LastSeq, r.board.listed[i].Parent = issue.Status, seq, record.ParentOf(issue.Parent)
@@ -962,27 +962,29 @@ func (r *parentRootOrderRig) resumed(todo, cursor int64, parent string) {
 }
 
 func TestNativeIndependentRootOrderedCatchUp(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		id        string
+		name      string
 		todoFirst bool
 		parent    string
 		metadata  bool
 		schedule  string
 	}{
-		{id: "P1", todoFirst: true, schedule: "in-order"},
-		{id: "P2", todoFirst: true, schedule: "reverse"},
-		{id: "P3", todoFirst: true, schedule: "listing"},
-		{id: "P4", todoFirst: true, schedule: "later-restart"},
-		{id: "P5", schedule: "in-order"},
-		{id: "P6", schedule: "reverse"},
-		{id: "P7", schedule: "listing"},
-		{id: "P8", schedule: "listing-restart"},
-		{id: "P9", todoFirst: true, parent: "CAPTURE-872", schedule: "reverse"},
-		{id: "P10", parent: "CAPTURE-872", schedule: "reverse"},
-		{id: "P11", todoFirst: true, parent: writeRoot, metadata: true, schedule: "reverse"},
-		{id: "P12", todoFirst: true, parent: writeRoot, metadata: true, schedule: "listing"},
+		{name: "the todo and then the unlink are each delivered in order", todoFirst: true, schedule: "in-order"},
+		{name: "the unlink is delivered before the todo that precedes it", todoFirst: true, schedule: "reverse"},
+		{name: "a listing shows the unlink and the todo that precedes it", todoFirst: true, schedule: "listing"},
+		{name: "the unlink is delivered before the todo, then a restart and a listing", todoFirst: true, schedule: "later-restart"},
+		{name: "the unlink and then the todo are each delivered in order", schedule: "in-order"},
+		{name: "the todo is delivered before the unlink that precedes it", schedule: "reverse"},
+		{name: "a listing shows the todo and the unlink that precedes it", schedule: "listing"},
+		{name: "the listing at boot shows the todo and the unlink that precedes it", schedule: "listing-restart"},
+		{name: "a move to another parent is delivered before the todo that precedes it", todoFirst: true, parent: "CAPTURE-872", schedule: "reverse"},
+		{name: "the todo is delivered before the move to another parent that precedes it", parent: "CAPTURE-872", schedule: "reverse"},
+		{name: "a title edit is delivered before the todo that precedes it", todoFirst: true, parent: writeRoot, metadata: true, schedule: "reverse"},
+		{name: "a listing shows a title edit and the todo that precedes it", todoFirst: true, parent: writeRoot, metadata: true, schedule: "listing"},
 	} {
-		t.Run(tc.id, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			parentChanged := "parent"
 			if tc.metadata {
 				parentChanged = "title"
@@ -1068,19 +1070,23 @@ func TestNativeIndependentRootOrderedCatchUp(t *testing.T) {
 }
 
 func TestNativeIndependentRootOrderedAuthorityBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		id      string
-		actor   dispatch.Actor
-		changed []string
+		name       string
+		actor      dispatch.Actor
+		changed    []string
+		controller bool
 	}{
-		{id: "B5", actor: nativeManager, changed: []string{"status"}},
-		{id: "B6", actor: dispatch.Actor{Kind: "session", ID: "ses-controller"}, changed: []string{"status"}},
-		{id: "B7", actor: nativePerson, changed: []string{"title"}},
-		{id: "B11", actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, changed: []string{"status"}},
+		{name: "a session's todo resumes nothing until a person's todo", actor: nativeManager, changed: []string{"status"}},
+		{name: "a controller's todo resumes nothing until a person's todo", actor: nativeController, changed: []string{"status"}, controller: true},
+		{name: "a person's title edit at todo resumes nothing until a person's todo", actor: nativePerson, changed: []string{"title"}},
+		{name: "the daemon's own todo that no person asked for resumes nothing until a person's todo",
+			actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, changed: []string{"status"}},
 	} {
-		t.Run(tc.id, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			first := parentRootOrderMove(3, tc.actor, "todo", writeRoot, tc.changed...)
-			if tc.id == "B6" {
+			if tc.controller {
 				first = nativeStatusMove(writeChild, 3, tc.actor, "todo", map[string]any{"parent": writeRoot, "rank": "B",
 					"status_role": "controller", "changed": tc.changed})
 			}
@@ -1111,7 +1117,8 @@ func TestNativeIndependentRootOrderedAuthorityBoundaries(t *testing.T) {
 			r.resumed(5, 5, writeRoot)
 		})
 	}
-	t.Run("B4", func(t *testing.T) {
+	t.Run("an unreadable todo and a stop that lands during the replay each spend no event", func(t *testing.T) {
+		t.Parallel()
 		r := newParentRootOrderRig(t, []json.RawMessage{
 			parentRootOrderMove(3, nativePerson, "todo", writeRoot, "status"),
 			parentRootOrderMove(4, nativePerson, "todo", "", "parent"),
@@ -1190,7 +1197,8 @@ func TestNativeIndependentRootOrderedAuthorityBoundaries(t *testing.T) {
 		}
 		assertConcurrentHold()
 	})
-	t.Run("B8", func(t *testing.T) {
+	t.Run("a park after the todo holds the root when the later unlink is delivered first", func(t *testing.T) {
+		t.Parallel()
 		r := newParentRootOrderRig(t, []json.RawMessage{
 			parentRootOrderMove(3, nativePerson, "todo", writeRoot, "status"),
 			parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status"),
@@ -1217,7 +1225,9 @@ func TestNativeIndependentRootOrderedAuthorityBoundaries(t *testing.T) {
 }
 
 func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
-	t.Run("listing-entry", func(t *testing.T) {
+	t.Parallel()
+	t.Run("a listing recovers the daemon's interrupted todo once", func(t *testing.T) {
+		t.Parallel()
 		r := newParentRootOrderRig(t, []json.RawMessage{
 			parentRootOrderMove(3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "todo", writeRoot, "status"),
 			parentRootOrderMove(4, nativePerson, "todo", "", "parent"),
@@ -1257,9 +1267,17 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 			t.Fatalf("listing recovery consumed a synthetic own-write event: processed=%t error=%v", applied[id], err)
 		}
 	})
-	for _, route := range []string{"B9", "B10"} {
-		t.Run(route, func(t *testing.T) {
-			t.Run("own-write-readable-prefix", func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		listed bool
+	}{
+		{name: "a parent edit recovers the daemon's interrupted todo"},
+		{name: "a listed todo of the stopped root recovers the daemon's interrupted todo", listed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("a readable park before an unavailable page holds the root and spends nothing", func(t *testing.T) {
+				t.Parallel()
 				events := []json.RawMessage{
 					parentRootOrderMove(3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "todo", writeRoot, "status"),
 					parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status"),
@@ -1299,7 +1317,7 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 				r.w.dispatch = &parentRootPagedOwnWriteBoard{Client: r.board,
 					history: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)}
 				catchUp := func() error {
-					if route == "B9" {
+					if !tc.listed {
 						fact, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, r.board.logs[writeChild][203])
 						if err != nil {
 							t.Fatal(err)
@@ -1313,14 +1331,14 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 				err := catchUp()
 				finish()
 				var waiting *intake.RetryLater
-				if route == "B9" && !errors.As(err, &waiting) || route == "B10" && err != nil {
+				if !tc.listed && !errors.As(err, &waiting) || tc.listed && err != nil {
 					t.Fatalf("an active writer did not retain its existing wait: %v", err)
 				}
 				r.held(2, 2, writeRoot)
 				err = catchUp()
 				var refusal *dispatch.Error
-				if route == "B9" && (!errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable) ||
-					route == "B10" && err != nil {
+				if !tc.listed && (!errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable) ||
+					tc.listed && err != nil {
 					t.Fatalf("own-write catch-up returned %v, want the route's existing later-page failure handling", err)
 				}
 				r.held(2, 4, writeRoot)
@@ -1351,7 +1369,7 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 			}
 			r.show(4)
 			recover := func() error {
-				if route == "B9" {
+				if !tc.listed {
 					return r.queue.applyRootParent(t.Context(), r.snapshot, intake.IssueHint{
 						Issue: writeChild, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true})
 				}
@@ -1429,8 +1447,13 @@ func (b *parentRootPagedOwnWriteBoard) EventsPage(ctx context.Context, key strin
 }
 
 func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
-	for _, id := range []string{"B1", "B2", "B3"} {
-		t.Run(id, func(t *testing.T) {
+	t.Parallel()
+	const parked = "a closed period with no todo after it stays unsettled"
+	const missingFailure = "an unavailable failure keeps the closed period from settling"
+	const failedReads = "a failed history read and a failed todo read each keep the closed period from settling"
+	for _, name := range []string{parked, missingFailure, failedReads} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			const retained, retracted = "44bd3c8a-265d-4a38-9331-f85e15c5f301", "44bd3c8a-265d-4a38-9331-f85e15c5f302"
 			result := func(seq int64, kind, receipt string) json.RawMessage {
 				return issueEvent(writeChild, seq, kind, nativePerson, map[string]any{"issue": writeChild, "check_issue": writeChild,
@@ -1438,7 +1461,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 					"commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"})
 			}
 			finalParent := ""
-			if id == "B3" {
+			if name == failedReads {
 				finalParent = "CAPTURE-872"
 			}
 			events := []json.RawMessage{
@@ -1450,7 +1473,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 				parentRootOrderMove(8, nativePerson, "backlog", finalParent, "parent"),
 				parentRootOrderMove(9, nativePerson, "todo", finalParent, "status"),
 			}
-			if id == "B3" {
+			if name == failedReads {
 				events[5] = nativeStatusMove(writeChild, 8, nativePerson, "backlog", map[string]any{
 					"parent": finalParent, "rank": "B", "changed": []string{"parent", "external_links"},
 					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/8", "kind": "url"}},
@@ -1460,11 +1483,11 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/9", "kind": "url"}},
 				})
 			}
-			if id == "B1" {
+			if name == parked {
 				events = events[:len(events)-1]
 			}
 			r := newParentRootOrderRig(t, events)
-			if id == "B3" {
+			if name == failedReads {
 				seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 					return records.ReplacePullRequestLinks(ctx, tx, writeChild,
 						[]record.PullRequestLink{{Issue: writeChild, Repo: "acme/widgets", Number: 8}})
@@ -1472,7 +1495,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 			}
 			assertLinks := func() {
 				t.Helper()
-				if id != "B3" {
+				if name != failedReads {
 					return
 				}
 				links, err := store.ReadOnly(t.Context(), r.w.pool, "read the recovered root's pull-request links",
@@ -1487,13 +1510,13 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 				}
 			}
 			revision := int64(9)
-			if id == "B1" {
+			if name == parked {
 				revision = 8
 			}
 			r.show(revision)
 			transport := errors.New("the next exact history read lost its transport")
-			switch id {
-			case "B1":
+			switch name {
+			case parked:
 				r.board.pageRead = func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
 					if after >= 7 {
 						return dispatch.EventPage{}, transport
@@ -1541,14 +1564,14 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 				r.reconstruct()
 				replay()
 				return
-			case "B2":
+			case missingFailure:
 				r.board.missingResult = true
 				_ = r.deliver(revision)
 				r.held(2, 7, writeRoot)
 				if r.marks(revision) {
 					t.Fatal("unreadable closed history spent the triggering event")
 				}
-			case "B3":
+			case failedReads:
 				r.board.historyErr = errors.New("the exact closed period is unavailable")
 				if err := r.deliver(revision); !errors.Is(err, r.board.historyErr) {
 					t.Fatalf("the failed first page returned %v, want the read error", err)
@@ -1600,7 +1623,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 			if err := r.deliver(revision); err != nil {
 				t.Fatal(err)
 			}
-			if id == "B3" {
+			if name == failedReads {
 				r.listing()
 				r.release()
 				r.reconstruct()
@@ -1614,6 +1637,7 @@ func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
 }
 
 func TestAnIndependentRootsSafetyHoldLeavesItsSourceFenceForSettledReplay(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		actor      dispatch.Actor
@@ -1627,6 +1651,7 @@ func TestAnIndependentRootsSafetyHoldLeavesItsSourceFenceForSettledReplay(t *tes
 		{name: "a person's label removal", actor: nativePerson, unlabel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			status, changed := "backlog", "status"
 			fields := map[string]any{"parent": writeRoot}
 			if tc.unlabel {
@@ -1737,6 +1762,7 @@ func TestAnIndependentRootsSafetyHoldLeavesItsSourceFenceForSettledReplay(t *tes
 }
 
 func TestNativeIndependentRootMaskedParentKeepsOriginalTodo(t *testing.T) {
+	t.Parallel()
 	r := newParentRootOrderRig(t, nil)
 	putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild,
 		Phase: phase.Admitted, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B",

@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"sync/atomic"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -27,7 +30,9 @@ import (
 // source of the stop, its working claim is released with the release row fencing older starts, and
 // the (recipient, source, sequence) fence holds the source's sequence. A redelivery of the same
 // event and a replay of the same source sequence under another event, after a resume, change
-// nothing; a newer stop of the same source, the control, stops the recipient again.
+// nothing; a newer stop of the same source, the control, stops the recipient again. The first
+// notice arrives while Dispatch cannot serve the recipient's history: the worker acknowledges it,
+// takes nothing and owes a read, and that read takes the stop once the history is served.
 func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(t *testing.T) {
 	t.Parallel()
 	const source = "OTHER-1"
@@ -42,13 +47,37 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 			string(worker), r.project, key, string(claim.RoleImplementer))
 		return err
 	})
-	var revision atomic.Int64
+	var mu sync.Mutex
+	var history []json.RawMessage
+	var revision int64
+	served := false
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
 		if cutoverSnapshot(req, key) {
-			writeCutoverSnapshot(t, w, r.cfg.Project, key, revision.Load())
+			writeCutoverSnapshot(t, w, r.cfg.Project, key, revision)
 			return true
 		}
-		return false
+		after := req.URL.Query().Get("after")
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+key+"/events" || after == "" || !served {
+			return false
+		}
+		cursor, err := strconv.ParseInt(after, 10, 64)
+		if err != nil {
+			t.Errorf("invalid event page cursor %q: %v", after, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		page, err := storedEventsPage(key, cursor, history)
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if page.Events == nil {
+			page.Events = []json.RawMessage{}
+		}
+		_ = json.NewEncoder(w).Encode(page.Events)
+		return true
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -64,11 +93,15 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
 	defer consumers.Close()
 
-	stop := func(seq, bySeq int64) busEvent {
-		event := r.event(key, intake.StopReachedEventType, seq, busPerson, map[string]any{"by": source, "by_seq": bySeq, "cause": "backlog"})
+	keep := func(event busEvent) busEvent {
+		mu.Lock()
+		defer mu.Unlock()
 		r.store(event)
-		revision.Store(seq)
+		history, revision = append(history, event.raw()), event.Seq
 		return event
+	}
+	stop := func(seq, bySeq int64) busEvent {
+		return keep(r.event(key, intake.StopReachedEventType, seq, busPerson, map[string]any{"by": source, "by_seq": bySeq, "cause": "backlog"}))
 	}
 	deliver := func(event busEvent) {
 		t.Helper()
@@ -87,6 +120,17 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 
 	first := stop(2, 14)
 	deliver(first)
+	if got := r.recorded(key).StoppedBy; got != "" || r.processed(first.ID) || !queue.owesRetry() {
+		t.Fatalf("the notice of a root whose history Dispatch does not serve left it stopped by %q, processed %t, retry owed %t; want nothing taken and one read owed",
+			got, r.processed(first.ID), queue.owesRetry())
+	}
+	mu.Lock()
+	served = true
+	mu.Unlock()
+	queue.retry(ctx)
+	testwait.Eventually(t, "the read owed after the acknowledged notice to take the stop", func() bool {
+		return r.processed(first.ID)
+	})
 	if got := r.recorded(key).StoppedBy; got != source {
 		t.Fatalf("the native issue worker took %s's stop of %s and left it stopped by %q, want %s", source, key, got, source)
 	}
@@ -108,6 +152,7 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 
 	// The recipient's person resumed it and it runs again: only the stop fence can now tell a replay
 	// of the stop already applied from a stop not yet seen.
+	keep(r.issueUpdated(key, "todo", 3))
 	r.seed("the resume of "+key, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set stopped_by = '', status = 'in_progress', phase = $2 where key = $1`, key, string(phase.Implementing))
 		return err

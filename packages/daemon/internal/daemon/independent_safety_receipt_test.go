@@ -161,6 +161,7 @@ func (r *parentRootOrderRig) requirePendingTodo(asker record.OwnWriteAsker) {
 }
 
 func TestAnIndependentRootsSafetyHoldHonorsExistingDescendantReceipts(t *testing.T) {
+	t.Parallel()
 	const resumed, untouched = "CAPTURE-874", "CAPTURE-875"
 	const resumedRoot, closedRoot = "CAPTURE-876", "CAPTURE-877"
 	const resumedBelow, untouchedBelow = "CAPTURE-878", "CAPTURE-879"
@@ -178,6 +179,7 @@ func TestAnIndependentRootsSafetyHoldHonorsExistingDescendantReceipts(t *testing
 		{name: "a person's label removal", actor: nativePerson, unlabel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			status, changed := "backlog", "status"
 			fields := map[string]any{"parent": writeRoot}
@@ -480,6 +482,7 @@ func TestAManagingParentsParkReleasesTheIndependentRootItLeavesUnmarked(t *testi
 }
 
 func TestASafetyParkReleasesAnUntouchedDescendantOfAnAlreadyHeldRoot(t *testing.T) {
+	t.Parallel()
 	const resumed, untouched = "CAPTURE-874", "CAPTURE-875"
 	todo := parentRootOrderMove(3, nativePerson, "todo", writeRoot, "status")
 	park := parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status")

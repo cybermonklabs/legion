@@ -51,6 +51,7 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 		listedAt   int64
 		stop       int64
 		statusOnly bool
+		unlinked   bool
 	}{
 		{name: "the unlink's event finds the stop of a linked root", parent: writeRoot, missed: []json.RawMessage{notice(2)}, stop: 2},
 		{name: "the unlink's event finds a missed link and its stop", missed: []json.RawMessage{link, notice(3)}, stop: 3},
@@ -59,6 +60,9 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 		{name: "a status-only todo first shows the missed link and stop", missed: []json.RawMessage{
 			link, notice(3), parentRootOrderMove(4, nativeManager, "backlog", writeRoot, "status"),
 		}, stop: 3, statusOnly: true},
+		{name: "a later edit finds a stop between a missed link and its unlink", missed: []json.RawMessage{
+			link, notice(3), parentRootOrderMove(4, nativePerson, "todo", "", "parent"),
+		}, stop: 3, unlinked: true},
 		{name: "control: the unlink's event finds an edit", parent: writeRoot, missed: []json.RawMessage{edit(2)}},
 		{name: "control: a listing passes an edit", parent: writeRoot, missed: []json.RawMessage{edit(2)}, listedAt: 3},
 	} {
@@ -67,6 +71,9 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 			unlink := int64(len(tc.missed) + 2)
 			parent := ""
 			last := parentRootOrderMove(unlink, nativePerson, "todo", parent, "parent")
+			if tc.unlinked {
+				last = parentRootOrderMove(unlink, nativePerson, "todo", parent, "title")
+			}
 			if tc.statusOnly {
 				parent = writeRoot
 				last = nativeStatusMove(writeChild, unlink, nativeController, "todo",
@@ -163,10 +170,6 @@ func TestAFreshLinkedRootRecoversItsMissedStopBeforeUnlinking(t *testing.T) {
 func TestAFreshParentlessRootIsListedWithoutItsHistory(t *testing.T) {
 	t.Parallel()
 	r := newFreshRootOrderRig(t, "", parentRootOrderMove(2, nativePerson, "todo", "", "title"))
-	r.board.pageRead = func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
-		t.Errorf("a parentless fresh root read the history of %s after %d", key, after)
-		return dispatch.EventPage{}, errors.New("the history of a parentless fresh root is not served")
-	}
 	r.show(2)
 	if err := r.deliver(2); err != nil {
 		t.Fatal(err)
@@ -175,8 +178,13 @@ func TestAFreshParentlessRootIsListedWithoutItsHistory(t *testing.T) {
 		got.Generation != 1 || got.HandoutSeq != 0 || r.starts() != 0 {
 		t.Fatalf("the fresh parentless event changed admission custody before listing: %+v, starts=%d", got, r.starts())
 	}
+	before := r.board.logReads[writeChild]
+	r.board.pageRead = func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		t.Errorf("the listing of a parentless fresh root read the history of %s after %d", key, after)
+		return dispatch.EventPage{}, errors.New("the listing reads no history of a parentless fresh root")
+	}
 	r.listingRead()
-	if got, reads := readIssue(t, r.w.pool, writeChild), r.board.logReads[writeChild]; got.LastDispatchSeq != 2 || got.StoppedBy != "" || reads != 0 {
+	if got, reads := readIssue(t, r.w.pool, writeChild), r.board.logReads[writeChild]-before; got.LastDispatchSeq != 2 || got.StoppedBy != "" || reads != 0 {
 		t.Fatalf("listed root = %+v after %d reads of its log, want it unheld at cursor 2 with no read", got, reads)
 	}
 }

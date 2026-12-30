@@ -78,8 +78,7 @@ func TestALinkedIndependentRootsRecoveredReadmissionPassesItsProcessGate(t *test
 				Status: "todo", DispatchStatus: "todo", HandedOver: true, ClosedOnChecksAt: &closedAt,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 			board := &readmissionLaunchBoard{eventLogDispatch: &eventLogDispatch{logs: map[string][]json.RawMessage{}},
-				snapshot: dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Revision: 9, Open: true, Labeled: true, Status: "todo",
-					Parent: &dispatch.WorkflowTaskReference{Issue: parent}}}
+				snapshot: dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Revision: 9, Open: true, Labeled: true, Status: "todo"}}
 			if tc.event != nil {
 				board.logs[key] = []json.RawMessage{tc.event()}
 				board.snapshot.Revision = 10
