@@ -55,6 +55,7 @@ import {
   resolveComment,
   retractCheckResult,
 } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
 import {
   expectStillOnBody,
@@ -255,7 +256,8 @@ function zoomMisplaced(page: Page): Promise<string[]> {
       const wrong: string[] = [];
       const line = element.parentElement
         ?.querySelector("[data-crumb]")
-        ?.parentElement?.getBoundingClientRect();
+        ?.closest("p")
+        ?.getBoundingClientRect();
       if (line === undefined) wrong.push("no crumb line is drawn");
       else if (line.top < top - 1) {
         wrong.push(
@@ -2732,13 +2734,12 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(0);
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
-      const line = first?.parentElement?.getBoundingClientRect();
-      const style = first === undefined ? null : getComputedStyle(first);
+      const line = first?.closest("p");
       const crumbBox = first?.getBoundingClientRect();
       return {
         heights: all.map((crumb) => crumb.getBoundingClientRect().height),
-        line: line?.height ?? Number.NaN,
-        oneLine: [...(first?.parentElement?.children ?? [])].every((element) => {
+        line: line?.getBoundingClientRect().height ?? Number.NaN,
+        oneLine: [...(line?.children ?? [])].every((element) => {
           const box = element.getBoundingClientRect();
           return (
             crumbBox !== undefined &&
@@ -2746,23 +2747,13 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
             box.bottom <= crumbBox.bottom + 1
           );
         }),
-        oneLineTall:
-          style === null
-            ? Number.NaN
-            : Number.parseFloat(style.lineHeight) +
-              Number.parseFloat(style.paddingTop) +
-              Number.parseFloat(style.paddingBottom),
       };
     });
     for (const [index, height] of drawn.heights.entries()) {
       expect(
         height,
-        `crumb ${index + 1} is a 44 px control box, not a word in a line of text`
-      ).toBeLessThan(44);
-      expect(
-        height,
-        `crumb ${index + 1} is shorter than WCAG 2.2's 24 px target`
-      ).toBeGreaterThanOrEqual(24);
+        `crumb ${index + 1} is shorter than a finger's ${PRESS_SQUARE} px target`
+      ).toBeGreaterThanOrEqual(PRESS_SQUARE);
     }
     expect(
       drawn.oneLine,
@@ -2770,8 +2761,8 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(true);
     expect(
       drawn.line,
-      `the crumb line is taller than one line of a crumb's words and its padding, ${drawn.oneLineTall} px`
-    ).toBeLessThanOrEqual(drawn.oneLineTall + 1);
+      "the crumb line is taller than the press square of one line of crumbs"
+    ).toBeLessThanOrEqual(PRESS_SQUARE + 1);
     await assertPageFits(page);
 
     await page.setViewportSize({ height: 664, width: 390 });
