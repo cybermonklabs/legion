@@ -43,12 +43,7 @@ func invocationSender(t *testing.T, handler http.Handler, invocation string) fun
 func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {
 	t.Helper()
 	named := map[string]string{}
-	for _, step := range apitest.DecodeBody[struct {
-		Steps []struct {
-			Key, State string
-			Status     *int
-		}
-	}](t, response).Steps {
+	for _, step := range apitest.DecodeBody[apitest.InvocationReadForTest](t, response).Steps {
 		code := 0
 		if step.Status != nil {
 			code = *step.Status

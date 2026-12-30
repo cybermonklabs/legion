@@ -108,7 +108,8 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A write that a route makes: can a repeat of the request make it twice and do harm?
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
     A statement on the pool itself marks no key.
-    A write outside the database, such as a call to the secrets broker, calls `beforeOutsideWrite` first, and `outsideWriteMayStand` once it can have changed something.
+    A write outside the database, such as a call to the secrets broker, calls `beforeOutsideWrite` first.
+    Where a stored refusal can follow a write that may have landed, the route calls `outsideWriteMayStand` before that refusal.
 
   - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
