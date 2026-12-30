@@ -1,0 +1,14 @@
+# nats-level-write-deadline-too-long: the hub chart renders write_deadline above ten seconds.
+# package: ./infra/gcp/
+# must fail: TestClusteredHubChartPassesTheClosedLimitCheck
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -328,7 +328,7 @@
+ 			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+ 		},
+ 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
++		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf), "write_deadline": pulumi.String("11s")},
+ 	}
+ 	if websocket != nil {
+ 		config["websocket"] = websocket

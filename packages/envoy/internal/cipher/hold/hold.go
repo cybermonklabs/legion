@@ -28,7 +28,7 @@ var (
 
 const askTimeout = 3 * time.Second
 
-const readReserve = 500 * time.Millisecond
+const readReserve = 900 * time.Millisecond
 
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")
 

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -11,14 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
-
-// PodReader reads the pods the agents' sessions run in (podview.Reader).
-type PodReader interface {
-	Bindings(context.Context) (map[string]podview.Binding, error)
-	Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error)
-}
 
 type agentPodRow struct {
 	SessionID        string   `json:"session_id"`
@@ -40,18 +35,18 @@ type agentPodRow struct {
 }
 
 type agentPodsQuery struct {
-	pageQuery
-	ID []string `query:"id"`
+	core.PageQuery `dispatch:"private"`
+	ID             []string `query:"id"`
 }
 
 func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[agentPodsQuery](r)
-	if err := checkAgentStatesQuery(agentStatesQuery{pageQuery: query.pageQuery, ID: query.ID}); err != nil {
-		s.writeHandlerError(w, r, err)
+	query := core.V2Query[agentPodsQuery](r)
+	if err := checkAgentStatesQuery(agentStatesQuery{PageQuery: query.PageQuery, ID: query.ID}); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if s.deps.PodView == nil {
-		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
+	if s.Deps.PodView == nil {
+		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	listed, ok := s.rosterSessions(w, r)
@@ -71,7 +66,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	}
 	visibility, err := s.agentRosterVisibility(r.Context(), ids, true)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if visibility.bindingErr != nil && len(visibility.seen) > 0 {
@@ -79,7 +74,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(visibility.bindingErr, podview.ErrNoLocations) {
 			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
 		}
-		writeError(w, r, apicode.PodViewUnavailable, message)
+		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
 	sessions := make([]podview.Session, 0, len(visibility.seen))
@@ -89,21 +84,21 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(sessions) == 0 {
-		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
+		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
-	readings, err := s.deps.PodView.Read(r.Context(), sessions)
+	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
-		s.log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", "error", err)
-		writeError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
+		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", "error", err)
+		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
 		return
 	}
 	rows := make([]agentPodRow, 0, len(readings))
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"
@@ -114,7 +109,7 @@ func agentPodRowOf(reading podview.Reading) agentPodRow {
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
-		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: timestampPtr(reading.LastTurnAt),
+		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
 	}
 	if !reading.SpendReadAt.IsZero() {
@@ -130,7 +125,7 @@ func podReadTime(at time.Time) *string {
 	if at.IsZero() {
 		return nil
 	}
-	return timestampPtr(&at)
+	return apiform.TimestampPtr(&at)
 }
 
 var agentPodsDescription = "The pod of each named session that runs in one, for the Agents page: each session whose id an id " +

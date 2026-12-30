@@ -24,9 +24,9 @@ body: |-
   GraphQL lanes open where their reads run, the bulk lane on `worker` and the targeted lane on
   `api` and `worker`; the health retirement allowance counts in every process. With
   the delivery resume's lease counted, `store.LeasePoolSize` is
-  50, and a process running `all` at the default pool sizes opens up to 142
+  51, and a process running `all` at the default pool sizes opens up to 143
   connections to Postgres (`store.ConnectionsPerProcess`); envoy-infra's
-  `dispatchConnectionsPerPod` is 142 to match. A CI test lane needs 1,167
+  `dispatchConnectionsPerPod` is 143 to match. A CI test lane needs 1,175
   connections, under CI's ceiling of 1,255, and the worker image's test Postgres allows as many. Each pass of the maintenance sweep and of the delivery resume
   starts no statement, round or send after one interval, and each delete of the four sweeps
   removes at most 1,000 rows. Once another process has taken the lease of the merge window

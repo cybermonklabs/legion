@@ -61,6 +61,8 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			breakOff(w, r, failure.cut)
+		case failure.answer != nil:
+			tokenRefusal(w, failure.status, failure.answer)
 		case failure.code == "":
 			http.Error(w, http.StatusText(failure.status), failure.status)
 		default:

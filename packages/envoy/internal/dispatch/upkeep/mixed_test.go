@@ -170,9 +170,13 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 
 	md, blocks, err := f.documents.TextWithBlocks(t.Context(), issue.PrimaryArtifactID)
 	must(t, err)
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, blocks))
+	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
 	must(t, tx.Commit(t.Context()))
 	name := textAt(t, f, `select name from artifacts where id=$1`, issue.PrimaryArtifactID)
 	var input []itemblocks.WindowBlock

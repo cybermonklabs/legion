@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,14 +19,6 @@ func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]stri
 
 func threadLoginsQuery(param string) string {
 	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid`
-}
-
-func issueLoginsQuery(param string) string {
-	return `
-		select coalesce(array_agg(distinct u.login order by u.login), '{}')
-		from user_threads u
-		where u.thread_id in (select a.id from asks a where a.issue_key = ` + param + ` and a.state = 'open')
-	`
 }
 
 type Logins struct {
@@ -50,8 +43,16 @@ func ThreadLoginsOf(threadID string) *Logins {
 	return &Logins{query: threadLoginsQuery, key: threadID}
 }
 
-func IssueLoginsOf(issueKey string, also ...string) *Logins {
-	return &Logins{query: issueLoginsQuery, key: issueKey, also: also}
+// IssueLoginsOf are the people in the threads of the open asks of an issue. openAsks is a select,
+// to stand in a FROM, of the id and the issue_key of each open ask.
+func IssueLoginsOf(openAsks, issueKey string, also ...string) *Logins {
+	return &Logins{key: issueKey, also: also, query: func(param string) string {
+		return `
+		select coalesce(array_agg(distinct u.login order by u.login), '{}')
+		from user_threads u
+		where u.thread_id in (select a.id from ` + openAsks + ` a where a.issue_key = ` + param + `)
+	`
+	}}
 }
 
 func withThreadLogins(payload any, logins []string) (any, error) {
@@ -73,4 +74,21 @@ func withThreadLogins(payload any, logins []string) (any, error) {
 		return typed, nil
 	}
 	return nil, fmt.Errorf("event payload %T names no thread_logins", payload)
+}
+
+// MovedLogins adds to logins each person that a write moved something from or to, in the order of
+// their logins.
+func MovedLogins(logins []string, moved ...string) []string {
+	if logins == nil {
+		logins = []string{}
+	}
+	for _, person := range moved {
+		login := model.CanonicalLogin(person)
+		if login == "" || slices.Contains(logins, login) {
+			continue
+		}
+		logins = append(logins, login)
+	}
+	slices.Sort(logins)
+	return logins
 }

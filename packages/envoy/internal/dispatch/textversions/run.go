@@ -28,10 +28,6 @@ const holdRenew = 5 * time.Second
 // it at boot; releaseBound cuts any longer Config.ReleaseTimeout to it.
 const MaxReleaseTimeout = holdRenew
 
-// holdOptions match the delivery intakes (delivery.intakeHoldTTL, delivery.intakeHoldRenew and
-// delivery.intakeHoldMargin). TTL is measured on the database's clock from the last renewal.
-// The holder stops writing at the loss margin before the row expires; Renew also bounds the
-// take and release statements.
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
 
 // ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
@@ -39,9 +35,6 @@ var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Marg
 const ShortTestHoldRenewal = 2 * time.Second
 
 const (
-	// standbyRetry is the interval between attempts without a wake. A dead holder is replaced
-	// within holdOptions.TTL plus standbyRetry of its last renewal, assuming the store responds.
-	// A missed release notification costs at most one standbyRetry before the next attempt.
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
 	// to a minute (failRetryBackoff), so a failure that stays, an event whose payload the rules
@@ -157,36 +150,6 @@ func (c Config) releaseBound() time.Duration {
 	return renew
 }
 
-// Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
-// (the server is listening and cmd/dispatch's joinRegistry admitted it); it neither writes
-// during migrations nor takes a hold in a refused process.
-//
-// A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
-// by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
-// reads the safe horizon and processes IDs above the cursor up to it. If events remain above
-// the horizon, it checks again after rereadFirst, doubling to rereadMax: a rolled-back write
-// sends no wake. At rest it sends nothing but hold renewals. A failed pass logs the error
-// and retries after rereadFirst, doubling up to failRetryMax.
-// After a caught-up pass the spec vector pass (runner.specVectors) first sweeps the hold,
-// then processes issue versions the fill replaced. With neither owed it arms no timer.
-// It checks the hold in each batch (filler.batch, filler.sweep); losing the hold stops writes.
-// A failed spec-vector batch is logged and retried after the next fill pass.
-//
-// Before each batch it calls Config.Pause. A batch already in flight is not paused.
-// In one transaction filler.batch locks or creates search_text_versions_fill, checks the live
-// duty_holds row, writes versions, stores reach and advances event_id. A new holder resumes from
-// that cursor. A lost hold writes no further batches. A reset clears both tables and the
-// spec-vector marks, then starts at event zero with a new token and no reach (events.EventLogWasReset).
-// An unreadable event leaves the cursor before it. The bounds are batchEvents, batchBytes and batchBoundsQuery, with
-// statementTimeout adjusted for the counted bytes. After a batch the fill rests as long as it ran.
-//
-// The fill logs hold changes, pauses, log resets and cut bodies; it reports catch-up progress
-// at most every progressEvery and reports reach, lag and events behind at most every
-// caughtUpEvery. LeaseCallers names its work connection (fillCaller) and distinct renewal
-// connection (fillRenewalCaller).
-//
-// On cancellation the batch in flight commits or rolls back, then the holder releases its hold
-// before Run returns. Run returns an error only for invalid configuration.
 func Run(ctx context.Context, cfg Config) error {
 	r, err := newRunner(cfg)
 	if err != nil {
@@ -246,6 +209,7 @@ func newRunner(cfg Config) (*runner, error) {
 const (
 	tookHoldMessage     = "dispatch: the keyword fill took its hold; this process fills the keyword table"
 	standingByMessage   = "dispatch: another process holds the keyword fill's hold; standing by"
+	tryFailedMessage    = "dispatch: the keyword fill could not try for its hold"
 	lostHoldMessage     = "dispatch: the keyword fill's hold is lost; it writes nothing more and stands by"
 	releasedHoldMessage = "dispatch: the keyword fill released its hold"
 	caughtUpMessage     = "dispatch: the keyword fill is caught up"
@@ -297,7 +261,7 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 			return hold
 		case err != nil:
 			if ctx.Err() == nil {
-				r.fill.logger.Error("dispatch: the keyword fill could not try for its hold", "holder", r.fill.holder, "error", err)
+				r.fill.logger.Error(tryFailedMessage, "holder", r.fill.holder, "error", err)
 			}
 		case !said:
 			r.fill.logger.Info(standingByMessage, "holder", r.fill.holder)

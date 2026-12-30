@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const coverageRecountedLine = `msg="dispatch embedqueue: coverage counts recounted"`
+var coverageRecountedLine = logLine("dispatch embedqueue: coverage counts recounted")
 
 const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
@@ -365,7 +365,7 @@ func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageRecountedLine)
+	process.awaitLoggedLine(t, coverageRecountedLine)
 	const pending = "2001-02-03 04:05:06Z"
 	pendingWrite, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -517,12 +517,12 @@ func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
 				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)
 			}
-			if process.logged(coverageRecountedLine) {
+			if process.loggedLine(coverageRecountedLine) {
 				t.Fatal("the recount ended while it was held")
 			}
 
 			endHold(t, hold)
-			process.awaitLog(t, coverageRecountedLine)
+			process.awaitLoggedLine(t, coverageRecountedLine)
 			requireCoverageIsMains(t, server, database)
 		})
 	}
@@ -541,14 +541,14 @@ func TestARecountCutOffByAStopRunsAgainAtTheNextStart(t *testing.T) {
 	requireHeld(t, hold, "recount")
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
-	if first.logged(coverageRecountedLine) {
+	if first.loggedLine(coverageRecountedLine) {
 		t.Fatalf("a recount cut off by a stop logged its end:\n%s", first.Output.String())
 	}
 	endHold(t, hold)
 
 	second := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	second.waitHealthy(t)
-	second.awaitLog(t, coverageRecountedLine)
+	second.awaitLoggedLine(t, coverageRecountedLine)
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: second}, database)
 }
 
@@ -558,7 +558,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageRecountedLine)
+	process.awaitLoggedLine(t, coverageRecountedLine)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the connection that holds the counts lock: %v", err)
@@ -584,7 +584,7 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms",
 	}})
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageRecountedLine)
+	process.awaitLoggedLine(t, coverageRecountedLine)
 	coverageHold(t, database, "search_coverage_counts")
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }
@@ -660,7 +660,7 @@ func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...
 		if upkeepSQLBool(t, db, sql, args...) {
 			return true
 		}
-		upkeepExec(t, db, `select pg_notify($1, '')`, blockIndexTestWakeChannel)
+		upkeepExec(t, db, `select pg_notify('dispatch_test_block_index', '')`)
 		return false
 	})
 }
