@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
@@ -81,6 +82,9 @@ func runJudgeInput(args []string) error {
 	if err := writeIndentedJSON(dst, j); err != nil {
 		return err
 	}
+	if err := writeProcessesWindow(*step, *out, j.Run.Window); err != nil {
+		return err
+	}
 	newLogger("judge-input").Printf("wrote %s: %d families, %d routes over %d a day, %d replay entries, window %s to %s",
 		dst, len(j.Families), len(j.RouteDaily), routeDailyJudged, len(j.Entries),
 		j.Run.Window.From.UTC().Format(time.RFC3339), j.Run.Window.To.UTC().Format(time.RFC3339))
@@ -107,7 +111,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	mixDoc, err := readMixDocument(mixPath)
+	mixDoc, _, err := readMixDocument(mixPath)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -115,7 +119,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	families, routeDaily := plannedFamiliesAndRouteDaily(sum.Mix)
+	families, routeDaily := plannedFamiliesAndRouteDaily(sum.Mix, mixDoc)
 
 	unread := make(map[string]string)
 
@@ -133,10 +137,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
 	keepOptionalJudgePart(unread, partEffects, &effects, err)
-	requestLineP95, artifactsLargest, compactionSweep, sentBatches, issueListDBMs, treeFill, err := readStepPodLogs(step, ws, we)
+	calls := callTallies{}
+	requestLineP95, artifactsLargest, compactionSweep, sentBatches, issueListDBMs, treeFill, searchMs, err := readStepPodLogs(step, ws, we, calls)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	searches, err := readStepSearchCosts(step, searchMs)
+	keepOptionalJudgePart(unread, partPGStatements, &searches, err)
 	fleet, err := readStepFleet(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -216,7 +223,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if treeFillWaitFound {
 		treeFill.Wait = &treeFillWaited
 	}
-	load := loadFactsOf(meta, sum, mixDoc, ws, we)
+	load := loadFactsOf(meta, sum, ws, we)
 	if load != nil && subscribersFound {
 		load.Subscribers, load.SubscribersReason = prSubscribersHeld(subscribers, we)
 	}
@@ -235,6 +242,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Window:                window,
 		Families:              families,
 		RouteDaily:            routeDaily,
+		RouteChanged:          changedRoutes(sum.Mix),
 		ShortEntries:          shorts,
 		CPUMinutesExpected:    int(we.Sub(ws) / cloudsqlAlignment),
 		Restarts:              restarts,
@@ -250,6 +258,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
 		IssueListDBMs:         issueListDBMs,
+		SearchCosts:           searches,
 		ArtifactsLargestBytes: artifactsLargest,
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
@@ -268,8 +277,12 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		NATSMemory:            readStepNATSMemory(step, ws, we),
 		TreeFill:              treeFill,
 	}
+	if a := mixDoc.Agents; a != nil && a.afterJudgedHour() && prewindow == nil {
+		j.Background.PrewindowNotPart = notPartOfThisStep + ": the phase before the window belongs to the step of the judged hour, from " + a.JudgedHour.UTC().Format(time.RFC3339)
+	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
+	j.RouteCalls = calls.runRoutes()
 	if r := sum.Resources; r != nil && r.PGConnsTotal.N > 0 {
 		j.DBConnectionsMax = new(r.PGConnsTotal.Max)
 	}
@@ -300,6 +313,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if sum.Mix != nil {
 		j.LiveClient = &sum.Mix.Frames.Client
 		j.AnswerSizes = sum.Mix.AnswerSizes
+	}
+	if j.Closes, err = readStepCloses(step, sum); err != nil {
+		return judgeInputJSON{}, err
 	}
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)
@@ -354,6 +370,10 @@ func keepOptionalJudgePart[T any](unread map[string]string, part string, value *
 func mixDayOf(doc mixDocument) *reportWindow {
 	if doc.Source.From.IsZero() || doc.Source.To.IsZero() {
 		return nil
+	}
+	if a := doc.Agents; a != nil && a.afterJudgedHour() {
+		day := a.JudgedHour.UTC().Truncate(mixDay)
+		return &reportWindow{From: day, To: day.Add(mixDay)}
 	}
 	return &reportWindow{From: doc.Source.From, To: doc.Source.To}
 }
@@ -480,19 +500,19 @@ func findMixFile(step, mixFlag string) (string, error) {
 	}
 }
 
-func readMixDocument(path string) (mixDocument, error) {
+func readMixDocument(path string) (mixDocument, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return mixDocument{}, fmt.Errorf("the mix the run drove: %w", err)
+		return mixDocument{}, "", fmt.Errorf("the mix the run drove: %w", err)
 	}
 	var doc mixDocument
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return mixDocument{}, fmt.Errorf("%s is not a mix document: %w", path, err)
+		return mixDocument{}, "", fmt.Errorf("%s is not a mix document: %w", path, err)
 	}
-	return doc, nil
+	return doc, sha256Hex(b), nil
 }
 
-func plannedFamiliesAndRouteDaily(rec *mixRecord) ([]routeClass, map[string]int64) {
+func plannedFamiliesAndRouteDaily(rec *mixRecord, doc mixDocument) ([]routeClass, map[string]int64) {
 	var families []routeClass
 	seen := map[routeClass]bool{}
 	perDay := map[string]float64{}
@@ -519,6 +539,12 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord) ([]routeClass, map[string]int6
 			}
 		}
 	}
+	if doc.Agents != nil {
+		inFile := doc.routesPerDay()
+		for route := range perDay {
+			perDay[route] = inFile[route]
+		}
+	}
 	daily := map[string]int64{}
 	for route, day := range perDay {
 		if n := int64(math.Round(day)); n > routeDailyJudged {
@@ -526,6 +552,29 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord) ([]routeClass, map[string]int6
 		}
 	}
 	return families, daily
+}
+
+func changedRoutes(rec *mixRecord) []string {
+	if rec == nil {
+		return nil
+	}
+	changed := map[string]bool{}
+	for _, c := range rec.Changes {
+		if c.Op == "add" || c.Op == "move" {
+			method, rest, _ := strings.Cut(c.Target, " ")
+			route, _, _ := strings.Cut(rest, " ")
+			route, _, _ = strings.Cut(route, "?")
+			changed[method+" "+route] = true
+		}
+	}
+	return sortedKeys(changed)
+}
+
+func oneProjectSent(rec *mixRecord) *mixOneProject {
+	if slices.ContainsFunc(rec.Entries, func(e mixEntryRecord) bool { return e.Project != "" }) {
+		return rec.OneProject
+	}
+	return nil
 }
 
 func mixHolds(sum summary, keep func(map[string]string) bool) bool {
@@ -579,14 +628,21 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	return facts, nil
 }
 
-func loadFactsOf(meta metaFile, sum summary, doc mixDocument, ws, we time.Time) *loadFacts {
+func loadFactsOf(meta metaFile, sum summary, ws, we time.Time) *loadFacts {
 	if sum.Mix == nil {
 		return nil
 	}
 	f := &loadFacts{
-		RunStart: meta.Start, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple,
-		TenfoldRateMultiple: sum.Mix.Tenfold.RateMultiple, BusiestHour: sum.Mix.Tenfold.Hour, BusiestHourRPS: sum.Mix.Tenfold.PerSecond,
+		RunStart: meta.Start, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple, Share: sum.Mix.Share,
+		SessionMultiple: sum.Mix.SessionMultiple, MixSHA256: sum.Mix.MixSHA256, LeftOut: sum.Mix.LeftOut, BusiestHour: sum.Mix.Tenfold.Hour,
 		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions,
+		SocketsMean: map[string]float64{accesslog.LiveSocketRoute: sum.Mix.LiveSockets.MeanOpen, mixDocSocketRoute: sum.Mix.DocSockets.MeanOpen},
+	}
+	for _, c := range sum.Mix.Changes {
+		f.MixChanges = append(f.MixChanges, c.Text)
+	}
+	if one := oneProjectSent(sum.Mix); one != nil {
+		f.OneProject = one.Project
 	}
 	switch s := sum.Sessions; {
 	case s.ActiveAtWindowEnd != nil:
@@ -602,9 +658,6 @@ func loadFactsOf(meta metaFile, sum summary, doc mixDocument, ws, we time.Time) 
 	for _, e := range sum.Mix.Entries {
 		f.Offered += e.Offered
 		f.Sent += e.Sent
-	}
-	for _, r := range doc.Routes {
-		f.MixDailyTotal += r.RequestsPerDay
 	}
 	return f
 }
@@ -731,7 +784,15 @@ func replayEntries(sum summary) []replayEntryCounts {
 	}
 	out := make([]replayEntryCounts, 0, len(sum.Mix.Entries))
 	for _, e := range sum.Mix.Entries {
-		out = append(out, replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX})
+		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX}
+		if (mountedRoute{Method: e.Method, Pattern: e.Route}) == rumForward {
+			counts.RUMDisabled = int64(sum.Requests.Routes[e.Name].Codes[rumDisabled])
+			counts.FiveXX -= counts.RUMDisabled
+		}
+		if e.Project != "" {
+			counts.OneProject = &replayOneProject{Project: e.Project, LatencyMs: e.LatencyMs, Codes: sum.Requests.Routes[e.Name].Codes}
+		}
+		out = append(out, counts)
 	}
 	return out
 }
@@ -756,14 +817,20 @@ func runIdentity(step string, meta metaFile, sum summary, facts *copyFacts, ws, 
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
 		run.Schedule = sum.Mix.Schedule
 		run.Callers = sum.Mix.Callers
+		if u := sum.Mix.Uploads; u.Of != "" && u.DayFiles > 0 {
+			run.Uploads = &u
+		}
+		run.WriteKinds = sum.Mix.WriteKinds
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,
+			Share:   sum.Mix.Share,
 			Session: sum.Mix.SessionMultiple,
 		}
 		for _, c := range sum.Mix.Changes {
 			run.MixChanges = append(run.MixChanges, c.reportText())
 		}
+		run.OneProject = oneProjectSent(sum.Mix)
 		if facts != nil {
 			run.ListDraws = listDrawsOf(facts.projectSpans)
 		}

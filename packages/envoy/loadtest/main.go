@@ -28,6 +28,8 @@ var loadgenCommands = []struct {
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
 	{"ci-lane", "Read a guarded copy's CI lane: its mode, latest control and CI record's size", func(args []string) error { return runCILaneRead(args, os.Stdout) }},
 	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},
+	{"mix-week", "Decide which days and hours of a captured week count, and name its peak hour", runMixWeek},
+	{"mix-agents", "Make the mix of a load set by agents from a week, its peak hour and its captures", runMixAgents},
 	{"mix-redact", "Redact a captured request-log entry or HTTP response to a fixture", runMixRedact},
 	{"sample-filter", "Keep only the fields a stand-in reads from a sample before it enters the run", runSampleFilter},
 	{"mix-credentials", "Create throwaway caller credentials for a guarded test copy", runMixCredentialsCommand},

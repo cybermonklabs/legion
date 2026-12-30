@@ -48,6 +48,25 @@ func fileStoreStream(n int) []byte {
 	return b
 }
 
+const fileStoreSyllables = "bcdfghjklmnpqrstvwxz"
+
+func fileStoreWords(n int) []byte {
+	b := make([]byte, 0, n+16)
+	r := mathrand.New(mathrand.NewChaCha8(fileStoreStreamSeed))
+	for i := 0; len(b) < n; i++ {
+		word := r.IntN(10000)
+		for _, syllable := range []int{word / 100, word % 100} {
+			b = append(b, fileStoreSyllables[syllable/5], "aeiou"[syllable%5])
+		}
+		if i%12 == 11 {
+			b = append(b, '\n')
+		} else {
+			b = append(b, ' ')
+		}
+	}
+	return b[:n]
+}
+
 func fileStoreSums(sizes []int) map[int]string {
 	sorted := slices.Compact(slices.Sorted(slices.Values(sizes)))
 	sums := make(map[int]string, len(sorted))
@@ -80,14 +99,16 @@ type stubFileStore struct {
 
 	mu         sync.Mutex
 	streamed   map[string]int
+	worded     map[string]int
 	held       map[string]stubFileStoreObject
 	heldBytes  int64
 	sizesStamp time.Time
 	stream     []byte
+	words      []byte
 }
 
 func newStubFileStore(opts stubFileStoreOptions, lg *log.Logger) *stubFileStore {
-	return &stubFileStore{opts: opts, lg: lg, streamed: map[string]int{}, held: map[string]stubFileStoreObject{}}
+	return &stubFileStore{opts: opts, lg: lg, streamed: map[string]int{}, worded: map[string]int{}, held: map[string]stubFileStoreObject{}}
 }
 
 func (s *stubFileStore) handler() http.Handler {
@@ -233,6 +254,9 @@ func (s *stubFileStore) object(key string) (stubFileStoreObject, bool) {
 	if object, ok := s.held[key]; ok {
 		return object, true
 	}
+	if size, ok := s.worded[key]; ok {
+		return stubFileStoreObject{mime: "application/octet-stream", body: s.wordsPrefix(size)}, true
+	}
 	size, ok := s.streamed[key]
 	if !ok {
 		s.readSizes()
@@ -248,6 +272,13 @@ func (s *stubFileStore) streamPrefix(n int) []byte {
 		s.stream = fileStoreStream(n)
 	}
 	return s.stream[:n]
+}
+
+func (s *stubFileStore) wordsPrefix(n int) []byte {
+	if len(s.words) < n {
+		s.words = fileStoreWords(n)
+	}
+	return s.words[:n]
 }
 
 func (s *stubFileStore) readSizes() {
@@ -319,17 +350,23 @@ func (s *stubFileStore) commitUpload(ctx context.Context, upload *stubFileStoreU
 	object := upload.object
 	body := object.body
 	streamedBody := slices.Equal(body, s.streamPrefix(len(body)))
+	wordsBody := !streamedBody && slices.Equal(body, s.wordsPrefix(len(body)))
 	if ctx.Err() != nil {
 		return stubFileStoreAnswer{}, false
 	}
 	_, streamed := s.streamed[upload.key]
-	if _, held := s.held[upload.key]; held || streamed {
+	_, worded := s.worded[upload.key]
+	if _, held := s.held[upload.key]; held || streamed || worded {
 		return stubFileStoreAnswer{status: http.StatusPreconditionFailed, reason: "conditionNotMet", message: "At least one of the pre-conditions you specified did not hold."}, true
 	}
-	if streamedBody {
+	switch {
+	case streamedBody:
 		s.streamed[upload.key] = len(body)
 		object.body = s.stream[:len(body)]
-	} else {
+	case wordsBody:
+		s.worded[upload.key] = len(body)
+		object.body = s.words[:len(body)]
+	default:
 		if s.heldBytes+int64(len(body)) > s.opts.holdBytes {
 			return refuse(http.StatusInsufficientStorage, false, "insufficientStorage", "the stand-in holds no more bytes of uploads",
 				fmt.Sprintf("an upload of %d bytes of no stream's prefix, past the %d bytes -hold-bytes keeps", len(body), s.opts.holdBytes)), true

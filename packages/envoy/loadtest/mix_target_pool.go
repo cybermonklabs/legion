@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ type mixTarget struct {
 	source     string
 	replica    int
 	proven     bool
+	others     bool
 	version    int64
 	versions   []string
 	attributes map[string]any
@@ -30,9 +32,15 @@ type mixTarget struct {
 	gate       mixHeldGate
 	body       map[string]any
 	refused    bool
+	last       bool
+	line       []string
+	records    []map[string]any
+	path       map[string]string
 	fed        *mixTarget
 	generated  *mixTarget
 	landed     func(context.Context) error
+	picks      []string
+	write      func(r *rand.Rand, in mixBodyIn) any
 }
 
 type mixTargetIdentity struct {
@@ -107,6 +115,8 @@ type mixTargetPool struct {
 	uses         map[mixTargetIdentity]int
 	read         func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)
 	exhausted    bool
+	owners       map[string]string
+	mount        string
 }
 
 func newMixTargetPool(perReplica bool, read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)) *mixTargetPool {
@@ -178,13 +188,14 @@ func (p *mixTargetPool) refill(rows []mixTarget) int {
 }
 
 func writable(t mixTarget, spec mixTargetSpec) bool {
-	return (!spec.writerUnproven || !t.proven) && (!spec.writerBound || t.session == "") &&
+	return (!spec.writerUnproven || !t.proven) && (!spec.personalToken || !t.others) && (!spec.writerBound || spec.anyWriter || t.session == "") &&
 		(t.person == "" || spec.caller == mixPersonKind ||
 			(spec.person != "" && model.CanonicalLogin(t.person) == model.CanonicalLogin(spec.person)))
 }
 
 func (p *mixTargetPool) usable(t mixTarget, spec mixTargetSpec, person bool) bool {
-	return (!spec.once || !p.used[t.identity()]) && (!spec.byKind || (t.person != "") == person) && writable(t, spec)
+	return p.free(t) && (!spec.once || !p.used[t.identity()]) && (!spec.byKind || (t.person != "") == person) && writable(t, spec) &&
+		(spec.fit == nil || spec.fit(t))
 }
 
 func (d *mixDrawer) take(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, src string, pooled bool, replica int, person, pinned bool) (mixTarget, bool, bool) {
@@ -197,6 +208,9 @@ func (d *mixDrawer) take(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, src
 		return mixTarget{}, remapped, false
 	}
 	usable := func(t mixTarget) bool { return p.usable(t, spec, person) }
+	if spec.sole {
+		usable = p.preferred(usable)
+	}
 	if pinned {
 		t, ok := d.pinned(r, p, source, replica, usable)
 		if !ok {
@@ -335,6 +349,7 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	if !ok {
 		return mixTarget{}, "", 0, false
 	}
+	pool.own(t)
 	if spec.once {
 		pool.spend(t)
 	}
@@ -373,18 +388,21 @@ const mixRefusedTargetLimit = 5000
 type mixReplicaForm struct {
 	multiple   int
 	key        bool
+	project    bool
 	replicated bool
 	spans      map[string]int
 	table      mixIDTable
 	copyID     string
+	closes     *mixCloseHold
+	owner      string
 }
 
 func mixReplicaFormOf(s *mixSetup, e *mixEntry, spec mixTargetSpec) mixReplicaForm {
-	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans, copyID: s.copy.CopyID}
+	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans, copyID: s.copy.CopyID, closes: s.pools.closes, owner: model.CanonicalLogin(s.pools.personalOwner)}
 	var table mixIDTable
 	switch spec.hole {
 	case "key":
-		f.key = true
+		f.key, f.project = !spec.project, spec.project
 		return f
 	case "":
 		table = mixUUIDTables[spec.owns]
@@ -461,6 +479,9 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 			where split_part(h.id, '-', 2) ~ '^[0-9]+$' and span.n > 0
 				and split_part(h.id, '-', 2)::bigint between 1 and span.n * $3::integer`
 		args = append(args, f.spans)
+	case f.project:
+		families += ` where ($4::jsonb ->> h.id)::bigint > 0`
+		args = append(args, f.spans)
 	case f.replicated && f.multiple > 1:
 		ids := `select distinct ` + quoteIdent(f.table.Column) + `::text as id from public.` + quoteIdent(f.table.Table)
 		families = `with ids as materialized (` + ids + `),
@@ -476,12 +497,15 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 			select * from known`
 		args = append(args, f.copyID, f.table.Table)
 	}
+	args = append(args, f.closes.ids(), f.owner)
 	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
-			from (`+held+`) t(id, person, session, extra)),
+			from (`+held+`) t(id, person, session, extra)
+			where not exists (select 1 from unnest($`+strconv.Itoa(len(args)-1)+`::text[]) closing(id) where closing.id = t.id)),
 		f as materialized (`+families+`),
 		s as (select source, row_number() over (order by (source = any($1)) desc, md5(source)) o
 			from (select distinct source from f) sources order by o limit $2)
-		select f.id, f.person, f.session, f.extra, f.proven, s.source, f.replica from s
+		select f.id, f.person, f.session, f.extra, f.proven, exists (select 1 from (select login from public.session_owners
+			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`), s.source, f.replica from s
 		join f on f.source = s.source order by s.o, f.replica, f.person`, args...)
 	if err != nil {
 		return nil, err
@@ -489,13 +513,18 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 	var out []mixTarget
 	var row mixTarget
 	var extra string
-	_, err = pgx.ForEachRow(rows, []any{&row.id, &row.person, &row.session, &extra, &row.proven, &row.source, &row.replica}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&row.id, &row.person, &row.session, &extra, &row.proven, &row.others, &row.source, &row.replica}, func() error {
 		t := row
 		if decode != nil {
 			if err := decode(&t, extra); err != nil {
 				return fmt.Errorf("%s holds %.200q: %w", t.id, extra, err)
 			}
 		}
+		line := f.closes.without(t.line)
+		if f.closes.holds(t) || len(line) == 0 && len(t.line) > 0 {
+			return nil
+		}
+		t.line = line
 		out = append(out, t)
 		return nil
 	})

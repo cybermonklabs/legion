@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -18,9 +19,17 @@ type loggingEntry struct {
 	LogName          string           `json:"logName,omitempty"`
 	Resource         *loggingResource `json:"resource,omitempty"`
 	Severity         string           `json:"severity,omitempty"`
-	TextPayload      string           `json:"textPayload"`
+	TextPayload      string           `json:"textPayload,omitempty"`
+	JSONPayload      json.RawMessage  `json:"jsonPayload,omitempty"`
 	Timestamp        time.Time        `json:"timestamp"`
 	ReceiveTimestamp string           `json:"receiveTimestamp,omitempty"`
+}
+
+func (e loggingEntry) line() string {
+	if len(e.JSONPayload) > 0 {
+		return string(e.JSONPayload)
+	}
+	return e.TextPayload
 }
 
 type loggingResource struct {
@@ -134,6 +143,12 @@ type requestLine struct {
 	Status      int
 	ElapsedMS   int64
 	Bytes       int64
+	HasBytes    bool
+	DBMs        int64
+	HasDBMs     bool
+	DBCalls     int64
+	HasDBCalls  bool
+	Aborted     bool
 	Credential  string
 	SearchKey   string
 	SearchShape string
@@ -186,6 +201,15 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.ElapsedMS, err = strconv.ParseInt(field.Value, 10, 64)
 		case "bytes":
 			line.Bytes, err = strconv.ParseInt(field.Value, 10, 64)
+			line.HasBytes = err == nil
+		case "db_ms":
+			line.DBMs, err = strconv.ParseInt(field.Value, 10, 64)
+			line.HasDBMs = err == nil
+		case "db_calls":
+			line.DBCalls, err = strconv.ParseInt(field.Value, 10, 64)
+			line.HasDBCalls = err == nil
+		case "aborted":
+			line.Aborted = field.Value == "true"
 		case "credential":
 			line.Credential = field.Value
 		case "search_key":

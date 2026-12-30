@@ -118,9 +118,10 @@ func (s *mixSetup) planHoles() {
 		e.routeHoles = routeHoles(e.Route)
 		e.segments = strings.Split(strings.TrimPrefix(e.Route, "/"), "/")
 		e.searchKeys = sortedKeys(e.source.SearchShapes)
-		e.correlation = entryCorrelationOf(e.Method, e.Route)
+		e.correlation = e.plannedCorrelation()
 		for _, hole := range e.routeHoles {
 			h := s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole))
+			h.mapLogins(s)
 			if h.resolver == resolveUUID && !e.correlation.fills(hole) && e.correlation != correlateOwned {
 				h.mapPlainIDs(s, e.Route, holeSpread(e.source.Keys, hole))
 			}
@@ -371,6 +372,9 @@ func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]
 		return map[string]string{"id": id, string(drawFromVersion): from, string(drawToVersion): to}, map[string]string{"id": id}, 0, ""
 	case correlateOwned:
 		return d.correlateOwned(r, e)
+	case correlateForwardMerge:
+		vals, srcs = s.drawForwardMerge(r)
+		return vals, srcs, 0, ""
 	}
 	return nil, nil, 0, ""
 }

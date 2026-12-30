@@ -151,6 +151,15 @@ func newAgentTestServerWith(t *testing.T, database *store.Store, set func(*dispa
 
 func sendAsTheReplay(t *testing.T, ctx context.Context, handler http.Handler, req mixRequest) *httptest.ResponseRecorder {
 	t.Helper()
+	if held, ok := req.body.(mixHeldWrite); ok {
+		answer := &httptest.ResponseRecorder{}
+		_, _ = held.write(ctx, func(body any) callResult {
+			req.body = body
+			answer = sendAsTheReplay(t, ctx, handler, req)
+			return callResult{status: answer.Code}
+		})
+		return answer
+	}
 	contentType, payload, err := requestPayload(req.body)
 	if err != nil {
 		t.Fatal(err)

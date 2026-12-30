@@ -82,10 +82,11 @@ held_repeated() {
 }
 
 held_starts() { grep -c "^$1 " "$fake/runner-starts" || true; }
+held_started() { grep -E "^($1) " "$fake/runner-starts" || true; }
 
 part_tenfold_hold() {
 
-local HELD_FLAGS HELD_PID bad migrate_image
+local HELD_FLAGS HELD_PID bad migrate_image judged_mix=$tmp/mix-held-judged.json judged_legion=$tmp/held-legion-utc.json step_rates=$tmp/held-step-rates.json i before shipped problems=""
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
@@ -154,15 +155,68 @@ held_ended
 ((RC == 0)) || fail "tenfold after its holds exited $RC: $(tail -n 8 "$tmp/held-out")"
 [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
 { grep '^replay-mix-tf ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 10 '; } || fail "the run's own window did not run at its rate after the window low: $(grep '^replay-mix-tf' "$fake/runner-starts")"
+[ "$(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log")" = 1 ] ||
+  fail "a window with other pods of the same build vacuumed the copy again: $(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log") times"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down after its last window"
 pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate and one with one pod of each role there, and goes on to its own"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-end
-LOADTEST_JOB_DEADLINE_SECONDS=1205 run_cluster tenfold "${HELD_FLAGS[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=1205 run_cluster tenfold "${HELD_FLAGS[@]}" --warmup 5m
+grep -qF "the replay's 390 s (its window and what --warmup adds to its default)" "$tmp/out" ||
+  fail "the held copy's multiply leaves no time for the 270 s that --warmup 5m adds to a 2 min window: $(grep -F 'the replay' "$tmp/out" | tail -n 2)"
 { ((RC != 0)) && grep -qF 'HOLD: step copy failed' "$tmp/out" && grep -qF "this Job's deadline is 1200 s away and no command came" "$tmp/out" && [ ! -f "$fake/lock.json" ]; } ||
   fail "a hold that reached the end of its Job did not go down: exit $RC: $(tail -n 5 "$tmp/out")"
 pass "a hold goes down by itself 1200 s before its Job's deadline"
+
+jq '.source = {from: "2026-11-30T00:00:00Z", to: "2026-12-01T00:00:00Z"}' "$agents_mix_file" >"$judged_mix"
+jq '{day, source, lines}' "$legion_sample" >"$judged_legion"
+jq -n '{from: "2026-12-02T00:00:00Z", to: "2026-12-03T00:00:00Z", source: "a test", lines: 24,
+  deliveries: [{event: "check_run", action: "completed", count: 24, hours: [range(24) | 1]}]}' >"$step_rates"
+for ((i = 1; i < ${#HELD_FLAGS[@]}; i++)); do
+  case ${HELD_FLAGS[i - 1]} in
+    --mix) HELD_FLAGS[i]=$judged_mix ;;
+    --legion-sample) HELD_FLAGS[i]=$judged_legion ;;
+    --rate-multiple | --session-multiple) HELD_FLAGS[i]=12.5 ;;
+  esac
+done
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-steps
+FAKE_JUDGE_INPUT_FAIL=second held_start --hold-before-window --schedule "$replay_schedule_file" \
+  --background-multiple 2 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file"
+held_until
+grep -qF 'HOLD: the copy is ready, and --hold-before-window' "$tmp/held-out" || fail "tenfold with the judged hour's mix did not hold before its window: $(tail -n 5 "$tmp/held-out")"
+run_cluster next --namespace "$ns" -- window first
+wait_for "the judged hour's window to end" grep -qF 'HOLD: window first ended with status' "$tmp/held-out"
+grep -qF 'HOLD: window first ended with status 0' "$tmp/held-out" || fail "the judged hour's window failed: $(tail -n 5 "$tmp/held-out")"
+held_work() {
+  echo "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make) $(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log")"
+}
+held_first_files() { find "$run_dir/steps/first" "$fake/runner/work/steps/first" -type f -exec sha256sum {} + | LC_ALL=C sort; }
+before=$(held_work)
+shipped=$(held_first_files)
+[ "$before" = "1 1 1 1" ] || problems+="before the step the run made not one load, multiply, ranking and vacuum: $before"$'\n'
+{ grep -q '^first ' "$fake/job-files-names" && grep '^replay-mix-first ' "$fake/runner-starts" | grep -q -- ' -schedule ' && [ "$(held_starts phase-first)" = 1 ]; } ||
+  problems+="the judged hour's window did not ship its files, or ran without its schedule or its phase: $(held_started '(replay-mix|phase)-first')"$'\n'
+run_cluster next --namespace "$ns" -- window second --mix "$after_mix_file" --rate-multiple 11 --session-multiple 11 --warmup 5m --duration 20m --webhook-rates "$step_rates"
+((RC == 0)) || fail "next -- window second exited $RC: $(cat "$tmp/out")"
+wait_for "the step after the judged hour to end" grep -qF 'HOLD: window second ended with status' "$tmp/held-out"
+grep -qF 'HOLD: window second ended with status 1' "$tmp/held-out" || problems+="the step whose judge's input failed ended otherwise: $(tail -n 5 "$tmp/held-out")"$'\n'
+got=$(grep '^replay-mix-second ' "$fake/runner-starts") || problems+="the step after the judged hour sent no load"$'\n'
+for want in " -mix /work/steps/second/${after_mix_file##*/} " " -rate-multiple 11 -session-multiple 11 -duration 20m -warmup 300s "; do
+  [[ $got == *"$want"* ]] || problems+="the step after the judged hour lacks '$want': $got"$'\n'
+done
+[[ $(grep '^webhooks-second ' "$fake/runner-starts") == *" -mix /work/steps/second/${after_mix_file##*/} "*" -duration 1500s "* ]] ||
+  problems+="the step after the judged hour sent not its own day's webhooks for its warm-up and its window: $(held_started webhooks-second)"$'\n'
+[[ $got != *" -schedule "* && $(held_starts phase-second) = 0 ]] || problems+="the step after the judged hour kept the run's schedule or its phase: $(held_started '(replay-mix|phase)-second')"$'\n'
+[ "$(held_work)" = "$before" ] || problems+="the step after the judged hour loaded, multiplied, ranked or vacuumed the copy again: $(held_work), not $before"$'\n'
+{ [ "$(held_first_files)" = "$shipped" ] && ! grep -q '^second ' "$fake/job-files-names"; } || problems+="the failed step changed the judged hour's files, or shipped its own"$'\n'
+[ -z "$problems" ] || fail "${problems%$'\n'}"
+run_cluster next --namespace "$ns" -- down --discard-copy
+((RC == 0)) || fail "the hold did not go on after the failed step: exit $RC: $(cat "$tmp/out")"
+held_ended
+[ ! -f "$fake/lock.json" ] || fail "down after the steps left the run: $(tail -n 5 "$tmp/held-out")"
+pass "a held run takes the judged hour's window and then, on the same copy, a step at another hour's mix, multiple, warm-up and duration, with no restore, multiply, ranking or vacuum, and without the run's schedule and phase; that step's failure leaves the first one's files, already in the Job's log, as they were, and the hold goes on"
 }
 
 part_tenfold_take_over() {
@@ -196,7 +250,8 @@ listener_image=registry.example.com/listener@sha256:$(printf 'e%.0s' {1..64})
 export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-b POD_UID=99999999-1111-2222-3333-444444444444
 export "LOADTEST_CLUSTER_LOADGEN=$tmp/incluster-loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$tmp/incluster-fixturebuckets"
 before=$(cat "$fake/lock.json")
-FAKE_HOLDER_PHASE=Running run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first"
+FAKE_SNAPSHOT_RIGHT=no FAKE_HOLDER_PHASE=Running run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first" --snapshot-class example-delete
+grep -qF 'this identity may not create a VolumeSnapshot' "$tmp/out" || fail "a take-over with --snapshot-class did not check its right to take a snapshot: $(tail -n 3 "$tmp/out")"
 { ((RC != 0)) && grep -qF 'its holder, pod test-worker-0, still runs' "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
   fail "tenfold took a run whose holder still runs: exit $RC: $(tail -n 3 "$tmp/out")"
 other=${first%?}0
@@ -378,10 +433,42 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
     fail "the take-over did not stop Dispatch, write a checkpoint, stop Postgres and then apply the new one on the same claim: $(awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -E ' (scale|apply|delete) |checkpoint')"
   held_postgres_private
   [ "$(stops)" = 1 ] || fail "a take-over after the new Postgres's start stopped it again"
+
+  state_set 'del(.steps.start)'
+  # shellcheck disable=SC2329 # held_step calls held_child, and run_state_keep kube, by name
+  (
+    held_child() { jq -r '.data["state.json"] | @base64d | fromjson | .steps.start.tries' "$fake/run-state.json" >"$tmp/kept-tries"; }
+    held_step start
+    state_set 'del(.steps.start.ended_at)'
+    held_step start
+  ) >"$tmp/out" 2>&1 || fail "a held step did not end: $(cat "$tmp/out")"
+  [ "$(cat "$tmp/kept-tries")" = 2 ] || fail "the run's Secret does not hold a step's second try while the step runs: $(cat "$tmp/kept-tries")"
+  state_set 'del(.steps.start.ended_at)'
+  # shellcheck disable=SC2329 # held_step calls held_child, and run_state_keep kube, by name
+  if (
+    held_child() { : >"$tmp/step-ran"; }
+    kube() { return 1; }
+    held_step start
+  ) >"$tmp/out" 2>&1; then fail "the end of a step whose state the cluster refused to keep passed"; fi
+  [ -e "$tmp/step-ran" ] || fail "a refused write of the run's Secret at a step's start kept the step from running: $(cat "$tmp/out")"
+
+  : >"$fake/pg-old-log"
+  sed -i -E 's#(^| )Deployment/dispatch-listener( |$)#\2#' "$fake/applies-ok.log"
+  jq '.data["state.json"] |= (@base64d | fromjson | del(.listeners, .postgres_log, .copy_stages, .steps.copy) | tojson | @base64)' \
+    "$fake/run-state.json" >"$fake/run-state.json.new" && mv -- "$fake/run-state.json.new" "$fake/run-state.json"
+  applied=$(grep -c 'StatefulSet/postgres' "$fake/applies-ok.log")
+  cp -- "$LOADGEN" "$tmp/take-over-loadgen"
+  cp -- "$FIXTUREBUCKETS" "$tmp/take-over-fixturebuckets"
+  (
+    export LOADTEST_CLUSTER_LOADGEN=$tmp/take-over-loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$tmp/take-over-fixturebuckets
+    held_take_over "$run"
+  ) >"$tmp/out" 2>&1 || fail "a take-over of a run with no Deployment dispatch-listener, whose Postgres it stops, failed: $(cat "$tmp/out")"
+  { [ "$(grep -c 'StatefulSet/postgres' "$fake/applies-ok.log")" = $((applied + 1)) ] && grep -q 'Deployment/dispatch-listener' "$fake/applies-ok.log"; } ||
+    fail "a take-over of a run with one listener did not apply dispatch-listener and the new Postgres: $(cat "$tmp/out")"
 )
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
-pass "a take-over starts Postgres on the same claim with its log on a private volume after a checkpoint and a clean stop, once, and goes on after an interruption; it leaves Postgres as it is once the copy has begun or before the restore has ended, and refuses under another session or after a stop that was not clean"
+pass "a take-over starts Postgres on the same claim with its log on a private volume after a checkpoint and a clean stop, once, and goes on after an interruption; it leaves Postgres as it is once the copy has begun or before the restore has ended, and refuses under another session or after a stop that was not clean; where the run has no Deployment dispatch-listener, it applies that one before it stops the copy"
 }
 
 part_tenfold_snapshot() {
@@ -401,10 +488,10 @@ run_cluster next --namespace "$ns" -- snapshot --private-projects ACME,BETA --sn
 wait_for "a snapshot whose end has passed to be refused" grep -qF 'is not an RFC3339 UTC time that is still to come' "$tmp/held-out"
 wait_for "that command to end" grep -qF 'HOLD: snapshot ended with status 1' "$tmp/held-out"
 run_cluster next --namespace "$ns" -- snapshot --private-projects ACME,BETA --snapshot-class example-delete --snapshot-ends 2099-01-01T00:00:00Z --snapshot-ends-reason "a trial"
-wait_for "the snapshot with an end set by hand to go on" grep -qF "the pod postgres-0 did not say that Postgres shut down cleanly" "$tmp/held-out"
+wait_for "the snapshot with an end of its own to go on" grep -qF "the pod postgres-0 did not say that Postgres shut down cleanly" "$tmp/held-out"
 wait_for "that command to end too" grep -qzE 'HOLD: snapshot ended with status 1.*HOLD: snapshot ended with status 1' "$tmp/held-out"
 ! grep -qE 'ACME|BETA' "$tmp/held-out" || fail "the log of a tenfold and of its two snapshots names a private project"
-grep -qF 'to be deleted by 2099-01-01T00:00:00Z with cluster.sh snapshot --delete (a trial)' "$tmp/held-out" || fail "the log does not give the end set by hand: $(tail -n 5 "$tmp/held-out")"
+grep -qF 'sweep deletes it at 2099-01-01T00:00:00Z (a trial)' "$tmp/held-out" || fail "the log does not say that the sweep deletes the snapshot at its own end, and why: $(tail -n 5 "$tmp/held-out")"
 echo list delete >"$fake/sweep-verbs"
 grep -qF 'this identity may not create a VolumeSnapshot' "$tmp/held-out" || fail "tenfold did not say that the right to take a snapshot is missing: $(head -n 5 "$tmp/held-out")"
 { ! compgen -G "$fake/snapshot.*" >/dev/null; } ||

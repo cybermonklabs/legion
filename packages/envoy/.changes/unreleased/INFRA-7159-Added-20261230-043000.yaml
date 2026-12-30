@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `cluster.sh replay-mix` and `tenfold` run a load by agents (a mix of `loadgen mix-agents`). Before
+  anything of the run is made they refuse another rate, session multiple, hour or schedule than the
+  mix's own, and a registered session multiple. `--phase-mix FILE` is the capture that the phase
+  before the window replays, and `--share S` sends that share of the window's requests and webhooks.
+  `run-job` carries the phase's mix, and the Job's log now holds the run's mix, which `loadgen judge`
+  reads with no `-mix`, and `envoy-processes-window.jsonl.gz`. Where the mix holds the membership
+  route, the copy's Dispatch names the replay's service account in `DISPATCH_ACCESS_ACCOUNTS`; where
+  it holds the forward-merge route, the run needs `--github-fake`.
+  A build that lists `DISPATCH_VERSION_PASS` runs in the copy with it off, as production runs it.
+time: 2026-12-30T04:30:00Z
+custom:
+  Issue: INFRA-7159

@@ -29,6 +29,8 @@ type fakePGStats struct {
 	walTimingOff bool
 	walReads     int
 
+	ioTimingOff, workersCounted bool
+
 	windowReads  int
 	deallocReads int
 	lockReads    int
@@ -71,6 +73,10 @@ func (f *fakePGStats) windowStatements(context.Context) ([]pgStatementReading, e
 		return nil, f.endReadErr
 	}
 	return f.endStatements, nil
+}
+
+func (f *fakePGStats) statementTimings(context.Context) (bool, bool, error) {
+	return !f.ioTimingOff, f.workersCounted, nil
 }
 
 func (f *fakePGStats) statementsDealloc(context.Context) (int64, error) {

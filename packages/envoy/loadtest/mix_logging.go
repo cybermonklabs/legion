@@ -21,7 +21,9 @@ const loggingPageSize = 1000
 
 const loggingPerMinute = 30
 
-const loggingAttempts = 4
+const loggingAttempts = 10
+
+const loggingLongestWait = 6
 
 type loggingPacing struct {
 	every time.Duration
@@ -30,7 +32,7 @@ type loggingPacing struct {
 
 var loggingQuota = loggingPacing{every: time.Minute / loggingPerMinute, retry: 10 * time.Second}
 
-const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" textPayload:"msg=\"dispatch: request\""`
+const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" (textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")`
 
 const logEntryFilter = `metric.type="logging.googleapis.com/log_entry_count" AND resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"`
 
@@ -41,11 +43,12 @@ func timeFilter(from, to time.Time) string {
 }
 
 func routeFilter(method, route string) string {
-	text := "route=" + route + " "
+	text, fields := "route="+route+" ", "jsonPayload.route="+strconv.Quote(route)
 	if method != "" {
 		text = "method=" + method + " " + text
+		fields = "(jsonPayload.method=" + strconv.Quote(method) + " AND " + fields + ")"
 	}
-	return "textPayload:" + strconv.Quote(text)
+	return "(textPayload:" + strconv.Quote(text) + " OR " + fields + ")"
 }
 
 type loggingReader struct {
@@ -101,7 +104,7 @@ func (lr *loggingReader) page(ctx context.Context, req entriesListRequest, field
 			if !sleepUntil(ctx, time.Now().Add(wait)) {
 				return entriesListPage{}, ctx.Err()
 			}
-			wait *= 2
+			wait = min(2*wait, loggingLongestWait*lr.pacing.retry)
 		}
 		if err := lr.pace(ctx); err != nil {
 			return entriesListPage{}, err

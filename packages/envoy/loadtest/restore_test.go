@@ -436,7 +436,7 @@ func TestTheRestoreRefusesAManifestThatLacksAField(t *testing.T) {
 	}, "lacks release.last_migration")
 }
 
-func TestTheRestoreRefusesOtherMaskedColumnsThanTheDecisions(t *testing.T) {
+func TestTheRestoreRefusesADumpThatLacksAMaskOfTheDecision(t *testing.T) {
 	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		m["masked_columns"] = []string{"agent_read_tokens.token_hash", "agent_tokens.token_hash", "github_connections.access_token", "github_connections.refresh_token"}
@@ -448,21 +448,10 @@ var restoreTestTableMasks = map[string][]string{
 	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},
 }
 
-func TestTheRestoreRefusesATablesMaskedColumnsWithoutItsTable(t *testing.T) {
-	t.Parallel()
-	for table, columns := range restoreTestTableMasks {
-		t.Run(table, func(t *testing.T) {
-			restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
-				m["masked_columns"] = append(slices.Clone(restoreMaskedColumns), columns...)
-			}, "masked columns", columns[0])
-		})
-	}
-}
-
-// TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows: a dump that holds a
-// masked table's rows and names each of its masked columns is taken, and one that leaves one out,
-// or names them without the rows, is refused.
-func TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows(t *testing.T) {
+// TestTheRestoreWantsATablesMaskedColumnsWhereTheDumpHoldsItsRows: a dump that holds a masked
+// table's rows is refused unless it names each of the table's masked columns, and a dump that
+// masks more than the decision, as one of a later release does, is taken.
+func TestTheRestoreWantsATablesMaskedColumnsWhereTheDumpHoldsItsRows(t *testing.T) {
 	t.Parallel()
 	for table, columns := range restoreTestTableMasks {
 		held := []dumpLoadStep{{Part: "masked-rows/" + table + ".copy", Table: table}}
@@ -474,8 +463,8 @@ func TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows(t *te
 		if err := (&dumpManifest{MaskedColumns: named[:len(named)-1], Load: held}).checkMaskedColumns(); err == nil || !strings.Contains(err.Error(), last) {
 			t.Errorf("a dump holding %s's rows without masked column %s answered %v; want a refusal naming it", table, last, err)
 		}
-		if err := (&dumpManifest{MaskedColumns: named}).checkMaskedColumns(); err == nil || !strings.Contains(err.Error(), columns[0]) {
-			t.Errorf("a dump naming %s's masked columns without its rows answered %v; want a refusal naming them", table, err)
+		if err := (&dumpManifest{MaskedColumns: append(named, "request_keys.recovery")}).checkMaskedColumns(); err != nil {
+			t.Errorf("a dump that masks more than the decision was refused: %v", err)
 		}
 	}
 }

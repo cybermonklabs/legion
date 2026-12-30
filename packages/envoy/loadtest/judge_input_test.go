@@ -69,18 +69,34 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 }
 
 // The mix record counts each entry's answers whose status is a 5xx, and judge-input's entries carry
-// that count with the entry's method and route, which the judge maps to the route's family.
+// that count with the entry's method and route, which the judge maps to the route's family. The
+// answers 503 RUM_DISABLED of the RUM route alone are counted apart, by summary.json's codes.
 func TestJudgeInputCarriesEachReplayEntrysRouteAndAnswered5xx(t *testing.T) {
 	t.Parallel()
 	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
 	entry := s.entries[0]
+	rum, rumByGet := *entry, *entry
+	rum.Name, rum.Method, rum.Route = "POST /api/v2/rum/forward?ddforward={target}", http.MethodPost, "/api/v2/rum/forward"
+	rumByGet.Name, rumByGet.Route = "GET /api/v2/rum/forward", rum.Route
+	s.entries = append(s.entries, &rum, &rumByGet)
 	var recs []reqRec
-	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusNotFound, 0} {
-		recs = append(recs, reqRec{route: entry.Name, status: status, transport: status == 0})
+	for _, e := range s.entries {
+		for _, answer := range []struct {
+			status int
+			code   string
+		}{{http.StatusOK, ""}, {http.StatusServiceUnavailable, "RUM_DISABLED"}, {http.StatusServiceUnavailable, "OVERLOADED"},
+			{http.StatusBadGateway, "RUM_DISABLED"}, {http.StatusNotFound, ""}, {0, ""}} {
+			recs = append(recs, reqRec{route: e.Name, status: answer.status, code: answer.code, transport: answer.status == 0})
+		}
 	}
-	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{})})
-	want := replayEntryCounts{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 4, FiveXX: 2}
-	if len(got) != 1 || got[0] != want {
+	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}),
+		Requests: summarizeRequests(recs, requestSendSnapshot{}, 0, nil, 0, 0)})
+	want := []replayEntryCounts{
+		{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 5, FiveXX: 3},
+		{Entry: rum.Name, Method: rum.Method, Route: rum.Route, Answered: 5, FiveXX: 2, RUMDisabled: 1},
+		{Entry: rumByGet.Name, Method: rumByGet.Method, Route: rumByGet.Route, Answered: 5, FiveXX: 3},
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("judge-input's entries = %+v, want %+v", got, want)
 	}
 }

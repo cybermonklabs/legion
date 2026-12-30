@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `cluster.sh up` reads production's Postgres major from `dispatch/database.go`, where the production
+  repository now keeps it. A held `tenfold` keeps each step's try count for the Job that takes it
+  over, and a take-over with `--snapshot-class` says at its start when it may not take a snapshot.
+  A take-over of a run made with one listener applies `dispatch-listener` before it stops the copy.
+  The copy's Postgres pod stays ready while the ranking database is cloned from `dispatch`.
+  The help and the log say that the namespace's sweep deletes a snapshot at its `--snapshot-ends`.
+time: 2026-12-30T04:30:02Z
+custom:
+  Issue: INFRA-7159

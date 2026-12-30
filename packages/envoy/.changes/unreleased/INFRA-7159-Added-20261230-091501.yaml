@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `loadgen mix-fetch -whole-hour` records each route's database calls and answer bytes, and
+  `loadgen judge` compares the run's medians with them. A route under four fifths of production's
+  number, or with no number of the run beside production's, fails until `-explained` gives its
+  reason, and under `-floors tenfold` a run that compares no route fails.
+time: 2026-12-30T09:15:01Z
+custom:
+  Issue: INFRA-7159
