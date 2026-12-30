@@ -287,8 +287,8 @@ func (r *eventLinesRig) released(t *testing.T) {
 	r.run.route(fact)
 	testwait.Receive(t, "the first forward of the released route", forwards)
 	restore()
-	if closed := r.server.DisconnectClient(t, "dispatch"); closed != 1 {
-		t.Fatalf("closed %d connections named dispatch, want Dispatch's one", closed)
+	if closed := r.server.DisconnectClient(t, "dispatch-outbox"); closed != 1 {
+		t.Fatalf("closed %d connections named dispatch-outbox, want the one that the outbox sends on", closed)
 	}
 	r.process.awaitLog(t, `msg="dispatch outbox: event released"`, "event_id="+eventID)
 	r.awaitEvent(t, eventID, "published once its client reconnected, with no attempt counted", "published_at is not null and attempt_count = 0")
