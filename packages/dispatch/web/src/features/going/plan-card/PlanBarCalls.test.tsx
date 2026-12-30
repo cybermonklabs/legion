@@ -62,7 +62,13 @@ test("a call row in review gives each editable value an input by its type, and A
     expect(priority.value).toBe("2");
     await bar.user.clear(priority);
     await bar.user.type(priority, "1");
-    await bar.user.selectOptions(row.getByRole("combobox", { name: "Status" }), "Done");
+    const status = row.getByRole("combobox", { name: "Status" });
+    expect(status.textContent).toContain("Todo");
+    await bar.user.click(status);
+    await flush();
+    await bar.user.click(screen.getByRole("option", { name: "Done" }));
+    await flush();
+    expect(status.textContent).toContain("Done");
     const title = row.getByRole<HTMLInputElement>("textbox", { name: "Title" });
     await bar.user.clear(title);
     await bar.user.type(title, "Export the board as CSV");

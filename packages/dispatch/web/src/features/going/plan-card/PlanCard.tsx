@@ -1,5 +1,18 @@
 import type { UndoField } from "@legion/contracts/dispatch-api-v2";
-import { Button, Checkbox, Field, Input, Label, Textarea } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  Field,
+  Icon,
+  Input,
+  Label,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Textarea,
+} from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -25,7 +38,6 @@ import {
   borderDefault,
   calloutDangerBg,
   dangerText,
-  inputClasses,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
@@ -405,8 +417,6 @@ function BodyBlock({
   );
 }
 
-const VALUE_SELECT = `h-9 w-full min-w-0 rounded-md border px-2 text-sm md:h-7 ${inputClasses(false)} ${textPrimaryOnSurface}`;
-
 function ValueLine({ value }: { readonly value: ValueView }): ReactNode {
   if (value.before.length > 0) {
     return (
@@ -436,26 +446,26 @@ function ValueChoice({
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <Label htmlFor={id}>{value.label}</Label>
-      <select
-        className={VALUE_SELECT}
-        id={id}
-        onChange={(event) => {
-          const picked = value.choices.find((choice) => choice.key === event.target.value);
+      <Select<string>
+        items={value.choices.map((choice) => ({ label: choice.words, value: choice.key }))}
+        onValueChange={(key) => {
+          const picked = value.choices.find((choice) => choice.key === key);
           if (picked !== undefined) onEdit(picked.value);
         }}
-        value={value.chosen ?? ""}
+        value={value.chosen ?? null}
       >
-        {value.chosen === undefined ? (
-          <option disabled value="">
-            {partsText(value.parts)}
-          </option>
-        ) : null}
-        {value.choices.map((choice) => (
-          <option key={choice.key} value={choice.key}>
-            {choice.words}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger id={id}>
+          <SelectValue placeholder={partsText(value.parts)} />
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label={value.label}>
+          {value.choices.map((choice) => (
+            <SelectItem key={choice.key} value={choice.key}>
+              {choice.words}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
     </div>
   );
 }
