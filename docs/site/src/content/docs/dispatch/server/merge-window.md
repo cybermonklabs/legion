@@ -55,8 +55,8 @@ The branch's saved file lists stay where it does, and are dropped where it does 
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip, so the marker moves the branch as the whole push would.
-A marker whose fields name no `forced` flag, or another push, drops the branch's saved file lists as a move the window cannot judge, and those lists then wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
-A marker to the default branch always has the window read its CODEOWNERS again, since the marker holds no commit paths that rule out a change to that file.
+Where its fields name no `forced` flag, or another push, a changed tip is a move the window cannot judge: it drops the branch's saved file lists, which then wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
+A marker to the default branch always marks its CODEOWNERS as owed a read, since the marker holds no commit paths that rule out a change to that file; the read itself follows the rules of the code-owner step.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.

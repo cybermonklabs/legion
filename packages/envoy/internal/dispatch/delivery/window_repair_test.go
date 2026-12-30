@@ -597,17 +597,17 @@ func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 	t.Parallel()
 	zero := strings.Repeat("0", 40)
 	for _, row := range []struct {
-		name, after, forced, wantAfter, wantForced string
-		edit                                       func(map[string]string)
-		wantPushedAt, wantMoved                    bool
+		name, after, forced, wantAfter, wantForced, wantPushedAt string
+		edit                                                     func(map[string]string)
+		wantMoved                                                bool
 	}{
-		{name: "an ordinary push", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: true},
-		{name: "a branch deletion", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: true, wantMoved: true},
+		{name: "an ordinary push", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: windowTestPushedAt},
+		{name: "a branch deletion", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
 		{name: "the fields of a push to another tip", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
 			edit: func(p map[string]string) { p["after"] = "base-3" }},
 		{name: "the fields of another repository", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
 			edit: func(p map[string]string) { p["repo"] = "acme/gadgets" }},
-		{name: "a force flag that is neither true nor false", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: true, wantMoved: true,
+		{name: "a force flag that is neither true nor false", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: windowTestPushedAt, wantMoved: true,
 			edit: func(p map[string]string) { p[contracts.GithubPushForcedField] = "yes" }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -626,13 +626,15 @@ func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 			}
 			_, moved := windowPushMovesBase(source.p)
 			if source.p["after"] != row.wantAfter || source.p[contracts.GithubPushForcedField] != row.wantForced ||
-				(source.p["pushed_at"] != "") != row.wantPushedAt || moved != row.wantMoved {
-				t.Errorf("the marker's push has new tip %q, force flag %q and push time %q, and moves the base %t; want %q, %q, a push time %t, and %t",
+				source.p["pushed_at"] != row.wantPushedAt || moved != row.wantMoved {
+				t.Errorf("the marker's push has new tip %q, force flag %q and push time %q, and moves the base %t; want %q, %q, %q, and %t",
 					source.p["after"], source.p[contracts.GithubPushForcedField], source.p["pushed_at"], moved, row.wantAfter, row.wantForced, row.wantPushedAt, row.wantMoved)
 			}
 		})
 	}
 }
+
+const windowTestPushedAt = "2026-12-30T12:00:00Z"
 
 func windowTestPushMarker(t *testing.T, branch, before, after, forced string) contracts.Envelope {
 	t.Helper()
@@ -650,7 +652,7 @@ func windowTestPushMarker(t *testing.T, branch, before, after, forced string) co
 		body[contracts.GithubPushForcedField] = forced == "true"
 	}
 	body["repository"] = map[string]any{
-		"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": float64(time.Now().Unix()),
+		"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": float64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix()),
 	}
 	delivery := testID(t)
 	input := contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
