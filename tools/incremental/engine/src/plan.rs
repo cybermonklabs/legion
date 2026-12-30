@@ -77,6 +77,9 @@ struct Planned {
     /// The units from which it reads and does not need them: where the plug-in says that they write, or where it only
     /// turned out so.
     reads: Vec<No>,
+    /// Those from which it reads that were not added when it was: its maker lists such a unit later in the run, or none
+    /// does any more. What is at their outputs can change after it was decided ([`Plan::reads`]).
+    reads_elsewhere: Vec<String>,
     is_needed: bool,
     is_decided: bool,
     /// Whether it has its end, and all that it made is added.
@@ -132,6 +135,7 @@ impl Plan {
                 unit: Listed { all: units.clone(), place },
                 needs: Vec::new(),
                 reads: Vec::new(),
+                reads_elsewhere: Vec::new(),
                 is_needed: false,
                 is_decided: false,
                 has_end: false,
@@ -173,8 +177,11 @@ impl Plan {
             let after = self.all[no].unit.after.iter().filter(|_| !self.skips_after);
             let after: BTreeSet<No> = after.filter_map(|other| self.by_name.get(other).copied()).collect();
             let after: BTreeSet<No> = after.difference(&needs).copied().collect();
-            let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();
-            let reads = reads.filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
+            let reads: Vec<(&String, &bool)> = reads.get(&self.all[no].unit.unit).into_iter().flatten().collect();
+            let elsewhere = reads.iter().filter(|(unit, _)| !self.by_name.contains_key(*unit));
+            let elsewhere: Vec<String> = elsewhere.map(|(unit, _)| (*unit).clone()).collect();
+            self.all[no].reads_elsewhere = elsewhere;
+            let reads = reads.into_iter().filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
             let reads: BTreeMap<No, bool> = reads.filter(|(other, _)| !needs.contains(other)).collect();
             let reads = reads.into_iter().map(|(other, said)| (other, if said { Wait::Said } else { Wait::Reads }));
             let waits =
@@ -400,10 +407,12 @@ impl Plan {
         needs.filter_map(bad).map(|bad| self.all[bad].unit.unit.as_str()).next()
     }
 
-    /// The units from which this one reads and that it does not need.
+    /// The units from which this one reads and that it does not need: also those that were not added when it was, of which
+    /// some may be no unit of this run.
     pub fn reads(&self, unit: &str) -> impl Iterator<Item = &str> {
-        let reads = self.by_name.get(unit).into_iter().flat_map(|no| &self.all[*no].reads);
-        reads.map(|other| self.all[*other].unit.unit.as_str())
+        let one = self.by_name.get(unit).map(|no| &self.all[*no]);
+        let reads = one.into_iter().flat_map(|one| &one.reads).map(|other| self.all[*other].unit.unit.as_str());
+        reads.chain(one.into_iter().flat_map(|one| &one.reads_elsewhere).map(String::as_str))
     }
 
     /// The unit that made this one, the one that made that, and so on.

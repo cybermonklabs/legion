@@ -1989,6 +1989,17 @@ impl World {
         walk.is
     }
 
+    /// Whether what is at this very place is another one than at this moment, or something below it where `has_below` says so.
+    /// How a path leads there does not count.
+    pub(crate) fn is_new(&self, at: &Path, has_below: bool, moment: Moment) -> bool {
+        let mut walk = Walk { world: self, moment, is_known: false, links: LINKS, is: Since::Same, puts: false };
+        if has_below {
+            walk.all(at);
+            return walk.is == Since::Changed;
+        }
+        self.there(at, false).is_ok_and(|there| walk.changed(&there))
+    }
+
     /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
     /// put into a directory, or taken out, changes no answer that only says that the directory is there.
     pub fn came_since(&self, question: &Question, moment: Moment) -> bool {

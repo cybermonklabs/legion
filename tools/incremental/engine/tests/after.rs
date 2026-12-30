@@ -7,8 +7,9 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Asked, Ended, Question, Ran, Unit};
+use incremental::message::{Answer, Asked, Ended, Question, Ran, Unit};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::fs;
 use std::sync::Mutex;
@@ -251,4 +252,210 @@ fn a_unit_whose_order_is_dropped_is_decided_again_where_the_other_wrote_what_it_
         assert_eq!(scratch.read("seen/first"), "2", "{:?}: {ends:?}", reader.after);
         assert_eq!(scratch.read("out/reader"), "2", "{:?}: reader kept what it read before: {ends:?}", reader.after);
     }
+}
+
+/// `maker` needs `reader`, and lists `maker@k` for each word in `keys`; `maker@k` writes its output `seen/maker@k` from
+/// `in/k`, and the list removes `seen/maker@k` of each word that is gone. `reader` reads `seen/maker@b`, and may come after
+/// `maker`: an order that closes a circle with the need, so it is dropped. While `listed` holds words, each list takes the
+/// last of them in place of `keys`.
+fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit, listed: &'a RefCell<Vec<&'static str>>) -> Closures<'a> {
+    made_and_seen(scratch, reader, listed, false)
+}
+
+/// As [`made_and_read`], where `reader` lists `seen` with `names`, and reads nothing in it.
+fn made_and_seen<'a>(
+    scratch: &'a Scratch,
+    reader: Unit,
+    listed: &'a RefCell<Vec<&'static str>>,
+    names: bool,
+) -> Closures<'a> {
+    let units = vec![Unit { makes: true, ..needs("maker", &["reader"]) }, reader];
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(Some(_)) => {
+            let keys = listed.borrow_mut().pop().map_or_else(|| scratch.read("keys"), str::to_owned);
+            for key in ["a", "b"].into_iter().filter(|key| !keys.split(' ').any(|one| one == *key)) {
+                let _ = fs::remove_file(scratch.path(&format!("seen/maker@{key}")));
+            }
+            value(json!(keys.split(' ').map(|key| unit(&format!("maker@{key}"))).collect::<Vec<_>>()))
+        }
+        _ => yes(asked),
+    };
+    let run = move |name: &str| match name {
+        "maker" => done(name, vec![Asked::Alone(file("keys"))]),
+        "reader" if names => {
+            let entries = fs::read_dir(scratch.path("seen")).into_iter().flatten().flatten();
+            let mut seen: Vec<String> = entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            seen.sort();
+            scratch.write("out/reader", &seen.join(" "));
+            with_path(done(name, vec![Asked::Alone(Question::Dir("seen".to_owned()))]), "text", "out/reader")
+        }
+        "reader" => {
+            // It says what it found, so its record can always be compared with what is there.
+            let seen = fs::read_to_string(scratch.path("seen/maker@b")).ok();
+            scratch.write("out/reader", seen.as_deref().unwrap_or_default());
+            let found =
+                seen.map_or(Answer::Absent, |text| Answer::Found(format!("{:x}", Sha256::digest(text.as_bytes()))));
+            with_path(done(name, vec![Asked::Got(file("seen/maker@b"), found)]), "text", "out/reader")
+        }
+        made => {
+            // The first line alone: another second line makes it run, and write the same.
+            let (from, to) = (format!("in/{}", made.trim_start_matches("maker@")), format!("seen/{made}"));
+            scratch.write(&to, scratch.read(&from).lines().next().unwrap_or_default());
+            with_path(done(made, vec![Asked::Alone(file(&from))]), "text", &to)
+        }
+    };
+    Closures::new(units, answer, run)
+}
+
+/// What `reader` read is removed by the list of `maker`, which runs after it in the same run, or `maker@b` writes it anew:
+/// `reader` is decided again in that run, or the run says that the next run starts it. It is never kept on what it read
+/// before, whether the order of `reader` after `maker` is said and dropped or not said. Where `maker@b` runs and writes the
+/// same again, `reader` stays kept and does not run.
+#[test]
+fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_kept_on_it() {
+    let mut wrong = Vec::new();
+    let scenes =
+        [("b is gone", ("keys", "a")), ("b is made anew", ("in/b", "b2")), ("b is made the same", ("in/b", "b\n2"))];
+    for (scene, edit) in scenes {
+        for reader in [unit("reader"), after("reader", &["maker"])] {
+            let scratch = Scratch::new();
+            for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
+                scratch.write(path, text);
+            }
+            let listed = RefCell::new(Vec::new());
+            let mut plugin = made_and_read(&scratch, reader.clone(), &listed);
+            let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+            assert!(settled.values().all(|end| *end == KEPT), "{scene}, {:?}: {settled:?}", reader.after);
+            assert_eq!(scratch.read("out/reader"), "b", "{scene}, {:?}", reader.after);
+            scratch.write(edit.0, edit.1);
+            plugin.started.borrow_mut().clear();
+            let (ends, later) = drive_and_later(&scratch, &mut plugin);
+            let now = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
+            let read = scratch.read("out/reader");
+            let what = format!("{scene}, after {:?}: reader holds {read:?}, there is {now:?}: {ends:?}", reader.after);
+            if read != now && !later.contains_key("reader") {
+                wrong.push(format!("kept on what it read before: {what}"));
+            }
+            let started = plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
+            if scene == "b is made the same" && (ends["reader"] != KEPT || started > 0 || !later.is_empty()) {
+                wrong.push(format!("needless: started {started}, later {later:?}: {what}"));
+            }
+            if scene == "b is made the same" && !matches!(ends.get("maker@b"), Some(End::Ran(..))) {
+                wrong.push(format!("shows nothing, maker@b did not run: {what}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The list of `maker` changes more than once in a run: `b` is made anew and then gone, or gone, back and gone again. Each
+/// time `reader` is decided again after it, or the run says that the next run starts it: it is never kept on a state between.
+/// Where the run names `reader` for the next run, and `reader` then finds all as it read it, the next run keeps it; and the
+/// run after that keeps all.
+#[test]
+fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_kept_on_it() {
+    let mut wrong = Vec::new();
+    // `in/b`, and the words of each list of `maker` in the run, the first first; after them `keys`, which says `a`.
+    let scenes: [(&str, &str, &[&'static str]); 2] = [
+        ("b is made anew and then gone", "b2", &["a b", "a"]),
+        ("b is gone, back and gone again", "b", &["a", "a b", "a"]),
+    ];
+    for (scene, b, lists) in scenes {
+        for reader in [unit("reader"), after("reader", &["maker"])] {
+            let scratch = Scratch::new();
+            for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
+                scratch.write(path, text);
+            }
+            let listed = RefCell::new(Vec::new());
+            let mut plugin = made_and_read(&scratch, reader.clone(), &listed);
+            let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+            assert!(settled.values().all(|end| *end == KEPT), "{scene}, {:?}: {settled:?}", reader.after);
+            // `maker` reads `keys`, so it runs, and lists as `lists` says.
+            scratch.write("keys", "a");
+            scratch.write("in/b", b);
+            *listed.borrow_mut() = lists.iter().rev().copied().collect();
+            let result = {
+                let mut engine = scratch.engine(&mut plugin);
+                drive(&mut engine, &[], 4).map(|ends| {
+                    let starts = engine.later().iter().filter(|(_, later)| later.starts);
+                    (ends, starts.map(|(unit, _)| unit.clone()).collect::<Vec<String>>())
+                })
+            };
+            let what = format!("{scene}, after {:?}", reader.after);
+            let (ends, later) = match result {
+                Ok(both) => both,
+                Err(error) => {
+                    wrong.push(format!("the run ended with an error: {what}: {error:?}"));
+                    continue;
+                }
+            };
+            // The control that the scene is what it says: each list was asked for.
+            let left = listed.borrow().len();
+            if left > 0 {
+                wrong.push(format!("{left} of the lists were not asked for: {what}: {ends:?}"));
+            }
+            let now = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
+            let read = scratch.read("out/reader");
+            if read != now && !later.iter().any(|unit| unit == "reader") {
+                wrong.push(format!(
+                    "kept on a state between: {what}: reader holds {read:?}, there is {now:?}: {ends:?}"
+                ));
+            }
+            let is_named = later.iter().any(|unit| unit == "reader");
+            plugin.started.borrow_mut().clear();
+            let next = scratch.drive(&mut plugin);
+            let started = plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
+            if is_named && read == now && (next["reader"] != KEPT || started > 0) {
+                wrong
+                    .push(format!("named, found all as it read it, and not kept: {what}: started {started}: {next:?}"));
+            }
+            let rest = scratch.drive(&mut plugin);
+            if !rest.values().all(|end| *end == KEPT) {
+                wrong.push(format!("not at rest after the next run: {what}: {rest:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `reader` lists `seen`, where each unit that `maker` lists writes, and later in the run `maker` lists `b` no more, so that
+/// name goes. `reader` starts at most once more in that run, and where it listed other names than are there at the end, the
+/// next run does not keep it; the run after that keeps all.
+#[test]
+fn a_unit_that_listed_where_a_maker_takes_a_unit_away_later_in_the_run_is_not_kept_on_those_names() {
+    let mut wrong = Vec::new();
+    for reader in [unit("reader"), after("reader", &["maker"])] {
+        let scratch = Scratch::new();
+        for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
+            scratch.write(path, text);
+        }
+        let listed = RefCell::new(Vec::new());
+        let mut plugin = made_and_seen(&scratch, reader.clone(), &listed, true);
+        let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+        assert!(settled.values().all(|end| *end == KEPT), "{:?}: {settled:?}", reader.after);
+        // `maker` reads `keys`, so it runs, and lists `a b` and then `a`.
+        scratch.write("keys", "a");
+        *listed.borrow_mut() = vec!["a", "a b"];
+        plugin.started.borrow_mut().clear();
+        let ends = scratch.drive(&mut plugin);
+        let what = format!("after {:?}", reader.after);
+        let starts =
+            |plugin: &Closures| plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
+        if starts(&plugin) > 2 {
+            wrong.push(format!("started {} times in one run: {what}: {ends:?}", starts(&plugin)));
+        }
+        if !listed.borrow().is_empty() {
+            wrong.push(format!("not each list was asked for: {what}: {ends:?}"));
+        }
+        let read = scratch.read("out/reader");
+        let next = scratch.drive(&mut plugin);
+        if read != "maker@a" && next["reader"] == KEPT {
+            wrong.push(format!("kept on the names {read:?} in the next run: {what}: {next:?}"));
+        }
+        let rest = scratch.drive(&mut plugin);
+        if !rest.values().all(|end| *end == KEPT) {
+            wrong.push(format!("not at rest after the next run: {what}: {rest:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

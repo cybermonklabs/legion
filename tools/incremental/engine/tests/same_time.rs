@@ -564,11 +564,11 @@ fn what_changed_since_a_run_is_seen_by_its_own_record() {
 fn what_another_unit_made_since_a_run_is_seen_by_its_own_record() {
     after_a_run_that_asked_less(&Asked::Alone(file("x")), yes, |_, engine, case| {
         let others = std::collections::BTreeSet::from(["v"]);
-        assert!(!engine.sees_another("u", &others), "{case}: `v` made nothing yet");
+        assert!(engine.sees_another("u", &others).is_none(), "{case}: `v` made nothing yet");
         engine.start(vec![("v".to_owned(), Why::NoRecord)]).unwrap();
         while engine.event(None).unwrap().is_some() {}
         engine.flush().unwrap();
-        assert!(engine.sees_another("u", &others), "{case}");
+        assert!(engine.sees_another("u", &others).is_some(), "{case}");
     });
 }
 
