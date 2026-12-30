@@ -22,17 +22,9 @@ type savedEnd struct {
 
 type endRecorder struct {
 	mu    sync.Mutex
-	runs  map[claim.Token]store.TaskwayRun
 	saved []savedEnd
 	err   error
 	again bool
-}
-
-func (r *endRecorder) TaskwayRun(_ context.Context, token claim.Token) (store.TaskwayRun, bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	run, found := r.runs[token]
-	return run, found, nil
 }
 
 func (r *endRecorder) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
@@ -77,7 +69,7 @@ func turnEnd(generation uint64, session, turn string, number int) shimwire.Launc
 func TestATurnEndedIsSavedAndAnsweredWithoutAnError(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC)
-	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{}}
+	recorder := &endRecorder{}
 	runs, token := turnEndRuns(t, recorder, at)
 	ended := turnEnd(8, "ses-8", "turn-1", 1)
 	if err := runs.TurnEnded(context.Background(), token, "pod-8", ended); err != nil {
@@ -102,7 +94,7 @@ func TestAnEndOfAnEarlierRunOrOfADroppedConversationIsSavedAndAnswered(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{}, again: true}
+			recorder := &endRecorder{again: true}
 			runs, token := turnEndRuns(t, recorder, at)
 			if err := runs.TurnEnded(context.Background(), token, "pod-8", tc.ended); err != nil {
 				t.Fatalf("%s = %v, want no error: an error makes the launcher send it for ever", tc.name, err)
@@ -117,7 +109,7 @@ func TestAnEndOfAnEarlierRunOrOfADroppedConversationIsSavedAndAnswered(t *testin
 func TestAnEndTheStoreDoesNotTakeIsAnsweredWithItsError(t *testing.T) {
 	t.Parallel()
 	unwritten := errors.New("the store did not take the end")
-	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{}, err: unwritten}
+	recorder := &endRecorder{err: unwritten}
 	runs, token := turnEndRuns(t, recorder, time.Now())
 	if err := runs.TurnEnded(context.Background(), token, "pod-8", turnEnd(8, "ses-8", "turn-2", 2)); !errors.Is(err, unwritten) {
 		t.Fatalf("the end the store refused = %v, want %v, so the launcher sends it again", err, unwritten)

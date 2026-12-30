@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -264,6 +265,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	publication := installSelectedClaimPublication(st, cfg.Project, plan.project, plan.clock.Now)
+	if cfg.DispatchURL == "" {
+		if err := store.Transact(boot, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return publication.records.DisableSelectedClaims(ctx, tx)
+		}); err != nil {
+			abandonStart()
+			return err
+		}
+	}
 	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
 		abandonStart()
 		return err
@@ -276,10 +286,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if ended > 0 {
 		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
 			"project", cfg.Project, "releases", ended)
-	}
-	if err := prepareAgentRuns(boot, cfg, &plan, st, log); err != nil {
-		abandonStart()
-		return err
 	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
@@ -336,10 +342,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
-		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
-			abandonStart()
-			return err
-		}
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
@@ -369,7 +371,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
-		publishClaimStates(st, workflow, runID)
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
@@ -430,10 +431,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	var apps appauth.Source
 	claimApps := roleApps(planRole)
 	var pauses *projectPause
+	claims, err := st.LiveClaims(boot, plan.project)
+	if err != nil {
+		abandonStart()
+		return err
+	}
+	if err := prepareAgentRuns(boot, cfg, &plan, st, claims, log); err != nil {
+		abandonStart()
+		return err
+	}
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
+		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
+			abandonStart()
+			return err
+		}
 	}
-	s, err = openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err = openSupervision(boot, cfg, log, plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		abandonStart()
 		return err

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +144,51 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	}
 	if got, _, err := st.LatestTaskLaunch(ctx, launch.Issue, launch.Task, launch.Attempt); err != nil || got.ProcessGeneration != machine.Claim().Generation {
 		t.Fatalf("the new snapshot did not start the task: %+v, %v", got, err)
+	}
+}
+
+// textSavingDispatch is the paced launch's Dispatch, and it saves the task text of a role by command.
+type textSavingDispatch struct {
+	*pacedLaunchDispatch
+	saved []string
+}
+
+func (d *textSavingDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, sent report.Binding) (report.Confirmation, error) {
+	word, err := d.pacedLaunchDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, sent)
+	if err != nil || sent.TaskText == nil {
+		return word, err
+	}
+	d.change(func() { d.saved = append(d.saved, sent.TaskText.Text) })
+	at := time.Now()
+	word.TaskText = &report.SavedTaskText{Text: sent.TaskText.Text, BoundAt: &at}
+	return word, nil
+}
+
+func (d *textSavingDispatch) texts() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.saved)
+}
+
+func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+	p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == claim.RoleImplementer }
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	p.deliverSettled()
+	p.waiting(1, staleLaunch.Code)
+	if texts := board.texts(); len(texts) != 0 {
+		t.Fatalf("a refused launch saved its task text: %q", texts)
+	}
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	p.nextPacedRead(1)
+	p.started(pacedLaunchHead)
+	if texts := board.texts(); len(texts) != 1 || !strings.Contains(texts[0], "dispatch report") {
+		t.Fatalf("the started launch saved %q, want its task text once", texts)
+	}
+	if c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim); err != nil || !found || c.Pending != nil {
+		t.Fatalf("the started claim = %+v, found %t, %v, want it without a typed delivery", c, found, err)
 	}
 }
 

@@ -308,6 +308,23 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
+// IssueSuspenderWithReceipt binds cleanup to the Sandbox the outbox row authorized.
+type IssueSuspenderWithReceipt interface {
+	IssueSuspender
+	SuspendIssueWithReceipt(ctx context.Context, issue, tree string, receipt IssueSuspensionReceipt, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) (resumed bool, err error)
+}
+
+type IssueSuspensionReceipt struct {
+	Key               string
+	SandboxUID        string
+	SandboxGeneration int64
+	BindSandbox       func(ctx context.Context, uid string, generation int64) error
+	Reauthorize       func(context.Context) (bool, error)
+}
+
+var ErrSandboxChanged = errors.New("the Sandbox changed before cleanup")
+
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
@@ -548,6 +565,11 @@ type TaskScopeTracker interface {
 
 type TaskScopeEndReader interface {
 	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
+type NativeTaskScopeEndReader interface {
+	NativeIssuePod(context.Context, string) (string, error)
+	NativeTaskScopeEnd(context.Context, Locator, uint64, *time.Time) (bool, error)
 }
 
 type TaskScopeStopper interface {

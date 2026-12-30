@@ -779,8 +779,9 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 }
 
 // Unsubscribe removes topics from a session's persisted interests and
-// returns the topics the listener actually removed.
-func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
+// returns the topics the listener actually removed. The asker goes nowhere: the listener's route
+// has no field for it.
+func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string, _ Asker) ([]string, error) {
 	body, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
 	if err != nil {
 		return nil, fmt.Errorf("encode POST /v1/interests/unsubscribe body: %w", err)
@@ -1229,7 +1230,7 @@ type RolePublishResult struct {
 	Session    string
 }
 
-// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
+// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopic)
 // through the listener's publish route (cmd/listener/api.go publishHandler), asking it to keep the
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
@@ -1268,7 +1269,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
 		MessageBody:  body,
-		Topic:        contracts.RoleTopicPrefix + input.Role,
+		Topic:        contracts.RoleTopic(input.Role),
 		Keep:         &keep,
 		DispatchPost: &post,
 	})
