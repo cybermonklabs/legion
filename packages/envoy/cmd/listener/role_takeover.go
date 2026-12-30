@@ -114,16 +114,16 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 }
 
 func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
-	marked := bus.KeptMsgID("", role) + mark
-	at := strings.LastIndex(msgID, marked)
-	if at < 0 {
+	key, rest, kept := bus.CutKeptMsgID(msgID, role)
+	number, marked := strings.CutPrefix(rest, mark)
+	if !kept || !marked {
 		return "", 0, false
 	}
-	seq, err := strconv.ParseUint(msgID[at+len(marked):], 10, 64)
+	seq, err := strconv.ParseUint(number, 10, 64)
 	if err != nil {
 		return "", 0, false
 	}
-	return msgID[:at], seq, true
+	return key, seq, true
 }
 
 func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
@@ -146,7 +146,7 @@ func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	return prefix + hex.EncodeToString(sum[:16])
 }
 
-const takenFrameKeyPrefix = "agent.takeover."
+const takenFrameKeyPrefix = contracts.TakeoverKeyPrefix
 
 func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
 	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
