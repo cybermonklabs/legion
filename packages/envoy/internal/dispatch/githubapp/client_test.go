@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1127,6 +1128,88 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 	}
 }
 
+func TestGraphQLRedirectSpendsARequestFromTheSameBudget(t *testing.T) {
+	t.Parallel()
+	for _, budget := range []int{1, 2} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost {
+					t.Errorf("GraphQL request used %s, want POST", r.Method)
+				}
+				switch r.URL.Path {
+				case "/graphql":
+					w.Header().Set("Location", githubtest.URL(r, "/graphql/next"))
+					w.WriteHeader(http.StatusTemporaryRedirect)
+				case "/graphql/next":
+					fmt.Fprint(w, `{"data":{"ok":true}}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			_, pemText := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ID: 42, ClientID: "Iv1.testclient", PEM: pemText}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := githubreads.WithBudget(t.Context(), budget)
+			_, status, _, times, err := client.GraphQLTimed(ctx, "installation-token", "query { viewer { login } }", nil, GraphQLTargeted)
+			if !times.Sent || requests.Load() != int32(budget) {
+				t.Errorf("GraphQL with budget %d sent %d requests (Sent=%t), want %d physical requests", budget, requests.Load(), times.Sent, budget)
+			}
+			switch budget {
+			case 1:
+				if !errors.Is(err, githubreads.ErrBudgetSpent) {
+					t.Errorf("redirect with no budget left answered %v, want ErrBudgetSpent", err)
+				}
+			case 2:
+				if err != nil || status != http.StatusOK {
+					t.Errorf("redirect under budget returned HTTP %d and %v, want HTTP 200", status, err)
+				}
+				if err := githubreads.Spend(ctx); !errors.Is(err, githubreads.ErrBudgetSpent) {
+					t.Errorf("budget after both HTTP requests answered %v, want ErrBudgetSpent", err)
+				}
+			}
+		})
+	}
+}
+
+func TestGraphQLSendsItsQueryAndVariablesExactly(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":{}}`)
+	})
+	const viewer = "query { viewer { login } }"
+	if _, _, _, err := client.GraphQL(t.Context(), "installation-token", viewer, nil); err != nil {
+		t.Fatalf("GraphQL with nil variables: %v", err)
+	}
+	if got, want := fake.last(t).body, `{"query":"query { viewer { login } }","variables":null}`; got != want {
+		t.Errorf("GraphQL with nil variables sent %s, want exactly %s", got, want)
+	}
+	for _, row := range []struct {
+		name, query string
+		variables   map[string]any
+		want        string
+	}{
+		{"a nil map", viewer, nil, `{"query":"query { viewer { login } }","variables":null}`},
+		{"an empty map", viewer, map[string]any{}, `{"query":"query { viewer { login } }","variables":{}}`},
+		{
+			"values of each kind", "query($q: String!) { search(query: $q) }\n",
+			map[string]any{"q": "a<b & c>d\u2028", "first": 100, "after": (*string)(nil), "draft": false},
+			`{"query":"query($q: String!) { search(query: $q) }\n","variables":{"after":null,"draft":false,"first":100,"q":"a\u003cb \u0026 c\u003ed\u2028"}}`,
+		},
+	} {
+		if _, _, _, err := client.GraphQL(t.Context(), "installation-token", row.query, row.variables); err != nil {
+			t.Fatalf("GraphQL with %s: %v", row.name, err)
+		}
+		if got := fake.last(t).body; got != row.want {
+			t.Errorf("GraphQL with %s sent %s, want exactly %s", row.name, got, row.want)
+		}
+	}
+}
+
 // A query refusal whose JSON GitHub ended before it closed, with nothing missing from its declared
 // length, is the rate limit with no body, beside GitHub's status and headers, held as the whole
 // refusal is held. The limit is marked incomplete, and its text leaves out the bytes that arrived.
@@ -1618,6 +1701,39 @@ func TestARefusedMintReadsTheGrantAgain(t *testing.T) {
 	const fresh = `{"permissions":{"contents":"read","metadata":"read"}}`
 	if !reflect.DeepEqual(fake.tokenBodies, []string{stale, fresh}) {
 		t.Fatalf("mint bodies = %q, want the stale grant's reads, then the reads left", fake.tokenBodies)
+	}
+}
+
+// A mint GitHub refuses is no *StatusError: the callers that act on GitHub's status of a read
+// through a *StatusError (a commit read refused for good, a verify that stops for good, runs read
+// as gone, a receipt read as denied) would otherwise take the mint's status for the read's. Its
+// log fields still name GitHub's status.
+func TestARefusedMintIsNoStatusErrorAndLogsItsStatus(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeGitHub{
+		t: t, installations: map[string]string{"acme/web": "read"}, installationID: 9,
+		tokenExpiresAt: time.Now().Add(time.Hour),
+		installationGranted: map[string]string{
+			"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+			"metadata": "read", "pull_requests": "read", "statuses": "read",
+		},
+		tokenPermissions: map[string]string{"contents": "read", "metadata": "read"},
+	}
+	client := newTestClient(t, fake)
+	if _, err := client.Installed(ctx, "acme", "web"); err != nil {
+		t.Fatalf("warm the grant cache: %v", err)
+	}
+	fake.installationGranted = map[string]string{"contents": "read", "metadata": "read"}
+	_, err := client.Token(ctx, 9)
+	if err == nil || !strings.Contains(err.Error(), "status 422") {
+		t.Fatalf("Token(9) with a grant that lost reads: error %v, want GitHub's 422", err)
+	}
+	if status := (*StatusError)(nil); errors.As(err, &status) {
+		t.Errorf("a refused mint is a *StatusError of %d: %v", status.Status, err)
+	}
+	var fielder interface{ RefusalLogFields() []any }
+	if !errors.As(err, &fielder) || !reflect.DeepEqual(fielder.RefusalLogFields(), []any{"upstream_status", http.StatusUnprocessableEntity}) {
+		t.Errorf("a refused mint gives no log field upstream_status=422: %v", err)
 	}
 }
 

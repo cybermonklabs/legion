@@ -654,10 +654,12 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		watermark int64
+		proofOnly bool
 	}{
-		{"end_of_range", 17},
-		{"short_apply", 18},
-		{"short_stream", 19},
+		{"end_of_range", 17, false},
+		{"short_apply", 18, false},
+		{"short_stream", 19, false},
+		{"proof_only", 18, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -716,6 +718,24 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 					t.Errorf("repair before the watermark claimed the debt through %d, want no claim", got)
 				}
 				proofRepairStore(rig, 19, 19)
+			}
+			if tc.proofOnly {
+				durable, err := rig.client.CIConsumerInfoOn(t.Context(), cievidence.CopiesStream, bus.DispatchCIDurable)
+				if err != nil {
+					t.Fatal(err)
+				}
+				proofRepairPosition(rig, 18, durable.Created)
+				if err := rig.pass(t.Context()); err != nil {
+					t.Fatalf("repair after the stream passed a proof-only range: %v", err)
+				}
+				if got := rig.requests.Load(); got != 0 {
+					t.Fatalf("proof-only range sent %d GitHub requests after the stream passed it, want 0", got)
+				}
+				if got := laneRepairClaimed(t, rig.pool, "proved-16"); got != 0 {
+					t.Fatalf("proof-only range claimed the receipt through %d, want no claim", got)
+				}
+				rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,operator_purge,unmeasured)
+					values ($1,16,17,$2,$3,true,false)`, rig.epoch, rig.from, time.Now().UTC())
 			}
 			if err := rig.pass(t.Context()); err != nil {
 				t.Fatalf("repair after the stream passed the range: %v", err)
