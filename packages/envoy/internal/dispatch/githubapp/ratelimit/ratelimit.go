@@ -282,11 +282,11 @@ func heldByREST(newUntil string) string {
 // Record records that GitHub asked for wait before the next request under scope, from every
 // transport, for cause. The limit ends at the later of now() plus wait and a limit already
 // recorded: two processes meeting one limit moments apart never shorten it. It writes in a
-// transaction of its own, as every write a keyed request makes is: a request whose GitHub call
-// meets a limit is one, and the transaction's commit step marks that request's Idempotency-Key
-// committed with the write. It returns the hold that holds every transport, the one it set or
-// extended, with the write's cause, process and start where it sets that end (heldBy), whose hold
-// its caller reports (HoldOf).
+// transaction of its own that takes none of the checks and before-commit steps of the request
+// whose GitHub call met the limit: that request can still be refused and store nothing, and its
+// Idempotency-Key must then stay free for a repeat. It returns the hold that holds every
+// transport, the one it set or extended, with the write's cause, process and start where it sets
+// that end (heldBy), whose hold its caller reports (HoldOf).
 //
 // Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
 // 20261222194400's trigger makes a write that does not, one of an earlier release that knows
