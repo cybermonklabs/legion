@@ -766,6 +766,12 @@ BY_NAME = {
     "a list that has it": ["both = [use]", "def ask(): return both[0]()"],
     "a function in between": ["def between(): return use()", "def ask(): return between()"],
     "a default": ["def ask(it=use): return it()"],
+    "a function that has its code with another one": [
+        "def makes(it):",
+        "    def inner(): return it and it()",
+        "    return inner",
+        "ask, other = makes(use), makes(None)",
+    ],
     "a closure": [
         "def outer(it):",
         "    def ask(): return it()",

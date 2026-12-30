@@ -21,7 +21,7 @@ import time
 import types
 import weakref
 import zlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from importlib.machinery import ModuleSpec
 from typing import Any
 
@@ -56,7 +56,6 @@ _LEAVES = {
 _HOST, _LIBRARY, _PROJECT, _OTHER = 1, 2, 3, 4
 _NOBODY = frozenset[int]()
 _LEADS_ON = 1 << 14  # `Py_TPFLAGS_HAVE_GC`
-_NO_NAMES = set[str]()
 # By which code gets at something that it does not name.
 _BY_ANY_NAME = frozenset(
     "__dict__ __globals__ __import__ __subclasses__ attrgetter eval exec gc getattr getmembers"
@@ -260,14 +259,15 @@ class Kept:
             inner.update(map(_address, nested))
             left += nested
         for code in codes:
-            of = reach.of_code(code)
-            if not of.isdisjoint(names):
+            functions = reach.functions(code)
+            # What a function itself leads to, each name that leads to the function leads to too.
+            if any(of <= names for of in functions):
                 return True
-            is_made = bool(of) and code.co_filename.startswith("<")  # by `exec`
+            is_made = bool(functions) and code.co_filename.startswith("<")  # by `exec`
             if (is_made or self._is_of_project(code.co_filename)) and (
                 not names.isdisjoint(code.co_names)
                 or not _BY_ANY_NAME.isdisjoint(code.co_names)
-                or not (of or _address(code) in inner)
+                or not (functions or _address(code) in inner)
             ):
                 return True
         return False
@@ -443,7 +443,8 @@ class _Reach(_Walk):
         super().__init__(known)
         # For each name, what it leads to, as far as another one can be the first there.
         self._others = collections.defaultdict[str, set[int]](set)
-        self._codes: dict[int, tuple[types.CodeType, set[str]]] = {}
+        # For each code, the functions that have it, each with the names that lead to it.
+        self._codes: dict[int, tuple[types.CodeType, dict[int, set[str]]]] = {}
         for space in spaces:
             for name, value in _named(space):
                 if type(value) is not types.ModuleType:
@@ -453,7 +454,8 @@ class _Reach(_Walk):
         kind = type(value)
         if kind is types.FunctionType:
             code = value.__code__
-            self._codes.setdefault(_address(code), (code, set()))[1].add(name)
+            functions = self._codes.setdefault(_address(code), (code, {}))[1]
+            functions.setdefault(at, set()).add(name)
         if kind not in _LEAVES and not issubclass(kind, logging.Filterer):
             self._others[name].add(at)
 
@@ -462,8 +464,8 @@ class _Reach(_Walk):
         more += _all_of(one)
         return ()
 
-    def of_code(self, code: types.CodeType) -> set[str]:
-        return self._codes.get(_address(code), (code, _NO_NAMES))[1]
+    def functions(self, code: types.CodeType) -> Collection[set[str]]:
+        return self._codes[_address(code)][1].values() if _address(code) in self._codes else ()
 
     def leads_to(self, names: set[str]) -> set[str]:
         """These, and each name that leads to what one of these is the first to lead to."""
