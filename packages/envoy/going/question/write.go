@@ -32,6 +32,8 @@ const (
 	answeringChars   = 800
 )
 
+var ruleTold = regexp.MustCompile(`(?i)one sentence|calls? for an action`)
+
 const unsafeRefusal = "it holds an image, HTML, or a link or an address that no item and none of the person's words give."
 
 // BlockRefusal is a block the server would not draw, with its reason.
@@ -52,7 +54,7 @@ Write the answer from the facts and items below alone. They are what Dispatch ho
 - Never say what Dispatch read, searched, counted or looked at, or how many items it read. Never name a route, a tool, a status code of Dispatch's own reads or any other internal part of Dispatch. A code or number that people or logs wrote in the items, such as an error code a person saw, is a fact like any other: keep it when it explains the answer.
 - Link each item you use, once, where you first use it: write [words](N), where N is the item's number in brackets below. For an issue, the words are its key, such as [DEMO-7](4). Link no other address, and use no image and no HTML.
 - Every number you write must appear in the facts, the items or the question. Never count, add or work out a number, a span of time or the week a date falls in yourself.
-- When a table or chart is shown with your answer, it is the answer. Under it, write one sentence that says what it shows, and name no group and no count of its rows: the person reads them in it. Add nothing more, unless one thing in the table or chart itself calls for an action the question is about; then add one sentence. Never write "beside this answer" or "below", and never write about how you write that sentence.
+- When a table or chart is shown with your answer, it is the answer. Under it, write one sentence that says what it shows, and name no group and no count of its rows: the person reads them in it. Add nothing more, unless one thing in the table or chart itself calls for an action the question is about; then add one sentence. Never write "beside this answer" or "below".
 - Write dates and times as the items give them, such as 17 November, 15:00 UTC. A date that labels a week is the Monday of that week: write "the week of 28 September".
 - Name a person by the address the items give, and an agent by its session title.
 - When the facts and items do not answer the question, write "` + NoAnswer + `", say in a few words what Dispatch does hold, and link the closest items. Never write it when a table or a chart is shown with your answer, and never when a fact says a read did not answer: say instead what the block holds, and which part could not be read.
@@ -348,7 +350,7 @@ func (a *answer) check(text string) string {
 			return fmt.Sprintf("it writes the number %d, which is in no fact, no item and not in the question.", number)
 		}
 	}
-	if len(a.blocks) > 0 && strings.Contains(strings.ToLower(text), "one sentence") {
+	if len(a.blocks) > 0 && ruleTold.MatchString(text) {
 		return "it tells how the answer is written: write the answer alone."
 	}
 	if len(a.blocks) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {

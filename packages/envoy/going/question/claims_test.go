@@ -97,13 +97,20 @@ func TestAClaimThatTheModelDidNotJudgeIsNotTakenAsTrue(t *testing.T) {
 
 func TestAnAnswerUnderATableThatTellsHowItIsWrittenIsRefused(t *testing.T) {
 	a := newAnswer(nil, Request{Words: "sub-issues by status", Now: noon})
-	const leaked = "A table is shown, so: one sentence describing it.\n\nThe table breaks the sub-issues down by status."
-	if refusal := a.check(leaked); refusal != "" {
-		t.Errorf("with no table shown the answer is refused: %q", refusal)
+	leaks := []string{
+		"A table is shown, so: one sentence describing it.\n\nThe table breaks the sub-issues down by status.",
+		"Does anything in the table call for an action? Probably not by itself.\n\nThe table breaks the sub-issues down by status.",
+	}
+	for _, leaked := range leaks {
+		if refusal := a.check(leaked); refusal != "" {
+			t.Errorf("with no table shown the answer %q is refused: %q", leaked, refusal)
+		}
 	}
 	a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Sub-issues by status", Rows: []map[string]any{{"status": "todo", "issues": 8}}}}
-	if refusal := a.check(leaked); !strings.Contains(refusal, "how the answer is written") {
-		t.Errorf("an answer that tells how it is written is accepted: %q", refusal)
+	for _, leaked := range leaks {
+		if refusal := a.check(leaked); !strings.Contains(refusal, "how the answer is written") {
+			t.Errorf("the answer %q, which tells how it is written, is accepted: %q", leaked, refusal)
+		}
 	}
 	if refusal := a.check("The table breaks the sub-issues down by status."); refusal != "" {
 		t.Errorf("the answer alone is refused: %q", refusal)
