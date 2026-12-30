@@ -105,20 +105,11 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 		t.Fatalf("%s: 304 ran %d statements beside access, want one revision read: %+v", what, len(statements), statements)
 	}
 	requireRevisionOnlySQL(t, s.database, statements[0].SQL, what)
-	if kind != "artifact" {
-		if got := res.Header().Get("Cache-Control"); got != api.SourceQuestionsCacheControlForTest {
-			t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, api.SourceQuestionsCacheControlForTest)
-		}
-		if !variesOnCookie(res.Header()) {
-			t.Errorf("%s: 304 Vary=%q missing Cookie", what, res.Header().Values("Vary"))
-		}
-	} else {
-		if got := res.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: artifact 304 Cache-Control=%q, want empty", what, got)
-		}
-		if variesOnCookie(res.Header()) {
-			t.Errorf("%s: artifact 304 Vary=%q should not name Cookie", what, res.Header().Values("Vary"))
-		}
+	if got := res.Header().Get("Cache-Control"); got != api.TaggedAnswerCacheControlForTest {
+		t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, api.TaggedAnswerCacheControlForTest)
+	}
+	if !variesOnCookie(res.Header()) {
+		t.Errorf("%s: 304 Vary=%q missing Cookie", what, res.Header().Values("Vary"))
 	}
 }
 
@@ -1273,6 +1264,34 @@ func runTwoConnsInBothOrders(
 	}
 }
 
+// runOneAfterTheOtherInBothOrders is runTwoConnsInBothOrders for two transactions that lock the same row, so that the
+// second one cannot write before the first has committed.
+func runOneAfterTheOtherInBothOrders(
+	t *testing.T,
+	db *store.Store,
+	setup func(t *testing.T, aFirst bool) (txA, txB func(context.Context, pgx.Tx) error, between func() string, verify func(tag string)),
+) {
+	t.Helper()
+	for name, aFirst := range map[string]bool{"A then B": true, "B then A": false} {
+		t.Run(name, func(t *testing.T) {
+			first, second, between, verify := setup(t, aFirst)
+			if !aFirst {
+				first, second = second, first
+			}
+			run := func(which string, write func(context.Context, pgx.Tx) error) {
+				t.Helper()
+				if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error { return write(t.Context(), tx) }); err != nil {
+					t.Fatalf("the %s transaction: %v", which, err)
+				}
+			}
+			run("first", first)
+			tag := between()
+			run("second", second)
+			verify(tag)
+		})
+	}
+}
+
 func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{})
@@ -1333,7 +1352,9 @@ func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *t
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsInBothOrders(t, db, func(t *testing.T, aFirst bool) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	// This rename changes the document's address, which is unique, so PostgreSQL gives it the document's row alone. The
+	// retraction moves a revision of the document, and the trigger that gives the revision its project shares that row.
+	runOneAfterTheOtherInBothOrders(t, db, func(t *testing.T, aFirst bool) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
 		srcAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)
@@ -1585,7 +1606,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		return fmt.Sprintf("%d %s etag=%q cache-control=%q vary=%q",
 			res.Code, body, res.Header().Get("ETag"), res.Header().Get("Cache-Control"), res.Header().Values("Vary"))
 	}
-	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="" `
+	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="private, no-cache" `
 	askOn := func(t *testing.T, issueKey, doc, blockID string) string {
 		t.Helper()
 		id := uuid.NewString()
@@ -1654,8 +1675,8 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		if got := res.Header().Get("ETag"); got != "" {
 			t.Errorf("%s: ETag=%q, want none", what, got)
 		}
-		if got := res.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: Cache-Control=%q, want none", what, got)
+		if got := res.Header().Get("Cache-Control"); !slices.Contains(strings.Split(got, ", "), "no-store") {
+			t.Errorf("%s: Cache-Control=%q, want no-store", what, got)
 		}
 	}
 

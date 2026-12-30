@@ -236,7 +236,7 @@ func (r *refusedInfoRig) probeRequests(t *testing.T) []string {
 //nolint:paralleltest // its reads go through probes inside scopedProbeReadBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 	const issueSubject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-	wake := WakeConsumerName(captureProject)
+	wake := wakeConsumerName(captureProject)
 	for _, path := range []struct {
 		name string
 		rig  func(*testing.T) *refusedInfoRig

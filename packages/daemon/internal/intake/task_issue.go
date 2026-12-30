@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// IssueHint names an issue to read again and what asked for the read. Revision is the least revision
+// that the read must show, and 0 where none is known: the seq of a task dependency wake is no
+// revision of Issue.
 type IssueHint struct {
 	Issue         string
 	Revision      int64
@@ -989,10 +992,10 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
+			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
 			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
-		hint.Reload = true
+		hint.Revision, hint.Reload = 0, true
 		return hint, true, nil
 	}
 	if event.Type == "" || event.Seq <= 0 {

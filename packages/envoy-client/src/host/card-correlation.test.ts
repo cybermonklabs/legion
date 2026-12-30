@@ -7,14 +7,20 @@ import {
   readCardMarks,
   withoutCardMark,
 } from "./card-correlation";
-import { type HandledIdentity, type PersonIdentity, repeats } from "./identity";
+import {
+  digestOfWords,
+  type HandledIdentity,
+  heldAs,
+  type PersonIdentity,
+  repeats,
+} from "./identity";
 
 const identity: HandledIdentity = {
   sessionId: "recipient",
   source: "agent",
   eventId: "mail-a",
   sender: "sender",
-  words: "exact words",
+  wordsDigest: digestOfWords("exact words"),
 };
 
 const CARD = "envoy:\n  id: mail-a\n  message: words\n\nReply here.";
@@ -28,12 +34,12 @@ test("a card's marks follow the names of its message rather than incidental enve
     { ...identity, source: "dispatch" },
     { ...identity, sessionId: "other" },
     { ...identity, sender: "other" },
-    { ...identity, words: "exact words " },
+    { ...identity, wordsDigest: digestOfWords("exact words ") },
     { ...identity, eventId: "mail-b" },
   ])
     expect(marksOf(changed, "secret-a")).not.toEqual(original);
   expect(marksOf(identity, "secret-b")).not.toEqual(original);
-  expect(() => addCardMarks(CARD, { ...identity, words: undefined }, "secret-a")).toThrow();
+  expect(() => addCardMarks(CARD, { ...identity, wordsDigest: undefined }, "secret-a")).toThrow();
 });
 
 test("a card holds one mark for each name on one root line, and quoted or nested cards supply none", () => {
@@ -69,6 +75,29 @@ test("marks are read with the secret that made them", () => {
   const marks = marksOf(identity, "secret-a");
   expect(repeats(heldByMarks(marks, "secret-a", 0), identity, NEXT_DAY)).toBe(true);
   expect(repeats(heldByMarks(marks, "secret-b", 0), identity, NEXT_DAY)).toBe(false);
+});
+
+test("a record knows older words of the same attempt as a repeat, and the marks on a line do not", () => {
+  const older = {
+    sessionId: "recipient",
+    source: "dispatch",
+    eventId: "older-words",
+    dedupeKey: "agent.recipient.post-1:steer",
+    person: {
+      resource: "message" as const,
+      id: "019c0000-0000-7000-8000-000000000002",
+      target: "session:recipient",
+      mode: "steer" as const,
+      attempt: 1,
+    },
+  };
+  const newer = {
+    ...older,
+    eventId: "newer-words",
+    person: { ...older.person, edited_at: "2026-12-27T12:01:00Z" },
+  };
+  expect(repeats(heldAs(newer, 0), older, 1)).toBe(true);
+  expect(repeats(heldByMarks(marksOf(newer, "secret-a"), "secret-a", 0), older, 1)).toBe(false);
 });
 
 test("the input of a person's words has one UUID for each text of each attempt, whatever its mode", () => {

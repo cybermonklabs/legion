@@ -447,7 +447,8 @@ func holdingStopNotice(project string, recorded record.Issue, raw json.RawMessag
 		return false, fmt.Errorf("decode the stop notice of %s: %w", recorded.Key, err)
 	}
 	stop, ok := fact.(intake.StopReached)
-	return ok && stop.By == recorded.StoppedBy, nil
+	hidden := stop.By == record.HiddenAncestor && !claim.KeyOfProject(project, recorded.StoppedBy)
+	return ok && (stop.By == recorded.StoppedBy || hidden), nil
 }
 
 func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {

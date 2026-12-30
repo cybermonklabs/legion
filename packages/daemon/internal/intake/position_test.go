@@ -556,7 +556,7 @@ func TestAMissingWakeConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)
 			spec.Scoped = scoped
-			wake := WakeConsumerName(spec.Project)
+			wake := wakeConsumerName(spec.Project)
 
 			stop := startConsume(t, js, spec, pool, factMarks())
 			first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
@@ -667,7 +667,7 @@ func TestTheLagIsReadWhileTheDispatchConsumerIsCreatedAgain(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	spec.Clock = clocktest.New(time.Now())
-	dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
 	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 	}); err != nil {
@@ -735,7 +735,7 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 
 	stop := startConsume(t, js, spec, pool, factMarks())
 	ignored := publish(t, js, legionWakeSubject, envelopeJSON(t, "ignored-wake", "envoy", `{"kind":"unrecognized-wake","at":1}`))
@@ -788,7 +788,7 @@ func TestAMissingConsumerWithAStoredPositionAsksForTheRoster(t *testing.T) {
 			spec := consumerSpec(logs)
 			var rosters atomic.Int64
 			spec.DispatchGap = func() { rosters.Add(1) }
-			dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+			dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
 			first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
 			for _, consumer := range []string{dispatch, wake} {
 				if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,

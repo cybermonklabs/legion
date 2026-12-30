@@ -120,8 +120,6 @@ func (r *correctionRig) listing(seq int64, resolved string) {
 	}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 }
 
-// listedTodo is the boot's listing of the root back at todo, with the move at seq that the boot read
-// in the root's event log: a listing re-admits no root whose move back to todo nothing proves.
 func (r *correctionRig) listedTodo(seq int64, resolved string) {
 	r.t.Helper()
 	listed := intake.ListedIssue(dispatch.IssueSummary{Key: correctionKey, Title: "root", Status: "todo", Rank: "A", HandedOver: true,

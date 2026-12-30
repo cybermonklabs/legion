@@ -179,22 +179,8 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 
 	dispatch := dispatchConsumerConfig(spec, nil)
 	consumers.dispatchTopics = dispatch.FilterSubjects
-	if spec.Scoped {
-		if err := consumers.openScoped(ctx); err != nil {
-			return nil, fmt.Errorf("open the consumers of %s: %w", notificationStream, err)
-		}
-	} else {
-		for i, config := range []jetstream.ConsumerConfig{dispatch, {
-			Durable: WakeConsumerName(spec.Project), FilterSubject: legionWakeSubject,
-			AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
-		}, {
-			Durable: keptConsumerName(spec.Project), FilterSubject: keptNoticeFilter(spec.Project),
-			AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
-		}} {
-			if err := consumers.openLane(ctx, config, i == 0); err != nil {
-				return nil, fmt.Errorf("open the consumers of %s: %w", notificationStream, err)
-			}
-		}
+	if err := consumers.openLanes(ctx, dispatch); err != nil {
+		return nil, fmt.Errorf("open the consumers of %s: %w", notificationStream, err)
 	}
 	now := spec.Clock.Now()
 	for i := range consumers.lanes {
@@ -220,23 +206,26 @@ func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfi
 	return nil
 }
 
-func (c *Consumers) openScoped(ctx context.Context) error {
+func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerConfig) error {
 	rows, err := natsgrant.DaemonConsumers(c.spec.Project)
 	if err != nil {
 		return err
 	}
 	for _, split := range []bool{true, false} {
 		for _, row := range rows {
-			if !row.Intake || row.Name == githubConsumerName(c.spec.Project) || (row.StartsAfter != "") != split {
+			if !row.Intake || row.Name == githubConsumerName(c.spec.Project) || (row.StartsAfter != "") != split || split && !c.spec.Scoped {
 				continue
 			}
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
-			if split {
+			switch {
+			case split:
 				before := rows[slices.IndexFunc(rows, func(other natsgrant.DaemonConsumer) bool { return other.Name == row.StartsAfter })]
 				if err := c.seedScopedLane(ctx, &config, before); err != nil {
 					return err
 				}
+			case !c.spec.Scoped && row.Name == dispatch.Durable:
+				config = dispatch
 			}
 			if err := c.openLane(ctx, config, row.Dispatch); err != nil {
 				return err
@@ -252,7 +241,7 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 }
 
 func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.ConsumerConfig, predecessor natsgrant.DaemonConsumer) error {
-	_, err := c.infoAtOpen(ctx, config.Durable)
+	_, err := c.names.info(ctx, config.Durable)
 	switch {
 	case err == nil, errors.Is(err, errSelectedConsumerMissing):
 		return nil
@@ -260,7 +249,7 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 	default:
 		return fmt.Errorf("read %s before seeding its cursor: %w", config.Durable, err)
 	}
-	before, err := c.infoAtOpen(ctx, predecessor.Name)
+	before, err := c.names.info(ctx, predecessor.Name)
 	switch {
 	case err == nil:
 		start := before.AckFloor.Stream + 1
@@ -275,13 +264,6 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 		return fmt.Errorf("read %s before opening %s: %w", predecessor.Name, config.Durable, err)
 	}
 	return nil
-}
-
-func (c *Consumers) infoAtOpen(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	if c.spec.Names != consumernames.ModeFixed {
-		return c.names.info(ctx, name)
-	}
-	return readEachTry(ctx, c.spec.Clock, func(ctx context.Context) (*jetstream.ConsumerInfo, error) { return c.names.info(ctx, name) })
 }
 
 func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
@@ -479,19 +461,10 @@ func writeEachTry(ctx context.Context, clk Clock, js jetstream.JetStream, config
 
 func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
 	return stored.Durable == written.Durable && stored.FilterSubject == written.FilterSubject &&
-		slices.Equal(filtersOf(stored), filtersOf(written)) &&
+		slices.Equal(slices.Sorted(slices.Values(consumerFilters(stored))), slices.Sorted(slices.Values(consumerFilters(written)))) &&
 		stored.AckPolicy == written.AckPolicy && stored.AckWait == written.AckWait &&
 		stored.DeliverPolicy == written.DeliverPolicy && stored.OptStartSeq == written.OptStartSeq &&
 		sameTime(stored.OptStartTime, written.OptStartTime)
-}
-
-func filtersOf(config jetstream.ConsumerConfig) []string {
-	filters := slices.Clone(config.FilterSubjects)
-	if config.FilterSubject != "" {
-		filters = append(filters, config.FilterSubject)
-	}
-	slices.Sort(filters)
-	return slices.Compact(filters)
 }
 
 func sameTime(a, b *time.Time) bool {
@@ -733,7 +706,7 @@ func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier Recovery
 }
 
 func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.ConsumerInfo, fence dispatchFence, position DispatchConsumerPosition, barrier RecoveryBarrier) bool {
-	if len(consumerFilters(info)) == 0 {
+	if len(consumerFilters(info.Config)) == 0 {
 		return false
 	}
 	if c.coverage.source != position.Source {
@@ -1013,16 +986,16 @@ func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgres
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
 	}
-	if !slices.ContainsFunc(consumerFilters(info), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
+	if !slices.ContainsFunc(consumerFilters(info.Config), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
 		return time.Time{}, errOldestNotHeld
 	}
 	return message.Time, nil
 }
 
-func consumerFilters(info *jetstream.ConsumerInfo) []string {
-	filters := slices.Clone(info.Config.FilterSubjects)
-	if info.Config.FilterSubject != "" {
-		filters = append(filters, info.Config.FilterSubject)
+func consumerFilters(config jetstream.ConsumerConfig) []string {
+	filters := slices.Clone(config.FilterSubjects)
+	if config.FilterSubject != "" {
+		filters = append(filters, config.FilterSubject)
 	}
 	return filters
 }
@@ -1760,14 +1733,6 @@ func dispatchConsumerName(project string) string {
 
 func githubConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonGitHub)
-}
-
-func WakeConsumerName(project string) string {
-	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
-}
-
-func keptConsumerName(project string) string {
-	return consumernames.DaemonConsumerName(project, consumernames.DaemonKept)
 }
 
 func previousConsumerNames(project string) []string {
