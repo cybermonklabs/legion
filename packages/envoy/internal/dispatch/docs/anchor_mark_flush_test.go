@@ -27,7 +27,7 @@ func anchorToAMark(service *Service, artifactID, markID string, actor model.Acto
 		}
 		return service.ProjectMark(ctx, artifactID, markID, MarkRecord{
 			Kind:      "comment",
-			By:        ActorRef(actor),
+			By:        MarkAuthorOf(actor),
 			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 			Text:      "About this.",
 		}, actor)
