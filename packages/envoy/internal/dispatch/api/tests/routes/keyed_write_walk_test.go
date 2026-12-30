@@ -663,6 +663,7 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	testserver.AwaitSettledDocuments(t, database)
 	testserver.AwaitRelayAndOutboxIdle(t, database)
+	apitest.DrainSearchItems(t, t.Context(), database)
 	counts := map[string]int{}
 	var broker map[string]apitest.TourBrokerEffect
 	if call.tour.Secrets != nil {
