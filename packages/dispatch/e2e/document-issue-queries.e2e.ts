@@ -282,7 +282,10 @@ test("Verification keeps issue list page two after switching from Spec", async (
   const verificationPager = verificationPanel.getByTestId("list1-pager");
   await expect(verificationPager).toContainText("26 of 26 issues");
   await verificationTable.getByRole("button", { name: "Key", exact: true }).click();
-  await pickFromList(verificationPager.getByRole("button", { name: /Rows per page/ }), "25 per page");
+  await pickFromList(
+    verificationPager.getByRole("button", { name: /Rows per page/ }),
+    "25 per page"
+  );
   await expect(verificationPager).toContainText("Page 1 of 2");
   await expect(verificationTable.getByRole("link", { name: first.key, exact: true })).toBeVisible();
   await expect(verificationTable.getByRole("link", { name: last.key, exact: true })).toHaveCount(0);
@@ -298,6 +301,55 @@ test("Verification keeps issue list page two after switching from Spec", async (
   await expect(page).toHaveURL(document.path);
   await expectKeys(specTable, [first.key]);
   await expect(specPager).toContainText("Page 1 of 1");
+});
+
+// SLOW(>=2s): opens two live document tabs and measures the returning reader position.
+test("returning to Spec restores the reader's place among issue lists", async ({ page }) => {
+  const heading = "Issue lists and reader place";
+  const query = "dispatch://issues?label=scroll-check";
+  const document = await spec.seed(
+    [`# ${heading}`, ...Array.from({ length: 8 }, () => query)].join("\n\n")
+  );
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Reader place match",
+    labels: ["scroll-check"],
+  });
+  const verification = await seedIssueArtifact(
+    document.owner.issue,
+    "verification.md",
+    "# A short Verification document",
+    "verification"
+  );
+  await page.setViewportSize({ width: 1440, height: 640 });
+  await openDocument(page, document, heading);
+  const specPanel = page.getByRole("tabpanel", { name: "Spec", exact: true });
+  const tables = specPanel.getByRole("table", { name: "Issues: Label scroll-check table" });
+  await expect(tables).toHaveCount(8);
+  const target = tables.nth(5);
+  await expectKeys(target, [issue.key]);
+  await target.evaluate((table) => table.scrollIntoView({ behavior: "instant", block: "center" }));
+  await expect(target).toBeInViewport();
+  await expect(tables.first()).not.toBeInViewport();
+  const top = await target.evaluate((table) => table.getBoundingClientRect().top);
+
+  await page.keyboard.press("t");
+  await page.keyboard.press("k");
+  await expect(page).toHaveURL(verification.path);
+  await expect(
+    page
+      .getByRole("tabpanel", { name: "Verification", exact: true })
+      .getByText("A short Verification document", { exact: true })
+  ).toBeVisible();
+  await page.keyboard.press("t");
+  await page.keyboard.press("s");
+  await expect(page).toHaveURL(document.path);
+  await expectKeys(target, [issue.key]);
+  await expect
+    .poll(() =>
+      target.evaluate((table, was) => Math.abs(table.getBoundingClientRect().top - was), top)
+    )
+    .toBeLessThanOrEqual(2);
 });
 
 // SLOW(>=2s): establishes a signed-in reader's cached access, then revokes it on the server.

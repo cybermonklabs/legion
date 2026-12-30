@@ -1,5 +1,6 @@
 import type { EditorLineHosts, LineHost } from "@legion/proof-editor";
 import {
+  Activity,
   createContext,
   lazy,
   type ReactNode,
@@ -60,7 +61,7 @@ export function DocumentParagraphs({
   const classify = classifier ?? contextClassifier;
   const [lines, setLines] = useState<readonly LineHost[]>([]);
   useLayoutEffect(() => {
-    if (!active || editor === undefined || classify === undefined) return;
+    if (editor === undefined || classify === undefined) return;
     const replaces: EditorLineHosts["replaces"] = (source, paragraph) => {
       if (classify(source)?.placement !== "replace") return false;
       if (highlight === undefined) return true;
@@ -76,9 +77,14 @@ export function DocumentParagraphs({
       changed: setLines,
     });
     return () => editor.setLineHosts(null);
-  }, [active, classify, editor, highlight, replacesSource]);
-  if (!active || classify === undefined || editor === undefined) return null;
+  }, [classify, editor, highlight, replacesSource]);
+  if (classify === undefined || editor === undefined) return null;
+  // Keep widget DOM for the tab's scroll restoration while React pauses hidden effects.
   return classifyParagraphHosts(lines, classify).map(({ element, ordinal, paragraph }) =>
-    createPortal(paragraph.render(ordinal), element, `${paragraph.kind}-${ordinal}`)
+    createPortal(
+      <Activity mode={active ? "visible" : "hidden"}>{paragraph.render(ordinal)}</Activity>,
+      element,
+      `${paragraph.kind}-${ordinal}`
+    )
   );
 }

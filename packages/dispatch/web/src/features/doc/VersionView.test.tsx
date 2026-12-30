@@ -198,7 +198,13 @@ test("VersionView keeps a saved issue query visible where a comment quotes it", 
   const otherQuery = "dispatch://issues?label=follow-up";
   const issues = [
     { ...issueSummary, labels: ["triage"] },
-    { ...issueSummary, key: "CORE-2", labels: ["follow-up"], number: 2, title: "Compare the notes" },
+    {
+      ...issueSummary,
+      key: "CORE-2",
+      labels: ["follow-up"],
+      number: 2,
+      title: "Compare the notes",
+    },
   ];
   answerRequests(
     http.get("/api/v1/me/state", () => Response.json({})),
@@ -233,7 +239,9 @@ test("VersionView keeps a saved issue query visible where a comment quotes it", 
     const version = within(view.container).getByRole("region", { name: "Document version 1" });
     const body = within(version);
     const table = await body.findByRole("table", { name: "Issues: Label triage table" });
-    expect(await within(table).findByRole("link", { name: "CORE-1 Review the spec" })).toBeVisible();
+    expect(
+      await within(table).findByRole("link", { name: "CORE-1 Review the spec" })
+    ).toBeVisible();
     const otherTable = await body.findByRole("table", { name: "Issues: Label follow-up table" });
     expect(
       await within(otherTable).findByRole("link", { name: "CORE-2 Compare the notes" })
