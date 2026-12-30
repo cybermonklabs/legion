@@ -18,6 +18,7 @@ type tryRecord struct {
 	Person   string            `json:"person"`
 	Words    string            `json:"words"`
 	Line     string            `json:"line,omitempty"`
+	LineLate bool              `json:"line_late,omitempty"`
 	Run      string            `json:"run,omitempty"`
 	State    string            `json:"state,omitempty"`
 	Answer   string            `json:"answer,omitempty"`

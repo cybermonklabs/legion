@@ -243,7 +243,11 @@ func failReason(record tryRecord) string {
 	if len(why) == 0 {
 		return "no reason recorded"
 	}
-	return fmt.Sprintf("line %s; %s", cmpOr(record.Line, "none"), strings.Join(why, "; "))
+	late := ""
+	if record.LineLate {
+		late = " (the decision model did not answer in time)"
+	}
+	return fmt.Sprintf("line %s%s; %s", cmpOr(record.Line, "none"), late, strings.Join(why, "; "))
 }
 
 func notOnBuildReasons(entries []string) []string {

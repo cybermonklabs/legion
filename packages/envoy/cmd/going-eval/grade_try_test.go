@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -205,6 +209,80 @@ func TestAMessageWrittenWithNoApprovedRowIsReported(t *testing.T) {
 		}
 		if len(record.Missing) == 0 || decide(record, task) {
 			t.Fatalf("planted %v: a try that made none of its changes reads missing %v and passes %v", planted, record.Missing, decide(record, task))
+		}
+	}
+}
+
+func TestEachServerTakesTheCommandBarsTokensAMinuteItIsGiven(t *testing.T) {
+	base := []string{"--database-url", "postgres://x", "--server-bin", "/x", "--out", t.TempDir(), "--models", "fake", "--parallel", "4"}
+	o, err := parseRunOptions(append(slices.Clone(base), "--chat-tokens-per-minute", "200000"))
+	if err != nil || o.serverTokens() != 200_000 {
+		t.Fatalf("a run given 200000 gives each server %d (%v)", o.serverTokens(), err)
+	}
+	if o, err = parseRunOptions(base); err != nil || o.serverTokens() != tokenLimit/4 {
+		t.Fatalf("a run of 4 at once given nothing gives each server %d (%v), want %d", o.serverTokens(), err, tokenLimit/4)
+	}
+	for _, refused := range []string{"-1", fmt.Sprint(tokenLimit + 1)} {
+		if _, err := parseRunOptions(append(slices.Clone(base), "--chat-tokens-per-minute", refused)); err == nil {
+			t.Errorf("a run given %s tokens a minute starts", refused)
+		}
+	}
+	if _, err := parseRunOptions(append(slices.Clone(base), "--control", "no-changes")); err == nil {
+		t.Error("a run takes the control no-changes, which is a build of the server and not a person who rejects")
+	}
+}
+
+func TestATryRecordsEverythingTheRunOfThePersonLeft(t *testing.T) {
+	var d driven
+	v := reflect.ValueOf(&d).Elem()
+	for i := range v.NumField() {
+		switch f := v.Field(i); f.Kind() {
+		case reflect.String:
+			f.SetString(v.Type().Field(i).Name + " left")
+		case reflect.Bool:
+			f.SetBool(true)
+		case reflect.Int:
+			f.SetInt(int64(i + 1))
+		case reflect.Slice:
+			f.Set(reflect.MakeSlice(f.Type(), 1, 1))
+		default:
+			t.Fatalf("driven.%s is a %s the test cannot fill", v.Type().Field(i).Name, f.Kind())
+		}
+	}
+	var record tryRecord
+	record.take(d)
+	r := reflect.ValueOf(record)
+	for i := range v.NumField() {
+		name := v.Type().Field(i).Name
+		field := name
+		if name == "Late" {
+			field = "LineLate"
+		}
+		kept := r.FieldByName(field)
+		if !kept.IsValid() || !reflect.DeepEqual(kept.Interface(), v.Field(i).Interface()) {
+			t.Errorf("the try does not record what the run left in %s", name)
+		}
+	}
+}
+
+func TestATryAsksInTheModeOfItsTaskAndApprovesOnlyWhatTheTaskWants(t *testing.T) {
+	yes, no := true, false
+	for _, row := range []struct {
+		mode     eval.Mode
+		approve  *bool
+		want     string
+		approves bool
+	}{
+		{eval.ModeAsk, &yes, "ask", true},
+		{eval.ModeAsk, &no, "ask", false},
+		{eval.ModeAsk, nil, "ask", false},
+		{eval.ModeAutoReview, &yes, "auto_review", true},
+	} {
+		task := eval.Task{Page: "/issues/DEMO-3", Level: eval.Level("deep"), Mode: row.mode, Grade: eval.Grade{Approve: row.approve}}
+		got := tryRequest(task, "close DEMO-3", time.Minute)
+		want := runRequest{words: "close DEMO-3", page: "/issues/DEMO-3", level: "deep", mode: row.want, approve: row.approves, timeout: time.Minute}
+		if got != want {
+			t.Errorf("a %s task with approve %v asks %+v, want %+v", row.mode, row.approve, got, want)
 		}
 	}
 }

@@ -24,6 +24,7 @@ type person struct {
 
 type driven struct {
 	Line    string
+	Late    bool
 	Run     string
 	State   string
 	Answer  string
@@ -79,18 +80,21 @@ func (p person) call(ctx context.Context, method, path string, body any, into an
 	return response.StatusCode, nil
 }
 
-func (p person) line(ctx context.Context, words string, page map[string]string) (string, error) {
-	var answer struct {
-		Line string `json:"line"`
-	}
+type firstLine struct {
+	Line    string `json:"line"`
+	Decided bool   `json:"decided"`
+}
+
+func (p person) line(ctx context.Context, words string, page map[string]string) (firstLine, error) {
+	var answer firstLine
 	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-lines", map[string]any{"words": words, "context": page}, &answer)
 	if err != nil {
-		return "", err
+		return answer, err
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("the line route answered HTTP %d", status)
+		return answer, fmt.Errorf("the line route answered HTTP %d", status)
 	}
-	return answer.Line, nil
+	return answer, nil
 }
 
 func (p person) can(ctx context.Context, path string) (bool, error) {
@@ -189,25 +193,27 @@ func (p person) plansDocument(ctx context.Context, asked runRequest) (bool, stri
 	}
 }
 
-func (p person) begin(ctx context.Context, asked runRequest) (string, string, int, error) {
+func (p person) begin(ctx context.Context, asked runRequest) (firstLine, string, int, error) {
 	context := pageContext(asked.page)
-	line, err := p.line(ctx, asked.words, context)
+	shown, err := p.line(ctx, asked.words, context)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("read the line: %w", err)
+		return shown, "", 0, fmt.Errorf("read the line: %w", err)
 	}
 	start := map[string]any{"words": asked.words, "context": context, "level": asked.level, "mode": asked.mode}
-	if line != "search" {
-		start["line"] = line
+	taken := shown.Line
+	if taken == "search" {
+		taken = "ask"
 	}
-	if line == "file" {
+	start["line"] = taken
+	if taken == "file" {
 		start["kind"], start["level"] = newIssueKind, "fast"
 	}
 	var run goingrun.Run
 	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-runs", start, &run)
 	if err != nil {
-		return line, "", status, fmt.Errorf("start the run: %w", err)
+		return shown, "", status, fmt.Errorf("start the run: %w", err)
 	}
-	return line, run.ID, status, nil
+	return shown, run.ID, status, nil
 }
 
 type runRequest struct {
@@ -218,8 +224,8 @@ type runRequest struct {
 
 func (p person) drive(ctx context.Context, asked runRequest) driven {
 	var d driven
-	line, run, status, err := p.begin(ctx, asked)
-	d.Line = line
+	shown, run, status, err := p.begin(ctx, asked)
+	d.Line, d.Late = shown.Line, !shown.Decided
 	if err != nil {
 		d.Error = err.Error()
 		return d

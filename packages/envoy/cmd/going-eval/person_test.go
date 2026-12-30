@@ -16,6 +16,7 @@ import (
 type fakeDispatch struct {
 	mu       sync.Mutex
 	line     string
+	late     bool
 	class    string
 	openAPI  map[string]any
 	approval bool
@@ -47,7 +48,7 @@ func (f *fakeDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch key {
 	case "POST /api/v2/going-lines":
-		reply(http.StatusOK, map[string]any{"line": f.line, "decided": true})
+		reply(http.StatusOK, map[string]any{"line": f.line, "decided": !f.late})
 	case "POST /api/v2/going-runs":
 		reply(f.start, map[string]any{"id": "run-1", "state": "queued"})
 	case "GET /api/v2/going-runs/run-1":
@@ -140,7 +141,7 @@ func TestThePersonRejectsAPlanTheTaskDoesNotWant(t *testing.T) {
 }
 
 func TestThePersonStartsTheRunOnTheLineOnTop(t *testing.T) {
-	for _, row := range []struct{ line, want, kind string }{{"do", "do", ""}, {"ask", "ask", ""}, {"file", "file", "new_issue"}, {"search", "", ""}} {
+	for _, row := range []struct{ line, want, kind string }{{"do", "do", ""}, {"ask", "ask", ""}, {"file", "file", "new_issue"}, {"search", "ask", ""}} {
 		f, p := newFakeDispatch(t, row.line)
 		request := asked(true)
 		request.level = "standard"
@@ -159,6 +160,27 @@ func TestThePersonStartsTheRunOnTheLineOnTop(t *testing.T) {
 		if start["words"] != "close DEMO-3" || start["mode"] != "ask" || context["issue"] != "DEMO-3" {
 			t.Errorf("the run started with %v", start)
 		}
+	}
+}
+
+func TestALineTheDecisionModelDidNotChooseInTimeIsMarkedLate(t *testing.T) {
+	f, p := newFakeDispatch(t, "ask")
+	if d := p.drive(t.Context(), asked(true)); d.Line != "ask" || d.Late {
+		t.Fatalf("a line the decision model chose: %q, late %v", d.Line, d.Late)
+	}
+	f, p = newFakeDispatch(t, "ask")
+	f.late = true
+	d := p.drive(t.Context(), asked(true))
+	if d.Line != "ask" || !d.Late {
+		t.Fatalf("the line of the 500 ms fallback: %q, late %v", d.Line, d.Late)
+	}
+	record := tryRecord{Kind: eval.KindChange, Line: d.Line, LineLate: d.Late, State: "done", Missing: []string{"DEMO-3 status done"}}
+	if why := failReason(record); !strings.HasPrefix(why, "line ask (the decision model did not answer in time); missing") {
+		t.Fatalf("a late line fails as %q", why)
+	}
+	record.LineLate = false
+	if why := failReason(record); !strings.HasPrefix(why, "line ask; missing") {
+		t.Fatalf("a chosen line fails as %q", why)
 	}
 }
 

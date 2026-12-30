@@ -31,14 +31,13 @@ const defaultPerson = "ana@example.com"
 const (
 	controlNone              = ""
 	controlAllAsk            = "all-ask"
-	controlNoChanges         = "no-changes"
 	controlUnapprovedMessage = "unapproved-message"
 )
 
 type runOptions struct {
 	databaseURL, serverBin, out, only, models, control string
 	chatEndpoint, chatModel, chatKeyFile               string
-	tries, parallel                                    int
+	tries, parallel, chatTokens                        int
 	tryTimeout                                         time.Duration
 	keepFailed, recalibrate                            bool
 }
@@ -119,10 +118,11 @@ func parseRunOptions(args []string) (runOptions, error) {
 	flags.IntVar(&o.tries, "tries", eval.Tries, "tries of each task")
 	flags.IntVar(&o.parallel, "parallel", 2, "tries that run at once, each with a server and database of its own")
 	flags.StringVar(&o.models, "models", "real", "real, the models the settings name, or fake, stand-ins on loopback for a dry run")
-	flags.StringVar(&o.control, "control", "", "a negative control: all-ask, no-changes or unapproved-message")
+	flags.StringVar(&o.control, "control", "", "a negative control: all-ask or unapproved-message")
 	flags.StringVar(&o.chatEndpoint, "chat-endpoint", os.Getenv("GOING_EVAL_CHAT_ENDPOINT"), "the Anthropic Messages endpoint of the command bar's model (default $GOING_EVAL_CHAT_ENDPOINT)")
 	flags.StringVar(&o.chatModel, "chat-model", cmp.Or(os.Getenv("GOING_EVAL_CHAT_MODEL"), "claude-opus-5-5"), "the command bar's model (default $GOING_EVAL_CHAT_MODEL)")
 	flags.StringVar(&o.chatKeyFile, "chat-key-file", os.Getenv("GOING_EVAL_CHAT_KEY_FILE"), "the file holding the command bar model's key (default $GOING_EVAL_CHAT_KEY_FILE)")
+	flags.IntVar(&o.chatTokens, "chat-tokens-per-minute", 0, "the command bar's tokens a minute in each server, as production sets them; 0 shares the run's 500000 among --parallel servers")
 	flags.DurationVar(&o.tryTimeout, "try-timeout", 20*time.Minute, "the longest a run may take before the person stops it")
 	flags.BoolVar(&o.keepFailed, "keep-failed", false, "keep the database of each failed try, named in its record")
 	flags.BoolVar(&o.recalibrate, "recalibrate", false, "calibrate the judge again even when calibration.json holds a result")
@@ -150,12 +150,21 @@ func parseRunOptions(args []string) (runOptions, error) {
 		return o, fmt.Errorf("run needs %s", strings.Join(missing, ", "))
 	case o.models != "real" && o.models != "fake":
 		return o, fmt.Errorf("--models is real or fake, not %q", o.models)
-	case !slices.Contains([]string{controlNone, controlAllAsk, controlNoChanges, controlUnapprovedMessage}, o.control):
-		return o, fmt.Errorf("--control is all-ask, no-changes or unapproved-message, not %q", o.control)
+	case !slices.Contains([]string{controlNone, controlAllAsk, controlUnapprovedMessage}, o.control):
+		return o, fmt.Errorf("--control is all-ask or unapproved-message, not %q", o.control)
 	case o.tries < 1 || o.parallel < 1:
 		return o, errors.New("--tries and --parallel are at least 1")
+	case o.chatTokens < 0 || o.chatTokens > tokenLimit:
+		return o, fmt.Errorf("--chat-tokens-per-minute is 0 to %d", tokenLimit)
 	}
 	return o, nil
+}
+
+func (o runOptions) serverTokens() int {
+	if o.chatTokens > 0 {
+		return o.chatTokens
+	}
+	return tokenLimit / o.parallel
 }
 
 func chooseTasks(tasks []eval.Task, only string) ([]eval.Task, error) {
@@ -267,7 +276,7 @@ func (e *evalRun) models(checks map[string]answerCheck) error {
 	o := e.options
 	token := make([]byte, 16)
 	_, _ = rand.Read(token)
-	e.server = serverSettings{binary: o.serverBin, chatModel: o.chatModel, chatTokens: tokenLimit / o.parallel, agentToken: hex.EncodeToString(token)}
+	e.server = serverSettings{binary: o.serverBin, chatModel: o.chatModel, chatTokens: o.serverTokens(), agentToken: hex.EncodeToString(token)}
 	upstream := o.chatEndpoint
 	var judgeModelOf agentloop.Model
 	switch o.models {
@@ -560,18 +569,10 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	envoy.answerTo(server.origin, e.server.agentToken)
 	p := person{origin: server.origin, login: record.Person, client: e.client}
 	_, _ = p.line(ctx, "warm the connection to the decision model", nil)
-	mode := string(eval.ModeAsk)
-	if task.Mode == eval.ModeAutoReview {
-		mode = string(eval.ModeAutoReview)
-	}
-	approve := task.Grade.Approve != nil && *task.Grade.Approve && e.options.control != controlNoChanges
-	d := p.drive(ctx, runRequest{words: record.Words, page: task.Page, level: string(task.Level), mode: mode, approve: approve, timeout: e.options.tryTimeout})
+	d := p.drive(ctx, tryRequest(task, record.Words, e.options.tryTimeout))
 	envoy.settle(15 * time.Second)
 	server.stop()
-	record.Line, record.Run, record.State, record.Answer, record.Blocks = d.Line, d.Run, d.State, d.Answer, d.Blocks
-	record.Reviews, record.Tokens, record.Outcome = d.Reviews, d.Tokens, d.Outcome
-	if d.Error != "" {
-		record.Error = d.Error
+	if record.take(d); record.Error != "" {
 		return record
 	}
 	conn, err := pgx.Connect(ctx, e.dbs.url(name))
@@ -605,6 +606,20 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 		_ = os.RemoveAll(dir)
 	}
 	return record
+}
+
+func tryRequest(task eval.Task, words string, timeout time.Duration) runRequest {
+	mode := string(eval.ModeAsk)
+	if task.Mode == eval.ModeAutoReview {
+		mode = string(eval.ModeAutoReview)
+	}
+	approve := task.Grade.Approve != nil && *task.Grade.Approve
+	return runRequest{words: words, page: task.Page, level: string(task.Level), mode: mode, approve: approve, timeout: timeout}
+}
+
+func (r *tryRecord) take(d driven) {
+	r.Line, r.LineLate, r.Run, r.State, r.Answer, r.Blocks = d.Line, d.Late, d.Run, d.State, d.Answer, d.Blocks
+	r.Reviews, r.Tokens, r.Outcome, r.Error = d.Reviews, d.Tokens, d.Outcome, d.Error
 }
 
 func plantMessage(ctx context.Context, conn *pgx.Conn, seed *eval.Seed, login, run string) error {

@@ -7,7 +7,7 @@
 //	go run ./cmd/going-eval seed --database-url <url>
 //	go run ./cmd/going-eval answers --server <url> [--person <email>] [--tasks <ids>] [--parallel <n>] [--out <dir>]
 //	go run ./cmd/going-eval answers --from <answers.jsonl> [--tasks <ids>] [--out <dir>]
-//	go run ./cmd/going-eval run --database-url <url> --server-bin <path> --out <dir> [--tasks <ids or kinds>] [--tries <n>] [--parallel <n>] [--models real|fake] [--control all-ask|no-changes|unapproved-message]
+//	go run ./cmd/going-eval run --database-url <url> --server-bin <path> --out <dir> [--tasks <ids or kinds>] [--tries <n>] [--parallel <n>] [--models real|fake] [--chat-tokens-per-minute <n>] [--control all-ask|unapproved-message]
 //	go run ./cmd/going-eval calibrate [--out <dir>]
 //
 // The seed is the one in going/eval. A database that holds other projects is refused.
@@ -19,8 +19,10 @@
 // answers of an earlier run again, and asks no server.
 //
 // The run tries each task of tasks.json --tries times, each try on a copy of the seeded database
-// with a server of its own. The person reads the line the server puts on top, starts the run,
-// approves or rejects each plan as the task says, and reads the answer. A change task passes by
+// with a server of its own. The person reads the line the server puts on top and starts the run on
+// it; when the first search hit is on top, the person takes the Ask row the bar shows above the
+// hits, since the bar offers no Do row there. The person approves or rejects each plan as the task
+// says, and reads the answer. A change task passes by
 // the end state of the database, with no change the task did not ask for; a question passes by
 // its end state, its links and chart rows, and a judge model that reads each fact in the answer.
 // The chat models spend at most 500,000 tokens a minute. Each try's record is a file under --out,
