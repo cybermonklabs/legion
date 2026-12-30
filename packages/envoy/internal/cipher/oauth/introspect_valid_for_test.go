@@ -3,15 +3,22 @@ package oauth_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
@@ -149,5 +156,113 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		if count(got) != row.validFor {
 			t.Errorf("%s: the batch answers valid_for %s, want %s", row.name, count(got), row.validFor)
 		}
+	}
+}
+
+type releaseAnswerTransport struct {
+	pauseNext atomic.Bool
+	asked     chan struct{}
+	reply     chan struct{}
+}
+
+func (r *releaseAnswerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if r.pauseNext.Swap(false) {
+		close(r.asked)
+		select {
+		case <-r.reply:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+type releaseSavePause struct {
+	projectaccess.Keeper
+	started chan time.Time
+	resume  chan struct{}
+	done    chan struct{}
+}
+
+func (s *releaseSavePause) KeepPersonAnswer(ctx context.Context, person, kind string, kindAt time.Time, held *bool, at time.Time, until *time.Time) (bool, error) {
+	if held != nil && !*held {
+		s.started <- at
+		<-s.resume
+		defer close(s.done)
+		return false, errors.New("the keeper could not save this release")
+	}
+	return s.Keeper.KeepPersonAnswer(ctx, person, kind, kindAt, held, at, until)
+}
+
+func TestIntrospectionHonorsATimelyReleaseWhileItsSaveWaits(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dispatch := newHoldDispatch(t, nil, person)
+	clk := clocktest.New(time.Now())
+	transport := &releaseAnswerTransport{asked: make(chan struct{}), reply: make(chan struct{})}
+	reply := sync.OnceFunc(func() { close(transport.reply) })
+	defer reply()
+	access := projectaccess.NewOn(clk, dispatch.standIn.URL, dispatch.account, &http.Client{Transport: transport})
+	access.UseClock(clk.Now)
+	access.Keep(dispatch.store, nil, nil)
+	gate := hold.New(hold.Config{Access: access, Clock: clk, Now: clk.Now})
+	f := newExchangeFixture(t, func(cfg *oauth.Config) {
+		cfg.Exchange.Projects, cfg.Exchange.Hold = access, gate
+		cfg.IntrospectionNow = clk.Now
+	})
+	token := f.devBoxToken(t, newKey(t), person)
+	dispatch.standIn.SetHeld(person, true)
+	clk.Advance(projectaccess.CacheTTL)
+	lastHeld := clk.Now()
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 8 {
+		t.Fatalf("the last held answer was active=%t held=%t valid_for=%v, %v; want active, held and valid for 8 seconds", answer.Active, answer.Held, answer.ValidFor, err)
+	}
+	prior, found, err := dispatch.store.PersonStanding(ctx, person)
+	if err != nil || !found || !prior.Held {
+		t.Fatalf("the last durable answer was %+v, found=%t, err=%v; want held", prior, found, err)
+	}
+
+	save := &releaseSavePause{Keeper: dispatch.store, started: make(chan time.Time, 1), resume: make(chan struct{}), done: make(chan struct{})}
+	finish := sync.OnceFunc(func() { close(save.resume) })
+	defer finish()
+	access.Keep(save, nil, nil)
+	clk.Advance(projectaccess.CacheTTL)
+	dispatch.standIn.SetHeld(person, false)
+	transport.pauseNext.Store(true)
+	first := make(chan error, 1)
+	go func() {
+		_, err := f.provider.IntrospectAs(ctx, token, testReader)
+		first <- err
+	}()
+	testwait.Receive(t, "the new shared Dispatch question", (<-chan struct{})(transport.asked))
+	clk.Advance(hold.AskTimeout - 50*time.Millisecond)
+	reply()
+	released := testwait.Receive(t, "Dispatch's not-held reply to reach its blocked save", (<-chan time.Time)(save.started))
+	if !released.After(prior.AsOf) {
+		t.Fatalf("the release as of %v must follow the saved hold as of %v", released, prior.AsOf)
+	}
+	clk.Advance(850 * time.Millisecond)
+	answer, err = f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !answer.Active || answer.ValidFor == nil {
+		t.Fatalf("the introspection during the blocked save was active=%t valid_for=%v, %v", answer.Active, answer.ValidFor, err)
+	}
+	if answer.Held {
+		sent := clk.Now().Sub(lastHeld)
+		cutoff := sent + time.Duration(*answer.ValidFor)*time.Second
+		t.Errorf("introspection at %v served the old hold for %d seconds, until %v; want the timely not-held answer", sent, *answer.ValidFor, cutoff)
+	}
+	finish()
+	testwait.Receive(t, "the failing save to finish", (<-chan struct{})(save.done))
+	if err := testwait.Receive(t, "the introspection that started the question", (<-chan error)(first)); err != nil {
+		t.Fatalf("the introspection that started the question: %v", err)
+	}
+
+	dispatch.standIn.SetDown(true)
+	restarted := projectaccess.NewOn(clk, dispatch.standIn.URL, dispatch.account, nil)
+	restarted.UseClock(clk.Now)
+	restarted.Keep(dispatch.store, nil, nil)
+	if got := hold.New(hold.Config{Access: restarted, Clock: clk, Now: clk.Now}).Decide(ctx, person); got.Kind != hold.Held {
+		t.Fatalf("after restart with the release unwritten and Dispatch down: %v, want the durable hold", got)
 	}
 }
