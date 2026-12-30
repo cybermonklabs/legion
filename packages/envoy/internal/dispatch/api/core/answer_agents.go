@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -312,8 +311,6 @@ func (s *Server) ShowAgentsByCaller(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-var _ routing.JSONWriter = (*agentsByCaller)(nil)
-
 type agentsByCaller struct {
 	http.ResponseWriter
 	server  *Server
@@ -373,15 +370,6 @@ func (w *agentsByCaller) sendRefusal() {
 	if _, err := w.ResponseWriter.Write(shown); err != nil {
 		slog.Warn("dispatch: write json failed", apirefusal.LogFields(err)...)
 	}
-}
-
-func (w *agentsByCaller) WriteJSON(status int, body any) {
-	if status >= http.StatusBadRequest {
-		WriteJSON(struct{ http.ResponseWriter }{w}, status, body)
-		return
-	}
-	w.begun = true
-	WriteJSON(w.ResponseWriter, status, w.answerShown(status, body))
 }
 
 func (w *agentsByCaller) answerShown(status int, body any) any {

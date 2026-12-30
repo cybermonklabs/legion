@@ -321,59 +321,63 @@ func TestAnAnswerIsJudgedHoweverItIsWritten(t *testing.T) {
 		}
 	}
 
-	for name, write := range map[string]func(http.ResponseWriter, *http.Request){
-		"under a request key, too large to keep": func(writer http.ResponseWriter, r *http.Request) {
+	for _, refused := range []struct {
+		name                  string
+		statesLength, problem bool
+		write                 func(http.ResponseWriter, *http.Request)
+	}{
+		{name: "under a request key, too large to keep", write: func(writer http.ResponseWriter, r *http.Request) {
 			answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: writer, Request: r})
 			begin(answer, "application/json", http.StatusConflict)
 			put(answer, head)
 			put(answer, tail)
 			core.KeyedAnswerDeliverForTest(answer)
-		},
-		"in pieces with a flush between them": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "in pieces with a flush between them", write: func(writer http.ResponseWriter, _ *http.Request) {
 			begin(writer, "application/json; charset=utf-8", http.StatusConflict)
 			put(writer, head)
 			flush(writer)
 			put(writer, tail)
-		},
-		"with its length": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "with its length", statesLength: true, write: func(writer http.ResponseWriter, _ *http.Request) {
 			writer.Header().Set("Content-Length", strconv.Itoa(len(whole)))
 			begin(writer, "application/json", http.StatusConflict)
 			put(writer, whole)
-		},
-		"copied from a reader": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "copied from a reader", write: func(writer http.ResponseWriter, _ *http.Request) {
 			begin(writer, "application/json", http.StatusConflict)
 			if _, err := io.Copy(writer, io.LimitReader(strings.NewReader(whole), int64(len(whole)))); err != nil {
 				t.Errorf("copy an answer: %v", err)
 			}
-		},
-		"from another process": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "from another process", write: func(writer http.ResponseWriter, _ *http.Request) {
 			apirefusal.Relay(writer, http.StatusConflict, []byte(whole))
-		},
-		"as a value": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "as a value", write: func(writer http.ResponseWriter, _ *http.Request) {
 			core.WriteJSON(writer, http.StatusConflict, json.RawMessage(whole))
-		},
-		"as a problem with its length": func(writer http.ResponseWriter, _ *http.Request) {
+		}},
+		{name: "as a problem with its length", statesLength: true, problem: true, write: func(writer http.ResponseWriter, _ *http.Request) {
 			writer.Header().Set("Content-Length", strconv.Itoa(len(problem)))
 			begin(writer, apirefusal.ProblemContentType, http.StatusConflict)
 			put(writer, string(problem))
-		},
+		}},
 	} {
 		response := send(nil, func(writer http.ResponseWriter, r *http.Request, sent *httptest.ResponseRecorder) {
-			write(writer, r)
+			refused.write(writer, r)
 			if sent.Body.Len() != 0 || sent.Flushed {
-				t.Errorf("a refusal %s: %d bytes went out before the handler returned, flushed %t", name, sent.Body.Len(), sent.Flushed)
+				t.Errorf("a refusal %s: %d bytes went out before the handler returned, flushed %t", refused.name, sent.Body.Len(), sent.Flushed)
 			}
 		})
-		refusal := claimRefusalOf(t, "a refusal "+name, response, "ISSUE_CLAIMED")
+		refusal := claimRefusalOf(t, "a refusal "+refused.name, response, "ISSUE_CLAIMED")
 		if refusal.Claim.Actor != (model.Actor{Kind: "system", ID: "dispatch"}) || response.Body.Len() <= core.KeyedAnswerKeptForTest {
-			t.Errorf("a refusal %s: %d bytes with the holder %+v, want all of it and no holder named", name, response.Body.Len(), refusal.Claim.Actor)
+			t.Errorf("a refusal %s: %d bytes with the holder %+v, want all of it and no holder named", refused.name, response.Body.Len(), refusal.Claim.Actor)
 		}
-		requireNamesNoSecret(t, "a refusal "+name, response.Body.String())
-		if length := response.Header().Get("Content-Length"); (length != "") != strings.Contains(name, "length") || length != "" && length != strconv.Itoa(response.Body.Len()) {
-			t.Errorf("a refusal %s has Content-Length %q, want its %d bytes where the handler stated a length", name, length, response.Body.Len())
+		requireNamesNoSecret(t, "a refusal "+refused.name, response.Body.String())
+		if length := response.Header().Get("Content-Length"); (length != "") != refused.statesLength || length != "" && length != strconv.Itoa(response.Body.Len()) {
+			t.Errorf("a refusal %s has Content-Length %q, want its %d bytes where the handler stated a length", refused.name, length, response.Body.Len())
 		}
-		if strings.Contains(name, "problem") {
-			requireProblemOfItsError(t, "a refusal "+name, response)
+		if refused.problem {
+			requireProblemOfItsError(t, "a refusal "+refused.name, response)
 		}
 	}
 
