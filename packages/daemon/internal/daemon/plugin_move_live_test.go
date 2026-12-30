@@ -105,6 +105,7 @@ type moveRun struct {
 	appKey   string
 	programs [2]string
 	home     string
+	dispatch string
 	port     int
 	stream   int
 	p        *moveProgram
@@ -182,6 +183,7 @@ func newMoveRun(t *testing.T) *moveRun {
 	}
 	writeProofFile(t, filepath.Join(r.moveCA, "ca.pem"), string(authority.pem))
 	r.appKey = serveMoveGitHub(t, authority, r.evidence, r.github, upgradeRepository.String()).privateKey
+	r.dispatch = serveRoleProfileHTTP(t, r.bind, r.host, sharedScratchBroker().answersWhoami(r.front))
 	r.home = filepath.Join(r.work, "daemon-home")
 	if err := os.MkdirAll(r.home, 0o755); err != nil {
 		t.Fatal(err)
@@ -252,7 +254,7 @@ func (r *moveRun) moveConfig(s *upgradeStep, dir string, updated bool) string {
 	path := writeUpgradeConfig(t, upgradeFile{
 		Dir: dir, Project: r.project, StateDir: r.stateDir, DSN: r.dsn, Bind: r.bind, AdvertiseHost: r.host,
 		Port: r.port, WorkerStreamPort: r.stream, DaemonURL: "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.port)),
-		EnvoyURL: r.listener, DispatchURL: r.front.url, NatsURLs: []string{r.natsURL},
+		EnvoyURL: r.listener, DispatchURL: r.dispatch, NatsURLs: []string{r.natsURL},
 		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext,
 		RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile,
@@ -305,7 +307,11 @@ func (r *moveRun) start(s *upgradeStep, updated bool, whole *testing.T) {
 		}
 	}
 	dirs := strings.Join([]string{os.Getenv("SSL_CERT_DIR"), r.moveCA, "/etc/ssl/certs"}, ":")
-	r.p = startMoveProgram(whole, name, program, path, "http://"+net.JoinHostPort(r.host, strconv.Itoa(r.port)), filepath.Join(dir, "daemon.log"), r.home, dirs)
+	p, err := startMoveProgram(whole, name, program, path, "http://"+net.JoinHostPort(r.host, strconv.Itoa(r.port)), filepath.Join(dir, "daemon.log"), r.home, dirs)
+	if err != nil {
+		s.fail("%v", err)
+	}
+	r.p = p
 	s.note("boot %d: the %s program serves at %s; its log is %s", r.boots, name, r.p.url, r.p.log)
 }
 

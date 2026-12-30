@@ -507,16 +507,16 @@ type moveProgram struct {
 	started time.Time
 }
 
-func startMoveProgram(t *testing.T, name, path, config, url, log, home, caDirs string) *moveProgram {
+func startMoveProgram(t *testing.T, name, path, config, url, log, home, caDirs string) (*moveProgram, error) {
 	t.Helper()
 	p := &moveProgram{t: t, name: name, path: path, url: url, log: log, exited: make(chan struct{}), started: time.Now()}
 	p.cmd = exec.Command(path, "start", "--config", config)
-	p.cmd.Env = []string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "PATH=" + os.Getenv("PATH"), "SSL_CERT_DIR=" + caDirs, "LANG=C.UTF-8"}
+	p.cmd.Env = sharedScratchBroker().withDaemonIdentity([]string{"HOME=" + home, "TMPDIR=" + os.TempDir(), "PATH=" + os.Getenv("PATH"), "SSL_CERT_DIR=" + caDirs, "LANG=C.UTF-8"})
 	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out := evidenceFile(t, log)
 	p.cmd.Stdout, p.cmd.Stderr = out, out
 	if err := p.cmd.Start(); err != nil {
-		t.Fatalf("start the %s daemon %s: %v", name, path, err)
+		return nil, fmt.Errorf("start the %s daemon %s: %w", name, path, err)
 	}
 	go func() { _ = p.cmd.Wait(); close(p.exited) }()
 	t.Cleanup(p.stop)
@@ -529,14 +529,14 @@ func startMoveProgram(t *testing.T, name, path, config, url, log, home, caDirs s
 		status, _, err := p.request(http.MethodGet, "/legion/v1/operator/claims", nil)
 		return err == nil && status == http.StatusOK
 	}) {
-		t.Fatalf("the %s daemon did not serve %s within 4 minutes; the end of its log:\n%s", name, url, p.tail(40))
+		return nil, fmt.Errorf("the %s daemon did not serve %s within 4 minutes; the end of its log:\n%s", name, url, p.tail(40))
 	}
 	select {
 	case <-p.exited:
-		t.Fatalf("the %s daemon ended before it served; the end of its log:\n%s", name, p.tail(40))
+		return nil, fmt.Errorf("the %s daemon ended before it served; the end of its log:\n%s", name, p.tail(40))
 	default:
 	}
-	return p
+	return p, nil
 }
 
 func (p *moveProgram) tail(lines int) string {

@@ -68,7 +68,7 @@ fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
-image=${LEGION_E2E_IMAGE:-}
+image=$(kind_sandbox_worker_image 36a6f185ae2401f37c5f786e51b1c72ae6b0e4c1) || fail "the image of the tested program is gone"
 if [ -z "$image" ]; then
   image=$(kind_sandbox_worker_image "$head") ||
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}, the worker image of $head; run worker-image.yaml at that commit first (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>), or name an image in LEGION_E2E_IMAGE"
