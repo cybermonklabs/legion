@@ -34,7 +34,7 @@ func TestAStepDownServiceCanRequestLeaderStepDown(t *testing.T) {
 	settings.Services = listed
 	first := startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken}, Decide)
 
-	option, _ := natscred.StepDown(hourLong(stepdownAccount))
+	option := natscred.StepDown(hourLong(stepdownAccount))
 	client := connectWith(t, url, option, natsgrant.StepDownInbox)
 	cid, err := client.GetClientID()
 	require.NoError(t, err)
