@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func listed(t *testing.T, toolchain string, files map[string]string) []byte {
@@ -73,7 +75,9 @@ func TestTwoCheckoutsBuildOneServerWhereTheFilesItIsCompiledFromAreTheSame(t *te
 func TestARunOfTheSameCodeOnBothSidesSaysSoFirst(t *testing.T) {
 	t.Parallel()
 	const says = "both sides are the same code"
-	same, moved := newReport(nil, nil, newRunLog(nil), scope{}), newReport(nil, nil, newRunLog(nil), scope{})
+	log := newRunLog(nil)
+	log.Requests = []sidebyside.Request{{World: "reads", Mount: "GET /asks"}}
+	same, moved := newReport(nil, nil, log, scope{}), newReport(nil, nil, log, scope{})
 	same.SameCode = true
 	text := strings.ToLower(same.markdown())
 	at := strings.Index(text, says)

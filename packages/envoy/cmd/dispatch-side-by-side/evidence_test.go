@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 func evidenceIn(t *testing.T, dir string) []evidence {
@@ -31,8 +31,8 @@ func evidenceIn(t *testing.T, dir string) []evidence {
 func sendKept(t *testing.T, left, right notesServer, dir string) *runLog {
 	t.Helper()
 	sides := [2]*sideServers{startNotes(t, t.Context(), left), startNotes(t, t.Context(), right)}
-	sides[sidebyside.ComparisonHead].which = sidebyside.ComparisonHead
-	shapes, err := tableShapes(t.Context(), sides[sidebyside.ComparisonBase].pool)
+	sides[comparison.Head].which = comparison.Head
+	shapes, err := tableShapes(t.Context(), sides[comparison.Base].pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,10 +81,10 @@ func TestARequestThatDiffersKeepsBothWholeAnswersAndRows(t *testing.T) {
 		t.Fatalf("evidence of requests %v, and the report's differences are of %v; want 2 and 4 in both", numbers, reported)
 	}
 	for _, one := range kept {
-		if want := []parting{{Where: "body /draft", Base: sidebyside.ComparisonAbsent, Head: "true"}}; !slices.Equal(one.Differences, want) || one.World != "notes" || one.Mount != "POST /notes" {
+		if want := []parting{{Where: "body /draft", Base: comparison.Absent, Head: "true"}}; !slices.Equal(one.Differences, want) || one.World != "notes" || one.Mount != "POST /notes" {
 			t.Errorf("request %d: %+v of %s in %s, want %+v of POST /notes in notes", one.Request, one.Differences, one.Mount, one.World, want)
 		}
-		for which, did := range map[sidebyside.ComparisonSide]sideEvidence{sidebyside.ComparisonBase: one.Base, sidebyside.ComparisonHead: one.Head} {
+		for which, did := range map[comparison.Side]sideEvidence{comparison.Base: one.Base, comparison.Head: one.Head} {
 			if did.Sent == nil || did.Answer == nil {
 				t.Fatalf("request %d: the %s was sent %+v and answered %+v, want both kept", one.Request, which, did.Sent, did.Answer)
 			}
@@ -92,7 +92,7 @@ func TestARequestThatDiffersKeepsBothWholeAnswersAndRows(t *testing.T) {
 			if err := json.Unmarshal(did.Answer.Body, &answered); err != nil {
 				t.Fatal(err)
 			}
-			at := slices.IndexFunc(did.Changes, func(written sidebyside.ComparisonChange) bool { return written.Table == "notes" })
+			at := slices.IndexFunc(did.Changes, func(written comparison.Change) bool { return written.Table == "notes" })
 			if did.Sent.Target != "/notes" || did.Answer.Status != 201 || at < 0 || did.Changes[at].New["id"] != answered.ID || did.Changes[at].New["author"] != "alice" {
 				t.Errorf("request %d: the %s was sent %s, answered %d %s and wrote %+v; want the whole answer and the row of the note it names",
 					one.Request, which, did.Sent.Target, did.Answer.Status, did.Answer.Body, did.Changes)
@@ -123,9 +123,9 @@ func TestARowWrittenInOtherStepsKeepsBothSidesWrites(t *testing.T) {
 		if !one.Rewritten || one.Differences == nil || len(one.Differences) != 0 {
 			t.Errorf("request %d: rewritten %t with the differences %+v, want it marked and an empty list", one.Request, one.Rewritten, one.Differences)
 		}
-		for which, want := range map[sidebyside.ComparisonSide][]any{sidebyside.ComparisonBase: {"alice"}, sidebyside.ComparisonHead: {"draft of alice", "alice"}} {
+		for which, want := range map[comparison.Side][]any{comparison.Base: {"alice"}, comparison.Head: {"draft of alice", "alice"}} {
 			var authors []any
-			for _, written := range map[sidebyside.ComparisonSide]sideEvidence{sidebyside.ComparisonBase: one.Base, sidebyside.ComparisonHead: one.Head}[which].Changes {
+			for _, written := range map[comparison.Side]sideEvidence{comparison.Base: one.Base, comparison.Head: one.Head}[which].Changes {
 				if written.Table == "notes" {
 					authors = append(authors, written.New["author"])
 				}

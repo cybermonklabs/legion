@@ -103,7 +103,7 @@ func takeSteps(files []stepsFile, listed []sidebyside.Step) error {
 			files[k].Steps = append(files[k].Steps, step)
 		}
 		if len(files[k].Steps) == 0 {
-			return fmt.Errorf("the steps file %s adds no step to the tour of the base's binary (addTourSteps)", files[k].Name)
+			return fmt.Errorf("the steps file %s adds no step to the tour of the base's binary (testserver.AddTourSteps)", files[k].Name)
 		}
 	}
 	return nil

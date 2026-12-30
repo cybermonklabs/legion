@@ -87,7 +87,7 @@ func writeTemplate() Template {
 
 func readRoute() Declared {
 	return Declared{
-		Pattern: "/api/v1/projects/{key}/threads", Query: QueryKeys(reflect.TypeFor[threadQuery]()), AnswersAsOf: true,
+		Pattern: "/api/v1/projects/{key}/threads", Query: QueryKeys(reflect.TypeFor[threadQuery]()), Session: true, AnswersAsOf: true,
 		Samples: map[string]string{"as_of": "2026-12-20T09:00:00Z", "author": "alice"},
 		NoItem:  map[string]string{"author": "nobody@example.com"},
 	}
@@ -204,6 +204,7 @@ func TestTheQueryIsVariedKeyByKey(t *testing.T) {
 		"count empty":    at + "count=&open=true&project=TOUR",
 		"named present":  at + "named=zz-none&open=true&project=TOUR",
 		"named empty":    at + "named=&open=true&project=TOUR",
+		"session empty":  at + "open=true&project=TOUR&session=",
 	})
 	holdTargets(t, KindSort, made(t, of, valid, answered, KindSort), map[string]string{
 		"sort=seq":  at + "open=true&project=TOUR&sort=seq",
@@ -672,6 +673,21 @@ func TestARefusedBodyIsSentPastEachCheckOfARowTheDecoderDoesNotRead(t *testing.T
 	}
 	if target := got["for a project that does not exist"].Target; target != "/api/v2/issues/NOPE-9/comments/"+issueWritten {
 		t.Errorf("the project that does not exist is named by %s", target)
+	}
+	create := Declared{Pattern: "/api/v1/issues", Body: BodyJSON, Members: ObjectOf(reflect.TypeFor[commentBody]()), BodyLimit: 1 << 20}
+	inBody := Template{Method: http.MethodPost, Target: "/api/v1/issues", Type: "application/json", Body: []byte(`{"project":"TOUR"}`)}
+	if want := []string{"", "a content type that is not JSON", "as none", "as " + CallerElsewhere}; !slices.Equal(names(made(t, create, inBody, Answer{Status: http.StatusOK}, KindRefusedBody)), want) {
+		t.Errorf("a row whose body names the project is sent refused bodies %q, want %q: a refused body names no project",
+			names(made(t, create, inBody, Answer{Status: http.StatusOK}, KindRefusedBody)), want)
+	}
+	_, unmade := Generate(create, inBody, Answer{Status: http.StatusOK})
+	if !slices.ContainsFunc(unmade, func(missing Unmade) bool {
+		return missing.Kind == KindRefusedBody && missing.Detail == "for a project that does not exist" && strings.Contains(missing.Reason, "body")
+	}) {
+		t.Errorf("a refused body for a project that only the body names is not named with its reason: %+v", unmade)
+	}
+	if query := made(t, create, inBody, Answer{Status: http.StatusOK}, KindMalformedQuery)["for a project that does not exist"]; string(query.Body) != `{"project":"NOPE"}` {
+		t.Errorf("the malformed query for a project that does not exist carries the body %s, want the body to name that project", query.Body)
 	}
 }
 

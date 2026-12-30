@@ -78,7 +78,7 @@ func TestTheReportNamesEachTableWithNoPrivateProjectRow(t *testing.T) {
 	}, NoPath: map[string]bool{"settings": true}}
 	tables := []string{"comments", "issues", "settings"}
 	want := []notCovered{
-		{What: "comments", Why: "no row in a private project on the head before the requests, from the seed or a Setup"},
+		{What: "comments", Why: "no row in a private project on the head before the requests, from the seed or a Setup, in the world where the base has one"},
 		{What: "settings", Why: "its rows reach no project"},
 	}
 	if got := newReport(nil, tables, run, scope{}).NoPrivateRows; !slices.Equal(got, want) {

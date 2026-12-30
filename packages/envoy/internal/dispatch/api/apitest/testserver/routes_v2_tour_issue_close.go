@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func init() { addTourSteps("issue-close", issueCloseTourSteps) }
+func init() { AddTourSteps("issue-close", issueCloseTourSteps) }
 
 func issueCloseTourSteps() []TourStep {
 	return []TourStep{{

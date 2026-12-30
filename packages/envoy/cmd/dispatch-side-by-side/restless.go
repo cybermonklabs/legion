@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 const restlessFor = 10 * time.Second
@@ -58,7 +59,7 @@ func (s *sideServers) still(ctx context.Context, done served, does string) (stri
 	return does, nil
 }
 
-func rowsByTable(written []sidebyside.ComparisonChange) string {
+func rowsByTable(written []comparison.Change) string {
 	if len(written) == 0 {
 		return "nothing"
 	}
@@ -73,34 +74,38 @@ func rowsByTable(written []sidebyside.ComparisonChange) string {
 	return strings.Join(tables, ", ")
 }
 
-func (r *runner) stop(at int, requests []sidebyside.Request, sides [2]served) error {
-	stopped := &stoppedWorld{Request: at, Unsent: len(requests) - at - 1, unsent: map[string]bool{}}
-	found := sidebyside.ComparisonDifference{Request: at, Where: "settle", Base: "settled", Head: "settled"}
-	for which, does := range map[sidebyside.ComparisonSide]*string{sidebyside.ComparisonBase: &found.Base, sidebyside.ComparisonHead: &found.Head} {
+func unsettledAt(at, unsent int, sides [2]served) (*stoppedWorld, comparison.Difference) {
+	stopped := &stoppedWorld{Request: at, Unsent: unsent, unsent: map[string]bool{}}
+	found := comparison.Difference{Request: at, Where: "settle", Base: "settled", Head: "settled"}
+	for which, does := range []*string{comparison.Base: &found.Base, comparison.Head: &found.Head} {
 		if sides[which].unsettled != "" {
 			*does = sides[which].unsettled
+			stopped.Never = append(stopped.Never, comparison.Side(which).String())
 		}
 	}
-	for which := range sides {
-		if sides[which].unsettled != "" {
-			stopped.Never = append(stopped.Never, sidebyside.ComparisonSide(which).String())
-		}
+	if len(stopped.Never) == 0 {
+		return nil, found
 	}
+	return stopped, found
+}
+
+func (r *runner) stop(stopped *stoppedWorld, found comparison.Difference, requests []sidebyside.Request, sides [2]served) error {
+	at, left, right := stopped.Request, sides[comparison.Base], sides[comparison.Head]
 	for _, request := range requests[at+1:] {
 		stopped.unsent[request.Mount] = true
 	}
 	if requests[at].Sent() {
-		r.cmp.setRequest(requests[at].Mount, at)
+		r.cmp.SetRequest(requests[at].Mount, at)
 		r.cmp.here = nil
-		r.cmp.PairTokens(sides[sidebyside.ComparisonBase].answer.comparison(), sides[sidebyside.ComparisonHead].answer.comparison())
-		replies, err := r.cmp.answers(at, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead])
+		r.cmp.PairTokens(left.answer, right.answer)
+		replies, err := r.cmp.answers(requests[at].Caller, left, right)
 		if err != nil {
 			return err
 		}
 		r.log.Differences = append(r.log.Differences, replies...)
 	}
 	r.log.Differences = append(r.log.Differences, found)
-	r.log.Answered = append(r.log.Answered, answeredBy(sides[sidebyside.ComparisonBase].answer))
+	r.log.Answered = append(r.log.Answered, answeredBy(left.answer))
 	r.log.Requests, r.log.Stopped = requests[:at+1], stopped
 	return nil
 }

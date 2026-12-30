@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 const differingFile = "differing.jsonl"
@@ -37,12 +38,12 @@ type parting struct {
 }
 
 type sideEvidence struct {
-	Sent      *sentRequest                  `json:"sent,omitempty"`
-	Answer    *sidebyside.Answer            `json:"answer,omitempty"`
-	List      []any                         `json:"list,omitempty"`
-	Changes   []sidebyside.ComparisonChange `json:"changes"`
-	Published sidebyside.Published          `json:"published"`
-	Unsettled string                        `json:"unsettled,omitempty"`
+	Sent      *sentRequest         `json:"sent,omitempty"`
+	Answer    *sidebyside.Answer   `json:"answer,omitempty"`
+	List      []json.RawMessage    `json:"list,omitempty"`
+	Changes   []comparison.Change  `json:"changes"`
+	Published sidebyside.Published `json:"published"`
+	Unsettled string               `json:"unsettled,omitempty"`
 }
 
 type sentRequest struct {
@@ -53,7 +54,7 @@ type sentRequest struct {
 	Body   []byte      `json:"body,omitempty"`
 }
 
-func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []sidebyside.ComparisonDifference, rewritten bool) error {
+func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []comparison.Difference, rewritten bool) error {
 	if r.evidence == nil || len(differences) == 0 && !rewritten {
 		return nil
 	}
@@ -65,19 +66,19 @@ func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, diffe
 	return nil
 }
 
-func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences []sidebyside.ComparisonDifference) evidence {
+func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences []comparison.Difference) evidence {
 	kept := evidence{Request: at, World: request.World, Mount: request.Mount, Step: request.Step, Caller: request.Caller, Setup: request.Setup, Differences: []parting{}}
 	for _, found := range differences {
 		kept.Differences = append(kept.Differences, parting{Where: found.Where, Row: found.Row, Base: found.Base, Head: found.Head, Passing: found.Passing})
 	}
-	for which, into := range map[sidebyside.ComparisonSide]*sideEvidence{sidebyside.ComparisonBase: &kept.Base, sidebyside.ComparisonHead: &kept.Head} {
+	for which, into := range map[comparison.Side]*sideEvidence{comparison.Base: &kept.Base, comparison.Head: &kept.Head} {
 		done := sides[which]
-		*into = sideEvidence{List: done.list, Changes: done.changes, Published: done.published, Unsettled: done.unsettled}
+		*into = sideEvidence{List: done.list.Items, Changes: done.changes, Published: done.published, Unsettled: done.unsettled}
 		if into.Changes == nil {
-			into.Changes = []sidebyside.ComparisonChange{}
+			into.Changes = []comparison.Change{}
 		}
-		if request.Sent() {
-			into.Sent = &sentRequest{Method: done.sent.Method, Target: done.sent.Target, Host: done.sent.Host, Header: done.sent.Header, Body: done.sent.Body}
+		if done.sent.Method != "" {
+			into.Sent = &sentRequest{Method: done.sent.Method, Target: done.sent.Target, Host: done.sent.Host, Header: done.sent.Header, Body: done.sent.Pad.Of(done.sent.Body)}
 			into.Answer = &sidebyside.Answer{Status: done.answer.Status, Header: done.answer.Header, Body: done.answer.Body}
 		}
 	}
@@ -97,17 +98,16 @@ func joinEvidence(out string, runs []worldRun, dir func(k int) string) error {
 	}
 	defer joined.Close()
 	into := evidenceWriter(joined)
-	first := 0
+	number := numbering(runs)
 	for k, run := range runs {
-		if err := renumberEvidence(filepath.Join(dir(k), differingFile), first, into); err != nil {
+		if err := renumberEvidence(filepath.Join(dir(k), differingFile), number[k], into); err != nil {
 			return fmt.Errorf("the world %q: %w", run.name, err)
 		}
-		first += len(run.log.Requests)
 	}
 	return joined.Close()
 }
 
-func renumberEvidence(path string, first int, into *json.Encoder) error {
+func renumberEvidence(path string, number func(at int) int, into *json.Encoder) error {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -129,7 +129,7 @@ func renumberEvidence(path string, first int, into *json.Encoder) error {
 		} else if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
-		line.Request += first
+		line.Request = number(line.Request)
 		if err := into.Encode(line); err != nil {
 			return err
 		}

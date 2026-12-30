@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
-func mixedRun(answers map[string][]answer) (*runLog, []sidebyside.Mount, *planned) {
+func mixedRun(answers map[string][]comparison.Answer) (*runLog, []sidebyside.Mount, *planned) {
 	run := &runLog{Changed: map[string]bool{}}
 	given := &planned{plan: sidebyside.Plan{Mix: "mixsum"}, sum: "plansum"}
 	var input []sidebyside.Mount
@@ -36,7 +37,7 @@ func reportOf(run *runLog, input []sidebyside.Mount, given *planned, exempt map[
 func TestAMixedRouteThatNoRequestReachesFailsTheRun(t *testing.T) {
 	t.Parallel()
 	ok, missing := jsonAnswer(200, `{}`), jsonAnswer(404, `{"code":"ISSUE_NOT_FOUND"}`)
-	run, input, given := mixedRun(map[string][]answer{
+	run, input, given := mixedRun(map[string][]comparison.Answer{
 		"GET /api/v1/issues/{key}":        {missing, missing},
 		"GET /api/v1/issues/{key}/events": {missing, ok},
 	})
@@ -62,12 +63,12 @@ func TestAnExemptRouteIsHeldToTheAnswerItNames(t *testing.T) {
 	const route = "POST /api/v2/forward"
 	exempt := map[string]exemption{route: {Status: 400, Code: "INVALID_QUERY", Why: "the mix records no query"}}
 	refused, unauthorized := jsonAnswer(400, `{"code":"INVALID_QUERY"}`), jsonAnswer(401, `{"code":"NO_IDENTITY"}`)
-	run, input, given := mixedRun(map[string][]answer{route: {refused, unauthorized}})
+	run, input, given := mixedRun(map[string][]comparison.Answer{route: {refused, unauthorized}})
 	got := reportOf(run, input, given, exempt)
 	if exit, why := got.verdict(); exit != 0 || got.Routes[0].Shown != 1 {
 		t.Errorf("an exempt route whose handler answered one request exits %d: %s, with %d of its answers, want 0 and 1", exit, why, got.Routes[0].Shown)
 	}
-	run, input, given = mixedRun(map[string][]answer{route: {unauthorized, unauthorized}})
+	run, input, given = mixedRun(map[string][]comparison.Answer{route: {unauthorized, unauthorized}})
 	got = reportOf(run, input, given, exempt)
 	if exit, _ := got.verdict(); exit != 2 || len(got.Unreached) != 1 || !strings.Contains(got.Unreached[0].Why, "INVALID_QUERY") {
 		t.Errorf("an exempt route whose requests all got 401 exits %d and names %+v, want 2 and the answer it lacks", exit, got.Unreached)
@@ -95,7 +96,7 @@ func TestAnExemptionByARefusedCredentialIsRefusedAtTheStart(t *testing.T) {
 // The report says what of the mix the run sent nothing, and which of its routes the mix does not hold.
 func TestTheReportNamesWhatTheMixAndTheRunDoNotShare(t *testing.T) {
 	t.Parallel()
-	run, input, given := mixedRun(map[string][]answer{"GET /api/v1/issues": {jsonAnswer(200, `[]`)}})
+	run, input, given := mixedRun(map[string][]comparison.Answer{"GET /api/v1/issues": {jsonAnswer(200, `[]`)}})
 	given.plan.Mixed, given.plan.LeftOut = 5, sidebyside.LeftOut{Routes: 3, Answers: 70, PathValues: 12, CallerKinds: 2, QueryForms: 4}
 	given.plan.Routes = append(given.plan.Routes, sidebyside.PlanRoute{Method: "GET", Pattern: "/api/github/rest/"},
 		sidebyside.PlanRoute{Method: "GET", Pattern: "/api/v2/moved-away"})

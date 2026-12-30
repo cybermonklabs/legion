@@ -47,6 +47,8 @@ type TourStep struct {
 	Unowned           bool
 	File              string
 	Compared          bool
+	Unserved          string
+	Refused           func(body []byte) string
 }
 
 type TourRequest struct {
