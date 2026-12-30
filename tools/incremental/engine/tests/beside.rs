@@ -188,6 +188,35 @@ fn a_unit_that_is_left_to_another_run_keeps_its_end() {
     }
 }
 
+/// The same where the units are asked for again in the pass that settled `a`, because something ran in it.
+#[test]
+fn a_unit_that_is_left_to_another_run_in_the_pass_that_ran_it_keeps_its_end() {
+    for leaves in [true, false] {
+        let scratch = project();
+        let is_left = Cell::new(false);
+        let answer = |asker: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) if is_left.get() => value(json!([unit("b")])),
+            _ => asks(asker, asked),
+        };
+        let run = |name: &str| {
+            if name == "b" {
+                scratch.write("out.a", "of another run");
+                is_left.set(true);
+            }
+            makes(&scratch, name)
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("b")], answer, run);
+        plugin.leaves = if leaves { vec!["a"] } else { Vec::new() };
+        let ends = drive(&mut scratch.engine(&mut plugin), &["a".to_owned(), "b".to_owned()], 1);
+        drop(plugin);
+        assert_eq!(scratch.read("out.a"), "of another run");
+        match ends {
+            Ok(ends) => assert!(leaves && ran(&ends) == ["a", "b"], "{ends:?}"),
+            Err(error) => assert!(!leaves && error.to_string() == "there is no unit a", "{error}"),
+        }
+    }
+}
+
 /// The same where the other run only made `a` anew, and was killed before `b`: `b` runs with what `a` is now.
 #[test]
 fn a_unit_behind_one_that_another_run_made_anew_runs() {

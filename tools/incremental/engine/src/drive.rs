@@ -56,7 +56,7 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 }
 
 /// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran. One that
-/// the plug-in lists no more in a later pass, since another run made it anew, keeps the end of the earlier one
+/// the plug-in lists no more in a later round or pass, since another run made it anew, keeps the end that it had
 /// ([`Plugin::leaves`]).
 ///
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
@@ -599,8 +599,13 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             if !self.settled.values().any(|one| one.end.did_something()) || !self.list_again()? {
                 let needed: BTreeSet<&str> = self.plan.needed().collect();
-                let ends = self.settled.into_iter().filter(|(unit, _)| needed.contains(unit.as_str()));
-                return Ok(ends.map(|(unit, one)| (unit, one.end)).collect());
+                let mut ends = BTreeMap::new();
+                for (unit, one) in self.settled {
+                    if needed.contains(unit.as_str()) || self.wanted.contains(&unit) && self.engine.leaves(&unit)? {
+                        ends.insert(unit, one.end);
+                    }
+                }
+                return Ok(ends);
             }
         }
     }
