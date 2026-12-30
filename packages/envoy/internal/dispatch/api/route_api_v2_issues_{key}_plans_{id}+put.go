@@ -40,17 +40,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
 			"and archives for removed work. Before Dispatch records the issue's plan task, only the issue's proven daemon can " +
-			"select this form, and Dispatch refuses any other writer with 403 STEP_WRITER. Once it records the plan task, only the " +
+			"select this form, naming no plan_attempt (403 RUN_REPORT_FORBIDDEN if it names one), and Dispatch refuses any other writer that the route's earlier checks admit with 403 STEP_WRITER. Once it records the plan task, only the " +
 			"task's current holder can: the holding team's proven daemon, relaying the current plan_attempt and architect_session, " +
 			"or that architect's own proven session in the holding team's project, while the holding team's issue is an active " +
-			"Legion issue with a proven current architect. Then Dispatch answers 409 RUN_REPORT_CONFLICT while the plan task has no " +
-			"current holder or when plan_attempt names another attempt, and refuses any other writer of a task-form plan or a text " +
-			"edit with 403 RUN_REPORT_FORBIDDEN. " +
+			"Legion issue with a proven current architect. After the record, a 409 RUN_REPORT_CONFLICT from the plan task's custody " +
+			"check means the custody that the write names or that Dispatch read is no longer current, for example while the plan task " +
+			"has no current holder or when plan_attempt names another attempt: read the plan task again before you retry. Its 403 " +
+			"RUN_REPORT_FORBIDDEN means the writer does not act for the plan task's current holder, or that holder cannot write the " +
+			"plan now, for example when another project's team holds the plan task and the issue's own daemon writes. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
-			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
+			"When Dispatch refuses a write because the plan's task graph changed while the write was being selected, it answers " +
+			"409 RUN_REPORT_CONFLICT: read the plan again. " +
 			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
-			"Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
+			"Among writers the route's earlier checks admit, Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
 			"session proof, with 403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
 			"change this requirement. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
