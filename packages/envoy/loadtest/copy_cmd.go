@@ -41,6 +41,7 @@ type copyOptions struct {
 	CheckTargetOnly   bool
 	ProxyAddress      string
 	CheckComplete     bool
+	UpkeepCounted     bool
 	MakeRankCopy      bool
 	DropRankCopy      bool
 	ProbeProjects     bool
@@ -130,6 +131,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		}
 		if err := progress.requireScrubIdentity(ctx, opts); err != nil {
 			return nil, err
+		}
+		if opts.UpkeepCounted {
+			if err := requireUpkeepCounted(ctx, database.Pool); err != nil {
+				return nil, err
+			}
 		}
 		return nil, requirePublicProjects(ctx, database, target, opts, time.Now())
 	}
@@ -733,6 +739,7 @@ type copyCLIConfig struct {
 	restoreCreate     bool
 	proxyAddress      string
 	checkComplete     bool
+	upkeepCounted     bool
 	makeRankCopy      bool
 	dropRankCopy      bool
 	instance          string
@@ -803,7 +810,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
   -check-complete  Check without writing the progress records for -copy-id, that the database holds
                    no other copy's census, and that this build's privacy rules, -scrub-seed and,
                    where given, -private-projects scrubbed it. On production's data it also checks
-                   -public-projects, as -make-rank-copy and the multiply do.
+                   -public-projects, as -make-rank-copy and the multiply do. With -upkeep-counted it
+                   also refuses a database that still owes the search upkeep's first count.
   -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
   -drop-rank-copy  Drop the ranking copy.
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which
@@ -866,6 +874,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.StringVar(&cfg.proxyAddress, "proxy-address", "", "with -check-target and -target cloudsql alone: the HOST:PORT where Google's Cloud SQL Auth Proxy listens for the run's load, which the guard refuses, naming both, unless the DSN's login reaches there the server that the DSN's own address reaches: the same postmaster's start time, and the direct session among its own")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
+	fs.BoolVar(&cfg.upkeepCounted, "upkeep-counted", false, "with -check-complete: also refuse a database on which the search upkeep's first count has not ended, for a copy that was made ready before")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
 	fs.BoolVar(&cfg.imageMigrated, "image-migrated", false, "the Dispatch image already migrated this database: check its supported schema without running the load generator's compiled migrations")
@@ -965,6 +974,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		AfterCopyFills:    cfg.afterCopyFills,
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
 		CheckComplete:     cfg.checkComplete,
+		UpkeepCounted:     cfg.upkeepCounted,
 		MakeRankCopy:      cfg.makeRankCopy,
 		DropRankCopy:      cfg.dropRankCopy,
 		ProbeProjects:     cfg.probeProjects,
@@ -1000,6 +1010,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	}
 	if modeCount > 1 {
 		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -make-rank-copy, -drop-rank-copy, -probe-projects, -probe-visibility, -check-visibility, -rank, or -mark-ready")
+	}
+	if cfg.upkeepCounted && !cfg.checkComplete {
+		return nil, copyOptions{}, errors.New("-upkeep-counted goes with -check-complete")
 	}
 	if opts.PublicProjects != "" && modeCount > 0 && !cfg.checkComplete && !cfg.makeRankCopy {
 		return nil, copyOptions{}, errors.New("-public-projects goes with the multiply, -make-rank-copy and -check-complete")
