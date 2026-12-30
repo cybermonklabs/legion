@@ -94,6 +94,7 @@ import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   controllerNoticeRole,
   namedShortRegistryRemovals,
+  refusingEmptyTopics,
   registrationTopics,
   registrySubscriptionTopics,
   rememberedTopics,
@@ -4991,10 +4992,12 @@ export async function executeEnvoyTool(
     }
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
-      const { added, warnings, registrationError } = await runtime.session.follow(args.topics)
-      if (registrationError !== undefined) return { added, registrationError }
-      const interest = await runtime.client.getInterest(identity.id)
-      return warnings.length === 0 ? interest : { ...interest, warnings }
+      const { named, refusals } = refusingEmptyTopics(args.topics)
+      const { added, warnings, registrationError } = await runtime.session.follow(named)
+      const told = [...refusals, ...warnings]
+      const noted = told.length === 0 ? {} : { warnings: told }
+      if (registrationError !== undefined) return { added, registrationError, ...noted }
+      return { ...(await runtime.client.getInterest(identity.id)), ...noted }
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)

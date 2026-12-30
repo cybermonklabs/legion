@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
-import { startChannelSession } from "../src/envoy-channel-server"
+import type { EnvoyClient } from "@legion/envoy-client/transport"
+import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import {
   roleStateFile,
@@ -105,6 +106,46 @@ async function delivered(
     shown: notifier.notifications.filter((each) => each.eventId === eventId).length,
   }
 }
+
+testOnBothPaths(
+  "an empty topic in a subscribe is refused by name, and the session still gets its mail",
+  async (optionsOn) => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const { client, registrations } = listener()
+    const identity = new SessionIdentity(SESSION, "/tmp")
+    const session = await startChannelSession(
+      optionsOn(identity, scratchState(), { connection: nats, notifier, client }),
+    )
+    try {
+      const answer = await executeEnvoyTool(
+        {
+          identity,
+          client: client as unknown as EnvoyClient,
+          session,
+          clientInstanceID: "x",
+        },
+        "envoy_subscribe",
+        { topics: ["", TEAM] },
+      )
+      expect(answer).toMatchObject({
+        topics: expect.arrayContaining([TEAM]),
+        warnings: ['Envoy refused the empty topic ""'],
+      })
+      expect(registrations.at(-1)?.topics).not.toContain("")
+      expect(
+        await delivered(nats, notifier, {
+          session: SESSION,
+          topic: TEAM,
+          seq: 1,
+          at: minutesFromNow(1),
+        }),
+      ).toEqual({ answer: "done", shown: 1 })
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 test("a post owed on a topic that only the listener's row holds is shown after a start", async () => {
   const nats = new FakeNats()

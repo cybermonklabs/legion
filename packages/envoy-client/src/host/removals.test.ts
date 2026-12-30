@@ -253,6 +253,17 @@ describe("the report", () => {
     expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
   });
 
+  test("of an empty topic ends in one report, and the request behind it is carried out", async () => {
+    const f = removalHost();
+    f.followed.add(TOPIC);
+    f.answers.open = async () => [row("dispatch-6", [""]), row(REQUEST.eventId)];
+    createRemovals(f.host).start();
+    await settled();
+    expect(reports(f.steps)).toEqual(["report dispatch-6", "report dispatch-7"]);
+    expect(f.followed).toEqual(new Set());
+    expect(f.store.get("dispatch-6")?.topics).toEqual([]);
+  });
+
   test("goes again for a request that Dispatch still lists, and ends no later follow", async () => {
     const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "reported" }]]));
     f.answers.open = async () => [row(REQUEST.eventId)];

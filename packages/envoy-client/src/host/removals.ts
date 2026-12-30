@@ -181,8 +181,10 @@ export function createRemovals(
     inBackground(settle(removal).finally(() => running.delete(removal.eventId)));
   };
 
-  const carryOut = async ({ eventId, topics }: RemovalRequest): Promise<void> => {
+  const carryOut = async (request: RemovalRequest): Promise<void> => {
+    const { eventId } = request;
     if (!known.has(eventId)) {
+      const topics = request.topics.filter((topic) => topic !== "");
       const removal: Removal = { eventId, topics, state: "taken-out" };
       known.set(eventId, removal);
       takenOut.set(eventId, host.takeOut(removal));

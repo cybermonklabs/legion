@@ -250,6 +250,15 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     hold,
   });
 
+  let isEmptyTopicTold = false;
+  const emptyTopicLeftOut = (): void => {
+    if (isEmptyTopicTold) return;
+    isEmptyTopicTold = true;
+    log("envoy: this session's older Envoy state follows an empty topic; it is left out", {
+      sessionID: binding.sessionId,
+    });
+  };
+
   let stateWrites: Promise<void> = Promise.resolve();
   const inOrder = (write: () => Promise<void>): Promise<void> => {
     const run = stateWrites.then(write);
@@ -266,7 +275,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     async open() {
       try {
         const opened = await opening.ask(
-          () => takeOverRecords(records, Date.now()),
+          () => takeOverRecords(records, Date.now(), emptyTopicLeftOut),
           (work) => untilClosed(work)
         );
         options.outage.answered();

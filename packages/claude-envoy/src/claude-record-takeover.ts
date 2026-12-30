@@ -27,6 +27,7 @@ import {
   followChange,
   relayPosition,
   savedFollows,
+  withoutEmptyTopics,
   withoutRemoved,
 } from "@legion/envoy-client/host/saved-follows"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
@@ -123,6 +124,12 @@ export type TakeoverRecords = Pick<
     keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
   }
 
+const emptyTopicLeftOut = (): void => {
+  process.stderr.write(
+    "envoy-channel: this session's older Envoy state follows an empty topic; it is left out\n",
+  )
+}
+
 export async function takeOverClaudeRecords(options: {
   readonly binding: Binding
   readonly records: TakeoverRecords
@@ -147,7 +154,9 @@ export async function takeOverClaudeRecords(options: {
     const [replayFile, turnsFile] = await Promise.all([source(replayPath), source(turnsPath)])
     const kept = replayFile === undefined ? undefined : await readKeptReplayState(replayPath)
     const replaySource = kept === undefined ? undefined : replayFile
-    const replay: ReplayStateFile = kept ?? { ledger: [] }
+    const older: ReplayStateFile = kept ?? { ledger: [] }
+    const olderFollows = { state: older.state, consumer: older.consumer }
+    const replay = { ...older, ...withoutEmptyTopics(olderFollows, emptyTopicLeftOut) }
     const olderTurns = turnsFile === undefined ? undefined : await readOlderUserTurnState(turnsPath)
     const turns: UserTurnStateFile = olderTurns ?? { handled: [], commands: [], rows: [] }
     if (turns.waiting !== undefined) {
@@ -297,7 +306,10 @@ export async function takeOverClaudeRecords(options: {
       follows =
         topics === undefined
           ? { kind: "retain" }
-          : { kind: "replace", topics: rememberedTopics(topics) }
+          : {
+              kind: "replace",
+              topics: rememberedTopics(withoutEmptyTopics(topics, emptyTopicLeftOut)),
+            }
     }
     const commandStates = new Map(turns.commands)
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()

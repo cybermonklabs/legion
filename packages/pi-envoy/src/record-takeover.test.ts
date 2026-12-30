@@ -286,6 +286,22 @@ test.each([
   }
 );
 
+test("an empty topic in an earlier plugin's follows is left out", async () => {
+  const older = (id: string) =>
+    earlierRow("custom", {
+      customType: REPLAY_STATE_ENTRY,
+      data: { topics: ["", `notifications.team.${id}`], unfollowed: [""] },
+    });
+  const journal = new ConfirmedJournal([
+    acceptedByAnOlderPlugin(Date.now() - HOUR),
+    earlierRow("message", { message: typedWords }),
+    older("alpha"),
+    older("beta"),
+  ]);
+  const runtime = await upgraded(journal);
+  expect(savedFollows(await runtime.view()).state?.topics).toEqual(["notifications.team.beta"]);
+});
+
 test("a start keeps the follows that changed since the upgrade, and takes those that changed after a rollback", async () => {
   const journal = new ConfirmedJournal([
     acceptedByAnOlderPlugin(Date.now() - HOUR),

@@ -117,6 +117,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
+  `hostRecord` makes every record and throws `InvalidRecordError` for one that its schema refuses, so no store is asked again and again to save it; a frame that ends so is answered as done, with one log line.
   Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
   A new value in a kind that an older build knows stops that build, also with `required: false`, so a session would take no mail after a rollback.
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.

@@ -467,6 +467,26 @@ test(
   })
 );
 
+test(
+  "an empty topic in a subscribe is refused by name, and the session still gets its mail",
+  inRow(async () => {
+    const topic = "notifications.team.alpha";
+    const history = shownByEarlierBuild(sessionMail("history"), Date.now() - 2 * HOUR);
+    const host = await bootRecordedHost("empty-topic", new ConfirmedJournal(history));
+    const [answer] = (await host.follow(["", topic])).content;
+    expect(answer?.text).toContain('Envoy refused the empty topic ""');
+    expect([host.listed(topic), host.listed("")]).toEqual([true, false]);
+
+    const inbox = host.relay(1, sessionMail("after", { topic }), {
+      subject: topic,
+      storedAt: Date.now() + 1_000,
+    });
+    await settlement(host, inbox);
+    expect(host.settled(inbox)).toEqual(["done"]);
+    expect(host.shown("words after")).toHaveLength(1);
+  })
+);
+
 describe("a change of what is followed while the records do not answer", () => {
   const TOPIC = "notifications.team.alpha";
   const CHANGES = ["envoy_subscribe", "envoy_unsubscribe"] as const;

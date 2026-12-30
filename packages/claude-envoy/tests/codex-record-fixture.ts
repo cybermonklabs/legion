@@ -750,11 +750,11 @@ exit "$(cat "$call/exit")"
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
-    ): Promise<void> => {
+    ): Promise<NonNullable<ToolAnswer["result"]>> => {
       for (;;) {
         if (server === undefined) throw new Error("no Codex Envoy server runs")
         const answer = await callOnce(server, stdout, name, args)
-        if (answer.result !== undefined) return
+        if (answer.result != null) return answer.result
       }
     }
     const startWaiting = async ({ thread: caller }: Rollout) => {

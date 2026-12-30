@@ -208,6 +208,7 @@ import {
   interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
+  refusingEmptyTopics,
   registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
@@ -10439,7 +10440,7 @@ function installEnvoyToolExecute(
         case EnvoyToolOperation.subscribe: {
           requireInbound();
           const saves = new FollowSaves(signal);
-          const named = namedTopicsFor(parameters) ?? [];
+          const { named, refusals } = refusingEmptyTopics(namedTopicsFor(parameters) ?? []);
           const requested = expandSubscriptionTopics(named);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             vars.parentTopicRelay ??= resolveSubagentTopicRelay(
@@ -10453,7 +10454,7 @@ function installEnvoyToolExecute(
               requested,
               saves
             );
-            const warnings = warningsForNamedTopics(answer, named);
+            const warnings = [...refusals, ...warningsForNamedTopics(answer, named)];
             return subscribedTopics(added, already, refused, warnings, undefined, saves);
           }
           const visit = registrations.visit();
@@ -10463,7 +10464,7 @@ function installEnvoyToolExecute(
                 [],
                 [],
                 [],
-                [],
+                refusals,
                 messageFor(new RegistrationSessionChangedError()),
                 saves
               );
@@ -10479,7 +10480,7 @@ function installEnvoyToolExecute(
             }
             const claimed = pending.claimed.size > 0;
             if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
-            let warnings: readonly string[] = [];
+            let warnings = refusals;
             let registrationError: string | undefined;
             const dropped: string[] = [];
             pendingSubscriptions.add(dropped);
@@ -10489,14 +10490,14 @@ function installEnvoyToolExecute(
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
               pendingFollows.delete(pending);
-              warnings = warningsForNamedTopics(answer, named);
+              warnings = [...refusals, ...warningsForNamedTopics(answer, named)];
             } catch (error) {
               registrationError = messageFor(error);
             } finally {
               pendingSubscriptions.delete(dropped);
             }
             if (registrations.visit() !== visit) {
-              return subscribedTopics([], already, [], [], registrationError, saves);
+              return subscribedTopics([], already, [], refusals, registrationError, saves);
             }
             const refused = added.filter((topic) =>
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))

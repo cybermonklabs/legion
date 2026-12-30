@@ -604,8 +604,8 @@ export async function bootRecordedHost(
       return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
     },
     stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
-    follow: (topic: string, signal?: AbortSignal) =>
-      useTool(fixture, context, "envoy_subscribe", { topics: [topic] }, signal),
+    follow: (topic: string | readonly string[], signal?: AbortSignal) =>
+      useTool(fixture, context, "envoy_subscribe", { topics: [topic].flat() }, signal),
     unfollow: (topic: string, signal?: AbortSignal) =>
       useTool(fixture, context, "envoy_unsubscribe", { topics: [topic] }, signal),
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {

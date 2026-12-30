@@ -799,6 +799,10 @@ const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
   "queued-input": "optional",
 };
 
+export class InvalidRecordError extends Error {
+  override readonly name = "InvalidRecordError";
+}
+
 export function hostRecord<Kind extends HostRecordKind>(
   binding: Binding,
   kind: Kind,
@@ -806,7 +810,7 @@ export function hostRecord<Kind extends HostRecordKind>(
   recordedAt: number,
   id: string = randomUUID()
 ): HostRecord<Kind> {
-  return {
+  const record = {
     format: 1,
     required: kinds[kind] === "required",
     ...binding,
@@ -815,6 +819,9 @@ export function hostRecord<Kind extends HostRecordKind>(
     kind,
     payload,
   } as HostRecord<Kind>;
+  const decoded = decodeHostRecord(record);
+  if (decoded.kind === "unavailable") throw new InvalidRecordError(decoded.reason);
+  return record;
 }
 
 export function sameBinding(left: Binding, right: Binding): boolean {

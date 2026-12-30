@@ -46,6 +46,22 @@ export function withoutRemoved(
   return { ...state, topics: state.topics.filter((topic) => !removed.has(topic)) };
 }
 
+export function withoutEmptyTopics<Saved extends object>(
+  saved: Saved,
+  leftOut: () => void
+): Saved {
+  let isLeftOut = false;
+  const named: Saved = JSON.parse(JSON.stringify(saved), (key, value: unknown) => {
+    const isTimeOfEmpty = key === "" && typeof value === "number";
+    const isListWithEmpty = Array.isArray(value) && value.includes("");
+    isLeftOut ||= isTimeOfEmpty || isListWithEmpty;
+    if (isTimeOfEmpty) return undefined;
+    return isListWithEmpty ? value.filter((topic) => topic !== "") : value;
+  });
+  if (isLeftOut) leftOut();
+  return named;
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let position: ConsumerDeliverySnapshot | undefined;

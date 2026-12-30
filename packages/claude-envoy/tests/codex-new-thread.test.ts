@@ -249,6 +249,20 @@ test("a session goes on with its own follows after its fork ended one and began 
   expect(run.queuedRuns()).toBe(1)
 })
 
+test("an empty topic in a subscribe is refused by name, and the session still gets its mail", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  const topic = "notifications.dispatch.issue.CORE-2.message"
+  const answer = await run.callTool("envoy_subscribe", { topics: ["", topic] })
+  expect(JSON.stringify(answer)).toContain("Envoy refused the empty topic")
+  const last = run.registrations.findLast(({ topics }) => topics.includes(topic))
+  expect(last?.topics).not.toContain("")
+  const mail = { ...run.mail("evt-after", "after the empty topic", topic), subject: topic }
+  expect(await sentUntilTaken(run, mail)).toBe("queued")
+  expect(await shows(run, first)).toContain("after the empty topic")
+})
+
 test("a fork's own plugin server has its Envoy tools at once, while the older conversation is still loaded", async () => {
   const topics = [ISSUE_MESSAGE_TOPIC, "notifications.dispatch.issue.CORE-2.message"] as const
   const [own, forks] = topics
@@ -284,7 +298,11 @@ test("the Envoy tools of a thread that Codex does not serve now send nothing, an
   const next = run.rollout({ thread: NEXT, made: 2 })
   const call = await run.startWaiting(next)
   const send = () => call("envoy_send", { session_id: "ses_peer", message: "from the next one" })
-  expect((await send()).error?.message).toContain("another of its threads is that session now")
+  expect((await send()).error).toEqual(
+    expect.objectContaining({
+      message: expect.stringContaining("another of its threads is that session now"),
+    }),
+  )
   expect(run.sends).toEqual([])
 
   expect(await run.prompt(next, "user")).toBe(NEXT)
