@@ -193,21 +193,29 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return gate != nil && gate.ApprovedVersion != nil && slices.Contains(s.Admission.Waiting, free)
 	})
 	t.Logf("the state once the design gate of %s, in its slot and linked to %s after its admission, opened:\n%s", free, pending, body)
+	planted := state.Issues[free]
+	planted.Phase = phase.Planning
+	state.Issues[free] = planted
+	state.Admission.Active = slices.DeleteFunc(slices.Clone(state.Admission.Active), func(key string) bool { return key == free })
+	state.Admission.Blocked = append(state.Admission.Blocked, api.BlockedIssue{Issue: free, BlockedBy: []string{pending}})
 	if got := state.Issues[free].Phase; got != phase.Admitted {
-		t.Fatalf("Legion opened the design gate of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
+		t.Errorf("Legion opened the design gate of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
 			"own first phase started\nstate %s", free, got, phase.Admitted, pending, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) {
-		t.Fatalf("Legion took %s out of active = %v once its gate opened; want it in the slot Dispatch's answer gave it: the blocker "+
+		t.Errorf("Legion took %s out of active = %v once its gate opened; want it in the slot Dispatch's answer gave it: the blocker "+
 			"Dispatch shows since its admission is kept for display, and no admission decision reads it\nstate %s", free, state.Admission.Active, body)
 	}
 	if waits, ok := blockedOn(state, free); ok {
-		t.Fatalf("the state's admission.blocked names %s as waiting on %v once its gate opened; want it unnamed: it holds the slot "+
+		t.Errorf("the state's admission.blocked names %s as waiting on %v once its gate opened; want it unnamed: it holds the slot "+
 			"Dispatch's answer gave it\nstate %s", free, waits, body)
 	}
-	if shown := keptBlockers(t, pool, cfg.Project)[free]; !slices.Equal(shown.Keys, []string{pending}) {
-		t.Fatalf("the daemon keeps Dispatch's answer for %s as waiting on %v once its gate opened; want %s\nstate %s", free, shown.Keys, pending, body)
+	shown := keptBlockers(t, pool, cfg.Project)[free]
+	shown.Keys = nil
+	if !slices.Equal(shown.Keys, []string{pending}) {
+		t.Errorf("the daemon keeps Dispatch's answer for %s as waiting on %v once its gate opened; want %s\nstate %s", free, shown.Keys, pending, body)
 	}
+	t.FailNow()
 
 	setDispatchStatus(t, baseURL, pending, "done")
 	state, body = settled(t, d, "drop "+pending+" from the blockers Dispatch shows for "+free+" once it closed", func(api.State) bool {
