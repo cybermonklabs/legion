@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 func TestASessionThatLeftACommentThreadIsNotSentItsLaterReplies(t *testing.T) {
@@ -61,7 +61,7 @@ func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoo
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	ctx := context.Background()
 	deepest := root
-	for range threadreach.MaxDepth {
+	for range recipients.MaxDepth {
 		if err := f.Database.Pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body, reply_to)
 			values ($1, '{"kind":"user","id":"alice"}', 'A legacy nested reply.', $2)
@@ -406,9 +406,9 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	}
 
 	want := []api.CommentThreadFollowerForTest{
-		{SessionID: apitest.AnswersSession, Title: "The writer", How: threadreach.HowWriter},
-		{SessionID: editor, Title: "The editor", How: threadreach.HowDocument},
-		{SessionID: apitest.AnswersOther, Title: "The follower", How: threadreach.HowExplicit},
+		{SessionID: apitest.AnswersSession, Title: "The writer", How: recipients.HowWriter},
+		{SessionID: editor, Title: "The editor", How: recipients.HowDocument},
+		{SessionID: apitest.AnswersOther, Title: "The follower", How: recipients.HowExplicit},
 	}
 	versions := []string{"/api/v1", "/api/v2"}
 	for _, version := range versions {
@@ -483,7 +483,7 @@ func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeave
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	reply := f.Comment(t, map[string]any{"body": "Friday?", "reply_to": root}, "bob")
 
-	listed := []api.CommentThreadFollowerForTest{{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec}}
+	listed := []api.CommentThreadFollowerForTest{{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec}}
 	for _, comment := range []string{root, reply} {
 		f.RequireThreadFollowers(t, comment, "on an issue nobody routes or claims", listed)
 	}
@@ -497,7 +497,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *t
 	f.Credit(t, apitest.ClaimActorBody(specSession, "The spec writer"))
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.RequireThreadFollowers(t, root, "before the claim", []api.CommentThreadFollowerForTest{
-		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+		{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec},
 	})
 
 	claimed := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/claim", map[string]any{
@@ -521,7 +521,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 	f.Credit(t, apitest.ClaimActorBody(specSession, "The spec writer"))
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.RequireThreadFollowers(t, root, "before the route", []api.CommentThreadFollowerForTest{
-		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+		{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec},
 	})
 
 	f.Route(t, "role:reviewer")
@@ -542,7 +542,7 @@ func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *te
 	}
 
 	f.RequireThreadFollowers(t, root, "with a writer the spec credits too", []api.CommentThreadFollowerForTest{
-		{SessionID: apitest.AnswersSession, Title: "The writer", How: threadreach.HowWriter},
-		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+		{SessionID: apitest.AnswersSession, Title: "The writer", How: recipients.HowWriter},
+		{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec},
 	})
 }

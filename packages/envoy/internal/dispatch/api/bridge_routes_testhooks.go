@@ -190,8 +190,6 @@ func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Requ
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
-const SessionAnswersOldestForTest = sessionAnswersOldest
-
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge

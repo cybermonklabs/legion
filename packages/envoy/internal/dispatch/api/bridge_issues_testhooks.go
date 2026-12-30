@@ -403,8 +403,6 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
-var ServerSinceHorizonForTest = (*server).SinceHorizon
-
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep
 }

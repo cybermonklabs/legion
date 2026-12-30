@@ -337,6 +337,64 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	}
 }
 
+// The listener keeps a role message and a role mention for the role's first holder, so each
+// attempt reads queued, names no session, and holds the relay's queued receipt. The holder's reply
+// pins the holder on the attempt and moves it to sent in its own transaction, so that transaction
+// commits the attempt's sent receipt naming the holder, with the actor and title a reply's receipt
+// of a pending attempt carries: the post's author (alice), and on the message the holder's stored
+// title.
+func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *testing.T) {
+	t.Parallel()
+	const holder, title = "first-reviewer", "reviewer of TEST-1"
+	listener := apitest.NewStoppedAgentListener(t)
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Kept role reply receipt", "before")
+	roleTarget := "role:" + apitest.UnstartedRole
+	if _, err := database.Pool.Exec(t.Context(),
+		`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, holder, title,
+	); err != nil {
+		t.Fatalf("record %s's title: %v", holder, err)
+	}
+
+	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
+	}, "alice")
+	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
+		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
+	}
+	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Can the reviewer explain this?", "delivery": "btw",
+		"mentions": []map[string]any{{"target": roleTarget}},
+	}))
+	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 ||
+		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
+		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
+	}
+	listener.RoleHolder.Store(new(holder))
+	kept := replyReceipt{state: model.DeliveryStateQueued, actor: "user:alice"}
+
+	t.Run("the message", func(t *testing.T) {
+		answered := apitest.ReplyAs(t, handler, message.ID, holder, "I hold it now.")
+		apitest.AssertAnswered(t, "the holder's reply to the message", answered, message.ID)
+		requireReplyReceipts(t, database, "message", message.ID, apitest.DecodeBody[model.Message](t, answered).ID, kept, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: holder, actor: "user:alice", title: title, inReplyCommit: true,
+		})
+	})
+	t.Run("the mention", func(t *testing.T) {
+		mentioned := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "target": roleTarget,
+			"body": "I hold it now.",
+		})
+		if mentioned.Code != http.StatusCreated {
+			t.Fatalf("the holder's reply to the mention: status=%d body=%s, want 201", mentioned.Code, mentioned.Body.String())
+		}
+		reply := apitest.DecodeBody[roleRouteCommentReply](t, mentioned).ID
+		requireReplyReceipts(t, database, "comment", comment.ID, reply, kept, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: holder, replyID: reply, actor: "user:alice", inReplyCommit: true,
+		})
+	})
+}
+
 func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) {
 	t.Parallel()
 	const holder = "stalled-reviewer"

@@ -92,7 +92,15 @@ var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
+var MessageEventForTest = MessageEvent
+
 const MessageReplyChainsQueryForTest = messageReplyChainsQuery
+
+var MessageReplyPreviewForTest = MessageReplyPreview
+
+type MessageReplyThreadForTest = MessageReplyThread
+
+var MessageReplyThreadPayloadForTest = MessageReplyThread.Payload
 
 var MissingRowV1ForTest = MissingRowV1
 
