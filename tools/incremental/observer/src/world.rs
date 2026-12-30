@@ -204,6 +204,25 @@ pub struct World {
     moving: AtomicUsize,
     /// How many such calls ever came.
     moved: AtomicUsize,
+    ways: Mutex<Ways>,
+}
+
+/// The calls that go from the directory of their process, and those that change it. The recorder reads that directory before the kernel
+/// makes the call, and another thread can change it in between. So whichever of the two comes later asks for both directories.
+#[derive(Default)]
+struct Ways {
+    /// The last call of each thread, where it goes from there. It can still be on its way.
+    from: HashMap<i32, FromThere>,
+    /// The last call of each thread that changes the directory for others too, and where to.
+    to: HashMap<i32, Vec<u8>>,
+}
+
+struct FromThere {
+    call: Call,
+    /// The paths that it gave. `None` while it is read.
+    texts: Option<Vec<(u64, Vec<u8>)>>,
+    /// The directories that others changed to while it was read.
+    late: Vec<Vec<u8>>,
 }
 
 /// A call of the work that gives a file or a link another stamp and leaves what is there, such as another name for it. The next call of
@@ -276,6 +295,7 @@ impl World {
             moves: Mutex::default(),
             moving: AtomicUsize::new(0),
             moved: AtomicUsize::new(0),
+            ways: Mutex::default(),
         }
     }
 
@@ -1789,7 +1809,9 @@ impl World {
         if link.len() < depth {
             return None; // the list of its own descriptors
         }
-        let to = mem::proc_link(who, &link.join(&b'/')).ok()?;
+        let link = link.join(&b'/');
+        let is_its_own = link == b"cwd" && mem::group(who) == mem::group(tid);
+        let to = if is_its_own { mem::cwd(tid) } else { mem::proc_link(who, &link) }.ok()?;
         if let Some(gone) = to.strip_suffix(b" (deleted)") {
             // Memory of its own, or a file that it made with no name (O_TMPFILE).
             let has_no_name = gone.starts_with(b"/memfd:")
@@ -1860,8 +1882,81 @@ impl World {
         self.has_moved(call.tid);
         self.calls.fetch_add(1, Relaxed);
         crate::span::stops(Some(call.tid));
-        self.surely(call, || self.read(call));
+        let mut turns = self.comes(call);
+        let mut read = mem::based(|| self.surely(call, || self.read(call)));
+        let texts = std::mem::take(&mut read.texts);
+        turns.extend(self.was_read(call.tid, read.is_used.then(|| texts.clone())));
+        if read.is_used {
+            turns.iter().for_each(|to| self.read_from(call, &texts, to));
+        }
         crate::span::stops(None);
+    }
+
+    fn ways(&self) -> MutexGuard<'_, Ways> {
+        self.ways.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// A thread makes a call, so the one before it is over. Gives the directories to which others change at this moment.
+    fn comes(&self, call: &Call) -> Vec<Vec<u8>> {
+        let mut ways = self.ways();
+        ways.to.remove(&call.tid);
+        if ways.from.len() == ways.from.capacity() {
+            ways.from.retain(|tid, _| !mem::is_gone(*tid));
+        }
+        ways.from.insert(call.tid, FromThere { call: *call, texts: None, late: Vec::new() });
+        ways.to.retain(|by, _| mem::is_in(*by, &TURNS));
+        let is_it = |by: i32| mem::have_one_directory(by, call.tid, self.shares.load(Relaxed));
+        ways.to.iter().filter(|(by, _)| is_it(**by)).map(|(_, to)| to.clone()).collect()
+    }
+
+    /// The call is read: with these paths, where it goes from the directory of its process. Gives the directories to which others
+    /// changed meanwhile.
+    fn was_read(&self, tid: i32, texts: Option<Vec<(u64, Vec<u8>)>>) -> Vec<Vec<u8>> {
+        let mut ways = self.ways();
+        let Some(mut way) = ways.from.remove(&tid) else { return Vec::new() };
+        let late = std::mem::take(&mut way.late);
+        if texts.is_some() {
+            way.texts = texts;
+            ways.from.insert(tid, way);
+        }
+        late
+    }
+
+    /// A call changes the directory of its process. The calls of others that go from there and are still on their way can come to
+    /// either one.
+    fn turns(&self, tid: i32, to: &[u8]) {
+        let shares = self.shares.load(Relaxed);
+        if !shares && mem::status(tid, "Threads") == Some(1) {
+            return;
+        }
+        let Some(to) = mem::realpath(to) else { return }; // it changes nothing
+        let mut ways = self.ways();
+        ways.to.insert(tid, to.clone());
+        let mut on_their_way = Vec::new();
+        for (other, way) in ways.from.iter_mut().filter(|(other, _)| **other != tid) {
+            if !mem::is_in(*other, &[way.call.nr.into()]) || !mem::have_one_directory(tid, *other, shares) {
+                continue;
+            }
+            match &way.texts {
+                Some(texts) => on_their_way.push((way.call, texts.clone())),
+                None => way.late.push(to.clone()),
+            }
+        }
+        drop(ways);
+        for (call, texts) in on_their_way {
+            self.read_from(&call, &texts, &to);
+        }
+    }
+
+    /// Reads a call once more, from another directory than the one in which its process was.
+    fn read_from(&self, call: &Call, texts: &[(u64, Vec<u8>)], to: &[u8]) {
+        if only_asks(call) {
+            mem::based_on(to, texts, || self.surely(call, || self.read(call)));
+        } else {
+            let what =
+                "another thread or process changed its directory while a call that goes from there was on its way";
+            self.gap(call.tid, "process", what.to_owned());
+        }
     }
 
     fn surely(&self, call: &Call, what: impl FnOnce()) {
@@ -2002,12 +2097,14 @@ impl World {
             SYS_chdir => to_end(cwd, args[0], &|path| {
                 self.look(tid, path);
                 self.right_at(tid, path, RUN);
+                self.turns(tid, path);
             }),
             SYS_fchdir => match mem::fd_path(tid, args[0] as i32) {
                 Ok(path) => {
                     if let Some(path) = self.opened(tid, &path, b"").and_then(|path| self.own_view(tid, &path)) {
                         self.right_at(tid, &path, RUN);
                     }
+                    self.turns(tid, &path);
                 }
                 Err(EBADF | ENOENT) => {}
                 Err(error) => self.unread(call, error),
@@ -3458,6 +3555,34 @@ fn parse_peer(address: &[u8], tid: i32) -> Option<Peer> {
         }
         _ => None, // AF_UNSPEC undoes a connection
     }
+}
+
+const TURNS: [c_long; 2] = [SYS_chdir, SYS_fchdir];
+
+/// Whether a call asks for what is at its path, and changes nothing.
+fn only_asks(call: &Call) -> bool {
+    let flags = match call.nr.into() {
+        SYS_open => call.args[1],
+        SYS_openat => call.args[2],
+        SYS_stat
+        | SYS_lstat
+        | SYS_newfstatat
+        | SYS_statx
+        | SYS_statfs
+        | SYS_access
+        | SYS_faccessat
+        | SYS_faccessat2
+        | SYS_readlink
+        | SYS_readlinkat
+        | SYS_getxattr
+        | SYS_lgetxattr
+        | SYS_listxattr
+        | SYS_llistxattr
+        | SYS_inotify_add_watch
+        | SYS_getcwd => return true,
+        _ => return false,
+    };
+    flags as i32 & (O_ACCMODE | O_CREAT | O_TRUNC) == O_RDONLY
 }
 
 /// For the tests of who waits for the answer to a call.

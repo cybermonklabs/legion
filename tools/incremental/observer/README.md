@@ -291,6 +291,10 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   clock; and a file that has its old content again at the end, where the unit read it in between.
 - **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
   are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
+- **A descriptor that another thread closes or puts something else in, while a call goes from it** (`openat`). The recorder looks where
+  it leads before the kernel makes the call, and `close` and `dup2` do not come to it. The record can then have a file of the old
+  directory, though the work read the one of the new. For the directory of the process itself that is not so: who changes it is held
+  too, and a call that is on its way then counts for both directories.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than

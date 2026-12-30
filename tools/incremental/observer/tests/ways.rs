@@ -64,6 +64,64 @@ fn a_process_that_is_traced_from_the_middle_of_a_run_loses_no_question() {
     assert!(bad.is_empty());
 }
 
+/// Two directories with a file of one name, and what a program says that goes from one to the other, with its record.
+fn between(name: &str, words: &str, way: Way) -> (String, Vec<observer::Fact>, Vec<String>) {
+    let scratch = Scratch::new(name);
+    for dir in ["s", "t"] {
+        scratch.write(&format!("{dir}/b"), dir);
+    }
+    let settings = Settings {
+        way,
+        results: vec![scratch.at.join("said")],
+        variables: vec!["PATH".to_owned()],
+        ..common::settings(&scratch.at)
+    };
+    let words = words.replace("{d}", scratch.at.to_str().unwrap());
+    let (ended, seen) = common::run(&scratch.at, &settings, &format!("{} {words} > said", env!("CARGO_BIN_EXE_odd")));
+    assert_eq!(ended, 0, "{words}");
+    (std::fs::read_to_string(scratch.at.join("said")).unwrap(), common::all(&seen), seen.gaps)
+}
+
+fn asks(facts: &[observer::Fact], file: &str) -> bool {
+    facts.iter().any(|(ask, _)| *ask == observer::Ask::File(file.to_owned()))
+}
+
+/// The kernel takes the directory of the process when it makes the call, and that is after the recorder read it. While one thread waits
+/// in such a call, nobody can say from which directory it goes.
+#[test]
+fn a_call_that_is_on_its_way_while_another_thread_changes_the_directory_is_asked_for_both() {
+    for way in ways() {
+        let (_, facts, gaps) = between("waits-beside", "waits-beside {d}/s {d}/t p reads", way);
+        assert_eq!(gaps, Vec::<String>::new(), "{way:?}");
+        assert!(asks(&facts, "t/p"), "{way:?}: {facts:?}");
+        // Whether a file is the program's own depends on where it made it.
+        let (_, _, gaps) = between("waits-beside-to-write", "waits-beside {d}/s {d}/t p writes", way);
+        assert!(gaps.len() == 1 && gaps[0].contains("changed its directory while a call"), "{way:?}: {gaps:?}");
+    }
+}
+
+/// What a program really read is in its record, though another thread, or a process with the same directory, changes that all the time.
+#[test]
+fn what_is_read_while_the_directory_changes_is_in_the_record() {
+    let (mut bad, mut read_both) = (Vec::new(), BTreeSet::new());
+    for (who, name) in ["thread", "process"].iter().flat_map(|who| [(who, "./b"), (who, "/proc/self/cwd/b")]) {
+        for way in ways() {
+            for round in 0..20 {
+                let (said, facts, gaps) =
+                    between("goes-beside", &format!("reads-beside {who} {{d}}/s {{d}}/t {name}"), way);
+                let read = ["s", "t"].into_iter().find(|dir| said.trim() == *dir).expect("what it read");
+                read_both.insert(read);
+                if !asks(&facts, &format!("{read}/b")) || !gaps.is_empty() {
+                    bad.push(format!("{name}, {who}, {way:?}, round {round}: read {read}/b, gaps {gaps:?}"));
+                }
+            }
+        }
+    }
+    println!("{} of {} runs are wrong: {bad:#?}", bad.len(), ways().len() * 80);
+    assert_eq!(read_both.len(), 2, "it always read the same one, so this shows nothing");
+    assert!(bad.is_empty());
+}
+
 /// The whole record of each unit of a worker is the same by either way. That the work may begin in its directory is one of its
 /// answers.
 #[test]
