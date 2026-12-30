@@ -422,8 +422,8 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // TestRunsLeaveTheServerItsSpeed: the planner's runs cannot take the server's speed (check c29,
 // in its form of version 85). With every run place of the server in use - 4 Deep runs of 4
 // people working at once, kept full by more runs queued - the p99 of one fixed server read, an
-// issue, stays below twice its p99 with no run working, and /livez answers each time in less
-// than 1 s. The stand-in models take the times the real models took (speedDecision,
+// issue, stays below twice its p99 with no run working and nothing owed by the database (settle),
+// and /livez answers each time in less than 1 s. The stand-in models take the times the real models took (speedDecision,
 // speedFirstStep, speedFirstWord), so the runs read as often as production's runs read; the
 // ratio with stand-ins that answer at once is logged beside it, and asserts nothing. The server
 // collects at Go's default GOGC, as production's does (speedGCPercent). Each window times the
@@ -461,6 +461,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if err := s.round(t, nil); err != nil {
 		t.Fatalf("the round before the windows: %v\n%s", err, s.outputTail())
 	}
+	s.settle(t)
 	ctx := testwait.Context(t)
 	t.Logf("c29: %s", s.postgresPlaces(ctx))
 	before := s.costNow(t)
