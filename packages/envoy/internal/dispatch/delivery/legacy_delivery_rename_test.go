@@ -471,6 +471,79 @@ func TestARenamedDeliveryWithNoHeldIDsWaitsUntilItsRepositoryOrMergeMatches(t *t
 	}
 }
 
+func TestADeliveryWithNoHeadWaitsWhileItsNameAnswersAnotherMerge(t *testing.T) {
+	t.Parallel()
+	const number = 2399
+	stored, answered := firstSourceMerge(number), firstSourceMerge(number+1)
+	for _, tc := range []struct{ name, agrees, completed string }{
+		{"until the merge times agree", "merged_at", answered},
+		{"until the merge commits agree", "merge_commit_sha", stored},
+	} {
+		for _, partial := range []bool{true, false} {
+			t.Run(tc.name+", partial "+strconv.FormatBool(partial), func(t *testing.T) {
+				t.Parallel()
+				r := serveRenamedPull(t, number)
+				r.storeDelivery(partial, stored)
+				r.facts["merge_commit_sha"], r.facts["merged_at"] = answered, "2026-11-28T12:57:01Z"
+				r.refusedUntil(partial, stored, func() { delete(r.facts, tc.agrees) })
+				r.stored()
+				mergeCommit := stored
+				if partial {
+					mergeCommit = tc.completed
+				}
+				r.wantSettled(mergeCommit)
+			})
+		}
+	}
+}
+
+func TestADeliveryWhoseHeadMissedTheMergeIsSettled(t *testing.T) {
+	t.Parallel()
+	const number = 2400
+	for _, tc := range []struct {
+		name, state string
+		incomplete  bool
+	}{
+		{name: "an open head", state: "open"},
+		{name: "a closed head", state: "closed"},
+		{name: "a closed head whose read was incomplete", state: "closed", incomplete: true},
+	} {
+		for _, partial := range []bool{true, false} {
+			t.Run(tc.name+", partial "+strconv.FormatBool(partial), func(t *testing.T) {
+				t.Parallel()
+				r := serveRenamedPull(t, number)
+				if tc.incomplete {
+					now := time.Now()
+					if err := UpsertPullRequestHead(r.ctx, r.pool, nil, PullRequestHead{
+						Repo: gadgetsRepo, Number: number, HeadSHA: firstSourceHead(number), HeadRef: r.pull.branch, BaseRef: "main",
+						State: tc.state, AttributionSource: string(sourceNone), CheckedAt: &now,
+					}); err != nil {
+						t.Fatalf("store the %s head of #%d: %v", tc.state, number, err)
+					}
+				} else {
+					r.pull.merged, r.facts["state"] = false, tc.state
+					r.refresh(number)
+					r.pull.merged, r.pull.updated, r.headed = true, "2026-11-28T13:00:00Z", true
+					delete(r.facts, "state")
+				}
+				if head := readHead(t, r.ctx, r.pool, gadgetsRepo, number); head.State != tc.state {
+					t.Fatalf("#%d's stored head is %s before the pass, want %s", number, head.State, tc.state)
+				}
+				r.storeDelivery(partial, "")
+				pass, mergeCommit := r.backfill, ""
+				if partial {
+					pass, mergeCommit = r.complete, firstSourceMerge(number)
+				}
+				pass()
+				r.heads()
+				pass()
+				r.stored()
+				r.wantSettled(mergeCommit)
+			})
+		}
+	}
+}
+
 func TestARecordedRepositoryIDIdentifiesARenamedDeliveryWithoutItsMergeFacts(t *testing.T) {
 	t.Parallel()
 	const number = 2394

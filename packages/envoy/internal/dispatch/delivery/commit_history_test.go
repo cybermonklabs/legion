@@ -2488,6 +2488,44 @@ func TestAFailedHeadWriteKeepsTheHistoryItRead(t *testing.T) {
 	r.wantBothRows(t, "after the redelivery", r.issues.own)
 }
 
+type failedTransactionRead struct {
+	sql    string
+	failed atomic.Bool
+}
+
+func (f *failedTransactionRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if conn.PgConn().TxStatus() != 'T' || !strings.Contains(data.SQL, f.sql) || !f.failed.CompareAndSwap(false, true) {
+		return ctx
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	return ended
+}
+
+func (*failedTransactionRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestALabelWhoseHeadWriteCannotReadTheStoredCreditIsHandedBack(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 8614, true)
+	read := &failedTransactionRead{sql: `select ` + headCreditColumns + ` from pull_request_heads`}
+	intake := newIntake(tuningFor(t), nil, storetest.Traced(t, r.pool, read, nil), deliveryTestLeases(t, r.pool), r.client, events.NewBroker(), nil, NewAttributor())
+	label := func() error {
+		_, err := intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "label"), &r.settings, r.h.envelope(t, "labeled"))
+		return err
+	}
+	if err := label(); !read.failed.Load() || !errors.Is(err, ErrHeadNotStored) {
+		t.Errorf("the label's head write failed its read of the stored credit %t and answered %v; want true and the head not stored, so that the event is handed back",
+			read.failed.Load(), err)
+	}
+	if err := label(); err != nil {
+		t.Fatalf("handle the label delivered again: %v", err)
+	}
+	if head := headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); head.issue != r.issues.own || !head.complete || !head.read {
+		t.Errorf("after the label delivered again #%d's head row is credited to %q, complete %t, read %t; want %s, complete and read",
+			r.h.number, head.issue, head.complete, head.read, r.issues.own)
+	}
+}
+
 // TestAMergeClaimCommitsOnlyWithItsDeliveryRow: the first handling of #N's merge, a history of 30
 // commits, fails to store its delivery row after the point where it claims the delivery's
 // pull_request effect, so the claim rolls back with the row and the handling is owed. The same
@@ -3634,6 +3672,25 @@ func TestTheTextOfAnOlderWholeReadDecidesNoCredit(t *testing.T) {
 		r.wantWaitingForID(t, "after a late event whose body was cut")
 		seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, testRepositoryID(gadgetsRepo))
 		wantSettled(t, r, r.issues.bystander)
+	})
+	t.Run("only a current event whose commit list fails leaves a waiting row unread", func(t *testing.T) {
+		t.Parallel()
+		r := newWholeHistoryRig(t, 22641, true)
+		r.h.history = pullRequest300(r.h.number, "", "").history
+		r.h.body = follows(r.issues.bystander)
+		r.storeCutCredit(t)
+		r.loseRepositoryID(t, "GDGT", true)
+		r.readThrough(t, events.NewBroker())
+		r.wantWaitingForID(t, "after the read-through without the id")
+		r.h.fail = failing("list", 1, http.StatusBadGateway)
+		listed := r.calls.list.Load()
+		late(t, r, "late", "", func(map[string]string) {})
+		if r.calls.list.Load() == listed {
+			t.Fatal("the late event asked for no commit list")
+		}
+		r.wantWaitingForID(t, "after a late event whose commit list failed")
+		r.labeled(t, "current", "2026-11-28T13:00:00Z")
+		r.wantHeadState(t, "after a current event whose commit list failed", storedHeadState{offered: true, base: wholeHistoryBase, origin: creditCut})
 	})
 	t.Run("a waiting row takes no credit from stored keys", func(t *testing.T) {
 		t.Parallel()

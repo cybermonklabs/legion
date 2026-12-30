@@ -392,11 +392,12 @@ func markHeadNotStored(err error) error {
 // the history's keys. A complete write of a merged head from a list that may be cut (a
 // results write, the read-through of a recorded result: PullRequestHead.cutList) takes, under the
 // lock, the issue the keys a whole read stored at its head and base after its own read name, where
-// there are such keys, so it never replaces the issue a whole read gave the row. It takes them only
-// after the check of its own read against Dispatch (below) finds the issue that read chose
+// there are such keys, so it does not replace the issue a whole read gave the row. It takes them
+// only after the check of its own read against Dispatch (below) finds the issue that read chose
 // unchanged: a link change since the read leaves the row unread, whatever the keys name. A
 // parent's pull request read under the fork's row is not judged so: keys stored under the fork
-// are the fork's own pull request's of the number.
+// are the fork's own pull request's of the number. Nor is a pull request GitHub answers under
+// another repository name than the row's, as after a rename: its list can replace that issue.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -693,7 +694,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if head.history != nil {
 		held, err = readHeadCredit(ctx, tx, head.Repo, head.Number)
 		if err != nil {
-			return headWritten{}, err
+			return headWritten{}, markHeadNotStored(err)
 		}
 	}
 	if read := head.history; read != nil {
@@ -877,7 +878,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			written.credit.origin = origin
 		}
 	}
-	unread := due || keepsCut && !cut.cleared || head.FromEvent && wholeReadOf(ctx, head.Repo, head.Number).outcome == wholeReadTransient
+	readFailed := head.FromEvent && wholeReadOf(ctx, head.Repo, head.Number).outcome == wholeReadTransient
+	waits := cut != nil && cut.cleared && cut.newerThan(head.EventAt)
+	unread := due || keepsCut && !cut.cleared || readFailed && !waits
 	if cut != nil && !cut.cleared && !keepsCut && !head.AttributionComplete {
 		stoodRead := false
 		if head.CheckedAt != nil {

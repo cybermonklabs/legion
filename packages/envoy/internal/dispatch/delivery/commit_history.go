@@ -372,6 +372,12 @@ func sameMerge(row DeliveryPullRequest, payload pullRequestPayload) bool {
 		row.CreatedAt.Equal(payload.CreatedAt) && row.MergedAt.Equal(*payload.MergedAt)
 }
 
+func anotherMerge(row DeliveryPullRequest, payload pullRequestPayload) bool {
+	return row.MergeCommitSHA != nil && *row.MergeCommitSHA != "" && payload.MergeCommitSHA != nil &&
+		*payload.MergeCommitSHA != "" && *payload.MergeCommitSHA != *row.MergeCommitSHA &&
+		row.MergedAt != nil && payload.MergedAt != nil && !row.MergedAt.Equal(*payload.MergedAt)
+}
+
 func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, number int, payload pullRequestPayload) (headCredit, []DeliveryPullRequest, error) {
 	prior, err := readHeadCredit(ctx, db, repo, number)
 	if err != nil {
@@ -384,6 +390,9 @@ func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, n
 	identified, err := identifiesPullRequest(ctx, db, repo, repo, number, payload)
 	if err != nil {
 		return headCredit{}, nil, err
+	}
+	if identified && !prior.found {
+		identified = !slices.ContainsFunc(deliveries, func(row DeliveryPullRequest) bool { return anotherMerge(row, payload) })
 	}
 	if !identified {
 		return headCredit{}, nil, fmt.Errorf("%w: GitHub did not return the merged delivery pull %s#%d", errHistoryUnidentified, repo, number)

@@ -565,9 +565,9 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 				return headWritten{}, nil
 			}
 		}
-		if held.found {
+		if held.found && held.state != "closed" {
 			_, due := read.legacyRecovery(held, false)
-			moved := held.state == "merged" && (held.head != read.at.sha || held.base != read.at.base)
+			moved := held.state != "merged" || held.head != read.at.sha || held.base != read.at.base
 			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {
 				if _, err := tx.Exec(ctx, leaveHeadUnread, held.repo, read.number); err != nil {
 					return headWritten{}, err
@@ -613,7 +613,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 	inputs.HeadRepo = &headRepo
 	credit := deliveryCredit{issue: attributed.issueKey}
 	written := headWritten{repo: read.repo, credit: held}
-	if !held.found {
+	if !held.found || held.state == "closed" && !held.complete {
 		var before *string
 		for _, row := range read.deliveries {
 			if row.Attribution != nil {
@@ -629,8 +629,9 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		}
 		return written, credit, inputs, nil
 	}
-	if held.state != "merged" {
-		return headWritten{}, credit, inputs, errWholeReadNotApplied
+	if held.state == "closed" {
+		credit.issue = held.issue
+		return written, credit, inputs, nil
 	}
 	if held.origin != creditWhole || !held.complete || !sameText(held.issue, attributed.issueKey) {
 		now := time.Now()
