@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -118,7 +118,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 		t.Fatal(err)
 	}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{repo: mergebot.ModePrint}}, database.Pool, nil,
-		api.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor(), StagedCI: true, CIRecords: records}, nil, mergeBotWriter{})
+		core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor(), StagedCI: true, CIRecords: records}, nil, mergeBotWriter{})
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue}}
