@@ -12,7 +12,15 @@
 // Ancestry; ProcessAncestry reads the real one.
 package agentsession
 
-// Lookup reads one variable of the caller's environment, as os.LookupEnv does.
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// Lookup reads one variable of the caller's environment, as os.LookupEnv does. An empty value is
+// an unset variable.
 type Lookup func(name string) (value string, ok bool)
 
 // The variables the predicate reads.
@@ -36,52 +44,180 @@ const (
 type Harness string
 
 // The harnesses, by the name the predicate matches against a process's comm and the base name of
-// its executable (a ".exe" suffix is ignored; Oh My Pi's executable is also "omp.real").
+// its executable. A ".exe" suffix is ignored, and Oh My Pi's executable is also "omp.real".
 const (
 	OhMyPi     Harness = "omp"
 	ClaudeCode Harness = "claude"
 	Codex      Harness = "codex"
 )
 
-// Detection is what the predicate decided for one process.
-type Detection struct {
-	// Agent is true when the process runs in an agent session: a socket is set, or a harness is
-	// an ancestor and a session variable or marker is set. An agent refuses a message body on
-	// the command line.
-	Agent bool
-	// Session is the owner session: the session whose login a credential proves and that a
-	// broker trade names. Empty when the process names no session. With a socket it is empty
-	// until WithSocketSession sets it.
-	Session string
-	// ReplyAddress is what a direct message names as source_session, so that replies reach the
-	// sender. Empty when a message names none. Without a socket it is Session.
-	ReplyAddress string
-	// Socket is ENVOY_AGENT_SOCKET, empty when unset.
-	Socket string
-	// GoHarness is true when ENVOY_AGENT_SOCKET_KIND is go-harness.
-	GoHarness bool
-	// Harness is the nearest harness ancestor, empty when none was found or the ancestry was
-	// not read.
-	Harness Harness
-	// HarnessPID is the process id of Harness.
-	HarnessPID int
-	// AncestryErr is why the ancestry could not be read; the session variables are then
-	// trusted without a harness, in the order EnvoySessionVar, OhMyPiSessionVar,
-	// ClaudeSessionVar, PodCodexVar, CodexThreadVar, DispatchVar.
-	AncestryErr error
-	// Reason says in one line what decided, naming variables but no value other than a session
-	// id.
-	Reason string
+var ownVariables = map[Harness][]string{
+	OhMyPi:     {OhMyPiSessionVar},
+	ClaudeCode: {ClaudeSessionVar},
+	Codex:      {PodCodexVar, CodexThreadVar},
 }
 
-// Detect decides from the caller's environment and ancestry. With SocketVar set it reads no other
-// variable than SocketKindVar and no ancestry.
+var unreadOrder = []string{EnvoySessionVar, OhMyPiSessionVar, ClaudeSessionVar, PodCodexVar, CodexThreadVar, DispatchVar}
+
+var markers = []string{OhMyPiMarker, ClaudeMarker}
+
+// Detection is what the predicate decided for one process.
+//
+// Agent is true when the process runs in an agent session: a socket is set, or a harness is an
+// ancestor and a session variable or marker is set. An agent refuses a message body on the
+// command line.
+//
+// Session is the owner session: the session whose login a credential proves and that a broker
+// trade names; empty when the process names no session. ReplyAddress is what a direct message
+// names as source_session, so that replies reach the sender; empty when a message names none.
+// Without a socket both are the predicate's session. With a socket both are empty until
+// WithSocketSession sets them from the socket's answer.
+//
+// Socket is ENVOY_AGENT_SOCKET and GoHarness is ENVOY_AGENT_SOCKET_KIND=go-harness. Harness and
+// HarnessPID name the nearest harness ancestor. AncestryErr is why the ancestry could not be read
+// before any harness was found; the session variables are then trusted without a harness, in the
+// order ENVOY_SESSION_ID, OMP_SESSION_ID, CLAUDE_CODE_SESSION_ID, AGENT_SESSION_OMP_ID,
+// CODEX_THREAD_ID, DISPATCH_SESSION_ID. Reason says in one line what decided, naming variables but
+// no value other than a session id.
+type Detection struct {
+	Agent        bool
+	Session      string
+	ReplyAddress string
+	Socket       string
+	GoHarness    bool
+	Harness      Harness
+	HarnessPID   int
+	AncestryErr  error
+	Reason       string
+}
+
+// Detect decides from the caller's environment and ancestry. Under a harness the session is the
+// first of ENVOY_SESSION_ID, the harness's own variables (Oh My Pi: OMP_SESSION_ID; Claude Code:
+// CLAUDE_CODE_SESSION_ID; Codex: AGENT_SESSION_OMP_ID, then CODEX_THREAD_ID) and
+// DISPATCH_SESSION_ID that has the form of a session id. With SocketVar set it reads no variable
+// other than SocketKindVar and no ancestry.
 func Detect(lookup Lookup, ancestry Ancestry) Detection {
-	return Detection{}
+	var d Detection
+	d.Socket = value(lookup, SocketVar)
+	d.GoHarness = value(lookup, SocketKindVar) == GoHarnessKind
+	if d.Socket != "" {
+		d.Agent = true
+		d.Reason = SocketVar + " is set: the session is the socket's GET /session answer"
+		return d
+	}
+	if d.GoHarness {
+		d.Reason = SocketKindVar + "=" + GoHarnessKind + " is set without " + SocketVar
+		return d
+	}
+	var set []string
+	for _, name := range append(append([]string(nil), unreadOrder...), markers...) {
+		if value(lookup, name) != "" {
+			set = append(set, name)
+		}
+	}
+	var processes []Process
+	var err error
+	if ancestry == nil {
+		err = errors.New("no ancestry reader was given")
+	} else {
+		processes, err = ancestry()
+	}
+	order := unreadOrder
+	switch harness, pid := nearest(processes); {
+	case harness != "":
+		d.Harness, d.HarnessPID = harness, pid
+		order = append(append([]string{EnvoySessionVar}, ownVariables[harness]...), DispatchVar)
+		d.Reason = fmt.Sprintf("%s (pid %d) is the nearest harness ancestor", harness, pid)
+	case err != nil:
+		d.AncestryErr = err
+		d.Reason = fmt.Sprintf("the ancestry of this process could not be read (%v), so the session variables are trusted", err)
+	default:
+		d.Reason = "no agent harness (omp, claude, codex) is an ancestor of this process"
+		if len(set) > 0 {
+			d.Reason += "; " + strings.Join(set, ", ") + " not trusted"
+		}
+		return d
+	}
+	d.Agent = len(set) > 0
+	if !d.Agent {
+		d.Reason += "; no session variable or marker is set"
+		return d
+	}
+	var passed []string
+	for _, name := range order {
+		v := value(lookup, name)
+		if v == "" {
+			continue
+		}
+		if id, ok := SessionID(v); ok {
+			d.Session, d.ReplyAddress = id, id
+			d.Reason += "; the session is " + name + " " + id
+			break
+		}
+		passed = append(passed, name)
+	}
+	if len(passed) > 0 {
+		d.Reason += "; " + strings.Join(passed, ", ") + " not a session id"
+	}
+	if d.Session == "" {
+		d.Reason += "; " + strings.Join(set, ", ") + " set, and no variable names a session"
+	}
+	return d
+}
+
+func value(lookup Lookup, name string) string {
+	if lookup == nil {
+		return ""
+	}
+	v, _ := lookup(name)
+	return v
+}
+
+func nearest(processes []Process) (Harness, int) {
+	for _, p := range processes {
+		if h := harnessOf(p); h != "" {
+			return h, p.PID
+		}
+	}
+	return "", 0
+}
+
+func harnessOf(p Process) Harness {
+	exe := ""
+	if p.Exe != "" {
+		exe = filepath.Base(strings.TrimSuffix(p.Exe, " (deleted)"))
+	}
+	for _, name := range []string{p.Comm, exe} {
+		switch strings.TrimSuffix(strings.TrimSpace(name), ".exe") {
+		case "omp", "omp.real":
+			return OhMyPi
+		case "claude":
+			return ClaudeCode
+		case "codex":
+			return Codex
+		}
+	}
+	return ""
 }
 
 // SessionID returns s lower-cased and true when s has the form of a session id: a UUID, 8-4-4-4-12
 // hexadecimal digits in any case.
 func SessionID(s string) (string, bool) {
-	return "", false
+	if len(s) != 36 {
+		return "", false
+	}
+	for i := range len(s) {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return "", false
+			}
+		default:
+			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+				return "", false
+			}
+		}
+	}
+	return strings.ToLower(s), true
 }

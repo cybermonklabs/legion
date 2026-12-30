@@ -60,8 +60,7 @@ func useSession(t *testing.T, env map[string]string, ancestry agentsession.Ances
 }
 
 func TestRequestSessionIDIsThePredicatesSession(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv) and the
-	// package's session seams.
+	// Not parallel: t.Setenv sets the whole process's environment, and the session seams are package state.
 	for _, c := range agentsessiontest.Cases() {
 		t.Run(c.Name, func(t *testing.T) {
 			useSession(t, c.Env, c.Ancestry())
@@ -77,8 +76,7 @@ func TestRequestSessionIDIsThePredicatesSession(t *testing.T) {
 }
 
 func TestASocketThatCannotBeReadNamesNoSession(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv) and the
-	// package's session seams.
+	// Not parallel: t.Setenv sets the whole process's environment, and the session seams are package state.
 	env := map[string]string{"ENVOY_AGENT_SOCKET": agentsessiontest.Socket, "OMP_SESSION_ID": sessionA, "DISPATCH_SESSION_ID": sessionB}
 	useSession(t, env, agentsessiontest.Case{Processes: agentsessiontest.UnderOhMyPi}.Ancestry())
 	if got := requestSessionID(); got != "" {
@@ -159,6 +157,7 @@ var sessionCommands = [][]string{
 
 var todaysNoSessionWire = []string{
 	`POST /v1/requests {"request":…,"session_id":null}`,
+	`GET /v1/settings `,
 	`POST /v1/requests/req-own/cancel {"session_id":""}`,
 	`POST /v1/grants/grant-own/revoke {"session_id":""}`,
 }
@@ -195,6 +194,7 @@ func TestOutsideAHarnessTheSessionVariablesChangeNoByte(t *testing.T) {
 	under := run(inherited, true)
 	want := []string{
 		`POST /v1/requests {"request":…,"session_id":"` + sessionA + `"}`,
+		`GET /v1/settings `,
 		`POST /v1/requests/req-own/cancel {"session_id":"` + sessionA + `"}`,
 		`POST /v1/grants/grant-own/revoke {"session_id":"` + sessionA + `"}`,
 	}
@@ -258,7 +258,8 @@ func TestASocketThatCannotBeReadRefusesBeforeAnyBrokerCall(t *testing.T) {
 		}
 	}
 	program, argv := underOhMyPi(t, binary, "request", "GRANT_ME")
-	if _, stderr, exit := runAgentSecrets(t, program, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + sessionA}, argv...); exit != 0 || len(broker.take()) != 1 {
-		t.Fatalf("the control without a socket: exit %d, stderr %q; want one request", exit, stderr)
+	_, stderr, exit := runAgentSecrets(t, program, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + sessionA}, argv...)
+	if calls := wire(broker.take()); exit != 0 || len(calls) == 0 || calls[0] != `POST /v1/requests {"request":…,"session_id":"`+sessionA+`"}` {
+		t.Fatalf("the control without a socket: exit %d, stderr %q, broker calls %q; want the request in session A", exit, stderr, calls)
 	}
 }

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -75,16 +75,13 @@ func approveURL() string {
 
 var sessionAncestry agentsession.Ancestry = agentsession.ProcessAncestry
 
+var readSocketSession agentsession.SocketSessionReader
+
 var requestSession = newRequestSession()
 
 func newRequestSession() func() (agentsession.Detection, error) {
 	return sync.OnceValues(func() (agentsession.Detection, error) {
-		codex := os.Getenv("CODEX_THREAD_ID")
-		others := cmp.Or(os.Getenv("OMP_SESSION_ID"), os.Getenv("ENVOY_SESSION_ID"), os.Getenv("CLAUDE_CODE_SESSION_ID"))
-		if codex != "" && (others == "" || nearestHarness("codex", "claude", "omp") == "codex") {
-			return agentsession.Detection{Session: codex}, nil
-		}
-		return agentsession.Detection{Session: others}, nil
+		return agentsession.Resolve(context.Background(), os.LookupEnv, sessionAncestry, readSocketSession)
 	})
 }
 
@@ -99,10 +96,6 @@ func sessionRefused(prefix string, stderr io.Writer) bool {
 		fmt.Fprintf(stderr, "%s: %v; nothing was sent\n", prefix, err)
 	}
 	return err != nil
-}
-
-func harnessName(comm string) string {
-	return strings.TrimSuffix(strings.TrimSpace(comm), ".exe")
 }
 
 func exists(path string) bool {

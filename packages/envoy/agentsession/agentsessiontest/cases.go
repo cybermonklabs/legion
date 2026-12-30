@@ -92,22 +92,20 @@ var (
 // ErrUnreadable is the error of a fake ancestry that cannot be read.
 var ErrUnreadable = errors.New("open /proc/4021/stat: permission denied")
 
-// Case is one input of the predicate and what it must decide.
+// Case is one input of the predicate and what it must decide. Required names the required case
+// of the design that the case holds (C1, C2, C3), or is empty. AncestryErr, when not nil, is the
+// error of the ancestry read after Processes. WantReason holds parts that Reason must contain.
 type Case struct {
-	Name string
-	// Required names the required case of the design that this case holds (C1, C2, C3), or is
-	// empty.
-	Required  string
-	Env       map[string]string
-	Processes []agentsession.Process
-	// AncestryErr, when not nil, is the error of the ancestry read after Processes.
+	Name        string
+	Required    string
+	Env         map[string]string
+	Processes   []agentsession.Process
 	AncestryErr error
 
 	WantAgent   bool
 	WantSession string
 	WantHarness agentsession.Harness
-	// WantReason holds parts that Reason must contain.
-	WantReason []string
+	WantReason  []string
 }
 
 // Lookup reads c.Env.
@@ -413,19 +411,18 @@ func jobCase(name string) Case {
 }
 
 // SocketCase is one GET /session answer of a configured socket and what the predicate must
-// decide.
+// decide. Env sets the socket and the session variables that the socket's answer must win over.
+// ReadErr, when not nil, is the reader's error. WantErr is a cause the resolve's error must wrap,
+// or nil for no error.
 type SocketCase struct {
-	Name string
-	// Env sets the socket and session variables that the socket must win over.
-	Env    map[string]string
-	Answer agentsession.SocketSession
-	// ReadErr, when not nil, is the reader's error.
+	Name    string
+	Env     map[string]string
+	Answer  agentsession.SocketSession
 	ReadErr error
 
 	WantSession      string
 	WantReplyAddress string
-	// WantErr is a cause the resolve's error must wrap; nil for no error.
-	WantErr error
+	WantErr          error
 }
 
 // Lookup reads c.Env.
