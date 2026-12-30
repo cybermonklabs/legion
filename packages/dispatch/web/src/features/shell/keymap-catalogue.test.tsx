@@ -32,11 +32,15 @@ test("Settings refuses t v and t o for an action of the new issue page, which re
 });
 
 test("only the digits, the arrows, Enter, Escape, Tab and Space are keys a person cannot change", () => {
-  const fixedPress = /^(?:(?:\$mod|Shift|Alt|Control|Meta)\+)*(?:[0-9]|Enter|Escape|Tab|Space|Arrow(?:Down|Left|Right|Up))$/;
+  const fixedPress =
+    /^(?:(?:\$mod|Shift|Alt|Control|Meta)\+)*(?:[0-9]|Enter|Escape|Tab|Space|Arrow(?:Down|Left|Right|Up))$/;
   expect(
     KEYMAP_ACTIONS.filter((action) =>
       (catalogueEntry(action).fixedKeys ?? []).some((key) =>
-        key.trim().split(/\s+/).some((press) => !fixedPress.test(press))
+        key
+          .trim()
+          .split(/\s+/)
+          .some((press) => !fixedPress.test(press))
       )
     )
   ).toEqual([]);
@@ -132,7 +136,11 @@ test("a saved key of an action Settings offers no change for is dropped as it lo
   const waiting = KEYMAP_ACTIONS.find((action) => catalogueEntry(action).waiting === true);
   if (waiting === undefined) throw new Error("the catalogue holds no waiting action");
   const stored = readPersonKeys(
-    JSON.stringify({ [waiting]: ["Alt+F9"], "global.create": ["Alt+F8"], "issue.tree-edit": ["F6"] })
+    JSON.stringify({
+      [waiting]: ["Alt+F9"],
+      "global.create": ["Alt+F8"],
+      "issue.tree-edit": ["F6"],
+    })
   );
   expect(stored).toEqual({ "global.create": ["Alt+F8"] });
 });

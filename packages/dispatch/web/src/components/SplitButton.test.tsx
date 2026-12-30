@@ -134,7 +134,12 @@ test("an item whose key is a shifted letter draws ⇧ and runs on that key, not 
       groups={[
         [
           item("rewrite", "Rewrite", "r", rewrite),
-          item("rewrite-with-instructions", "Rewrite with instructions…", "Shift+R", withInstructions),
+          item(
+            "rewrite-with-instructions",
+            "Rewrite with instructions…",
+            "Shift+R",
+            withInstructions
+          ),
         ],
       ]}
     />

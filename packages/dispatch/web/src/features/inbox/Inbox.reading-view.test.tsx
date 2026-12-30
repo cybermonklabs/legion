@@ -21,13 +21,7 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import type {
-  Ask,
-  InboxRow,
-  Issue,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
+import type { Ask, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";

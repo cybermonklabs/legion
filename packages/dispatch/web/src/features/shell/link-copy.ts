@@ -7,11 +7,21 @@ export const LINK_COPY_LABEL = "Copy the focused link's address";
 
 export function copyFocusedLink(event: KeyboardEvent): boolean {
   if (
-    event.defaultPrevented || inputMethodKey(event) || event.key !== LINK_COPY_KEY ||
-    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-  ) return false;
+    event.defaultPrevented ||
+    inputMethodKey(event) ||
+    event.key !== LINK_COPY_KEY ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+    return false;
   const link = document.activeElement;
-  if (!(link instanceof HTMLElement) || link.isContentEditable || !link.matches("a[href], [role='link']")) {
+  if (
+    !(link instanceof HTMLElement) ||
+    link.isContentEditable ||
+    !link.matches("a[href], [role='link']")
+  ) {
     return false;
   }
   const address = linkAddress(link);

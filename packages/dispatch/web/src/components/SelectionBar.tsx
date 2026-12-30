@@ -744,13 +744,16 @@ function DrawnBar({
     selector: string;
     activate?: (button: HTMLElement) => void;
   } | null>(null);
-  const overflowButton = useCallback((selector: string, activate?: (button: HTMLElement) => void) => {
-    const button = overflowContent.current?.querySelector<HTMLElement>(selector);
-    if (button == null) return;
-    button.focus();
-    if (activate === undefined) button.click();
-    else activate(button);
-  }, []);
+  const overflowButton = useCallback(
+    (selector: string, activate?: (button: HTMLElement) => void) => {
+      const button = overflowContent.current?.querySelector<HTMLElement>(selector);
+      if (button == null) return;
+      button.focus();
+      if (activate === undefined) button.click();
+      else activate(button);
+    },
+    []
+  );
   useImperativeHandle(
     phone?.overflowRef,
     () => ({

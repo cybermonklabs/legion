@@ -1244,7 +1244,13 @@ const FIELD_OWN_LETTERS: readonly string[] = [
 ];
 
 function changeableKey(text: string): boolean {
-  return text.trim() !== "" && text.trim().split(/\s+/).some((press) => !FIXED_PRESS.test(press));
+  return (
+    text.trim() !== "" &&
+    text
+      .trim()
+      .split(/\s+/)
+      .some((press) => !FIXED_PRESS.test(press))
+  );
 }
 
 function writtenTexts(node: ts.Expression | undefined): string[] {

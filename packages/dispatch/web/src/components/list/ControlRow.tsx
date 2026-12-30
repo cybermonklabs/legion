@@ -668,9 +668,7 @@ export function ControlRow<TData = unknown>({
       <MoreMenu
         actions={moreActions}
         display={
-          displayInMore
-            ? { ...display, open: displayWasInMore.current && display.open }
-            : undefined
+          displayInMore ? { ...display, open: displayWasInMore.current && display.open } : undefined
         }
         key="more"
         size={size}

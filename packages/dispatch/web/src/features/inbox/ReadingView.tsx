@@ -25,9 +25,9 @@ export function renderedApprovalVersion(view: Element | null): string | undefine
   const request = view?.querySelector(PANE_APPROVAL_VERSION_SELECTOR);
   const version = request?.getAttribute(PANE_APPROVAL_VERSION);
   if (version == null) return undefined;
-  const rendered = request?.querySelector(`[${RENDERED_DOCUMENT_VERSION}]`)?.getAttribute(
-    RENDERED_DOCUMENT_VERSION
-  );
+  const rendered = request
+    ?.querySelector(`[${RENDERED_DOCUMENT_VERSION}]`)
+    ?.getAttribute(RENDERED_DOCUMENT_VERSION);
   return version === rendered ? version : undefined;
 }
 
@@ -89,9 +89,9 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
       const version = renderedApprovalVersion(view);
       if (version === undefined) return null;
       if (version !== String(target.version)) return scroller();
-      const revision = view.querySelector(PANE_APPROVAL_VERSION_SELECTOR)?.getAttribute(
-        PANE_APPROVAL_REVISION
-      );
+      const revision = view
+        .querySelector(PANE_APPROVAL_VERSION_SELECTOR)
+        ?.getAttribute(PANE_APPROVAL_REVISION);
       if (revision !== target.revision) return scroller();
       const button = view.querySelector<HTMLElement>(approvalButtonSelector(target.kind));
       return button === null ? null : { press: button };

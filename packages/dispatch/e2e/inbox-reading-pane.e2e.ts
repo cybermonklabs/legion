@@ -238,7 +238,9 @@ test("the reading pane approves a version and marks what changed since the last 
     await page.keyboard.press("Control+Enter");
     await expect(dialog).toHaveCount(0);
     await expect
-      .poll(async () => (await getArtifact(seed.firstApprovalArtifactId, { login: "alice" })).approval)
+      .poll(
+        async () => (await getArtifact(seed.firstApprovalArtifactId, { login: "alice" })).approval
+      )
       .toMatchObject({ state: "changes_requested", version: 1 });
     expect(reviews).toHaveLength(1);
   } finally {
@@ -354,7 +356,9 @@ for (const key of ["a", "Shift+R"] as const) {
 }
 
 // SLOW(>=2s): allow the request to advance while retaining the original rendered document.
-test("compact approval waits when the visible request names a newer document", async ({ browser }) => {
+test("compact approval waits when the visible request names a newer document", async ({
+  browser,
+}) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   const release = Promise.withResolvers<void>();
@@ -544,7 +548,9 @@ test("compact approval refuses a draft opened before Verification joined the req
       { ask_id: ask.id, body: "Please include Verification." },
       { login: "alice" }
     );
-    const renewed = withOpenedAsk(await requestApproval(spec, { include_verification: true }, session));
+    const renewed = withOpenedAsk(
+      await requestApproval(spec, { include_verification: true }, session)
+    );
     expect(renewed.ask.id).toBe(ask.id);
     const read = () => getAsk(ask.id, { login: "alice" }).then((result) => result.ask);
     await expect.poll(read).toMatchObject({

@@ -13308,7 +13308,10 @@ describe("selection bar line pointer focus and Inbox keymap", () => {
 
       focusLineByPointer();
       await user.keyboard("h");
-      expect(screen.getByLabelText("Snooze selected asks")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByLabelText("Snooze selected asks")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
       await user.keyboard("{Escape}");
 
       focusLineByPointer();

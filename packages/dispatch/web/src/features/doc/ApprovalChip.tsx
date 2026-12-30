@@ -2,9 +2,9 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  answerAskRequest,
   api,
   apiErrorMessage,
-  answerAskRequest,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
@@ -52,8 +52,8 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { answerAskInput } from "../inbox/answer-ask";
 import { MentionField } from "../conversation/MentionField";
+import { answerAskInput } from "../inbox/answer-ask";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";

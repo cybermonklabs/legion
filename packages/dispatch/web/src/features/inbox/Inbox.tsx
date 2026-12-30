@@ -2635,9 +2635,7 @@ function InboxBody({
           event.ctrlKey ||
           event.metaKey ||
           event.shiftKey ||
-          (target !== document.body &&
-            target !== paneScroller() &&
-            !target.matches(ROW_SELECTOR))
+          (target !== document.body && target !== paneScroller() && !target.matches(ROW_SELECTOR))
         ) {
           return;
         }

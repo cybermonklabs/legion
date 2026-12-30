@@ -24,7 +24,10 @@ import { tabStopFor, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 
 // SLOW(>=2s): create a project document, then make and check a stored change from another tab.
-test("c-remap-settings: a second Inbox key works in another tab until reset", async ({ context, page }) => {
+test("c-remap-settings: a second Inbox key works in another tab until reset", async ({
+  context,
+  page,
+}) => {
   await createProject({ key: "KEYS", name: "Keyboard controls" });
   const { artifact } = await createProjectDocument("KEYS", {
     content: "# Runbook\n\nThe mirror replays the ledger at noon.\n",
@@ -212,10 +215,15 @@ test("k-default-keys: in the Inbox's search box the repeat of a character typed 
   const search = page.getByRole("searchbox", { name: "Search asks" });
   await search.focus();
   await expect(search).toBeFocused();
-  expect(await heldPressOf(page, [
-    { code: "KeyA", key: "a" },
-    { altGraph: true, altKey: true, code: "KeyQ", ctrlKey: true, key: "@" },
-  ])).toEqual([[false, false], [false, false]]);
+  expect(
+    await heldPressOf(page, [
+      { code: "KeyA", key: "a" },
+      { altGraph: true, altKey: true, code: "KeyQ", ctrlKey: true, key: "@" },
+    ])
+  ).toEqual([
+    [false, false],
+    [false, false],
+  ]);
 });
 
 test("k-default-keys: on the Inbox page the repeats of Ctrl+- and Ctrl+=, which no control of the page names, are left to the browser's zoom", async ({
@@ -225,11 +233,17 @@ test("k-default-keys: on the Inbox page the repeats of Ctrl+- and Ctrl+=, which 
   await page.goto("/");
   await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
   await page.getByRole("main").focus();
-  expect(await heldPressOf(page, [
-    { code: "ArrowDown", key: "ArrowDown" },
-    { code: "Minus", ctrlKey: true, key: "-" },
-    { code: "Equal", ctrlKey: true, key: "=" },
-  ])).toEqual([[false, false], [false, false], [false, false]]);
+  expect(
+    await heldPressOf(page, [
+      { code: "ArrowDown", key: "ArrowDown" },
+      { code: "Minus", ctrlKey: true, key: "-" },
+      { code: "Equal", ctrlKey: true, key: "=" },
+    ])
+  ).toEqual([
+    [false, false],
+    [false, false],
+    [false, false],
+  ]);
 });
 
 async function heldEscape(page: Page): Promise<void> {
@@ -500,7 +514,7 @@ test("k-remap: a saved Ask back key replaces b and the card menu hint", async ({
   await filter.fill("Ask back");
   const action = shortcuts.getByRole("listitem", { name: "Ask back", exact: true });
   const change = action.getByRole("button", { name: "Change b", exact: true });
-  if (await change.count() === 0) await action.getByRole("button", { name: "Add key" }).click();
+  if ((await change.count()) === 0) await action.getByRole("button", { name: "Add key" }).click();
   else await change.click();
   await page.keyboard.press("Alt+F7");
   await filter.click();
@@ -514,10 +528,9 @@ test("k-remap: a saved Ask back key replaces b and the card menu hint", async ({
   await card.locator("[data-ask-answer]").fill(draft);
   await card.getByRole("button", { name: "More actions" }).click();
   const menu = page.getByRole("menu", { name: "More actions" });
-  await expect.soft(menu.getByRole("menuitem", { name: "Ask back" })).toHaveAttribute(
-    "aria-keyshortcuts",
-    "Alt+F7"
-  );
+  await expect
+    .soft(menu.getByRole("menuitem", { name: "Ask back" }))
+    .toHaveAttribute("aria-keyshortcuts", "Alt+F7");
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await option.focus();
@@ -570,7 +583,9 @@ test("k-link-copy: y copies the short Inbox reply, Shift+O opens it separately, 
   }
   await row.focus();
   await page.keyboard.press("r");
-  await expect(readingView(page).getByRole("textbox", { name: "Reply", exact: true })).toBeFocused();
+  await expect(
+    readingView(page).getByRole("textbox", { name: "Reply", exact: true })
+  ).toBeFocused();
 });
 
 // SLOW(>=2s): filter two real Inbox rows and operate the View menu on each host.
@@ -584,7 +599,11 @@ test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboar
   const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
   const other = await createIssue({ project: "CORE", title: "Mirror rollout" });
   await patchIssue(other.key, { priority: 1 });
-  const remaining = await createAsk(other.key, { question: "Ship the mirror rollout?" }, asSession());
+  const remaining = await createAsk(
+    other.key,
+    { question: "Ship the mirror rollout?" },
+    asSession()
+  );
   // The Inbox keeps the view a reader chooses (`web/src/features/inbox/remembered-view.ts`), so
   // each host would open narrowed and sorted by the host before it. Each host here starts from the
   // plain view: every page load first forgets the remembered one.
@@ -762,7 +781,9 @@ test("k-link-copy: y on a focused link copies its address on the Conversation ta
     [version.getByRole("link", { exact: true, name: "a page elsewhere" }), AWAY],
     [version.getByRole("link", { exact: true, name: "the other issue" }), seed.reference],
     [
-      version.locator("a.dispatch-reference").and(version.getByRole("link", { name: /Ledger handover/ })),
+      version
+        .locator("a.dispatch-reference")
+        .and(version.getByRole("link", { name: /Ledger handover/ })),
       seed.reference,
     ],
     [version.getByRole("link", { exact: true, name: "the other issue's page" }), seed.reference],

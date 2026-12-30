@@ -23,7 +23,9 @@ test("the Board card's accessible instructions use the reader's remapped move ke
     await expect(moveNext).toHaveCount(1);
     await moveNext.getByRole("button", { exact: true, name: "Change Shift+L" }).click();
     await settings.keyboard.press("Alt+F9");
-    await expect(moveNext.getByRole("button", { exact: true, name: "Change Alt+F9" })).toBeVisible();
+    await expect(
+      moveNext.getByRole("button", { exact: true, name: "Change Alt+F9" })
+    ).toBeVisible();
   } finally {
     await settings.close();
     await page.bringToFront();

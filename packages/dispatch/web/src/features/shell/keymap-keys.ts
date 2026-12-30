@@ -58,7 +58,8 @@ export function changedActionKeys(
 ): PersonKeys {
   const { [action]: _replaced, ...others } = current;
   const defaults = catalogueEntry(action).keys;
-  const isDefault = keys === undefined ||
+  const isDefault =
+    keys === undefined ||
     (keys.length === defaults.length && keys.every((key, index) => key === defaults[index]));
   return isDefault ? others : { ...others, [action]: [...keys] };
 }
