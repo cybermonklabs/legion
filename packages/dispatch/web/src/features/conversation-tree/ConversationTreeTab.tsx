@@ -53,6 +53,7 @@ interface MovePlaces {
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
+import { TreeRefreshLine } from "./TreeRefreshLine";
 import {
   READING_PAPER,
   ROW_ATTRIBUTE,
@@ -1165,7 +1166,7 @@ export default function ConversationTreeTab({
 
   const pick = (id: string) => showRow(id, true);
 
-  if (read.error !== null && read.nodes.length === 0) {
+  if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
         error={read.error}
@@ -1254,6 +1255,11 @@ export default function ConversationTreeTab({
               </aside>
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
+                  <TreeRefreshLine
+                    failed={read.refreshFailed}
+                    onRetry={read.retry}
+                    retrying={read.retrying}
+                  />
                   {entries.length === 0 ? null : (
                     <div className="mb-2 @min-[600px]/tab:hidden">
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>

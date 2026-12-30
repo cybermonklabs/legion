@@ -2,10 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
+import { QueryError } from "../../components/QueryError";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
 import { useAnswersSent } from "../inbox/outstanding-answers";
+import { TREE_WORDS } from "./tree-words";
 
 export const ANSWERING = "data-tree-answering";
 
@@ -40,7 +42,17 @@ export function TreeAnswer({
     field?.focus({ preventScroll: true });
     field?.scrollIntoView({ block: "nearest" });
   }, [answering]);
-  if (ask === undefined) return null;
+  if (ask === undefined) {
+    return asks.isLoadingError ? (
+      <div className="pt-1 pb-2 md:pb-1">
+        <QueryError
+          message={TREE_WORDS.answerFailed}
+          onRetry={() => void asks.refetch()}
+          retrying={asks.isFetching}
+        />
+      </div>
+    ) : null;
+  }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     if (!(event.target instanceof Element) || event.target.closest("textarea, input") === null) {
