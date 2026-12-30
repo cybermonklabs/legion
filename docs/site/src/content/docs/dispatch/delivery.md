@@ -30,6 +30,8 @@ The reconcile does not search for merges or list deploy runs.
 With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges or deploy runs.
 Dispatch does not count a merge delivery superseded by a reopen with a later GitHub `updated_at`, even if the reopen arrives first.
 
+Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
+
 A deploy run on `main` that concluded with success and holds no job named in **Production jobs**
 never counts as a deploy, and neither does one whose production job lists no step named in
 **Production apply step**. Each reconcile pass logs a warning for such a run of the last 28 days,

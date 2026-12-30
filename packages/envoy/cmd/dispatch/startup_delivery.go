@@ -65,6 +65,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if repair != nil {
 			reconcile.WithCIRepair(repair)
 		}
+		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
 	runner.startJob(jobDeployFanOut, func() {

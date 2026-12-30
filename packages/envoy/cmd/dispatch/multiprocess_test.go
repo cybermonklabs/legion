@@ -2539,7 +2539,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 				durable, binding, subjects[durable])
 		}
 	}
-	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
+	t.Logf("the standby bound the delivery durable %v after the stop", time.Since(stopped))
 }
 
 const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second

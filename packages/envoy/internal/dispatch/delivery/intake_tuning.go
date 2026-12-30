@@ -73,7 +73,7 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
 
-// WithIntakeRepository limits GitHub delivery and job intake to the broker reader's repository.
+// WithIntakeRepository limits the GitHub intake to the broker reader's repository.
 func WithIntakeRepository(repository string) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.repository = repository }
 }

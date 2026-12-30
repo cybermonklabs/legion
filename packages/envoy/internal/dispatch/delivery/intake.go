@@ -39,9 +39,9 @@ import (
 
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-// IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
-// event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
-// GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
+// IntakeCaller is the caller kind of every call to GitHub the GitHub intake's handler
+// (Intake.deliver) makes for a webhook event (githubrate.WithCaller), which the rate reading counts
+// the process's own calls by.
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {

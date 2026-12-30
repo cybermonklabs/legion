@@ -12,6 +12,9 @@ each creation, behind a logical name its readers know, so no consumer name is ev
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
 | A Legion daemon's durables | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
 
+Only an older Dispatch build creates `delivery-jobs`.
+The name stays, because that build needs it during a roll and after a rollback, and Dispatch's delivery reconcile deletes the consumer by it.
+
 ## The record
 
 Each logical name has one selection record (`Record`), kept with conditional writes on its

@@ -116,7 +116,7 @@
 // A cause can include a GitHub request URL and identify a repository. The health endpoint does not
 // authenticate callers. Keep the HTTP port on a private network if that information is private.
 //
-// Delivery webhook intakes fetch pull requests, workflow runs and jobs but do not create a
+// The delivery webhook intake fetches pull requests, workflow runs and jobs but does not create a
 // separate attempt entry.
 //
 // Use delivery_reconcile to see whether an independent read of the same pull requests and runs

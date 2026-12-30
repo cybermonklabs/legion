@@ -113,7 +113,7 @@ The start of a whole read is stored before the daemon is called, so that a proce
 
 ## The GitHub intake
 
-Messages about one pull request or one workflow run, except the job messages of a deploy run, are handled one after the other, in the order of their delivery.
+Messages about one pull request or one workflow run are handled one after the other, in the order of their delivery.
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
@@ -166,6 +166,9 @@ So the architecture import still reads a source again once `syncCover` has passe
 While an intake holds the durable, the import leaves a source whose notes were refused until a push marks it or a person syncs it.
 Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
 The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
+
+Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
+Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them, and the rule of the GitHub intake keeps that event when its work fails.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
 After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.

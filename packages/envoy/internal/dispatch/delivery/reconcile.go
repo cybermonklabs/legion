@@ -64,6 +64,7 @@ type Reconcile struct {
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
+	jobConsumer       *jobConsumerRemoval
 }
 
 type reconcileClock interface {
@@ -198,6 +199,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	r.retireJobConsumer(ctx)
 	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
 	}

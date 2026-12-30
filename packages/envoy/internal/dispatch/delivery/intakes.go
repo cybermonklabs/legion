@@ -20,7 +20,6 @@ import (
 
 const (
 	intakeConnectionName        = "dispatch-intake"
-	jobIntakeConnectionName     = "dispatch-job-intake"
 	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
@@ -28,7 +27,6 @@ const IntakeWriteDeadline = 5 * time.Second
 
 type IntakeLeases struct {
 	events DurableLeases
-	jobs   DurableLeases
 }
 
 func DurableLeaseCallers(durable string) []string {
@@ -37,7 +35,7 @@ func DurableLeaseCallers(durable string) []string {
 }
 
 func IntakeLeaseCallers() []string {
-	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchJobDurable)...)
+	return DurableLeaseCallers(bus.DispatchDeliveryDurable)
 }
 
 func DurableDuties(durable string) []string {
@@ -45,7 +43,7 @@ func DurableDuties(durable string) []string {
 }
 
 func IntakeDuties() []string {
-	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable)...)
+	return DurableDuties(bus.DispatchDeliveryDurable)
 }
 
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
@@ -53,11 +51,7 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	if err != nil {
 		return IntakeLeases{}, err
 	}
-	jobs, err := ReserveDurableLeases(callers, bus.DispatchJobDurable)
-	if err != nil {
-		return IntakeLeases{}, err
-	}
-	return IntakeLeases{events: events, jobs: jobs}, nil
+	return IntakeLeases{events: events}, nil
 }
 
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
@@ -97,7 +91,6 @@ func (deps IntakeDeps) missing(github bool) []string {
 	need("Pool", deps.Pool == nil)
 	need("Leases (the delivery durable's)", deps.Leases.events == nil)
 	if github {
-		need("Leases (the job durable's)", deps.Leases.jobs == nil)
 		need("Broker", deps.Broker == nil)
 		need("Attributor", deps.Attributor == nil)
 	}
@@ -130,11 +123,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
-	jobClient, err := deps.Connect(jobIntakeConnectionName)
-	if err != nil {
-		intakeClient.Close()
-		return nil, fmt.Errorf("connect the job intake: %w", err)
-	}
 	settings := newSettingsCache(deps.Pool, deps.SettingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
@@ -143,13 +131,11 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
-	job := newJobIntake(tuning, jobClient, deps.Pool, deps.Leases.jobs, deps.GitHub, tuning.clock, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
-	running.Go(func() { job.Run(ctx) })
 	return sync.OnceFunc(func() {
-		stopIntakes(&running, &intake.heldDurable, &job.heldDurable)
+		stopIntakes(&running, &intake.heldDurable)
 	}), nil
 }
 
