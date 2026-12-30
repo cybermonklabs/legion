@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var eventLogIdentitySQL = store.StorageIdentity{
-	Tables: []string{"public.events", "public.events_id_seq"},
-}.SQL()
+var eventLogIdentitySQL = `'one'::text`
+
+var _ = store.StorageIdentity{}
 
 var eventLogIdentityQuery = `select ` + eventLogIdentitySQL
 
