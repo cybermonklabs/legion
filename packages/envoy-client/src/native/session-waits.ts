@@ -68,7 +68,7 @@ export function opened(before: Pace, now: number): Pace {
 
 /** After an answer that leaves the call owed: the next silence begins now, and the pauses go on growing. */
 export function heard(pace: Pace, now: number): Pace {
-  return pace.wait === undefined ? pace : { ...pace, wait: startAgain(pace.wait, now) };
+  return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
 /** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. */
