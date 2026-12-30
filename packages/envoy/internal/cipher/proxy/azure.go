@@ -453,7 +453,7 @@ func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Value
 	if err := verifyHandoff(); err != nil {
 		return 0, nil, err
 	}
-	answer, err := s.upstream.RoundTrip(request)
+	answer, err := s.upstream.RoundTrip(request.WithContext(recheckedOnConnection(ctx, verifyHandoff)))
 	if err != nil {
 		return 0, nil, errors.New(upstreamReason(err))
 	}

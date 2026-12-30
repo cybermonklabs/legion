@@ -488,7 +488,7 @@ func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel st
 	if err := verifyHandoff(); err != nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, slackLookupTimeout)
+	ctx, cancel := context.WithTimeout(recheckedOnConnection(ctx, verifyHandoff), slackLookupTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/api/conversations.info?channel="+url.QueryEscape(channel), nil)
 	if err != nil {

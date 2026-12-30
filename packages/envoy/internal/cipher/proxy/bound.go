@@ -141,7 +141,7 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 		if err := t.verifyHandoff(); err != nil {
 			return nil, err
 		}
-		r = recheckedOnConnection(r, t.verifyHandoff)
+		r = r.WithContext(recheckedOnConnection(r.Context(), t.verifyHandoff))
 	}
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
