@@ -677,7 +677,7 @@ describe("a picture on a subagent's page", () => {
     });
 
     const picture = await within(child).findByRole("img", { name: SHOWN });
-    expect(picture.getAttribute("src")).toStartWith("blob:");
+    expect(picture.getAttribute("src")).toStartWith("data:image/png;base64,");
     expect(child).not.toHaveTextContent("[image]");
     expect(view.reads()).toEqual([CURSOR, PICTURE]);
     expect(view.readSessions()).toEqual([SESSION, SESSION]);

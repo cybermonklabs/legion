@@ -2,13 +2,14 @@ import { readAgentStreamImagePiece } from "@legion/contracts/agent-stream";
 import { PICTURE_SHOWN_MAX_BYTES, type PictureType } from "@legion/contracts/dispatch-text-rules";
 
 import { api } from "../../api/client";
+import { dataAddress } from "../artifacts/data-address";
 
 export async function readAgentStreamImage(
   sessionID: string,
   cursor: string,
   type: PictureType,
   signal: AbortSignal
-): Promise<Blob> {
+): Promise<string> {
   const pieces: Uint8Array<ArrayBuffer>[] = [];
   const read = new Set<string>();
   let size = 0;
@@ -27,5 +28,5 @@ export async function readAgentStreamImage(
     pieces.push(bytes);
     next = piece.image.next;
   }
-  return new Blob(pieces, { type });
+  return dataAddress(new Blob(pieces), type);
 }
