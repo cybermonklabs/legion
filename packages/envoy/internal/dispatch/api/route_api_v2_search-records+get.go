@@ -69,7 +69,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
 			"member; and the record of a search of issues that answered a key directly (shape " + core.SearchShapeIssueKey +
-			") only to a caller who may see a project the key can name and, unless the record is its own, " +
+			") only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
 			"these are not projects the record leaves out. A limited member reads only its own records, those of its person (a browser, a personal token, " +
