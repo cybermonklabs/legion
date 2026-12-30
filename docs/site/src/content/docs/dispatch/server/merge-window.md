@@ -44,7 +44,6 @@ A list goes by REST instead in the cases that `files_by_rest` counts by reason i
 |`cursor`|A page's cursor is not the one that Dispatch built to ask for all pages at once, as when GitHub changes the form of its cursors.|
 |`query_failed`, `limit`|The query failed, or the installation's hourly GraphQL limit is spent.|
 |`base_moved`|A migration or a push with no `forced` flag dropped the list, and the allowance for such lists counts REST requests.|
-|`force_pushed`|A force push moved the base branch in the last hour (`windowRewrittenBaseAge`), and it is not known that GraphQL's answer is right so soon after one.|
 
 A steady count of `cursor` means that every list of more than 100 files costs REST requests again.
 Keep `windowFileNamesTimeout` and `windowFileReadTimeout` together below `windowFileReadsLeast`, so a failed query and the first listing after it end at their own bounds and leave time for the next pull request.

@@ -512,9 +512,6 @@ func (r *WindowReconcile) listPullFiles(ctx context.Context, repo windowRepo, he
 	if !saved.due(aged) {
 		return nil, nil
 	}
-	if saved.rewrote {
-		byREST = windowRESTForcePushed
-	}
 	if saved.catchUp {
 		if postpone != nil {
 			*postpone = append(*postpone, head)

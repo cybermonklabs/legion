@@ -21,7 +21,6 @@ const (
 	windowPullsPerQuery    = 20
 	windowFileNamesPage    = 100
 	windowFileNamesTimeout = 10 * time.Second
-	windowRewrittenBaseAge = time.Hour
 )
 
 const (
@@ -33,7 +32,6 @@ const (
 	windowRESTQueryFailed = "query_failed"
 	windowRESTLimit       = "limit"
 	windowRESTBaseMoved   = "base_moved"
-	windowRESTForcePushed = "force_pushed"
 )
 
 type windowFileNode struct {
@@ -48,10 +46,10 @@ type windowFilesAnswer struct {
 }
 
 type windowSavedFiles struct {
-	asked            time.Time
-	readAt           *time.Time
-	counts           []*int64
-	catchUp, rewrote bool
+	asked   time.Time
+	readAt  *time.Time
+	counts  []*int64
+	catchUp bool
 }
 
 func (s windowSavedFiles) due(aged bool) bool {
@@ -62,7 +60,7 @@ func (s windowSavedFiles) due(aged bool) bool {
 }
 
 func (s windowSavedFiles) byGraphQL(aged bool) bool {
-	return s.due(aged) && !s.catchUp && !s.rewrote
+	return s.due(aged) && !s.catchUp
 }
 
 type windowFileList struct {
@@ -182,22 +180,20 @@ func (r *WindowReconcile) savedFileLists(ctx context.Context, repo windowRepo, h
 	rows, err := r.pool.Query(ctx, `
 		select clock_timestamp(), saved.read_at, saved.counts,
 			exists (select from (`+windowCatchUpFileLists+`) b
-				where b.number = asked.number and b.head_sha = asked.head_sha and b.base_ref = asked.base_ref),
-			exists (select from merge_window_base_force_pushes p
-				where p.repo = $1 and p.base_ref = asked.base_ref and p.invalidated_at > clock_timestamp() - $6::interval)
+				where b.number = asked.number and b.head_sha = asked.head_sha and b.base_ref = asked.base_ref)
 		from unnest($2::integer[], $3::text[], $4::text[]) with ordinality asked(number, head_sha, base_ref, place)
 		left join lateral (
 			select f.read_at, case when $5 then array[w.changed_files, w.additions, w.deletions] end as counts
 			from `+windowCurrentFiles+`
 			where c.repo = $1 and c.number = asked.number and c.head_sha = asked.head_sha and c.base_ref = asked.base_ref and `+windowFilesCounted+`
 		) saved on true
-		order by asked.place`, repo.full, numbers, shas, bases, counts, windowRewrittenBaseAge)
+		order by asked.place`, repo.full, numbers, shas, bases, counts)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowSavedFiles, error) {
 		var saved windowSavedFiles
-		return saved, row.Scan(&saved.asked, &saved.readAt, &saved.counts, &saved.catchUp, &saved.rewrote)
+		return saved, row.Scan(&saved.asked, &saved.readAt, &saved.counts, &saved.catchUp)
 	})
 }
 

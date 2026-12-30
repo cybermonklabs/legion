@@ -140,7 +140,7 @@ func TestTheNamesOfAPullRequestsFilesComeByGraphQL(t *testing.T) {
 		{"first the lists that a verdict waits for", listsAVerdictWaitsForAreNamedFirst},
 		{"whole lists before further pages", wholeListsAreStoredBeforeFurtherPagesAreAsked},
 		{"lists owed after a base move", listsOwedAfterABaseMoveStayOnREST},
-		{"lists of a force-pushed base", listsOfAForcePushedBaseGoByRESTForAnHour},
+		{"lists of a force-pushed base", listsOfAForcePushedBaseComeByGraphQL},
 		{"an aged list", anAgedListIsRenewedUnlessSomethingNewerCame},
 		{"an approval", anApprovalsRefreshNamesTheFilesInItsOwnQuery},
 	} {
@@ -512,7 +512,7 @@ func listsOwedAfterABaseMoveStayOnREST(t *testing.T) {
 	requireStoredNames(t, r, map[int]int{7: 1, 8: 1, 9: 1, 10: 1})
 }
 
-func listsOfAForcePushedBaseGoByRESTForAnHour(t *testing.T) {
+func listsOfAForcePushedBaseComeByGraphQL(t *testing.T) {
 	t.Parallel()
 	g := &codeOwnersGitHub{}
 	r := newFileNamesReconcile(t, g, 8)
@@ -526,28 +526,12 @@ func listsOfAForcePushedBaseGoByRESTForAnHour(t *testing.T) {
 	g.base, g.files[9] = "rewritten", []any{file(ownedPath, "")}
 	g.mu.Unlock()
 	g.resetCounts()
-	logs := logTo(r)
 	pulls := codeOwnersPass(t, r)
-	if counts := g.counts(); counts.names != 0 || counts.rest != 6 {
-		t.Fatalf("after a force push of the base, the pass read 2 dropped lists and a new one by %d queries and %d REST requests; want none and 6", counts.names, counts.rest)
+	if counts := g.counts(); counts.names != 1 || counts.rest != 0 {
+		t.Fatalf("after a force push of the base, the pass read 2 dropped lists and a new one by %d queries and %d REST requests; want 1 and none", counts.names, counts.rest)
 	}
 	for n := 7; n <= 9; n++ {
 		requireOwners(t, fmt.Sprintf("#%d", n), pulls[n], ownedReview, sjawharOwns(ownedPath), false)
-	}
-	if logged := filesByREST(t, logs, passLogged); logged != "map[force_pushed:3]" {
-		t.Fatalf("the pass logged %s lists by REST, want 3 for force_pushed", logged)
-	}
-	if _, err := r.pool.Exec(t.Context(), `update merge_window_base_force_pushes set invalidated_at = invalidated_at - interval '61 minutes'`); err != nil {
-		t.Fatal(err)
-	}
-	g.addPull(t, r, 10)
-	g.mu.Lock()
-	g.files[10] = []any{file(ownedPath, "")}
-	g.mu.Unlock()
-	g.resetCounts()
-	codeOwnersPass(t, r)
-	if counts := g.counts(); counts.names != 1 || counts.rest != 0 {
-		t.Fatalf("61 minutes after the force push, the pass read a new list by %d queries and %d REST requests; want 1 and none", counts.names, counts.rest)
 	}
 }
 
