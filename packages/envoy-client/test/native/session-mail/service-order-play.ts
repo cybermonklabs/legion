@@ -1,6 +1,7 @@
-import { bench, Program, SESSION } from "./bench";
+import { bench, Program } from "./bench";
 import {
   askService,
+  isListCall,
   type Mode,
   type ServiceAnswer,
   type ServiceCaller,
@@ -9,11 +10,19 @@ import {
   type ServiceOrderResult,
   type ServiceRestore,
 } from "./service-order-events";
-import { badPredecessor, GapCauses, type GapCredits } from "./service-order-gaps";
-import { ConfirmedLists, type ToldLosses } from "./service-order-lists";
+import { GapCauses, type GapCredits } from "./service-order-gaps";
+import { badPredecessor, ConfirmedLists, type ToldLosses } from "./service-order-lists";
 import { OwedMail } from "./service-order-mail";
 import { type PendingNumbers, PendingWrites } from "./service-order-pending";
-import { counted, gapsIn, isBaseLost, type Reader, readAnew, readOn } from "./service-order-reader";
+import {
+  counted,
+  gapsIn,
+  isBaseLost,
+  type Reader,
+  readAnew,
+  readOn,
+  wentIn,
+} from "./service-order-reader";
 import type { Moment } from "./types";
 
 const NOTHING: ServiceAnswer = { gives: false, absent: false, waits: false };
@@ -89,7 +98,7 @@ export class Order {
     this.bench.service.restore(back, ids, saved.moment.mailboxes.last);
     this.lists.restored(event, saved.told);
     this.pending.restored(event, saved.pending);
-    this.gaps.restored(event, saved.used);
+    this.gaps.restored(event, saved.used, this.moment, this.bench.service.moment());
     this.reader = readAnew(
       stores.includes("fanout") ? saved.reader : this.reader,
       this.bench.service.moment(),
@@ -140,8 +149,7 @@ export class Order {
 
   /** @internal The `base` that this event's request carries. Only a `list` has one. */
   baseOf(event: ServiceOrderEvent) {
-    if (!("program" in event) || event.kind === "heartbeat" || event.kind === "mail")
-      return undefined;
+    if (!isListCall(event)) return undefined;
     const caller = this.callers[event.program];
     return caller?.nullBase ? undefined : caller?.saved;
   }
@@ -153,6 +161,7 @@ export class Order {
     const caller = "program" in event ? this.callers[event.program] : undefined;
     const base = this.baseOf(event);
     const isWhole = event.kind === "list" && caller?.whole === true;
+    const isStarting = caller?.fresh === true;
     const shown = this.lists.shown(before, this.reader);
     const isLost =
       base !== undefined && isBaseLost(before, base, this.bench.clock.now(), counted(before));
@@ -170,12 +179,8 @@ export class Order {
     const after = this.bench.service.moment();
     const now = this.bench.clock.now();
     this.moment = after;
-    const [prior, list] = [before, after].map(({ log }) => log.lists.get(SESSION));
-    const isWritten =
-      event.kind !== "restore" &&
-      list !== undefined &&
-      (prior?.write_id !== list.write_id || prior.log_seq !== list.log_seq);
-    if (isWritten && (list.log_seq <= floor || before.log.last < floor))
+    const list = event.kind === "restore" ? undefined : wentIn(before, after);
+    if (list !== undefined && (list.log_seq <= floor || before.log.last < floor))
       find("write-floor", `list ${list.log_seq} went into ${after.log.id}, read through ${floor}`);
     const known = gapsIn(before);
     const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
@@ -184,21 +189,23 @@ export class Order {
       this.lists.answered(before, after, answer, shown, lostBase, now)
     )
       find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
-    const look = { before, after, reader: this.reader, now, base, isWhole };
-    const gapFault = this.gaps.observe(event, look);
-    if (gapFault !== undefined) find("repeated-gap", gapFault);
     if (event.kind !== "restore") {
       const { reader } = this;
+      const look = { before, after, reader, now, base, isWhole, isStarting };
+      const gapFault = this.gaps.observe(look);
+      if (gapFault !== undefined) find("repeated-gap", gapFault);
+      if (answer.isStored) this.gaps.listStored();
       const pending = this.pending.observe({ event, before, after, reader, now, answer, base });
       if (pending !== undefined) find("pending-floor", pending);
+      if (answer.gives && this.pending.numbers.floor === undefined) this.gaps.listGiven(look);
       const predecessor = badPredecessor(before, after);
       if (predecessor !== undefined) find("write-before", predecessor);
     }
     if (this.isWritingBack && answer.absent && event.kind !== "heartbeat")
       find("pending-absent", "no list is said to be there while one goes back into the log");
-    if (isWritten || answer.gives || !("program" in event || KEEPS_WRITE_BACK.includes(event.kind)))
-      this.isWritingBack = false;
-    else if (answer.waits) this.isWritingBack = true;
+    const isKept = "program" in event || KEEPS_WRITE_BACK.includes(event.kind);
+    if (list !== undefined || answer.gives || !isKept) this.isWritingBack = false;
+    else if (answer.waits && !isListCall(event)) this.isWritingBack = true;
     const copiedTo =
       event.kind === "restore" && event.stores.includes("mailboxes")
         ? (this.checkpoints.get(event.checkpoint)?.moment.mailboxes.last ?? 0n)
