@@ -14,8 +14,18 @@ export function issueComposerKey(issueKey: string, outline: boolean): QueryKey {
   return [outline ? "issue-composer" : "conversation-composer", issueKey];
 }
 
+const DOCUMENT_COMMENT = "document-comment";
+
 export function issueDocumentCommentKey(issueKey: string, outline: boolean): QueryKey {
-  return [...issueComposerKey(issueKey, outline), "document-comment"];
+  return [...issueComposerKey(issueKey, outline), DOCUMENT_COMMENT];
+}
+
+export function isIssueDocumentCommentKey(key: QueryKey | undefined): boolean {
+  return (
+    key?.length === 3 &&
+    key[2] === DOCUMENT_COMMENT &&
+    (key[0] === "conversation-composer" || key[0] === "issue-composer")
+  );
 }
 
 export function commentListKey(owner: Exclude<ComposerOwner, { kind: "session" }>): QueryKey {

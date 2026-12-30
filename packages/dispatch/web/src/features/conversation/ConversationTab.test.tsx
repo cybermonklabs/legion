@@ -65,6 +65,7 @@ import type {
   Handoff,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueReferenceSummary,
   Message,
   MessageDelivery,
   MessageRead,
@@ -541,14 +542,26 @@ function QuoteFromSpec(): ReactNode {
   );
 }
 
+function quoteViewerClient() {
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData<IssueReferenceSummary>(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Audit order",
+  });
+  return client;
+}
+
 test.each([
   { pending: false, situation: "with an unsent agent reply" },
   { pending: true, situation: "while sending an agent reply" },
 ])("a document quote posts an issue comment $situation", async ({ pending }) => {
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
-  const client = newQueryClient();
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const client = quoteViewerClient();
   const oldDraft = "Draft intended for the agent";
   const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
   const quotedDraft = pending ? quote + quote : quote;
@@ -628,8 +641,7 @@ test("a document quote posts an issue comment without replacing an outline quest
   const stub = answerBoxReads({ asks: [], comments: [] });
   const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
   const createAsk = spyOn(api, "createAsk");
-  const client = newQueryClient();
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const client = quoteViewerClient();
   const view = render(
     <MemoryRouter
       future={{ v7_relativeSplatPath: true, v7_startTransition: true }}

@@ -27,7 +27,7 @@ interface HeldSendInput {
   readonly finishingRetry: RefObject<WritePress | null>;
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
-  readonly keepNothing: () => void;
+  readonly keepNothing?: () => void;
   readonly onClose: (byReader: boolean) => void;
   readonly onSent: (answer: unknown) => unknown;
   readonly outgoing: ComposerSend;
@@ -60,7 +60,7 @@ export function createHeldSend({
       armHeldControl(active);
     }
     finishingRetry.current = null;
-    keepNothing();
+    keepNothing?.();
     clearDraft();
     pressThroughReads(client, press, () => onSent(answer));
     if (!inline && sentEdit === undefined && !outlined) onClose(false);

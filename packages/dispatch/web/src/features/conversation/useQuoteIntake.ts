@@ -31,7 +31,8 @@ export function useIssueDocumentQuote(
   const { sending, sendingNow } = useSending(sendKey);
   useQuoteWake(name);
   const start = useEffectEvent(() => {
-    if (active || !quoteWaiting(name) || sending || sendingNow() || store.sendingNow(sendKey)) return;
+    if (active || !quoteWaiting(name) || sending || sendingNow() || store.sendingNow(sendKey))
+      return;
     if (open?.() !== false) setComposing(name);
   });
   useEffect(() => {
