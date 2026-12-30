@@ -86,14 +86,7 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 	if got := owners("meaning_vectors"); !slices.Equal(got, []string{person}) {
 		t.Errorf("meaning_vectors holds copies of %v as they are written, want the person's comment %s alone", got, person)
 	}
-	apitest.SeedExec(t, rig.Database, "start the vector fill at the first row", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, backup_ref = 'test'`)
-	for done := false; !done; {
-		batch, err := rig.Database.FillMeaningVectorsBatch(t.Context())
-		if err != nil {
-			t.Fatalf("fill the meaning vectors: %v", err)
-		}
-		done = batch.Done
-	}
+	apitest.FillMeaningVectors(t, t.Context(), rig.Database)
 	if got := owners("meaning_vectors"); !slices.Equal(got, []string{person}) {
 		t.Errorf("the fill leaves meaning_vectors with copies of %v, want the person's comment %s alone", got, person)
 	}
