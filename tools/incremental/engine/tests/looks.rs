@@ -702,6 +702,50 @@ fn after_a_run_of_one_unit_only_its_own_paths_are_followed_again() {
     assert!(before >= 200 && after <= before + 10, "{before} paths with nothing changed, and {after} with one run");
 }
 
+/// An answer of the plug-in often rests on others of its answers, as a package does on those that it imports, and each unit asks
+/// for all of them. To see which units read what another one makes, the engine goes through all of these once, not once for each
+/// unit and question. (With 190 Go tests it did that for four minutes after the last one had ended.)
+#[test]
+fn what_the_answers_rest_on_is_gone_through_once_for_all_units() {
+    const UNITS: usize = 20;
+    const PACKAGES: usize = 40;
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let packages: Vec<String> = (0..PACKAGES).map(|no| no.to_string()).collect();
+    packages.iter().for_each(|no| scratch.write(&format!("lib/{no}"), "same"));
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(_, of) => {
+            let above = of.parse::<usize>().unwrap().checked_sub(1).map(|no| own("package", &no.to_string()));
+            let rests_on = above.into_iter().chain([file(&format!("lib/{of}"))]).collect();
+            let answer = Some(Answer::Found("same".to_owned()));
+            Given::Full(Full { answer, rests_on, complete: Complete::Yes, ..full() })
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "changed" {
+            scratch.write("out", &scratch.read("in"));
+            return with_path(done(name, vec![Asked::Alone(file("in"))]), "out", "out");
+        }
+        done(name, packages.iter().map(|no| got(own("package", no), "same")).collect())
+    };
+    let units = (0..UNITS).map(|no| asker(&no.to_string(), "A")).chain([unit("changed")]).collect();
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let mut walked = || {
+        let mut engine = scratch.engine(&mut plugin);
+        let ran = drive(&mut engine, &[], 4).unwrap().values().filter(|end| matches!(end, End::Ran(..))).count();
+        (ran, engine.walked())
+    };
+    // Each package and its file, and what each unit asks beside them.
+    let each = 2 * PACKAGES + 3 * (UNITS + 1);
+    let (ran, before) = walked();
+    assert!(ran == 0 && (2 * PACKAGES..=each).contains(&before), "{ran} ran, {before} steps, and {each} are enough");
+    scratch.write("in", "2");
+    let (ran, after) = walked();
+    assert!(ran == 1 && after <= 2 * each, "{ran} ran, {after} steps, and twice {each} are enough");
+}
+
 /// To see whose output a question asks about, its path is looked at as itself. Where that finds no link, the answer needs no
 /// look of its own. So with nothing changed each file costs one look, and so does each directory on the way, which can have
 /// become a link since. (In a Lean build of 99 modules 101 of 831 looks were at a file that was looked at already.)

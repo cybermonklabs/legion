@@ -45,6 +45,57 @@ impl Found {
     }
 }
 
+/// The way from the answers that one asker gets to what they rest on, also through other answers, to look for one thing. What was
+/// not found below a question is not looked for there again: a unit can ask thousands of questions whose answers rest on the same
+/// ones, and all looks together go through each of these once.
+pub struct Grounds<'t> {
+    today: &'t Today,
+    asker: Option<AskerNo>,
+    /// For the layers that the store kept, where they count.
+    facts: Option<&'t Facts>,
+    /// The questions that rest on it nowhere and are not it.
+    without: Set<QuestionNo>,
+}
+
+impl Grounds<'_> {
+    /// Whether `is` holds of this question or of one on which its answer rests. It has to be the same thing in each call.
+    pub fn have(&mut self, question: QuestionNo, mut is: impl FnMut(QuestionNo) -> bool) -> bool {
+        if self.without.contains(&question) {
+            return false;
+        }
+        // Most questions rest on nothing, and then this makes neither a list nor a set.
+        let mut next = Vec::new();
+        self.of(question, &mut next);
+        if next.is_empty() {
+            return is(question);
+        }
+        next.push(question);
+        let mut seen = Set::default();
+        while let Some(question) = next.pop() {
+            if self.without.contains(&question) || !seen.insert(question) {
+                continue;
+            }
+            if is(question) {
+                return true;
+            }
+            self.of(question, &mut next);
+        }
+        self.without.extend(seen);
+        false
+    }
+
+    /// Adds the questions on which the answer to this one rests by itself.
+    pub fn of(&self, question: QuestionNo, to: &mut Vec<QuestionNo>) {
+        let Self { today, asker, .. } = *self;
+        let found = [today.key(asker, question), (None, question)].map(|key| today.found.get(&key));
+        to.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
+        let Some(facts) = self.facts else { return };
+        let notes = today.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
+        to.extend(notes.map(|note| facts.notes.get(*note).question));
+        to.extend(today.unlayered(asker, question).flatten());
+    }
+}
+
 /// The outputs of a unit that has its end.
 #[derive(Clone, Debug)]
 pub struct Settled {
@@ -468,72 +519,23 @@ impl Today {
         all
     }
 
-    /// Whether the answer to this question for this asker rests on one of which `is` holds, by what the answers of this
-    /// attempt say that they rest on, also through other answers. The question itself counts.
-    pub fn rests_on(&self, asker: Option<AskerNo>, question: QuestionNo, is: impl Fn(QuestionNo) -> bool) -> bool {
-        let (mut next, mut seen) = (vec![question], Set::default());
-        while let Some(question) = next.pop() {
-            if is(question) {
-                return true;
-            }
-            if seen.insert(question) {
-                let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
-                next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
-            }
-        }
-        false
+    /// The way from the answers that this asker gets to what they rest on, by what the answers of this attempt say.
+    pub fn grounds(&self, asker: Option<AskerNo>) -> Grounds<'_> {
+        Grounds { today: self, asker, facts: None, without: Set::default() }
     }
 
-    /// Every question on which an answer of the plug-in rests, for whoever asks: each to which
-    /// [`Today::rests_on_or_layered`] can come from another question, and more.
+    /// [`Today::grounds`], also through the layers that the store kept, for an answer that a layer gave in this attempt and that
+    /// nobody found anew: what that layer rests on. And through each answer of this run that is no layer.
+    pub fn layered_grounds<'t>(&'t self, facts: &'t Facts, asker: Option<AskerNo>) -> Grounds<'t> {
+        Grounds { facts: Some(facts), ..self.grounds(asker) }
+    }
+
+    /// Every question on which an answer of the plug-in rests, for whoever asks: each to which [`Today::layered_grounds`]
+    /// lead from another question, and more.
     pub fn rested<'s>(&'s self, facts: &'s crate::facts::Facts) -> impl Iterator<Item = QuestionNo> + 's {
         let under = self.found.values().filter_map(|found| found.under.as_deref()).flatten().copied();
         let notes = self.layers.values().flat_map(|layer| layer.notes.iter());
         under.chain(notes.map(|note| facts.notes.get(*note).question))
-    }
-
-    /// [`Today::rests_on`], also through the layers that the store kept, for an answer that a layer gave in this attempt
-    /// and that nobody found anew: what that layer rests on. And through each answer of this run that is no layer.
-    pub fn rests_on_or_layered(
-        &self,
-        facts: &crate::facts::Facts,
-        asker: Option<AskerNo>,
-        question: QuestionNo,
-        is: impl Fn(QuestionNo) -> bool,
-    ) -> bool {
-        if is(question) {
-            return true;
-        }
-        // Most questions rest on nothing, and then this makes neither a list nor a set.
-        let (mut next, mut seen) = (Vec::new(), Set::default());
-        self.add_what_it_rests_on(facts, asker, question, &mut next);
-        if !next.is_empty() {
-            seen.insert(question);
-        }
-        while let Some(question) = next.pop() {
-            if is(question) {
-                return true;
-            }
-            if seen.insert(question) {
-                self.add_what_it_rests_on(facts, asker, question, &mut next);
-            }
-        }
-        false
-    }
-
-    /// Adds the questions on which the answer to this one rests by itself.
-    fn add_what_it_rests_on(
-        &self,
-        facts: &crate::facts::Facts,
-        asker: Option<AskerNo>,
-        question: QuestionNo,
-        next: &mut Vec<QuestionNo>,
-    ) {
-        let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
-        next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
-        let notes = self.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
-        next.extend(notes.map(|note| facts.notes.get(*note).question));
-        next.extend(self.unlayered(asker, question).flatten());
     }
 
     /// The layers that have the answer to a question: the one for this asker, and the one for all.
