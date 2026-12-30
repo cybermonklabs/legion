@@ -1054,14 +1054,13 @@ func TestARowFoundMissingAfterTheRestartsTimeHoldsNoStart(t *testing.T) {
 }
 
 // While a replacement of another listener is open, the relay reads its own consumer for a floor to prune
-// its record to. Where the done ranges alone pass the bound, the read goes by the session and gives the
-// replacement up. Where only the entries beside them pass it, the relay reads the consumer by its name and
-// leaves the session's record as it is. Both hand on the consumer's floor. Control: a read by the session
-// in both cases gives the replacement up in the second too.
-func TestAFloorReadForOtherThanDoneRangesLeavesAnOpenReplacement(t *testing.T) {
+// its record to, whether its done ranges or the entries beside them pass the bound. The read hands on the
+// consumer's floor and leaves the session's record as it is, so that the next restart finishes the
+// replacement. Control: a read by the session gives the replacement up.
+func TestAFloorReadLeavesAnOpenReplacement(t *testing.T) {
 	t.Parallel()
-	for _, alone := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the done ranges alone pass the bound: %t", alone), func(t *testing.T) {
+	for _, ranges := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the done ranges alone pass the bound: %t", ranges), func(t *testing.T) {
 			t.Parallel()
 			r := newRestartRig(t, consumernames.ModeFresh)
 			r.stopsElsewhere(t, false)
@@ -1080,7 +1079,7 @@ func TestAFloorReadForOtherThanDoneRangesLeavesAnOpenReplacement(t *testing.T) {
 			streamID := record.consumer.streamID
 			record.pending, record.floorReadAt = relayConsumerFloor{}, time.Time{}
 			for _, seq := range []uint64{100, 102} {
-				if alone {
+				if ranges {
 					record.settledOn(streamID).all.add(seq)
 					continue
 				}
@@ -1094,8 +1093,8 @@ func TestAFloorReadForOtherThanDoneRangesLeavesAnOpenReplacement(t *testing.T) {
 			if floor := testwait.Until(t, "the relay's read of its consumer to end", ended); !record.consumer.matches(floor) {
 				t.Errorf("the read hands on the floor %+v, want that of the consumer %+v", floor, record.consumer)
 			}
-			if now, revision := freshSessionRecord(t, r.admin, landedCreateSession); (now.Op == nil) != alone || !alone && revision != before {
-				t.Errorf("after the read the session's record is %+v at %d, and it was %+v at %d; want the replacement given up: %t", now, revision, open, before, alone)
+			if now, revision := freshSessionRecord(t, r.admin, landedCreateSession); revision != before {
+				t.Errorf("after the read the session's record is %+v at %d, want it as it was, %+v at %d", now, revision, open, before)
 			}
 		})
 	}

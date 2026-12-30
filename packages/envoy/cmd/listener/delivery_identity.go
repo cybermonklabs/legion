@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -729,21 +728,13 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord) {
 	if done := record.done[consumer.streamID]; done != nil {
 		ranges = len(done.all)
 	}
-	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
-		return m.delivery.consumers.Info(ctx, run.sessionID)
-	}
-	if ranges <= m.doneRangesBound {
-		if ranges+keptOn(record, consumer.streamID)+len(record.unacked) <= m.doneRangesBound {
-			return
-		}
-		read = func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
-			return m.delivery.consumers.InfoByName(ctx, consumer.name)
-		}
+	if ranges+keptOn(record, consumer.streamID)+len(record.unacked) <= m.doneRangesBound {
+		return
 	}
 	ctx, end := context.WithCancel(m.ctx)
 	record.floorReadAt, record.endFloorRead = now, end
 	m.runs.Go(func() {
-		m.readFloor(ctx, run, consumer, read)
+		m.readFloor(ctx, run, consumer)
 		m.framesMu.Lock()
 		record.endFloorRead = nil
 		m.framesMu.Unlock()
@@ -751,9 +742,9 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord) {
 	})
 }
 
-func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, consumer relayConsumer, read func(context.Context) (*jetstream.ConsumerInfo, error)) {
+func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, consumer relayConsumer) {
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-	info, err := read(callCtx)
+	info, err := m.delivery.consumers.InfoByName(callCtx, consumer.name)
 	cancel()
 	switch {
 	case err == nil && info.Created.Equal(consumer.created):
@@ -763,7 +754,7 @@ func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, consumer r
 				OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
 				NumAckPending: info.NumAckPending,
 			})})
-	case err == nil, ctx.Err() != nil, errors.Is(err, bus.ErrSessionConsumerNotFound), errors.Is(err, bus.ErrNoSessionConsumerName):
+	case err == nil, ctx.Err() != nil, errors.Is(err, bus.ErrSessionConsumerNotFound):
 	default:
 		m.logger.Warn("session relay could not read its consumer for a floor to prune its record to",
 			slog.String("session_id", run.sessionID), slog.String("error", err.Error()))

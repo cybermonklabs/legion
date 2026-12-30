@@ -1171,11 +1171,7 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 // finishes or gives up a replacement that another process left open there; this read leaves the record as
 // it is.
 func (s *SessionConsumers) InfoByName(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	info, err := s.client.consumerInfo(ctx, name)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
-	}
-	return info, err
+	return s.info(ctx, name)
 }
 
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
