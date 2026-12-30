@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -438,16 +439,14 @@ func TestAStopAfterTheComparisonServesNothing(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			build := readiness.Build{ReleaseBuild: "startup-gate"}
-			for _, pass := range []string{
-				readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill,
-				readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1,
-			} {
-				if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
-					t.Fatal(err)
-				}
+			release := releasePassEnv{
+				Database: database, Build: build.ReleaseBuild, WebDistDir: t.TempDir(), DashboardTimeout: dashboardPublishTimeout,
+				DecisionStep: docs.NewDecisionStep(database, build.ReleaseBuild, nil),
 			}
-			if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
-				t.Fatal(err)
+			for _, pass := range releasePasses {
+				if err := pass.run(t.Context(), release); err != nil {
+					t.Fatalf("run the release pass %s: %v", pass.Name, err)
+				}
 			}
 			report, err := readiness.Check(t.Context(), database.Pool, build)
 			if err != nil {
