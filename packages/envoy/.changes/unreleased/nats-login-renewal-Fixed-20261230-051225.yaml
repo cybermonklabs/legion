@@ -6,8 +6,10 @@ body: |-
   token expired, so the hub closed each such connection with `authentication expired` every 15 to
   19 minutes. The keeper now counts each login from the moment its connection reads itself
   connected, and 2 minutes before the login ends (`natscred.ServiceLoginRenewBefore`) it probes the
-  token the file holds and reconnects on it once the hub admits the probe. It waits for that
-  reconnect on the connection's status event, not by reading the token once a second.
+  token the file holds and reconnects on it once the hub admits the probe. It counts the login's end
+  from `natscred.ShortestCalloutLife`, the shortest login the hub gives, and logs in again on the
+  same token only until that token is due for its own renewal. It waits for that reconnect on the
+  connection's status event, not by reading the token once a second.
 time: 2026-12-30T05:12:25Z
 custom:
     Issue: nats-login-renewal

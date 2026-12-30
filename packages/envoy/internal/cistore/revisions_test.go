@@ -685,6 +685,194 @@ func TestRecordRevisionsResumeWithTheRecordsWrittenWhileTheWatchWasAway(t *testi
 	caughtUp(t, revisions, conn, kept, kept)
 }
 
+// A watch whose ordered consumer nats.go makes again before its first delivery attaches only once it
+// was handed every record written while it was away. nats.go makes that consumer from the stream's
+// first sequence and sends its end-of-scan marker once it delivered as many records as the first
+// consumer had pending, so the marker comes before the records the first consumer was to deliver.
+// A watch that attached at the marker would resume past those records after its next reconnect.
+// When a purge takes those records before they reach the watch, nats.go hands it nothing more, and
+// the watch reads again and attaches with the version a new watch answers.
+func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		purged bool
+	}{
+		{name: "the records delivered later"},
+		{name: "the records purged before they were delivered", purged: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			conn := testnats.Connect(t, url)
+			bucket := ciBucketOn(t, conn)
+			var keys []string
+			for _, number := range []string{"42", "43", "44", "45"} {
+				keys = append(keys, RevisionKey(recordRunsOwner, recordRunsRepo, number, recordRunsSHA))
+			}
+			put := func(key string) {
+				t.Helper()
+				if _, err := bucket.Put(key, []byte("{}")); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+			}
+			put(keys[0])
+			put(keys[1])
+			proxy := testnats.StartProxy(t, url)
+			client := bustest.Client(t, proxy.URL())
+			revisions := runRevisions(t, NewRecordRevisions(client, clock.Real()))
+			sample := func() (uint64, bool) {
+				_, generation, watched := revisions.Revisions(nil)
+				return generation, watched
+			}
+			attached := testwait.Until(t, "the watch to attach", sample)
+
+			proxy.Cut()
+			testwait.Until(t, "the watch to detach", func() (struct{}, bool) {
+				_, watched := sample()
+				return struct{}{}, !watched
+			})
+			put(keys[2])
+			put(keys[3])
+			// The resumed watch's consumer starts at the third record. Its delivery of the third is
+			// held, so its delivery of the fourth reads as a gap and nats.go makes the consumer again,
+			// from the stream's first sequence, as no delivery reached the watch. The deliveries of the
+			// third and fourth records by the consumer made again are lost.
+			third := proxy.WithholdDelivery("$KV."+bus.CIStateBucket+"."+keys[2], "")
+			t.Cleanup(third.Release)
+			again := proxy.Withhold("", `"opt_start_seq":1`)
+			t.Cleanup(again.Release)
+			proxy.Restore()
+			testwait.Receive(t, "the first consumer's delivery of the third record to be held", third.Held())
+			testwait.Receive(t, "nats.go to make the consumer again from the stream's first sequence", again.Held())
+			fourth := proxy.WithholdDelivery("$KV."+bus.CIStateBucket+"."+keys[3], "")
+			t.Cleanup(fourth.Release)
+			again.Release()
+			testwait.Receive(t, "the delivery of the fourth record by the consumer made again to be held", fourth.Held())
+			if row.purged {
+				js, err := conn.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatalf("open JetStream: %v", err)
+				}
+				if err := js.PurgeStream("KV_" + bus.CIStateBucket); err != nil {
+					t.Fatalf("purge the CI bucket's stream: %v", err)
+				}
+			}
+			third.Drop()
+			fourth.Drop()
+			var version string
+			resumed := testwait.Until(t, "the watch to attach again", func() (uint64, bool) {
+				sampled, generation, watched := revisions.Revisions(keys)
+				version = sampled
+				return generation, watched && generation > attached
+			})
+			if row.purged {
+				fresh := runRevisions(t, NewRecordRevisions(bustest.Client(t, url), clock.Real()))
+				want := testwait.Until(t, "a new watch to attach", func() (string, bool) {
+					sampled, _, watched := fresh.Revisions(keys)
+					return sampled, watched
+				})
+				if version != want {
+					t.Fatalf("the watch attached again with version %s; want %s, a new watch's", version, want)
+				}
+				return
+			}
+
+			if err := client.Connection().ForceReconnect(); err != nil {
+				t.Fatalf("reconnect in place: %v", err)
+			}
+			testwait.Until(t, "the watch to attach after the next reconnect", func() (struct{}, bool) {
+				generation, watched := sample()
+				return struct{}{}, watched && generation > resumed
+			})
+			for _, key := range keys {
+				caughtUp(t, revisions, conn, key, key)
+			}
+		})
+	}
+}
+
+// A stream purged while the watch was away holds none of the records the watch read, so the watch
+// answers the version a new watch answers, not one with the purged records: it reads every record
+// again when the purge left the stream empty, and drops what it held below the stream's first
+// sequence when a record was written after the purge.
+func TestRecordRevisionsAnswerNoRecordPurgedWhileTheWatchWasAway(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		purged, written bool
+	}{
+		{name: "the control, not purged"},
+		{name: "purged", purged: true},
+		{name: "the control, written and not purged", written: true},
+		{name: "purged and then written", purged: true, written: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			conn := testnats.Connect(t, url)
+			key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+			later := RevisionKey(recordRunsOwner, recordRunsRepo, "43", recordRunsSHA)
+			bucket := ciBucketOn(t, conn)
+			putFirst(t, bucket, key)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			client := bustest.Client(t, url)
+			revisions := NewRecordRevisions(client, clock.Real())
+			resumed := make(chan struct{}, 1)
+			revisions.watching = func(from uint64) {
+				if from == 0 {
+					return
+				}
+				if row.purged {
+					if err := js.PurgeStream("KV_" + bus.CIStateBucket); err != nil {
+						t.Errorf("purge the CI bucket's stream while the watch is away: %v", err)
+					}
+				}
+				if row.written {
+					if _, err := bucket.Put(later, []byte("{}")); err != nil {
+						t.Errorf("put %s while the watch is away: %v", later, err)
+					}
+				}
+				select {
+				case resumed <- struct{}{}:
+				default:
+				}
+			}
+			runRevisions(t, revisions)
+			keys := []string{key, later}
+			attached := testwait.Until(t, "the watch to attach", func() (uint64, bool) {
+				_, generation, watched := revisions.Revisions(keys)
+				return generation, watched
+			})
+
+			if err := client.Connection().ForceReconnect(); err != nil {
+				t.Fatalf("reconnect in place: %v", err)
+			}
+			testwait.Receive(t, "the watch to resume after the reconnect", resumed)
+			after := testwait.Until(t, "the watch to attach again after the reconnect", func() (string, bool) {
+				version, generation, watched := revisions.Revisions(keys)
+				return version, watched && generation > attached
+			})
+			fresh := runRevisions(t, NewRecordRevisions(bustest.Client(t, url), clock.Real()))
+			want := testwait.Until(t, "a new watch to attach", func() (string, bool) {
+				version, _, watched := fresh.Revisions(keys)
+				return version, watched
+			})
+			if after != want {
+				info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+				if err != nil {
+					t.Fatalf("read the CI bucket's stream: %v", err)
+				}
+				t.Fatalf("the watch answers version %s after the reconnect; want %s, a new watch's (the stream holds %d messages, sequences %d to %d)",
+					after, want, info.State.Msgs, info.State.FirstSeq, info.State.LastSeq)
+			}
+		})
+	}
+}
+
 // revisionConsumersSince lists the metadata-only watches of the CI bucket the server made after since.
 func revisionConsumersSince(t *testing.T, conn *natsgo.Conn, since time.Time) []*jetstream.ConsumerInfo {
 	t.Helper()

@@ -181,7 +181,19 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		go bus.DrainWatcher(watcher)
 	}()
 	defer r.detach()
-	read, readThrough := map[string]revisionAt{}, state.LastSeq
+	// read holds what the watch reads until it has caught up: at the end-of-scan marker after no
+	// entry, or after an entry the consumer counts no record behind (Delta 0). nats.go's marker alone
+	// can come early: an ordered consumer that nats.go makes again before its first delivery starts
+	// at the stream's first sequence, and counts those records toward the first one's pending total.
+	// readThrough is the last revision the read was handed, from where a resume starts. A read that
+	// was handed nothing from one probe to the next starts again, and kvwatch.ResumeFrom decides
+	// from where: a purge can take the records it waits for, and nats.go then hands it neither them
+	// nor a marker.
+	read, readThrough, marked, behind := map[string]revisionAt{}, uint64(0), false, false
+	if from > 0 {
+		readThrough = from - 1
+	}
+	handed, handedAtProbe := 0, -1
 	forget := r.clock.NewTimer(revisionsForgetEvery)
 	defer forget.Stop()
 	probe := r.clock.NewTimer(revisionsProbeEvery)
@@ -196,6 +208,14 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			current, err := sameStream(ctx, kv, state)
 			if err != nil {
 				return err
+			}
+			if read != nil {
+				if handed == handedAtProbe {
+					slog.Info("cistore: the CI record revision watch reads again; it was handed nothing from one probe to the next before it caught up",
+						"from", from, "through", readThrough, "records", len(read))
+					return nil
+				}
+				handedAtProbe = handed
 			}
 			r.mu.Lock()
 			moved := r.watched && current.MaxAge != r.maxAge
@@ -218,46 +238,51 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			if !open {
 				return nil
 			}
-			if entry == nil {
-				if read != nil {
-					if r.attaching != nil {
-						r.attaching()
+			if read == nil {
+				if entry != nil {
+					r.mu.Lock()
+					if r.watched {
+						r.see(entry)
 					}
-					current, err := sameStream(ctx, kv, state)
-					if err != nil {
-						return err
-					}
-					if from > 0 {
-						if _, late := kvwatch.ResumeFrom(followed, current, through); late != "" {
-							r.mu.Lock()
-							r.resumable = false
-							r.mu.Unlock()
-							slog.Info("cistore: the CI record revision watch reads every record again; the stream changed while it resumed",
-								"from", from, "gap", late)
-							return nil
-						}
-					}
-					r.attachRead(read, current, changed, from > 0, readThrough)
-					attached := []any{"records", len(read), "elapsed_ms", time.Since(started).Milliseconds()}
-					if from > 0 {
-						slog.Info("cistore: the CI record revision watch resumed", append(attached, "from", from)...)
-					} else {
-						slog.Info("cistore: the CI record revision watch read every record", append(attached, "gap", gap)...)
-					}
-					read = nil
+					r.mu.Unlock()
 				}
 				continue
 			}
-			if read != nil {
+			handed++
+			if entry != nil {
 				see(read, entry)
-				readThrough = max(readThrough, entry.Revision())
+				readThrough, behind = max(readThrough, entry.Revision()), entry.Delta() > 0
+			} else {
+				marked = true
+			}
+			if !marked || behind {
 				continue
 			}
-			r.mu.Lock()
-			if r.watched {
-				r.see(entry)
+			if r.attaching != nil {
+				r.attaching()
 			}
-			r.mu.Unlock()
+			current, err := sameStream(ctx, kv, state)
+			if err != nil {
+				return err
+			}
+			if from > 0 {
+				if _, late := kvwatch.ResumeFrom(followed, current, through); late != "" {
+					r.mu.Lock()
+					r.resumable = false
+					r.mu.Unlock()
+					slog.Info("cistore: the CI record revision watch reads every record again; the stream changed while it resumed",
+						"from", from, "gap", late)
+					return nil
+				}
+			}
+			r.attachRead(read, current, changed, from > 0, readThrough)
+			attached := []any{"records", len(read), "elapsed_ms", time.Since(started).Milliseconds()}
+			if from > 0 {
+				slog.Info("cistore: the CI record revision watch resumed", append(attached, "from", from)...)
+			} else {
+				slog.Info("cistore: the CI record revision watch read every record", append(attached, "gap", gap)...)
+			}
+			read = nil
 		}
 	}
 }
@@ -293,7 +318,9 @@ func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamSta
 
 // attachRead attaches the watch on what one watch read before its end-of-scan marker: every
 // record, which replaces the revisions held, or, resumed, the records after the last revision read,
-// which join them. through is the last revision the read leaves the watch complete through.
+// which join them. through is the last revision the read leaves the watch complete through. It
+// drops each revision below the stream's first sequence in state, as a fresh watch would not read
+// it: a purge or the stream's age limit took it while the watch was away.
 func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}, resumed bool, through uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -310,6 +337,16 @@ func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.Strea
 		}
 		if at.revision > held[key].revision {
 			held[key] = at
+		}
+	}
+	for folded, held := range r.revisions {
+		for key, at := range held {
+			if at.revision < state.FirstSeq {
+				delete(held, key)
+			}
+		}
+		if len(held) == 0 {
+			delete(r.revisions, folded)
 		}
 	}
 	if r.ageKnown && state.MaxAge != r.maxAge {
