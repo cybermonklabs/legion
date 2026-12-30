@@ -137,6 +137,7 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 	}{
 		{"a machine login", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Records.Credential = "Some.Person@example.com", "Machine-Login-1"
+			answer.HoldPerson = answer.Person
 		}, [][2]string{{"credential", "Machine-Login-1"}, {"person", person}}},
 		{"a Dispatch sign-in", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Records.Credential = "some.person@Example.com", "dispatch-sign-in-1"
@@ -145,6 +146,9 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 			answer.Person, answer.Service = "", "Example-Fleet"
 			answer.Records.Credential = "google-machine-1"
 		}, [][2]string{{"credential", "google-machine-1"}, {"service", "Example-Fleet"}}},
+		{"a Google machine under a person's session name", func(answer *oauthwire.Introspection) {
+			answer.Person, answer.Service, answer.HoldPerson = "", "Example-Named-Fleet", "Name.Holder@Example.com"
+		}, [][2]string{{"service", "Example-Named-Fleet"}, {"hold", "name.holder@example.com"}}},
 		{"a person on a machine", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Machine = "other.person@example.com", "vm@example-project.iam.gserviceaccount.com"
 			answer.Records.Credential, answer.Records.SignIn = "google-machine-2", "Sign-In-Row-1"
@@ -164,7 +168,7 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME"}
 		}, [][2]string{{"service", "example/repo/.github/workflows/Build.yaml@refs/heads/main"}}},
 	} {
-		id := "ses_" + strings.ReplaceAll(strings.ToLower(row.name), " ", "_")
+		id := "ses_" + strings.NewReplacer(" ", "_", "'", "").Replace(strings.ToLower(row.name))
 		s := signInOf(t, id, row.edit)
 		sessions[row.name] = s
 		rights = append(rights, labelledRight{
@@ -344,7 +348,7 @@ func TestAUserCarriesTheLoginLevelAloneWithoutALabel(t *testing.T) {
 func TestAPersonLabelIsRecognisedWithoutItsIdentity(t *testing.T) {
 	t.Parallel()
 	label := newLabel(t, labelKey(0))
-	for _, kind := range []string{"token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", "member", "future"} {
+	for _, kind := range []string{"token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", "member", "hold", "future"} {
 		t.Run(kind, func(t *testing.T) {
 			require.Equal(t, kind == "person", IsPersonLabel(label(kind, "example")), "person-label-kind: %s", kind)
 		})

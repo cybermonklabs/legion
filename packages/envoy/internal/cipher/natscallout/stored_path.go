@@ -38,11 +38,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, refused
 		}
 	}
-	if valid.right == nil && admission.Access != nil {
-		right := sessionpath.RightOf(ctx, valid.answer, nil)
-		valid.right = &right
-	}
-	if valid.right != nil && admission.Access != nil {
+	if admission.Access != nil {
 		var err error
 		decision.Expires, err = withinContact(deps, valid, admission.Access, asked, decision.Expires)
 		if err != nil {
@@ -50,7 +46,11 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		}
 	}
 	recordsBy := func(state *people.State) []record {
-		return sessionRecords(valid.answer, admission.Link, memberBy(valid.right, state))
+		records := sessionRecords(valid.answer, admission.Link, memberBy(valid.right, state))
+		if admission.TwoSubscribes {
+			records = append(records, record{"list", people.NoList})
+		}
+		return records
 	}
 	labels, err := deps.labels(recordsBy(admission.Access)...)
 	if err != nil {
@@ -107,11 +107,12 @@ func withinContact(deps Deps, valid answerDeadline, state *people.State, asked, 
 		return time.Time{}, accessRefusal(valid.answer.Session, err)
 	}
 	if state.Source.Rights.Dependent(valid.right.Subject) {
-		last := asked.Add(state.Left - contactMargin)
-		if !last.After(deps.now()) {
+		now := deps.now()
+		wholeSeconds := asked.Add(state.Left - contactMargin).Sub(now).Truncate(time.Second)
+		if wholeSeconds <= 0 {
 			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)
 		}
-		if last.Before(ends) {
+		if last := now.Add(wholeSeconds); last.Before(ends) {
 			ends = last
 		}
 	}
@@ -137,9 +138,6 @@ func holdList(ctx context.Context, deps Deps, valid answerDeadline, state *peopl
 		switch {
 		case errors.As(err, &changed):
 			state = &changed.State
-			if valid.right == nil {
-				return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
-			}
 			ends, err = withinContact(deps, valid, state, asked, ends)
 			if err != nil {
 				return "", nil, time.Time{}, err
@@ -148,6 +146,8 @@ func holdList(ctx context.Context, deps Deps, valid answerDeadline, state *peopl
 				return "", nil, time.Time{}, refused
 			}
 			continue
+		case errors.Is(err, people.ErrSource), errors.Is(err, people.ErrNoState):
+			return "", nil, time.Time{}, accessRefusal(answer.Session, err)
 		case err != nil:
 			return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
 		case len(differs) > 0:

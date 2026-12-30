@@ -12,4 +12,4 @@
 -			return Decision{}, refused
  		}
  	}
- 	if valid.right == nil && admission.Access != nil {
+ 	if admission.Access != nil {

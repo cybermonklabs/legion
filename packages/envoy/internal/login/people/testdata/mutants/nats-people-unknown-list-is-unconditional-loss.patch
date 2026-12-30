@@ -3,11 +3,12 @@
 # must fail: TestUnknownListUsesPresentNamedAuthority/regained-named-P
 --- a/packages/envoy/internal/login/people/cuts.go
 +++ b/packages/envoy/internal/login/people/cuts.go
-@@ -259,6 +259,6 @@
- 		if loss, known := people[c.personLabel]; known {
--			return loss.forKind(c.member)
-+			return loss.forKind(c.member) || true
+@@ -256,7 +256,7 @@
+ 			return false
+ 		case c.listed:
+ 			return slices.Contains(c.loss.Projects, project) || c.loss.Hold && slices.Contains(c.subject.Granted, project)
+-		case c.subject.Person == "", c.loss.Hold:
++		case !c.listed:
+ 			return true
  		}
- 		return c.member == rights.MemberLimited || fullDefault
- 	}
- }
+ 		lost, named := unlisted[owner{c.subject.Person, c.judged}]
