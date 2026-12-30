@@ -3,7 +3,7 @@
 # must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -130,7 +130,7 @@
+@@ -134,7 +134,7 @@
  		switch {
  		case i < 0:
  			merged = append(merged, end)

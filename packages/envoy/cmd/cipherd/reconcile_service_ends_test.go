@@ -201,10 +201,11 @@ func TestReconcileServiceEndsNamesWhatItCannotUse(t *testing.T) {
 	}{
 		{"an argument", away, away, []string{"extra"}, 2, reconcileServiceEndsCommand},
 		{"no database of the broker", "", "", nil, 2, "BROKER_DATABASE_URL"},
-		{"the broker database is away", away, "", nil, 1, "the broker's database"},
-		{"the login database is away", storetest.URL(t), away, nil, 1, "the login's database"},
-		{"the broker database has no table", storetest.DatabaseURL(t), loginDatabaseWithTables(t), nil, 1, brokerEnds},
-		{"the login database has no table", storetest.URL(t), storetest.DatabaseURL(t), nil, 1, loginEnds},
+		{"a login database with two schemas", storetest.URL(t), away + "&search_path=one,two", nil, 2, config.NATSLoginDatabaseVariable},
+		{"the broker database is away", away, "", nil, exitUnknown, "the broker's database"},
+		{"the login database is away", storetest.URL(t), away, nil, exitUnknown, "the login's database"},
+		{"the broker database has no table", storetest.DatabaseURL(t), loginDatabaseWithTables(t), nil, exitUnknown, brokerEnds},
+		{"the login database has no table", storetest.URL(t), storetest.DatabaseURL(t), nil, exitUnknown, loginEnds},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
