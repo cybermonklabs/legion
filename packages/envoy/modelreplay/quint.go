@@ -240,6 +240,11 @@ func (o RunOptions) run() quintrun.Options {
 	return quintrun.Options{Main: o.Main, Module: o.Module, Seed: o.Seed, Traces: o.Traces, Samples: o.Samples, Steps: o.Steps}
 }
 
+// Record is the line that an archive of the run's traces records: the model and the flags of the run.
+func (o RunOptions) Record() string {
+	return quintrun.Record(o.run())
+}
+
 func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	t.Helper()
 	if err := opts.run().Check(); err != nil {

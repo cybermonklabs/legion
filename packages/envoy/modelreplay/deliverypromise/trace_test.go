@@ -29,6 +29,10 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 		t.Run(want.module, func(t *testing.T) {
 			opts := modelreplay.RunOptions{Main: model, Module: want.module, Seed: "0x51a7", Traces: 1, Samples: 300, Steps: 60,
 				Archive: "_main/packages/envoy/modelreplay/deliverypromise/model-traces/" + want.module + ".tar", Models: []string{model}}
+			if got, record := opts.Record(), fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1",
+				opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed); got != record {
+				t.Fatalf("the runner records the run of %s as %q, want %q", opts.Module, got, record)
+			}
 			t.Logf("Quint trace module=%s seed=%s, traces=%d, samples=%d, steps=%d",
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
 			traces := quint.Run(t, opts)
