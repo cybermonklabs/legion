@@ -284,10 +284,13 @@ var ServerIssueEventBasisForTest = (*server).issueEventBasis
 
 var ServerJudgeSightForTest = (*server).judgeSight
 
+var ServerKeepUnchangedGoingUndoForTest = (*server).keepUnchangedGoingUndo
+
 var ServerKeyLeaseForTest = (*server).keyLease
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
+var ServerPublishPendingRankOrderForTest = (*server).publishPendingRankOrder
 var ServerQueueForUnknownSessionForTest = (*server).queueForUnknownSession
 
 var ServerReadIssuePartsForTest = (*server).readIssueParts

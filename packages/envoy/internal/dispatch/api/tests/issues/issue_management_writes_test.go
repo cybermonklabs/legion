@@ -620,7 +620,8 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 
 // TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree (R38's setting lock is its own key): in a
 // project that the parent-status rule does not list and whose proven sessions are off, a person's
-// status write of a Legion child is held once it has read the child under its locks. A person's
+// write of the status that a Legion child already has is held once it has read the child under its
+// locks; a change of the status takes the project's owner lock for the delivery order. A person's
 // issue create in the same project, sent on a backend of its own, must answer while the write is
 // held: the write's lock on the proven-sessions setting is not the project's owner lock, which the
 // create takes for its number. The wait ends on the create's answer or on its backend queueing
@@ -641,7 +642,7 @@ func TestAHeldStatusWriteLeavesIssueCreatesInItsProjectFree(t *testing.T) {
 	hold.On(tree.Child)
 	written := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		written <- rig.Credential(t, "a personal token holding person").Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "testing"})
+		written <- rig.Credential(t, "a personal token holding person").Send(t, http.MethodPatch, "/api/v2/issues/"+tree.Child, map[string]any{"status": "in_progress"})
 	})
 	testwait.Receive(t, "the status write to reach its hold, once it has read the child under its locks", hold.reached)
 	created := make(chan *httptest.ResponseRecorder, 1)

@@ -75,27 +75,13 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 		}
 		call.rankVisibility = access.VisibilityArgument(viewer)
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	changed := 0
-	for {
+	for range rankMoveAttempts {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		var contended *boardrank.Contended
-		switch {
-		case errors.As(err, &contended):
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
-				return IssueWriteResult{}, err
-			}
-		case errors.Is(err, boardrank.ErrPlanChanged):
-			if changed++; changed == rankMoveAttempts {
-				return IssueWriteResult{}, rankPlacementChanged()
-			}
-		default:
+		if !errors.Is(err, boardrank.ErrPlanChanged) {
 			return written, err
 		}
 	}
+	return IssueWriteResult{}, rankPlacementChanged()
 }
 
 func trimRankNeighbours(move *RankInput) {
