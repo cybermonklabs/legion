@@ -58,7 +58,7 @@ insert into doc_room_state (artifact_id, removed, removed_at) values ('10000000-
 // a unique constraint where it has none. A row keyed by a pull request, and by no report or attempt
 // of an issue, is kept once, since a replica owns no pull request. Each column that names a row, an
 // event or a session is mapped for a replica, and the insert of a replica gives each column the
-// server requires. A row is private through the report, the document, the check result or the plan
+// server requires. The copy takes no view for a table. A row is private through the report, the document, the check result or the plan
 // it names, in a private project or on an issue its author alone reads, and a row that names none
 // of them is not.
 func TestCopyRulesFitTheTargetServer(t *testing.T) {
@@ -119,6 +119,29 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 			numbered := slices.ContainsFunc(meta[table].PK, func(name string) bool { return strings.HasPrefix(meta[table].column(name).UDT, "int") })
 			if rule.replicated() && keyedBy(rule.RepoCols) && numbered && !keyedBy(rule.UUIDCols) {
 				t.Errorf("%s holds one row for a pull request, and each replica repeats it", table)
+			}
+		}
+	})
+	t.Run("views", func(t *testing.T) {
+		rows, err := target.Pool.Query(t.Context(), `select relname::text from pg_class
+			where relnamespace = 'public'::regnamespace and relkind in ('v', 'm') order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		views, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(views, "document_block_text_store") {
+			t.Errorf("the server's views are %v, want document_block_text_store among them", views)
+		}
+		text, err := keptTextColumns(t.Context(), target.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, view := range views {
+			if _, ruled := copyRules[view]; ruled || meta[view] != nil || text[view] != nil {
+				t.Errorf("the copy takes the view %s for a table", view)
 			}
 		}
 	})
