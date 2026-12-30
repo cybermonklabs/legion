@@ -745,9 +745,8 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 	if conn == nil {
 		return stopped
 	}
-	broke, changed := conn.StatusChanged(nats.RECONNECTING), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	broke := conn.StatusChanged(nats.RECONNECTING)
 	defer conn.RemoveStatusListener(broke)
-	defer conn.RemoveStatusListener(changed)
 	var inHand sync.Mutex
 	unlessStopped := func(message jetstream.Msg) {
 		inHand.Lock()
@@ -789,16 +788,6 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 			defer inHand.Unlock()
 			return nil
 		case <-reading.Closed():
-		}
-		for forget(broke); !conn.IsConnected(); forget(broke) {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-changed:
-				if conn.IsClosed() {
-					return stopped
-				}
-			}
 		}
 	}
 }
