@@ -13,13 +13,18 @@ import (
 
 const codexLifecycleReceiptTimeout = 30 * time.Second
 
+type eventWriter interface {
+	io.WriteCloser
+	SetWriteDeadline(time.Time) error
+}
+
 type receiptReader interface {
 	io.ReadCloser
 	SetReadDeadline(time.Time) error
 }
 
 type codexRoleInput struct {
-	pipe           *os.File
+	pipe           eventWriter
 	output         receiptReader
 	done           chan struct{}
 	cancel         context.CancelFunc

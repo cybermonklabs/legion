@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -74,67 +73,60 @@ while IFS= read -r event; do :; done
 	if role.receiptTimeout != 30*time.Second {
 		t.Fatalf("the lifecycle waits %s for a receipt, want 30s", role.receiptTimeout)
 	}
-	file := role.output
-	deadlines := &receiptDeadlines{receiptReader: file}
-	role.output, role.receiptTimeout = deadlines, 3*time.Second
-	watchdogAt := role.receiptTimeout + 20*time.Second
-	fired := make(chan time.Time, 1)
+	pipe, output := &pipeCalls{eventWriter: role.pipe}, &receiptDeadlines{receiptReader: role.output}
+	role.pipe, role.output, role.receiptTimeout = pipe, output, 3*time.Second
 	start := time.Now()
-	watchdog := time.AfterFunc(watchdogAt, func() {
-		fired <- time.Now()
-		_ = file.SetReadDeadline(time.Now())
-	})
-	n, err := io.WriteString(input, lifecycleFixtureEvent)
-	returned := time.Since(start)
-	if !watchdog.Stop() {
-		if at := (<-fired).Sub(start); at < returned {
-			t.Fatalf("the test's watchdog ended the unacknowledged lifecycle event's receipt read at %s, not the receipt deadline: Write returned after %s with %d bytes, %v", at, returned, n, err)
-		}
-	}
-	if returned >= watchdogAt {
-		t.Fatalf("the unacknowledged lifecycle event's write returned after %s, want before %s, the configured receipt bound, %s, and a margin", returned, watchdogAt, role.receiptTimeout)
-	}
-	if n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
+	if n, err := io.WriteString(input, lifecycleFixtureEvent); n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
 	}
-	set := deadlines.recorded()
-	if len(set) != 1 {
-		t.Fatalf("the lifecycle write set its receipt read deadline %d times (%v), want once", len(set), set)
+	if len(output.set) != 1 {
+		t.Fatalf("the lifecycle write set its receipt read deadline %d times (%v), want once", len(output.set), output.set)
 	}
-	if due, at := set[0].due, set[0].at; due.Before(start.Add(role.receiptTimeout)) || due.After(at.Add(role.receiptTimeout)) {
-		t.Fatalf("the lifecycle write set its receipt read deadline %s after the write, at %s, want receiptTimeout, %s, after Write began",
-			due.Sub(start), at.Sub(start), role.receiptTimeout)
+	if due := output.set[0]; due.Before(start.Add(role.receiptTimeout)) || due.After(pipe.first.Add(role.receiptTimeout)) {
+		t.Fatalf("the lifecycle write set its receipt read deadline %s after the test began the write and %s after Write first used the pipe, want receiptTimeout, %s, after Write began",
+			due.Sub(start), due.Sub(pipe.first), role.receiptTimeout)
 	}
-	for until := start.Add(codexLifecycleReceiptTimeout); ; time.Sleep(10 * time.Millisecond) {
+	for until := start.Add(codexLifecycleReceiptTimeout); ; {
 		got, err := os.ReadFile(seen)
 		if string(got) == lifecycleFixtureEvent && err == nil {
 			break
 		}
+		time.Sleep(10 * time.Millisecond)
 		if !time.Now().Before(until) {
 			t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)
 		}
 	}
 }
 
-type receiptDeadline struct{ due, at time.Time }
+type pipeCalls struct {
+	eventWriter
+	first time.Time
+}
+
+func (p *pipeCalls) called() {
+	if p.first.IsZero() {
+		p.first = time.Now()
+	}
+}
+
+func (p *pipeCalls) SetWriteDeadline(due time.Time) error {
+	p.called()
+	return p.eventWriter.SetWriteDeadline(due)
+}
+
+func (p *pipeCalls) Write(data []byte) (int, error) {
+	p.called()
+	return p.eventWriter.Write(data)
+}
 
 type receiptDeadlines struct {
 	receiptReader
-	mu  sync.Mutex
-	set []receiptDeadline
+	set []time.Time
 }
 
 func (r *receiptDeadlines) SetReadDeadline(due time.Time) error {
-	r.mu.Lock()
-	r.set = append(r.set, receiptDeadline{due: due, at: time.Now()})
-	r.mu.Unlock()
+	r.set = append(r.set, due)
 	return r.receiptReader.SetReadDeadline(due)
-}
-
-func (r *receiptDeadlines) recorded() []receiptDeadline {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]receiptDeadline(nil), r.set...)
 }
 
 func TestCodexLifecycleAcceptsAckAndObservesExit(t *testing.T) {
