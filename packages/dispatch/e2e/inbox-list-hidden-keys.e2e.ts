@@ -209,8 +209,8 @@ test("with the list hidden e, Enter on the head's Dismiss and the bar's Dismiss 
   await expectNext(rows[3], "the bar's Dismiss");
 });
 
-// SLOW(>=2s): three dismissed threads seeded, then stepped through in Done with the list hidden.
-test("in Done with the list hidden j keeps the focus in the pane, and Escape shows the list with the focus on the open item's row", async ({
+// SLOW(>=2s): three dismissed threads seeded, then stepped forth and back in Done with the list hidden.
+test("in Done with the list hidden j and k open the next and the previous item with the focus in the pane, and Escape shows the list with the focus on the open item's row", async ({
   page,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -219,10 +219,20 @@ test("in Done with the list hidden j keeps the focus in the pane, and Escape sho
   await seedDismissedThreads({ count: 3, issueKey: issue.key, prefix: "Drill" });
   const rows = await openWithListHidden(page, "/?show=done", 3);
 
-  await page.keyboard.press("j");
-  await expect(inboxPane(page).locator(`[data-inbox-dismiss="${rows[1]}"]`)).toBeVisible();
-  await expectFocusInPane(page, "j keeps the focus in the pane");
-  await expectListHidden(page);
+  await expect(page.locator("[data-inbox-row]"), "the hidden list draws no row").toHaveCount(0);
+  for (const [key, at] of [
+    ["j", 1],
+    ["j", 2],
+    ["k", 1],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(
+      inboxPane(page).locator(`[data-inbox-dismiss="${rows[at]}"]`),
+      `${key} opens item ${at + 1}`
+    ).toBeVisible();
+    await expectFocusInPane(page, `${key} keeps the focus in the pane`);
+    await expectListHidden(page);
+  }
 
   await page.keyboard.press("Escape");
   await expectListShown(page);
