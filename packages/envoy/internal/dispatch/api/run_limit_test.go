@@ -78,6 +78,12 @@ func TestARequestWhoseClientStaysEndsAtTheRunLimit(t *testing.T) {
 			if closed := countRows(t, database, `select count(*) from issues where closed_at is not null`); closed != 0 {
 				t.Fatal("the write that ended at its limit closed the issue")
 			}
+			if held.key != "" {
+				if claimed := countRows(t, database, `select count(*) from request_keys
+					where idempotency_key = $1 and leased_at is not null`, held.key); claimed != 0 {
+					t.Fatal("the write that ended at its limit still holds its request key")
+				}
+			}
 		})
 	}
 }
