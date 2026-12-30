@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A Stop takes back a person's message that waits as a card in Oh My Pi's own queue, so the message
+  neither shows nor starts a turn afterwards. Before, only a typed message was taken back. A comment
+  and another agent's message still show.
+  Where a message and its Retry both waited, the person reads at Dispatch that the stop withdrew the
+  first attempt before it ran. Before, nothing said so until the session started again.
+  A person whose message was in the conversation at a Stop, but in no request to the model yet, is
+  told that its outcome is not known. Before, nobody was told.
+  All of this needs an Oh My Pi that can take a card back. With an older one nothing changes.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: INFRA-8612
