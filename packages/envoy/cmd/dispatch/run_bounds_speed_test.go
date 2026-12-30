@@ -48,10 +48,69 @@ const (
 const speedControlEnv = "RUN_BOUNDS_TEST_DELAY_FIXED_READ"
 
 // speedWindow is what one window timed: each fixed read, each /livez, and how many runs worked
-// at each 100 ms sample.
+// at each 100 ms sample, and the server's own lines of the requests it served in the window.
 type speedWindow struct {
 	reads, livez []time.Duration
 	working      []int
+	served       []servedLine
+}
+
+// servedLine is the server's line of one request it served: its path, and in whole milliseconds
+// its time in the handler, in the database, and waiting for a pooled connection.
+type servedLine struct {
+	path                     string
+	elapsed, database, waits int64
+}
+
+// servedLines reads the request lines of output.
+func servedLines(output string) []servedLine {
+	var lines []servedLine
+	for line := range strings.Lines(output) {
+		if !strings.HasPrefix(line, "{") || !strings.Contains(line, `"message":"dispatch: request"`) {
+			continue
+		}
+		var fields struct {
+			Path     string `json:"path"`
+			Elapsed  int64  `json:"elapsed_ms"`
+			Database int64  `json:"db_ms"`
+			Waits    int64  `json:"db_wait_ms"`
+		}
+		if json.Unmarshal([]byte(line), &fields) == nil {
+			lines = append(lines, servedLine{path: fields.Path, elapsed: fields.Elapsed, database: fields.Database, waits: fields.Waits})
+		}
+	}
+	return lines
+}
+
+// servedSplit is where the server spent the time of the slowest 1% of its lines of path: in the
+// handler, in the database and waiting for a pooled connection, on average; and how many lines of
+// other paths it wrote, with their database time and waits.
+func (w speedWindow) servedSplit(path string) string {
+	var fixed []servedLine
+	var others, otherDatabase, otherWaits int64
+	for _, line := range w.served {
+		if line.path == path {
+			fixed = append(fixed, line)
+			continue
+		}
+		others++
+		otherDatabase += line.database
+		otherWaits += line.waits
+	}
+	if len(fixed) == 0 {
+		return "the server wrote no line of " + path
+	}
+	slices.SortFunc(fixed, func(a, b servedLine) int { return int(b.elapsed - a.elapsed) })
+	slowest := fixed[:max(1, len(fixed)/100)]
+	var elapsed, database, waits int64
+	for _, line := range slowest {
+		elapsed += line.elapsed
+		database += line.database
+		waits += line.waits
+	}
+	n := float64(len(slowest))
+	return fmt.Sprintf("the server's %d lines of the read: its slowest %d took %.1f ms in the handler, %.1f ms in the database and %.1f ms waiting for a connection on average; %d lines of other paths, %d ms in the database and %d ms waiting",
+		len(fixed), len(slowest), float64(elapsed)/n, float64(database)/n, float64(waits)/n, others, otherDatabase, otherWaits)
 }
 
 func (w speedWindow) full() float64 {
@@ -192,6 +251,7 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	})
 	client := &http.Client{Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
+	from := s.output.Len()
 	started := time.Now()
 	var readErr error
 	for readErr == nil && (len(window.reads) < speedReads || time.Since(started) < speedLeast) {
@@ -217,6 +277,7 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	}
 	close(stop)
 	beside.Wait()
+	window.served = servedLines(s.output.String()[from:])
 	for _, err := range []error{readErr, livezErr, workingErr} {
 		if err != nil {
 			t.Fatal(err)
@@ -256,7 +317,7 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	before := s.costNow(t)
 	idle := s.timeWindow(t, fixed)
 	idleCost := s.costNow(t).since(before)
-	t.Logf("c29 idle: %s; %s", idle, idleCost)
+	t.Logf("c29 idle: %s; %s; %s", idle, idleCost, idle.servedSplit(fixed))
 	if control {
 		delay := max(time.Millisecond, 3*p99(idle.reads))
 		if err := os.WriteFile(delayFile, []byte(delay.String()), 0o600); err != nil {
@@ -288,8 +349,8 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if feedErr != nil {
 		t.Fatalf("the runs of the loaded window: %v\n%s", feedErr, s.outputTail())
 	}
-	t.Logf("c29 loaded: %s; %s; %d decisions answered and %d runs planned while it was timed or fed; this machine runs %d CPUs",
-		loaded, loadedCost, calls, planned, runtime.NumCPU())
+	t.Logf("c29 loaded: %s; %s; %s; %d decisions answered and %d runs planned while it was timed or fed; this machine runs %d CPUs, the server %d",
+		loaded, loadedCost, loaded.servedSplit(fixed), calls, planned, runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2)", float64(p99(loaded.reads))/float64(p99(idle.reads)))
 
 	if full := loaded.full(); full < speedFullShare {
