@@ -30,7 +30,11 @@ type applying struct {
 
 func applyFixture(t *testing.T, cutting bool) applying {
 	t.Helper()
-	dsn := storetest.URL(t)
+	return applyFixtureAt(t, storetest.URL(t), cutting)
+}
+
+func applyFixtureAt(t *testing.T, dsn string, cutting bool) applying {
+	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -106,11 +110,32 @@ func apply(t *testing.T, a applying, number int64, body []byte) people.Applied {
 
 func readApplied(t *testing.T, a applying) people.State {
 	t.Helper()
-	state, err := a.store.Read(testwait.Context(t), a.keys)
-	if err != nil {
-		t.Fatal(err)
+	state := readState(t, a)
+	if state.Unread != nil {
+		t.Fatal(state.Unread)
 	}
 	return state
+}
+
+func readState(t *testing.T, a applying) people.State {
+	t.Helper()
+	reading := (&people.Access{Keys: a.keys, CutOn: a.store.CutOn}).Reading()
+	if err := a.store.Pool.QueryRow(testwait.Context(t), `select access.* from (values (true)) asked left join (`+people.SelectReading(a.store.Schema, "$1")+`) access on true`, reading.Known()).Scan(reading.Into()...); err != nil {
+		t.Fatal(err)
+	}
+	return *reading.State()
+}
+
+func countAsRestored(t *testing.T, a applying) {
+	t.Helper()
+	if _, marked, err := a.store.RequireFresh(testwait.Context(t), nil); err != nil || !marked {
+		t.Fatalf("the mark of a restored database = %t, %v, want it stored", marked, err)
+	}
+}
+
+func generation(t *testing.T, a applying) int64 {
+	t.Helper()
+	return scalar[int64](t, a.store.Pool, `select generation from dispatch_access_state`)
 }
 
 func scalar[T any](t *testing.T, pool *pgxpool.Pool, statement string, args ...any) T {
@@ -135,7 +160,7 @@ func TestApplyCommitsRightsPositionContactAndCutsTogether(t *testing.T) {
 		t.Run(boundary, func(t *testing.T) {
 			t.Parallel()
 			a := applyFixture(t, false)
-			before := readApplied(t, a)
+			before := generation(t, a)
 			blocker, err := a.store.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -158,7 +183,7 @@ func TestApplyCommitsRightsPositionContactAndCutsTogether(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { _, err := a.store.Apply(ctx, p, answer, a.keys); done <- err }()
 			storetest.AwaitLockWaiters(t, a.store.Pool, blocker, 1)
-			if state := readApplied(t, a); state.Source.Record.Number() != 0 || state.Usable || state.Generation != before.Generation {
+			if state := readApplied(t, a); state.Source.Record.Number() != 0 || state.Usable || generation(t, a) != before {
 				t.Fatalf("uncommitted %s exposed state %+v", boundary, state)
 			}
 			if cuts := scalar[int](t, a.store.Pool, `select count(*) from nats_cuts`); cuts != 0 {
@@ -174,7 +199,7 @@ func TestApplyCommitsRightsPositionContactAndCutsTogether(t *testing.T) {
 			execute(t, a.store.Pool, `drop trigger pause_apply on `+table)
 			restarted := a
 			state := readApplied(t, restarted)
-			if state.Source.Record.Number() != 0 || state.Generation != before.Generation || scalar[int](t, a.store.Pool, `select count(*) from nats_cuts`) != 0 {
+			if state.Source.Record.Number() != 0 || generation(t, a) != before || scalar[int](t, a.store.Pool, `select count(*) from nats_cuts`) != 0 {
 				t.Fatal("restart found part of the rolled-back Apply")
 			}
 			got, err := restarted.store.Apply(testwait.Context(t), p, answer, a.keys)
@@ -242,7 +267,7 @@ func TestTwoCopiesApplyOneListOnce(t *testing.T) {
 
 	late, next := pending(t, a), ask()
 	loss := a.race(t, next, []accesswire.Answer{answerFor(t, a, next[0], 11, open), answerFor(t, a, next[1], 12, closed)})
-	state := readApplied(t, a)
+	state, applies := readApplied(t, a), generation(t, a)
 	if len(loss) != 1 || state.Source.Record.Number() != 12 || !state.ContactAt.Equal(next[1].SentAt) {
 		t.Fatalf("an older and a newer answer at once wrote the rows %v and left %+v, want one row and list 12 with its own contact", loss, state)
 	}
@@ -251,7 +276,7 @@ func TestTwoCopiesApplyOneListOnce(t *testing.T) {
 	if err != nil || got.Outcome != accesswire.Late || len(got.Cuts) != 0 {
 		t.Fatalf("an answer that another one has overtaken = %+v, %v, want it late", got, err)
 	}
-	if after := readApplied(t, a); after.Generation != state.Generation || !after.ContactAt.Equal(state.ContactAt) {
+	if after := readApplied(t, a); generation(t, a) != applies || !after.ContactAt.Equal(state.ContactAt) {
 		t.Fatalf("a late answer changed %+v to %+v", state, after)
 	}
 

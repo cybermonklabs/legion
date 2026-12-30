@@ -225,7 +225,7 @@ func newSignedStand(t *testing.T) *signedStand {
 
 	source := newFollowerSource(t)
 	source.wait = accesswire.MaxWait
-	members := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PP": {Visibility: "public"}, "QQ": {Visibility: "public"}, project: {Visibility: "private", Owner: person}},
+	members := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PP": {Visibility: "public"}, "QQ": {Visibility: "public"}, "RR": {Visibility: "public"}, project: {Visibility: "private", Owner: person}},
 		map[string]string{person: projectaccess.MemberFull, losesP: projectaccess.MemberFull, keepsP: projectaccess.MemberFull,
 			becomesLimited: projectaccess.MemberFull, unrelatedPerson: projectaccess.MemberFull})
 	behind, err := url.Parse(members.URL)
@@ -266,9 +266,9 @@ func (s *signedStand) awaitList(t *testing.T, number int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := people.Store{Pool: s.db, Schema: address.Query().Get("search_path"), CutOn: true}
+	access := &people.Access{Keys: s.source.keys, CutOn: true}
 	testwait.Until(t, fmt.Sprintf("list %d to be stored", number), func() (people.State, bool) {
-		state, err := store.Read(testwait.Context(t), s.source.keys)
+		state, err := readAppliedList(testwait.Context(t), s.db, address.Query().Get("search_path"), access)
 		return state, err == nil && state.Usable && state.Source.Record.Number() == number
 	})
 }

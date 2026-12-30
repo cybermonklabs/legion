@@ -5,12 +5,12 @@
 # must fail: TestOneLostProjectGetsNewAuthority
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
-@@ -51,7 +51,7 @@
+@@ -53,7 +53,7 @@
  		}
  		project := now[old.Key]
  		newPreparation := project != nil && project.State == accesswire.Preparing && (old.State != accesswire.Preparing || old.Revision != project.Revision)
 -		if !newPreparation && (project == nil || old.State == accesswire.Public && project.State != accesswire.Public ||
 +		if false && !newPreparation && (project == nil || old.State == accesswire.Public && project.State != accesswire.Public ||
  			slices.ContainsFunc(old.Named, func(person string) bool { return !slices.Contains(project.Named, person) })) {
- 			events = append(events, event{KindProject, old.Key, causeProject})
+ 			events = append(events, ends.End{Kind: KindProject, Record: old.Key, Cause: causeProject})
  		}
