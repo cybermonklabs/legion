@@ -130,7 +130,8 @@ func TestEachReaderOfARequestLineReadsBothFormsAlike(t *testing.T) {
 		read   func(t *testing.T, lines []string) (any, error)
 	}{
 		{"judge-input", lines, func(t *testing.T, lines []string) (any, error) {
-			rl, _, _, err := readStepPodLogs(logged(t, lines), window, "")
+			logs, err := readStepPodLogs(logged(t, lines), window, "")
+			rl := logs.requests
 			return []any{rl.byFamily, rl.artifactsLargest, rl.searchDegraded(), rl.searchMinutes()}, err
 		}},
 		{"kept-lines", lines, func(t *testing.T, lines []string) (any, error) {

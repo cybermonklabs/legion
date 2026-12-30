@@ -44,6 +44,7 @@ type backgroundFile struct {
 	Out              []backgroundOut      `json:"out,omitempty"`
 	Embedding        *backgroundEmbedding `json:"embedding,omitempty"`
 	EmbeddingAtRaise *backgroundEmbedding `json:"embedding_at_raise,omitempty"`
+	SearchUpkeep     *backgroundUpkeep    `json:"search_upkeep,omitempty"`
 	Prewindow        *backgroundPrewindow `json:"prewindow,omitempty"`
 	Setup            *backgroundSetup     `json:"setup,omitempty"`
 	Drained          []backgroundDrained  `json:"drained,omitempty"`
@@ -443,6 +444,9 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 		if file.Embedding, err = countEmbedding(ctx, conn); err != nil {
 			return backgroundFile{}, err
 		}
+	}
+	if file.SearchUpkeep, err = readSearchUpkeep(ctx, conn); err != nil {
+		return backgroundFile{}, err
 	}
 	for i, def := range backgroundLoops {
 		loop := backgroundLoop{Loop: def.name, Unit: def.unit, Class: def.class.String(), How: hows[i]}
