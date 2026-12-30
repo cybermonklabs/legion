@@ -74,6 +74,7 @@ _FAILOVER_CASES = [
     "TestTheFailoverIsNotJudgedAfterASecondStart",
     "TestTheFailoverJournalHoldsEachWriteAndCountsACutLine",
     "TestTheFailoverRecordReadsTheLoadsOfferedRate",
+    "TestTheFailoverReportNamesNoDatabaseAddressOrUser",
     "TestTheFailoverTakesGooglesEndOfItsOwnOperationAlone",
     "TestTheFailoverTimesAServerFromItsLastFailedProbe",
     "TestTheFailoverVerdictAndItsExitStatus",
