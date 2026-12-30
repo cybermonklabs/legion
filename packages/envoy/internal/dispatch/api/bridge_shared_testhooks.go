@@ -209,8 +209,6 @@ var DocumentRowOfForTest = documentRowOf
 
 var DocumentSocketPathForTest = documentSocketPath
 
-var DocumentSubscriberBaseForTest = documentSubscriberBase
-
 var DueMarksOfForTest = dueMarksOf
 
 var EndGoingRunForTest = endGoingRun
@@ -295,6 +293,8 @@ func HeadStatesRepoForTest(v *headStates) string { return v.repo }
 
 func HeadStatesStatesForTest(v *headStates) *[]checkStateAt { return &v.states }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldListedProjectForTest = holdListedProject
 
 var HoldsForForTest = holdsFor
@@ -338,8 +338,6 @@ type IssueRoleHolderRecordForTest = issueRoleHolderRecord
 type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
-
-var IssueSubscriberBaseForTest = issueSubscriberBase
 
 type IssueWorkflowSnapshotForTest = issueWorkflowSnapshot
 
@@ -638,6 +636,8 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
+
+var RoutePolicyReportForTest = &routePolicyReport
 
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 

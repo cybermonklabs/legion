@@ -961,12 +961,6 @@ type AskEditPrevious struct {
 	Urgency  string      `json:"urgency"`
 }
 
-// NewAskEditPrevious is the mutable content ask asks as it stands: what an edit records as the
-// ask's previous content, and what a copied ask block is compared with.
-func NewAskEditPrevious(ask Ask) AskEditPrevious {
-	return AskEditPrevious{Question: ask.Question, Options: ask.Options, Multiple: ask.Multiple, Urgency: ask.Urgency}
-}
-
 // AskEdit is one recorded rewording of an ask, read back from its ask.edited
 // events: the question as it stood before the edit, who edited it, and when.
 type AskEdit struct {
@@ -1048,8 +1042,8 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // comment's body (asking.Answer.Named): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
 // as it sends it to a follower, and every copy carries the list, the
-// outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
-// its size: outbox's standInWholeFields). Only a person's answer records them
+// stand-in for an event the bus refused among them (it keeps this list whole, whatever
+// its size: StandInFrame). Only a person's answer records them
 // (asking.Asks.Answer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
 // not one an approve-only token makes, so the review route's answer of an approval request, a
 // settlement's restored answer and a carried approval tell no party their text names. Absent when

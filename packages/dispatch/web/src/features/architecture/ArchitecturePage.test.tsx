@@ -1150,7 +1150,9 @@ async function attachmentWriteHandsOn(
     }
     const pressed = row.getByRole("button", { name: controlName });
     act(() => pressed.focus());
-    const armed = await pressArms(() => user.keyboard("{Enter}"));
+    const armed = await pressArms(() =>
+      ending === "lands" ? user.keyboard("{Enter}") : user.click(pressed)
+    );
     if (label === "Attach to…" || label === "Re-attach to…") {
       const search = await screen.findByRole("combobox", { name: "Search components" });
       await user.type(search, "dispatch server");
