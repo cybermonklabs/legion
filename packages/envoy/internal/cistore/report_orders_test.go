@@ -554,27 +554,25 @@ func TestNoOrderOfARenameHidesAFailure(t *testing.T) {
 		}
 		return run
 	}
+	type report func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation
 	for _, kind := range []struct {
-		name string
-		run  func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation
-		lone bool
-	}{{"a run of another App", reported, false}, {"a run that a workflow posted", postedRunAt, false}, {"a posted run without its link under one new name", unlinked, true}} {
+		name       string
+		run, newer report
+		allTimes   bool
+	}{{"a run of another App", reported, reported, true}, {"a run that a workflow posted", postedRunAt, postedRunAt, true}, {"a posted run without its link under one new name", unlinked, postedRunAt, false}} {
 		newer := func(id uint64, name string) contracts.CIObservation {
-			return kind.run(h, name, id, "success", "15:50")
+			return kind.newer(h, name, id, "success", "15:50")
 		}
 		for _, tc := range []renameOrders{
 			{name: "alone", foreign: "test", allTimes: true},
-			{name: "beside another App's run of its new name", foreign: "lint", unlisted: true},
-			{name: "below a newer run of its first name", foreign: "test", newer: []contracts.CIObservation{newer(104, "test")}},
-			{name: "below a newer run of its new name", foreign: "test", newer: []contracts.CIObservation{newer(104, "lint")}},
-			{name: "below newer runs of two of its names", foreign: "test", newer: []contracts.CIObservation{newer(104, "lint"), newer(105, "test")}},
+			{name: "beside another App's run named lint", foreign: "lint", unlisted: true},
+			{name: "below a newer run named test", foreign: "test", newer: []contracts.CIObservation{newer(104, "test")}},
+			{name: "below a newer run named lint", foreign: "test", newer: []contracts.CIObservation{newer(104, "lint")}},
+			{name: "below newer runs named lint and test", foreign: "test", newer: []contracts.CIObservation{newer(104, "lint"), newer(105, "test")}},
 			{name: "below newer runs of each name", foreign: "lint", newer: []contracts.CIObservation{newer(104, "test"), newer(105, "vet"), newer(106, "lint")}},
-			{name: "below a newer run that left its new name", foreign: "test", newer: []contracts.CIObservation{newer(104, "test"), newer(105, "lint"), newer(105, "docs")}},
+			{name: "below a newer run that left the name lint", foreign: "test", newer: []contracts.CIObservation{newer(104, "test"), newer(105, "lint"), newer(105, "docs")}},
 		} {
-			if kind.lone && len(tc.newer) > 0 {
-				continue
-			}
-			tc.run, tc.allTimes = kind.run, tc.allTimes && !kind.lone
+			tc.run, tc.allTimes = kind.run, tc.allTimes && kind.allTimes
 			t.Run(kind.name+" "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				tc.hideNoFailure(t, h)
@@ -606,9 +604,9 @@ func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
 		allTimes, longest = allTimes[:2], 3
 	}
 	orders := 0
-	for _, times := range allTimes {
+	for run := range 2 * len(allTimes) {
+		names, times := [][]string{{"test", "lint", "vet"}, {"lint", "vet", "test"}}[run/len(allTimes)], allTimes[run%len(allTimes)]
 		for _, results := range [][3]string{{"success", "success", "success"}, {"failure", "success", "success"}, {"success", "failure", "success"}, {"success", "success", "failure"}} {
-			names := []string{"test", "lint", "vet"}
 			steps := []contracts.CIObservation{failed, other}
 			for i, name := range names {
 				steps = append(steps, tc.run(h, name, 102, results[i], times[i]))
@@ -616,7 +614,7 @@ func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
 			var walk func(taken []int)
 			walk = func(taken []int) {
 				st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
-				s, last, covered := &Store{clock: clock.Real()}, 0, true
+				s, last, covered, linked := &Store{clock: clock.Real()}, 0, true, false
 				for _, step := range taken {
 					if step == erase {
 						st.Runs, st.RunsWhole = nil, false
@@ -624,7 +622,7 @@ func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
 					}
 					s.applyCheckRun(&st, steps[step])
 					if step > 1 {
-						last, covered = max(last, step), covered && stands(names[step-2], false)
+						last, covered, linked = max(last, step), covered && stands(names[step-2], false), linked || steps[step].URL != ""
 					}
 				}
 				if last > 0 {
@@ -643,19 +641,29 @@ func (tc renameOrders) hideNoFailure(t *testing.T, h head) {
 					sum := SummaryOf(st)
 					for range reads {
 						if again := SummaryOf(st); !reflect.DeepEqual(again, sum) {
-							t.Fatalf("times %v, results %v, steps %v: one read reports %+v and the next %+v", times, results, taken, sum, again)
+							t.Fatalf("names %v, times %v, results %v, steps %v: one read reports %+v and the next %+v", names, times, results, taken, sum, again)
 						}
 					}
 					runs, incomplete := listedRuns(sum), saysIncomplete(sum)
 					replaced := slices.Contains(sum.SupersededRunIDs, 102)
-					if last > 2 && !stands("test", true) && runs[101].Conclusion != "failure" || !incomplete && !replaced && runs[102].Conclusion != steps[last].Conclusion {
-						t.Fatalf("times %v, results %v, steps %v: the report lists %+v with %v replaced, incomplete %t; want failed run 101, and run 102 as %q or the report incomplete", times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, incomplete, steps[last].Conclusion)
+					dated := !slices.ContainsFunc(taken, func(step int) bool {
+						return step > 1 && step < erase && step != last && times[step-2] == times[last-2]
+					})
+					shown, erased := linked && dated, slices.Contains(taken, erase)
+					replaces := names[last-2] == "test" && linked && (dated || erased)
+					if !replaces && !stands("test", true) && runs[101].Conclusion != "failure" || !incomplete && !replaced && runs[102].Conclusion != steps[last].Conclusion {
+						t.Fatalf("names %v, times %v, results %v, steps %v: the report lists %+v with %v replaced, incomplete %t; want failed run 101, and run 102 as %q or the report incomplete", names, times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, incomplete, steps[last].Conclusion)
 					}
-					if replaced && !stands(names[last-2], true) || covered && !replaced {
-						t.Fatalf("times %v, results %v, steps %v: the report lists %+v with %v replaced; want run 102 replaced once a newer run stands under each of its names, and never without one under its last name %q", times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, names[last-2])
+					if shown && names[last-2] == "test" && !slices.Contains(sum.SupersededRunIDs, 101) {
+						t.Fatalf("names %v, times %v, results %v, steps %v: the report calls %v replaced, want run 101 among them: the times show that run 102 is test", names, times, results, taken, sum.SupersededRunIDs)
 					}
-					if incomplete && !tc.unlisted && times[0] < times[1] && times[1] < times[2] {
-						t.Fatalf("times %v, results %v, steps %v: the report is incomplete, though the times order every name of run 102", times, results, taken)
+					under := stands(names[last-2], false)
+					want := linked && covered || shown && under
+					if want && !replaced || replaced && !want && !(erased && linked && under) {
+						t.Fatalf("names %v, times %v, results %v, steps %v: the report lists %+v with %v replaced; want run 102 replaced once a copy has its link and a newer run stands under its last name, %q, or under each name where the times do not show the last", names, times, results, taken, sum.CheckRunDetails, sum.SupersededRunIDs, names[last-2])
+					}
+					if incomplete && linked && !tc.unlisted && times[0] < times[1] && times[1] < times[2] || !incomplete && !linked {
+						t.Fatalf("names %v, times %v, results %v, steps %v: the report is incomplete %t; want it complete where the times order every name of run 102 and a copy has its link, and incomplete where no copy has it", names, times, results, taken, incomplete)
 					}
 				}
 				if len(taken) == longest {
@@ -725,6 +733,87 @@ func TestARenamedRunThatNewerRunsReplacedUnderEachNameHoldsNothing(t *testing.T)
 	sum := r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1}, "beside an unfinished run that newer runs replaced under both of its names")
 	if !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
 		t.Fatalf("runs %v are replaced, want run 101", sum.SupersededRunIDs)
+	}
+}
+
+func TestARenamedRunCountsUnderItsLastNameWhereTheTimesShowIt(t *testing.T) {
+	t.Parallel()
+	const suite, app = "501", "271000"
+	number := 4720
+	for _, posted := range []bool{false, true} {
+		for _, times := range []struct {
+			name, before, after string
+			shown, unended      bool
+		}{
+			{"its last name has the later end", "15:20", "15:30", true, false},
+			{"its last name has only a start, after the end under the first", "15:20", "15:30", true, true},
+			{"both names have one end", "15:30", "15:30", false, false},
+			{"its first name has no end", "", "15:30", false, false},
+		} {
+			for _, tc := range []struct {
+				name          string
+				others        map[uint64]string
+				result        string
+				shown, hidden RunCounts
+				replaced      uint64
+			}{
+				{"above an older run that has not ended", map[uint64]string{101: ""}, "success", RunCounts{Passed: 1}, RunCounts{}, 101},
+				{"above an older failed run", map[uint64]string{101: "failure"}, "success", RunCounts{Passed: 1}, RunCounts{Passed: 1, Failed: 1}, 101},
+				{"below a newer run of its last name", map[uint64]string{103: "success"}, "failure", RunCounts{Passed: 1}, RunCounts{Passed: 1, Failed: 1}, 102},
+			} {
+				number++
+				h := missedHead(number)
+				t.Run(fmt.Sprintf("posted by a workflow %t, %s, %s", posted, times.name, tc.name), func(t *testing.T) {
+					r := newMissedRig(t)
+					reported := func(name string, id uint64, conclusion, at string) contracts.CIObservation {
+						run := appRunAt(h, name, id, app, conclusion, at)
+						if posted {
+							run = postedRunAt(h, name, id, conclusion, at)
+						}
+						return run
+					}
+					started := func(run contracts.CIObservation, at string) contracts.CIObservation {
+						run.StartedAt, run.ObservedAt, run.CompletedAt = at, at, ""
+						return run
+					}
+					first, last := reported("lint", 102, tc.result, times.before), reported("test", 102, tc.result, times.after)
+					if times.before == "" {
+						first = started(first, "2026-11-19T15:12:00Z")
+					}
+					if times.unended {
+						last = started(last, last.CompletedAt)
+					}
+					if posted {
+						r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
+					}
+					for id, conclusion := range tc.others {
+						other := reported("test", id, conclusion, map[bool]string{true: "15:10", false: "15:50"}[id < 102])
+						if conclusion == "" {
+							other = started(other, other.CompletedAt)
+							other.Status = "in_progress"
+						}
+						r.record(other)
+					}
+					r.record(first, last)
+					if posted {
+						r.record(completedSuite(h, suite, 2, "2026-11-19T15:55:00Z"))
+					}
+					want, replaced := tc.hidden, []uint64(nil)
+					if times.shown {
+						want, replaced = tc.shown, []uint64{tc.replaced}
+					}
+					if want == (RunCounts{}) {
+						if told := r.settle(h); told != 0 {
+							t.Fatalf("the commit settled %d times as %+v, want it held: run 101 can still be a run of test", told, r.settled().RunCounts)
+						}
+						return
+					}
+					if sum := r.wantSettled(h, 1, want, "beside a renamed run"); !slices.Equal(sum.SupersededRunIDs, replaced) || saysIncomplete(sum) {
+						t.Fatalf("runs %v are replaced and the report is incomplete %t, want %v replaced and it complete", sum.SupersededRunIDs, saysIncomplete(sum), replaced)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -929,6 +1018,682 @@ func TestARecordSettlesFromItsOwnContentWhateverAnotherSpellingHolds(t *testing.
 			if tc.after != nil {
 				tc.after(t, r, second)
 				check("once " + tc.name)
+			}
+		})
+	}
+}
+
+func TestEveryReaderOfARunKnowsWhatAnyOfItsCopiesSays(t *testing.T) {
+	t.Parallel()
+	const earlier, later = "501", "502"
+	for i, tc := range []struct {
+		name string
+		lack func(run *contracts.CIObservation)
+	}{
+		{"with its link and suite under each name", func(*contracts.CIObservation) {}},
+		{"without its link under its new name", func(run *contracts.CIObservation) { run.URL = "" }},
+		{"without its suite under its new name", func(run *contracts.CIObservation) { run.SuiteID = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			renamed := func(h head, id uint64, suite, conclusion, before, after string) contracts.CIObservation {
+				r.record(postedReport(h, "report", id, suite, conclusion, before))
+				run := postedReport(h, "test", id, suite, conclusion, after)
+				tc.lack(&run)
+				return run
+			}
+			failedJob := missedHead(4800 + i)
+			r.attempt(failedJob, earlier, 1, "2026-11-19T15:00:00Z")
+			r.record(concludedRun(failedJob, "test", 100, earlier, "failure", "01:00", "02:00"), completedSuite(failedJob, earlier, 1, "2026-11-19T15:03:00Z"))
+			r.attempt(failedJob, later, 1, "2026-11-19T15:10:00Z")
+			r.record(concludedRun(failedJob, "build", 200, later, "success", "10:10", "11:00"), renamed(failedJob, 201, later, "success", "11:10", "11:20"),
+				completedSuite(failedJob, later, 2, "2026-11-19T15:12:00Z"))
+			sum := r.wantSettled(failedJob, 1, RunCounts{Passed: 2, Failed: 1}, "a job's failure above a later posted pass of its name")
+			if held := listedRuns(sum)[201]; held.URL == "" || held.CheckSuiteID != later {
+				t.Fatalf("the event lists the renamed run as %+v, without what its other copy knows", held)
+			}
+
+			failedReport := missedHead(4810 + i)
+			r.attempt(failedReport, earlier, 1, "2026-11-19T15:00:00Z")
+			r.record(concludedRun(failedReport, "build", 100, earlier, "success", "01:00", "02:00"), renamed(failedReport, 101, earlier, "failure", "02:10", "02:20"),
+				completedSuite(failedReport, earlier, 2, "2026-11-19T15:03:00Z"))
+			r.attempt(failedReport, later, 1, "2026-11-19T15:10:00Z")
+			r.record(concludedRun(failedReport, "test", 201, later, "success", "10:10", "11:00"), completedSuite(failedReport, later, 1, "2026-11-19T15:12:00Z"))
+			r.wantSettled(failedReport, 2, RunCounts{Passed: 2, Failed: 1}, "a posted failure below a later job of its name")
+
+			emptySuite := missedHead(4820 + i)
+			r.attempt(emptySuite, earlier, 1, "2026-11-19T15:00:00Z")
+			r.record(renamed(emptySuite, 101, earlier, "success", "02:00", "02:10"),
+				suiteObservation(emptySuite, earlier, contracts.GithubActionsAppID, "completed", "startup_failure", "2026-11-19T15:03:00Z"))
+			for _, h := range []head{failedJob, failedReport, emptySuite} {
+				st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				for range 50 {
+					if !SettlementReady(st) {
+						t.Fatalf("one read of the record of #%s calls it not ready, want it ready at each read", h.number)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestARerunReplacesAJobThatTwoNamesHold(t *testing.T) {
+	t.Parallel()
+	const suite = "501"
+	r, h := newMissedRig(t), missedHead(4830)
+	r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
+	r.record(concludedRun(h, "lint", 101, suite, "failure", "01:00", "02:00"))
+	r.record(concludedRun(h, "vet", 101, suite, "failure", "01:00", "02:30"), completedSuite(h, suite, 1, "2026-11-19T15:03:00Z"))
+	r.attempt(h, suite, 2, "2026-11-19T15:05:00Z")
+	r.job(h, 201, 2)
+	r.job(h, 202, 2)
+	r.record(concludedRun(h, "lint", 201, suite, "skipped", "05:10", "05:20"), concludedRun(h, "vet", 202, suite, "skipped", "05:10", "05:20"))
+	r.attemptEnds(h, suite, 2, "2026-11-19T15:05:30Z")
+	r.record(completedSuite(h, suite, 2, "2026-11-19T15:05:30Z"))
+	if sum := r.wantSettled(h, 1, RunCounts{Skipped: 2}, "a rerun that skipped both names of a job"); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+		t.Fatalf("runs %v are replaced, want job 101", sum.SupersededRunIDs)
+	}
+}
+
+func TestPostedRunsWithNoSuiteReplaceNothing(t *testing.T) {
+	t.Parallel()
+	r := newMissedRig(t)
+	for i, names := range [][]string{{"test"}, {"test", "lint"}} {
+		h, passed := missedHead(4840+i), 0
+		for n, name := range names {
+			r.record(postedReport(h, name, 101, "", "failure", fmt.Sprintf("1%d:00", n)))
+		}
+		for n, name := range names {
+			r.record(postedReport(h, name, 102+uint64(n), "", "success", "20:00"))
+			passed++
+		}
+		if sum := r.wantSettled(h, i+1, RunCounts{Passed: passed, Failed: 1}, "posted runs whose suite nobody recorded"); len(sum.SupersededRunIDs) > 0 {
+			t.Fatalf("runs %v are replaced, though no suite says that the runs of %v belong together", sum.SupersededRunIDs, names)
+		}
+	}
+}
+
+func TestARunWithNoLinkInAnyCopyReplacesNothingAndIsNotReplaced(t *testing.T) {
+	t.Parallel()
+	const earlier, later = "501", "502"
+	r := newMissedRig(t)
+	unlinked := func(h head, name string, id uint64, suite, conclusion, at string) contracts.CIObservation {
+		run := postedReport(h, name, id, suite, conclusion, at)
+		run.URL = ""
+		return run
+	}
+	wantUnresolved := func(h head, published int, id uint64, want RunCounts, why string) {
+		t.Helper()
+		if sum := r.wantSettled(h, published, want, why); listedRuns(sum)[id].Disposition != dispositionUnresolved || len(sum.SupersededRunIDs) > 0 {
+			t.Fatalf("%s: the event lists %+v with %v replaced, want run %d unresolved and none replaced", why, sum.CheckRunDetails, sum.SupersededRunIDs, id)
+		}
+	}
+
+	pass := missedHead(4850)
+	r.attempt(pass, earlier, 1, "2026-11-19T15:00:00Z")
+	r.record(concludedRun(pass, "lint", 100, earlier, "failure", "01:00", "02:00"), completedSuite(pass, earlier, 1, "2026-11-19T15:03:00Z"))
+	r.attempt(pass, later, 1, "2026-11-19T15:10:00Z")
+	r.record(concludedRun(pass, "build", 200, later, "success", "10:10", "11:00"), unlinked(pass, "lint", 201, later, "success", "11:10"), completedSuite(pass, later, 2, "2026-11-19T15:12:00Z"))
+	wantUnresolved(pass, 1, 201, RunCounts{Passed: 1, Failed: 1, Unresolved: 1}, "a pass with no link above an earlier workflow run's failed job")
+
+	failure := missedHead(4851)
+	r.attempt(failure, earlier, 1, "2026-11-19T15:00:00Z")
+	r.record(concludedRun(failure, "build", 100, earlier, "success", "01:00", "02:00"), unlinked(failure, "test", 101, earlier, "failure", "02:10"), completedSuite(failure, earlier, 2, "2026-11-19T15:03:00Z"))
+	r.attempt(failure, later, 1, "2026-11-19T15:10:00Z")
+	r.record(concludedRun(failure, "test", 201, later, "success", "10:10", "11:00"), completedSuite(failure, later, 1, "2026-11-19T15:12:00Z"))
+	wantUnresolved(failure, 2, 101, RunCounts{Passed: 2, Unresolved: 1}, "a failure with no link below a later workflow run's job")
+
+	rerun := missedHead(4852)
+	r.attempt(rerun, earlier, 1, "2026-11-19T15:00:00Z")
+	r.record(concludedRun(rerun, "build", 100, earlier, "success", "01:00", "02:00"), unlinked(rerun, "report", 101, earlier, "failure", "02:10"), completedSuite(rerun, earlier, 2, "2026-11-19T15:03:00Z"))
+	r.attempt(rerun, earlier, 2, "2026-11-19T15:05:00Z")
+	r.job(rerun, 201, 2)
+	r.record(concludedRun(rerun, "build", 201, earlier, "success", "05:10", "07:00"))
+	r.attemptEnds(rerun, earlier, 2, "2026-11-19T15:08:00Z")
+	r.record(completedSuite(rerun, earlier, 1, "2026-11-19T15:08:00Z"))
+	sum := r.wantSettled(rerun, 3, RunCounts{Passed: 1, Unresolved: 1}, "a failure with no link below a rerun of its suite")
+	if listedRuns(sum)[101].Disposition != dispositionUnresolved || !slices.Equal(sum.SupersededRunIDs, []uint64{100}) {
+		t.Fatalf("the event lists %+v with %v replaced, want run 101 unresolved and job 100 replaced", sum.CheckRunDetails, sum.SupersededRunIDs)
+	}
+}
+
+func TestARunWithNoLinkKeepsItsSuiteFromReplacingAnother(t *testing.T) {
+	t.Parallel()
+	const earlier, later = "501", "502"
+	for i, tc := range []struct {
+		name, conclusion, started string
+	}{
+		{"skipped", "skipped", "2026-11-19T15:10:30Z"},
+		{"passed with no start", "success", ""},
+		{"passed with a start before the failure", "success", "2026-11-19T15:00:30Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4860+i)
+			r.attempt(h, earlier, 1, "2026-11-19T15:00:00Z")
+			r.record(concludedRun(h, "test", 100, earlier, "success", "01:00", "01:30"), concludedRun(h, "test", 101, earlier, "failure", "01:00", "02:00"), completedSuite(h, earlier, 2, "2026-11-19T15:03:00Z"))
+			r.attempt(h, later, 1, "2026-11-19T15:10:00Z")
+			unlinked := concludedRun(h, "test", 202, later, tc.conclusion, "10:30", "10:40")
+			unlinked.URL, unlinked.StartedAt = "", tc.started
+			r.record(concludedRun(h, "test", 201, later, "success", "10:10", "11:00"), unlinked, completedSuite(h, later, 2, "2026-11-19T15:12:00Z"))
+			sum := r.wantSettled(h, 1, RunCounts{Passed: 2, Failed: 1, Unresolved: 1}, "a later workflow run with a pass and a run with no link")
+			if len(sum.SupersededRunIDs) > 0 || listedRuns(sum)[101].Conclusion != "failure" {
+				t.Fatalf("the event lists %+v with %v replaced, want failed job 101 and none replaced", sum.CheckRunDetails, sum.SupersededRunIDs)
+			}
+		})
+	}
+}
+
+func TestAJobWithNoLinkIsKnownByItsAttempt(t *testing.T) {
+	t.Parallel()
+	const suite = "501"
+	r, h := newMissedRig(t), missedHead(4870)
+	r.attempt(h, suite, 2, "2026-11-19T15:05:00Z")
+	r.job(h, 102, 2)
+	unended := actionsRun(h, "test", 102, suite, "2026-11-19T15:05:10Z", "")
+	unended.URL = ""
+	r.record(unended)
+	r.attempt(h, suite, 3, "2026-11-19T15:20:00Z")
+	r.job(h, 103, 3)
+	r.record(concludedRun(h, "test", 103, suite, "success", "20:10", "21:00"))
+	r.attemptEnds(h, suite, 3, "2026-11-19T15:22:00Z")
+	r.record(completedSuite(h, suite, 1, "2026-11-19T15:22:00Z"))
+	if sum := r.wantSettled(h, 1, RunCounts{Passed: 1}, "a whole attempt 3 above an unended job of attempt 2 with no link"); !slices.Equal(sum.SupersededRunIDs, []uint64{102}) {
+		t.Fatalf("runs %v are replaced, want job 102 of attempt 2", sum.SupersededRunIDs)
+	}
+}
+
+func TestAJobWithTwoNamesKeepsTheAttemptThatOneCopyHas(t *testing.T) {
+	t.Parallel()
+	const suite = "501"
+	for i, names := range [][2]string{{"lint", "vet"}, {"vet", "lint"}} {
+		r, h := newMissedRig(t), missedHead(4880+i)
+		r.attempt(h, suite, 2, "2026-11-19T15:05:00Z")
+		listed := concludedRun(h, names[1], 101, suite, "success", "05:10", "06:00")
+		listed.RunAttempt = 2
+		r.record(concludedRun(h, names[0], 101, suite, "success", "05:10", "06:00"))
+		r.record(listed, completedSuite(h, suite, 1, "2026-11-19T15:06:10Z"))
+		r.attemptEnds(h, suite, 2, "2026-11-19T15:06:10Z")
+		r.wantSettled(h, 1, RunCounts{Passed: 1}, fmt.Sprintf("a job of attempt 2 under the names %v, the attempt with the second", names))
+	}
+}
+
+func TestARunTakesWhatItLacksFromTheRowsBesideTheRunList(t *testing.T) {
+	t.Parallel()
+	const posted = "https://github.com/example-org/example-repo/runs/101"
+	st := State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA, RunsWhole: true,
+		Checks: map[string]Check{
+			"report": {CheckRunID: 104, AppID: contracts.GithubActionsAppID, SuiteID: "502", URL: "https://github.com/example-org/example-repo/runs/104", Status: "in_progress", ObservedAt: "2026-11-19T15:20:00Z",
+				Concluded: ConcludedRun{CheckRunID: 101, Conclusion: "failure", URL: posted, ObservedAt: "2026-11-19T15:10:00Z"}},
+			"deploy": {CheckRunID: 105, URL: "https://example.org/105", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:10:00Z"},
+		},
+		Runs:        map[string][]Check{"report": {{CheckRunID: 101, AppID: contracts.GithubActionsAppID, SuiteID: "501", Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:10:00Z"}}},
+		ChecksByApp: map[string]map[string]AppRun{"deploy": {reportedApp: {CheckRunID: 105, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:10:00Z"}}},
+	}
+	sum := SummaryOf(st)
+	if want := (RunCounts{Failed: 2, Running: 1}); *sum.RunCounts != want {
+		t.Fatalf("the report counts %+v, want %+v: the link of run 101 and the App of run 105 stand in the rows", *sum.RunCounts, want)
+	}
+	if runs := listedRuns(sum); runs[101].URL != posted || fmt.Sprint(runs[105].AppID) != reportedApp {
+		t.Fatalf("the report lists %+v, want run 101 with its link and run 105 with its App", sum.CheckRunDetails)
+	}
+}
+
+func TestARenamedRunWithAnUndatedResultIsUnresolved(t *testing.T) {
+	t.Parallel()
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	another := func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation {
+		return appRunAt(h, name, id, reportedApp, conclusion, at)
+	}
+	jobAt := func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation {
+		run := postedRunAt(h, name, id, conclusion, at)
+		run.URL = fmt.Sprintf("https://github.com/example-org/example-repo/actions/runs/70/job/%d", id)
+		return run
+	}
+	for _, kind := range []struct {
+		name string
+		run  func(h head, name string, id uint64, conclusion, at string) contracts.CIObservation
+	}{{"a run of another App", another}, {"a run that a workflow posted", postedRunAt}, {"a job", jobAt}} {
+		for _, tc := range []struct {
+			name, conclusion, started string
+			want                      RunCounts
+		}{
+			{"queued again with no time", "", "", RunCounts{Unresolved: 1}},
+			{"a failure that started before the pass ended", "failure", "2026-11-19T15:10:00Z", RunCounts{Unresolved: 1}},
+			{"a failure with no time", "failure", "", RunCounts{Unresolved: 1}},
+			{"a failure that started after the pass ended", "failure", "2026-11-19T15:30:00Z", RunCounts{Failed: 1}},
+			{"a pass that started before the pass ended", "success", "2026-11-19T15:10:00Z", RunCounts{Passed: 1}},
+		} {
+			for _, undatedFirst := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, the undated result first %t", kind.name, tc.name, undatedFirst), func(t *testing.T) {
+					st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+					undated := kind.run(h, "lint", 101, tc.conclusion, "15:20")
+					undated.CompletedAt, undated.StartedAt, undated.ObservedAt = "", tc.started, tc.started
+					if tc.conclusion == "" {
+						undated.Status = "queued"
+					}
+					results := []contracts.CIObservation{kind.run(h, "test", 101, "success", "15:20"), undated}
+					if undatedFirst {
+						slices.Reverse(results)
+					}
+					s := &Store{clock: clock.Real()}
+					for _, result := range results {
+						s.applyCheckRun(&st, result)
+					}
+					if sum := SummaryOf(st); *sum.RunCounts != tc.want || saysIncomplete(sum) != (tc.want.Unresolved > 0) {
+						t.Fatalf("the report counts %+v, incomplete %t; want %+v, incomplete only with an unresolved run", *sum.RunCounts, saysIncomplete(sum), tc.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAJobReplacesAcrossWorkflowRunsOnlyWhereTheTimesShowItsName(t *testing.T) {
+	t.Parallel()
+	const earlier, later = "501", "502"
+	for i, tc := range []struct {
+		name            string
+		failed, passed  []string
+		dated, replaced bool
+	}{
+		{"the failed job left the name of the passed one, at one time", []string{"test", "lint"}, []string{"test"}, false, false},
+		{"the failed job took the name of the passed one, at one time", []string{"lint", "test"}, []string{"test"}, false, false},
+		{"the passed job left the name of the failed one, at one time", []string{"test"}, []string{"test", "lint"}, false, false},
+		{"the passed job took the name of the failed one, at one time", []string{"test"}, []string{"lint", "test"}, false, false},
+		{"the failed job left the name of the passed one while it ran", []string{"test", "lint"}, []string{"test"}, true, false},
+		{"the failed job took the name of the passed one while it ran", []string{"lint", "test"}, []string{"test"}, true, true},
+		{"the passed job left the name of the failed one while it ran", []string{"test"}, []string{"test", "lint"}, true, false},
+		{"the passed job took the name of the failed one while it ran", []string{"test"}, []string{"lint", "test"}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(4750+i)
+			record := func(names []string, id uint64, suite, conclusion, started, ended string) {
+				for n, name := range names {
+					run := concludedRun(h, name, id, suite, conclusion, started, ended)
+					if tc.dated && n < len(names)-1 {
+						run = actionsRun(h, name, id, suite, run.StartedAt, "")
+					}
+					r.record(run)
+				}
+			}
+			r.attempt(h, earlier, 1, "2026-11-19T15:00:00Z")
+			record(tc.failed, 100, earlier, "failure", "01:00", "02:00")
+			r.record(completedSuite(h, earlier, 1, "2026-11-19T15:03:00Z"))
+			r.attempt(h, later, 1, "2026-11-19T15:10:00Z")
+			record(tc.passed, 201, later, "success", "10:10", "11:00")
+			r.record(completedSuite(h, later, 1, "2026-11-19T15:12:00Z"))
+			want, replaced := RunCounts{Passed: 1, Failed: 1}, []uint64(nil)
+			if tc.replaced {
+				want, replaced = RunCounts{Passed: 1}, []uint64{100}
+			}
+			if sum := r.wantSettled(h, 1, want, "two workflow runs with a renamed job"); !slices.Equal(sum.SupersededRunIDs, replaced) {
+				t.Fatalf("runs %v are replaced, want %v", sum.SupersededRunIDs, replaced)
+			}
+		})
+	}
+	t.Run("a skipped run with no link may stand beside the passed job", func(t *testing.T) {
+		r, h := newMissedRig(t), missedHead(4760)
+		r.attempt(h, earlier, 1, "2026-11-19T15:00:00Z")
+		r.record(concludedRun(h, "test", 100, earlier, "failure", "01:00", "02:00"), completedSuite(h, earlier, 1, "2026-11-19T15:03:00Z"))
+		r.attempt(h, later, 1, "2026-11-19T15:10:00Z")
+		r.record(concludedRun(h, "test", 201, later, "success", "10:10", "11:00"))
+		for _, name := range []string{"vet", "test"} {
+			run := concludedRun(h, name, 202, later, "skipped", "10:30", "10:30")
+			run.URL = ""
+			r.record(run)
+		}
+		r.record(completedSuite(h, later, 2, "2026-11-19T15:12:00Z"))
+		r.wantSettled(h, 1, RunCounts{Passed: 1, Failed: 1, Unresolved: 1}, "a skipped run that may be a job named test")
+	})
+	for i, renamed := range []string{earlier, later} {
+		t.Run("a rerun already replaced the renamed job of run "+renamed, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(4761+i)
+			record := func(suite string, minute int, job uint64, conclusion string) {
+				at := func(after int) string { return fmt.Sprintf("%02d:00", minute+after) }
+				whole := func(after int) string { return "2026-11-19T15:" + at(after) + "Z" }
+				r.attempt(h, suite, 1, whole(0))
+				if suite == renamed {
+					for _, name := range []string{"test", "lint"} {
+						r.record(concludedRun(h, name, job, suite, "failure", at(1), at(2)))
+					}
+					r.attemptEnds(h, suite, 1, whole(3))
+					minute, job = minute+5, job+1
+					r.attempt(h, suite, 2, whole(0))
+					r.job(h, job, 2)
+				}
+				r.record(concludedRun(h, "test", job, suite, conclusion, at(1), at(2)))
+				if suite == renamed {
+					r.attemptEnds(h, suite, 2, whole(3))
+				}
+				r.record(completedSuite(h, suite, 1, whole(3)))
+			}
+			record(earlier, 0, 100, "failure")
+			record(later, 20, 200, "success")
+			replaced := map[string][]uint64{earlier: {100, 101}, later: {100, 200}}[renamed]
+			if sum := r.wantSettled(h, 1, RunCounts{Passed: 1}, "a renamed job that its own rerun replaced"); !slices.Equal(sum.SupersededRunIDs, replaced) {
+				t.Fatalf("runs %v are replaced, want %v", sum.SupersededRunIDs, replaced)
+			}
+		})
+	}
+}
+
+func TestAJobWithNoKnownLastNameCountsUnderEachOfItsNames(t *testing.T) {
+	t.Parallel()
+	type job struct {
+		id         uint64
+		suite      string
+		names      []string
+		conclusion string
+		noApp      bool
+	}
+	both := []string{"test", "lint"}
+	for i, tc := range []struct {
+		name     string
+		jobs     []job
+		want     RunCounts
+		replaced []uint64
+	}{
+		{"a later run passed both of its names", []job{{101, "501", both, "failure", false}, {201, "502", []string{"test"}, "success", false}, {202, "502", []string{"lint"}, "success", false}}, RunCounts{Passed: 2}, []uint64{101}},
+		{"a later run passed both of its names, and it never ended", []job{{101, "501", both, "", false}, {201, "502", []string{"test"}, "success", false}, {202, "502", []string{"lint"}, "success", false}}, RunCounts{Passed: 2}, []uint64{101}},
+		{"a later run passed one of its names", []job{{101, "501", both, "failure", false}, {201, "502", []string{"test"}, "success", false}}, RunCounts{Passed: 1, Failed: 1}, nil},
+		{"a later run passed both of its names and skipped one of them too", []job{{101, "501", both, "failure", false}, {201, "502", []string{"test"}, "success", false}, {202, "502", []string{"lint"}, "success", false}, {203, "502", []string{"lint"}, "skipped", false}}, RunCounts{Passed: 2, Failed: 1, Skipped: 1}, nil},
+		{"it passed beside the job that passed", []job{{100, "501", []string{"test"}, "failure", false}, {201, "502", []string{"test"}, "success", false}, {202, "502", both, "success", false}}, RunCounts{Passed: 2}, []uint64{100}},
+		{"it was skipped beside the job that passed", []job{{100, "501", []string{"test"}, "failure", false}, {201, "502", []string{"test"}, "success", false}, {202, "502", both, "skipped", false}}, RunCounts{Passed: 1, Failed: 1, Skipped: 1}, nil},
+		{"it passed in a run whose workflow is not known", []job{{100, "501", []string{"test"}, "failure", false}, {201, "502", []string{"test"}, "success", false}, {301, "503", both, "success", false}}, RunCounts{Unresolved: 3}, nil},
+		{"it passed beside the job that passed, with no recorded App", []job{{100, "501", []string{"test"}, "failure", false}, {201, "502", []string{"test"}, "success", false}, {202, "502", both, "success", true}}, RunCounts{Unresolved: 3}, nil},
+		{"it passed beside another job in a run whose attempt is not known", []job{{201, "503", []string{"test"}, "success", false}, {202, "503", both, "success", false}}, RunCounts{Unresolved: 2}, nil},
+	} {
+		for n, called := range bothOrdersOfTwoNames {
+			t.Run(fmt.Sprintf("%s, test called %s", tc.name, called["test"]), func(t *testing.T) {
+				r, h := newMissedRig(t), missedHead(8900+2*i+n)
+				count := map[string]int{}
+				for n, job := range tc.jobs {
+					minute := map[string]int{"501": 0, "502": 10, "503": 20}[job.suite]
+					if job.noApp {
+						count[job.suite]--
+					}
+					if count[job.suite]++; count[job.suite] == 1 && job.suite != "503" {
+						r.attempt(h, job.suite, 1, fmt.Sprintf("2026-11-19T15:%02d:00Z", minute))
+					}
+					for _, name := range job.names {
+						run := concludedRun(h, called[name], job.id, job.suite, job.conclusion, fmt.Sprintf("%02d:%02d", minute+1, n), fmt.Sprintf("%02d:00", minute+5))
+						if job.conclusion == "" {
+							run = actionsRun(h, called[name], job.id, job.suite, run.StartedAt, "")
+						}
+						if job.noApp {
+							run.AppID = ""
+						}
+						r.record(run)
+					}
+				}
+				for suite, minute := range map[string]string{"501": "06", "502": "16", "503": "26"} {
+					if count[suite] > 0 {
+						r.record(completedSuite(h, suite, count[suite], "2026-11-19T15:"+minute+":00Z"))
+					}
+				}
+				sum := r.wantSettled(h, 1, tc.want, "a job named test and lint at one time")
+				if !slices.Equal(sum.SupersededRunIDs, tc.replaced) || saysIncomplete(sum) != (tc.want.Unresolved > 0) {
+					t.Fatalf("runs %v are replaced, incomplete %t; want %v, incomplete only with an unresolved run", sum.SupersededRunIDs, saysIncomplete(sum), tc.replaced)
+				}
+			})
+		}
+	}
+}
+
+var bothOrdersOfTwoNames = []map[string]string{{"test": "test", "lint": "lint"}, {"test": "lint", "lint": "test"}}
+
+func TestAJobWithNoKnownLastNameHasTheStartOfEachName(t *testing.T) {
+	t.Parallel()
+	for i, tc := range []struct {
+		name       string
+		test, lint string
+		want       RunCounts
+		replaced   []uint64
+	}{
+		{"it started as test before the failed job", "02:00", "07:00", RunCounts{Passed: 2, Failed: 1}, nil},
+		{"it started as test after the failed job", "07:00", "02:00", RunCounts{Passed: 2}, []uint64{100}},
+		{"its start as test is not recorded", "", "07:00", RunCounts{Passed: 2}, []uint64{100}},
+	} {
+		for n, called := range bothOrdersOfTwoNames {
+			t.Run(fmt.Sprintf("%s, test called %s", tc.name, called["test"]), func(t *testing.T) {
+				r, h := newMissedRig(t), missedHead(8940+2*i+n)
+				r.attempt(h, "501", 1, "2026-11-19T15:00:00Z")
+				r.attempt(h, "502", 1, "2026-11-19T15:01:00Z")
+				r.record(concludedRun(h, called["test"], 100, "501", "failure", "05:00", "05:30"))
+				r.record(completedSuite(h, "501", 1, "2026-11-19T15:12:00Z"))
+				r.record(concludedRun(h, called["test"], 201, "502", "success", "06:00", "09:00"))
+				for name, started := range map[string]string{"test": tc.test, "lint": tc.lint} {
+					run := concludedRun(h, called[name], 202, "502", "success", started, "10:00")
+					if started == "" {
+						run.StartedAt = ""
+					}
+					r.record(run)
+				}
+				r.record(completedSuite(h, "502", 2, "2026-11-19T15:12:30Z"))
+				if sum := r.wantSettled(h, 1, tc.want, "a job with one start under each of its names"); !slices.Equal(sum.SupersededRunIDs, tc.replaced) {
+					t.Fatalf("runs %v are replaced, want %v", sum.SupersededRunIDs, tc.replaced)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEndedJobWithNoResultLeavesNoneOfItsNamesPassed(t *testing.T) {
+	t.Parallel()
+	for n, called := range bothOrdersOfTwoNames {
+		t.Run("test called "+called["test"], func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(8950+n)
+			r.attempt(h, "501", 1, "2026-11-19T15:00:00Z")
+			r.attemptEnds(h, "501", 1, "2026-11-19T15:05:00Z")
+			r.attempt(h, "501", 2, "2026-11-19T15:10:00Z")
+			r.job(h, 103, 2)
+			for _, name := range []string{"test", "lint"} {
+				r.record(actionsRun(h, called[name], 103, "501", "2026-11-19T15:11:00Z", ""))
+			}
+			r.attempt(h, "502", 1, "2026-11-19T15:10:00Z")
+			r.record(concludedRun(h, called["test"], 104, "502", "success", "11:30", "12:00"))
+			r.record(completedSuite(h, "502", 1, "2026-11-19T15:14:00Z"))
+			r.record(completedSuite(h, "501", 1, "2026-11-19T15:15:00Z"))
+			r.attemptEnds(h, "501", 2, "2026-11-19T15:15:00Z")
+			sum := r.wantSettled(h, 1, RunCounts{Passed: 1, Running: 1}, "a job of an ended rerun with two names and no result")
+			for _, run := range sum.CheckRuns {
+				if run.Conclusion != "" {
+					t.Fatalf("check_runs gives %s the conclusion %q, want none: job 103 can have that name", run.Name, run.Conclusion)
+				}
+			}
+			if len(sum.Passed.Checks) > 0 {
+				t.Fatalf("the names %v count as passed, want none: job 103 can have each of them", sum.Passed.Checks)
+			}
+		})
+	}
+}
+
+func TestARenameThatReplacesAReportedFailureSettlesTheHeadAgain(t *testing.T) {
+	t.Parallel()
+	const app = "271000"
+	for n, called := range bothOrdersOfTwoNames {
+		t.Run("test called "+called["test"], func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(8960+n)
+			r.record(appRunAt(h, called["test"], 101, app, "failure", "15:10"))
+			r.record(appRunAt(h, called["lint"], 102, app, "success", "15:20"))
+			r.wantSettled(h, 1, RunCounts{Passed: 1, Failed: 1}, "a failure beside a check that passed")
+			renamed := appRunAt(h, called["lint"], 101, app, "failure", "15:15")
+			r.record(renamed)
+			sum := r.wantSettled(h, 2, RunCounts{Passed: 1}, "the failure ended again under the name that a newer run passed")
+			if !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+				t.Fatalf("runs %v are replaced, want run 101", sum.SupersededRunIDs)
+			}
+			r.record(renamed)
+			r.wantSettled(h, 2, RunCounts{Passed: 1}, "the same fact again")
+		})
+	}
+}
+
+func TestANameThatTheTimesShowToBeEarlierIsNotTheLast(t *testing.T) {
+	t.Parallel()
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	running := func(name string, id uint64, at string) contracts.CIObservation {
+		run := postedRunAt(h, name, id, "", at)
+		run.Status, run.CompletedAt = "in_progress", ""
+		return run
+	}
+	ended := func(name string, id uint64, conclusion, at string) contracts.CIObservation {
+		return postedRunAt(h, name, id, conclusion, at)
+	}
+	both := []contracts.CIObservation{ended("test", 102, "success", "15:10"), ended("lint", 103, "success", "15:10")}
+	for _, tc := range []struct {
+		name string
+		runs []contracts.CIObservation
+		want RunCounts
+	}{
+		{"it ran as build before it ended as test and as lint", append([]contracts.CIObservation{running("build", 101, "15:01"), ended("test", 101, "failure", "15:05"), ended("lint", 101, "failure", "15:05")}, both...), RunCounts{Passed: 2}},
+		{"it ran as build at the time it ended as test and as lint", append([]contracts.CIObservation{running("build", 101, "15:05"), ended("test", 101, "failure", "15:05"), ended("lint", 101, "failure", "15:05")}, both...), RunCounts{Passed: 2}},
+		{"the newer run ran as lint at the time it ended as test", []contracts.CIObservation{ended("test", 101, "failure", "15:05"), running("lint", 102, "15:10"), ended("test", 102, "success", "15:10")}, RunCounts{Passed: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+			s := &Store{clock: clock.Real()}
+			for _, run := range tc.runs {
+				s.applyCheckRun(&st, run)
+			}
+			if sum := SummaryOf(st); *sum.RunCounts != tc.want || !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+				t.Fatalf("the report counts %+v with %v replaced, want %+v with run 101 replaced", *sum.RunCounts, sum.SupersededRunIDs, tc.want)
+			}
+		})
+	}
+}
+
+func TestASuiteEndsInTheAttemptThatTheCopiesOfAJobShowTogether(t *testing.T) {
+	t.Parallel()
+	const suite, at = "501", "2026-11-19T15:36:00Z"
+	r, h := newMissedRig(t), missedHead(8930)
+	placed := concludedRun(h, "lint", 201, "", "success", "36:00", "36:00")
+	placed.RunAttempt = 2
+	r.record(placed)
+	r.record(concludedRun(h, "test", 201, suite, "success", "36:00", "36:00"))
+	r.record(completedSuite(h, suite, 1, at))
+	r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
+	r.attemptEnds(h, suite, 1, "2026-11-19T15:05:00Z")
+	r.attempt(h, suite, 2, at)
+	r.attemptEnds(h, suite, 2, at)
+	r.wantSettled(h, 1, RunCounts{Passed: 1}, "a rerun whose suite and attempt stand on two copies of its job")
+}
+
+func TestTheRowOfAnEarlierCIOKRunGivesItsStart(t *testing.T) {
+	t.Parallel()
+	const name, app = contracts.CIOKJob, contracts.GithubActionsAppID
+	job := func(id checkRunID, suite, conclusion, started, ended string) Check {
+		return Check{Name: name, CheckRunID: id, AppID: app, SuiteID: suite, Status: "completed", Conclusion: conclusion, StartedAt: started, CompletedAt: ended, ObservedAt: ended,
+			URL: fmt.Sprintf("https://github.com/example-org/example-repo/actions/runs/70/job/%d", id)}
+	}
+	older := job(100, "501", "failure", "", "2026-12-19T01:05:00Z")
+	newer := job(200, "502", "success", "2026-12-19T02:10:00Z", "2026-12-19T02:15:00Z")
+	newer.BeforeCIOKEnd = CIOKRun{ConcludedRun: older.concludedRun(), StartedAt: "2026-12-19T01:00:00Z"}
+	st := State{RunsWhole: true, Checks: map[string]Check{name: newer}, Runs: map[string][]Check{name: {older}}, Suites: map[string]Suite{}, SuiteFacts: map[string]SuiteFacts{}}
+	for suite, times := range map[string][2]string{"501": {"2026-12-19T00:59:00Z", "2026-12-19T01:06:00Z"}, "502": {"2026-12-19T02:09:00Z", "2026-12-19T02:16:00Z"}} {
+		st.Suites[suite] = Suite{ID: suite, AppID: app, Status: "completed", Conclusion: "success", ObservedAt: times[1], LatestRuns: 1, CompletedAttempt: 1}
+		st.SuiteFacts[suite] = SuiteFacts{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: suite, Attempts: []Attempt{{Number: 1, StartedAt: times[0], EndedAt: times[1]}}}
+	}
+	if view := projectRuns(st); !slices.Equal(view.superseded, []checkRunID{100}) {
+		t.Fatalf("runs %v are replaced, want run 100, whose start only the row beside run 200 holds", view.superseded)
+	}
+}
+
+func TestAFailedJobOfAMergeCheckNameIsAKnownFailureWhereOnlyItsLinkShowsItsApp(t *testing.T) {
+	t.Parallel()
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	for _, name := range []string{checknames.MergeWindowCheck, checknames.MergeBotCheck} {
+		for _, newer := range []bool{false, true} {
+			st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Checks: map[string]Check{}, RunsWhole: true}
+			s := &Store{clock: clock.Real()}
+			failed := concludedRun(h, name, 101, "501", "failure", "01:00", "02:00")
+			failed.AppID, failed.URL = "", "https://github.com/example-org/example-repo/actions/runs/70/job/101"
+			s.applyCheckRun(&st, failed)
+			if newer {
+				s.applyCheckRun(&st, appRunAt(h, name, 102, reportedApp, "success", "15:10"))
+			}
+			if !knownFailure(st, currentRuns(st)) {
+				t.Errorf("the failed job named %s, beside a newer run of another App %t, is no known failure", name, newer)
+			}
+		}
+	}
+}
+
+func TestAJobWithNoAppIsKnownByItsAttemptOrItsLink(t *testing.T) {
+	t.Parallel()
+	for i, known := range []string{"attempt", "link", "read attempt"} {
+		t.Run(known, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(4775+i)
+			r.attempt(h, "501", 2, "2026-11-19T15:00:00Z")
+			unended := actionsRun(h, "test", 101, "501", "2026-11-19T15:01:00Z", "")
+			unended.AppID = ""
+			switch known {
+			case "attempt":
+				r.job(h, 101, 2)
+			case "read attempt":
+				unended.RunAttempt = 2
+			case "link":
+				unended.URL = "https://github.com/example-org/example-repo/actions/runs/70/job/101"
+			}
+			r.record(unended)
+			r.attempt(h, "501", 3, "2026-11-19T15:05:00Z")
+			r.job(h, 102, 3)
+			r.record(concludedRun(h, "test", 102, "501", "success", "05:10", "06:00"))
+			r.attemptEnds(h, "501", 3, "2026-11-19T15:07:00Z")
+			r.record(completedSuite(h, "501", 1, "2026-11-19T15:07:00Z"))
+			if sum := r.wantSettled(h, 1, RunCounts{Passed: 1}, "a job of a replaced attempt that never ended"); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
+				t.Fatalf("runs %v are replaced, want run 101", sum.SupersededRunIDs)
+			}
+		})
+	}
+}
+
+func TestAStartThatOnlyTheFormerNameHasOrdersAJob(t *testing.T) {
+	t.Parallel()
+	r, h := newMissedRig(t), missedHead(4780)
+	r.attempt(h, "501", 1, "2026-11-19T15:00:00Z")
+	r.record(concludedRun(h, "test", 100, "501", "failure", "01:00", "02:00"), completedSuite(h, "501", 1, "2026-11-19T15:03:00Z"))
+	r.attempt(h, "502", 1, "2026-11-19T15:10:00Z")
+	passed := concludedRun(h, "test", 201, "502", "success", "11:00", "12:00")
+	passed.StartedAt = ""
+	r.record(actionsRun(h, "lint", 201, "502", "2026-11-19T15:11:00Z", ""), passed, completedSuite(h, "502", 1, "2026-11-19T15:12:30Z"))
+	if sum := r.wantSettled(h, 1, RunCounts{Passed: 1}, "a failed job below a later one whose start stands under its former name"); !slices.Equal(sum.SupersededRunIDs, []uint64{100}) {
+		t.Fatalf("runs %v are replaced, want run 100", sum.SupersededRunIDs)
+	}
+}
+
+func TestJobsWithNoSuiteShareNoAttempt(t *testing.T) {
+	t.Parallel()
+	job := func(name string, id checkRunID, attempt int, conclusion string) Check {
+		run := Check{Name: name, CheckRunID: id, AppID: contracts.GithubActionsAppID, RunAttempt: attempt, Status: "completed", Conclusion: conclusion,
+			URL:       fmt.Sprintf("https://github.com/example-org/example-repo/actions/runs/70/job/%d", id),
+			StartedAt: "2026-11-19T15:10:00Z", CompletedAt: "2026-11-19T15:20:00Z", ObservedAt: "2026-11-19T15:20:00Z"}
+		if conclusion == "" {
+			run.Status, run.CompletedAt, run.ObservedAt = "in_progress", "", run.StartedAt
+		}
+		return run
+	}
+	for _, tc := range []struct {
+		name  string
+		older Check
+		ready bool
+		want  RunCounts
+	}{
+		{"an unfinished job of another workflow", job("build", 101, 1, ""), false, RunCounts{Passed: 1, Running: 1}},
+		{"a failed job of another workflow", job("build", 101, 1, "failure"), true, RunCounts{Passed: 1, Failed: 1}},
+		{"a failed job of its name", job("test", 101, 1, "failure"), true, RunCounts{Unresolved: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			later := job("test", 102, 2, "success")
+			st := State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA, RunsWhole: true, Checks: map[string]Check{"test": later}}
+			if tc.older.Name == later.Name {
+				st.Runs = map[string][]Check{later.Name: {tc.older}}
+			} else {
+				st.Checks[tc.older.Name] = tc.older
+			}
+			if sum := SummaryOf(st); *sum.RunCounts != tc.want || SettlementReady(st) != tc.ready {
+				t.Fatalf("beside a job of attempt 2 the report counts %+v, ready %t; want %+v, ready %t: no suite says that both are of one workflow", *sum.RunCounts, SettlementReady(st), tc.want, tc.ready)
 			}
 		})
 	}

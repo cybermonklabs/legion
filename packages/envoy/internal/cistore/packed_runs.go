@@ -36,7 +36,7 @@ func (held packedRun) namesRun() bool {
 // run list compressed, as packed_runs, and loses nothing of it. A list with an entry that names no
 // run, or of more than maxUnpackedRunBytes, stays plain, so its write is refused at the bound. A
 // packed record is made for the builds that cannot read the list too: it says runs_whole false, the list holding the record's own
-// value, so an earlier Dispatch decides nothing from it, and it holds one more GitHub Actions suite
+// value, so an earlier Dispatch takes no CI result from it, and it holds one more GitHub Actions suite
 // (packedSuiteID) that never completes, so an earlier listener settles nothing from it. That
 // listener still takes the head's deliveries, and what it writes keeps the suite without the list,
 // which a read takes for a record that lacks runs. This build writes that suite again until a

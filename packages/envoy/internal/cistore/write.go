@@ -181,7 +181,6 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 type recordEvidence struct {
 	hash     string
 	proven   bool
-	held     map[checkRunID]bool
 	replaced []checkRunID
 	observed string
 	window   windowResult
@@ -190,10 +189,7 @@ type recordEvidence struct {
 func (s *Store) evidenceOf(st State) recordEvidence {
 	view := projectRuns(st)
 	snapshot := st.snapshotOf(view)
-	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, observedRuns(st, view.runs), s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: s.mergeWindowResult(view.runs)}
-	for run := range st.eachRun() {
-		evidence.held[run.CheckRunID] = true
-	}
+	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, observedRuns(st, view.runs), s.verdictApp)) == 0, window: s.mergeWindowResult(view.runs)}
 	if st.holdsEveryRun() {
 		evidence.replaced = s.unmerged(st, view.superseded)
 	} else {
@@ -235,7 +231,10 @@ func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
 		}
 	}
 	if !changed && after.proven == before.proven && after.observed == before.observed &&
-		!slices.ContainsFunc(after.replaced, func(id checkRunID) bool { return !before.held[id] }) {
+		!slices.ContainsFunc(after.replaced, func(id checkRunID) bool {
+			_, told := slices.BinarySearch(before.replaced, id)
+			return !told
+		}) {
 		return
 	}
 	rearm(st)

@@ -17,6 +17,13 @@ type projectedRun struct {
 	unresolved bool
 	over       bool
 	ended      bool
+	possible   []*Check
+	undecided  *undecidedRun
+}
+
+type undecidedRun struct {
+	listed  projectedRun
+	current bool
 }
 
 func (r projectedRun) holds() bool {
@@ -24,9 +31,10 @@ func (r projectedRun) holds() bool {
 }
 
 type runView struct {
-	runs       []projectedRun
-	superseded []checkRunID
-	acrossRuns bool
+	runs              []projectedRun
+	superseded        []checkRunID
+	supersededActions map[checkRunID]bool
+	acrossRuns        bool
 }
 
 func (s State) holdsEveryRun() bool {
@@ -103,77 +111,118 @@ func projectedOf(st State, all []*Check) runView {
 	selected := make([]projectedRun, 0, len(all))
 	newest := map[[3]string]int{}
 	renamed := renamedRuns(st, all)
-	var superseded []checkRunID
-	acrossRuns := false
+	var undecided []*undecidedRun
+	view := runView{}
+	enter := func(possible []*Check, run projectedRun) {
+		if len(possible) == 0 {
+			selected = append(selected, run)
+			return
+		}
+		run.possible = possible
+		run.undecided = &undecidedRun{listed: run}
+		undecided = append(undecided, run.undecided)
+		for _, named := range possible {
+			run.Check = named
+			selected = append(selected, run)
+		}
+	}
 	for _, run := range all {
 		was, named := renamed[run.CheckRunID]
 		if was.replaced {
-			superseded = append(superseded, run.CheckRunID)
+			view.supersede(run)
 			continue
 		}
-		if run.AppID == "" || named {
-			selected = append(selected, projectedRun{Check: run, unresolved: was.conflicting})
-			continue
-		}
-		if key, byName := replacementKey(run); byName {
+		if key, byName := replacementKey(run, run.Name); byName && !named {
 			if i, held := newest[key]; held {
-				superseded = append(superseded, selected[i].CheckRunID)
+				view.supersede(selected[i].Check)
 				selected[i].Check = run
 				continue
 			}
 			newest[key] = len(selected)
-			selected = append(selected, projectedRun{Check: run})
+		}
+		if !jobRun(st, run) {
+			enter(was.possible, projectedRun{Check: run, unresolved: was.conflicting || unlinkedRun(st, run)})
 			continue
 		}
 		suite := suites[run.SuiteID]
 		outside := suite.attempt > 1 && placedAttempt(st, run) != suite.attempt
 		earlier := outside && suite.follows(st, run)
 		if earlier && suite.whole {
-			superseded = append(superseded, run.CheckRunID)
+			view.supersede(run)
 			continue
 		}
 		over := suite.outlived(run) || earlier && unfinished(run)
 		ended := !outside && suite.rerunEnded() && unfinished(run)
-		selected = append(selected, projectedRun{Check: run, unresolved: outside || suite.doubted || over, over: over, ended: ended})
+		enter(was.possible, projectedRun{Check: run, unresolved: outside || suite.doubted || over || was.conflicting, over: over, ended: ended})
 	}
 	sortRuns(selected)
-	kept := selected[:0]
+	view.runs = selected[:0]
 	for start := 0; start < len(selected); {
 		end := start + 1
 		for end < len(selected) && selected[end].Name == selected[start].Name {
 			end++
 		}
 		current, replaced := currentOfName(suites, selected[start:end])
-		kept, superseded = append(kept, current...), append(superseded, replaced...)
-		acrossRuns = acrossRuns || len(replaced) > 0
+		for _, run := range current {
+			if run.undecided == nil {
+				view.runs = append(view.runs, run)
+				continue
+			}
+			run.undecided.current = true
+			run.undecided.listed.unresolved = run.undecided.listed.unresolved || run.unresolved
+		}
+		for _, run := range replaced {
+			if run.undecided == nil {
+				view.supersede(run.Check)
+				view.acrossRuns = true
+			}
+		}
 		start = end
 	}
-	slices.Sort(superseded)
-	return runView{runs: kept, superseded: superseded, acrossRuns: acrossRuns}
+	for _, run := range undecided {
+		if run.current {
+			view.runs = append(view.runs, run.listed)
+		} else {
+			view.supersede(run.listed.Check)
+			view.acrossRuns = true
+		}
+	}
+	if len(undecided) > 0 {
+		sortRuns(view.runs)
+	}
+	slices.Sort(view.superseded)
+	return view
 }
 
-func replacementKey(run *Check) (key [3]string, byName bool) {
-	posted := postedRun(run)
-	if run.AppID == "" || run.AppID == contracts.GithubActionsAppID && !posted {
-		return key, false
+func (view *runView) supersede(run *Check) {
+	view.superseded = append(view.superseded, run.CheckRunID)
+	if run.AppID != contracts.GithubActionsAppID || run.CheckRunID == 0 {
+		return
 	}
-	key = [3]string{run.Name, run.AppID}
-	if posted {
-		key[2] = run.SuiteID
+	if view.supersededActions == nil {
+		view.supersededActions = map[checkRunID]bool{}
 	}
-	return key, true
+	view.supersededActions[run.CheckRunID] = true
+}
+
+func replacementKey(run *Check, name string) (key [3]string, byName bool) {
+	if run.AppID == contracts.GithubActionsAppID {
+		return [3]string{name, run.AppID, run.SuiteID}, postedRun(run) && run.SuiteID != ""
+	}
+	return [3]string{name, run.AppID}, run.AppID != ""
 }
 
 type renamedRun struct {
 	conflicting bool
 	replaced    bool
+	possible    []*Check
 }
 
 func renamedRuns(st State, all []*Check) map[checkRunID]renamedRun {
 	if len(all) == st.runCount() && !st.holdsRows() {
 		return nil
 	}
-	copies := renamedCopies(st)
+	copies := renamedCopies(st, all)
 	if len(copies) == 0 {
 		return nil
 	}
@@ -182,74 +231,95 @@ func renamedRuns(st State, all []*Check) map[checkRunID]renamedRun {
 		if _, named := copies[run.CheckRunID]; named {
 			continue
 		}
-		if key, byName := replacementKey(run); byName {
+		if key, byName := replacementKey(run, run.Name); byName {
 			newest[key] = max(newest[key], run.CheckRunID)
 		}
 	}
 	renamed := make(map[checkRunID]renamedRun, len(copies))
-	for id, held := range copies {
-		last := slices.MaxFunc(held, copyOrder)
-		renamed[id] = renamedRun{
-			conflicting: slices.ContainsFunc(held, func(run Check) bool {
-				return run.Conclusion != last.Conclusion && progressOrder(run, last) == 0
-			}),
-			replaced: !slices.ContainsFunc(held, func(run Check) bool {
-				key, byName := replacementKey(&run)
-				return !byName || newest[key] <= id
+	for _, run := range all {
+		held, named := copies[run.CheckRunID]
+		if !named {
+			continue
+		}
+		names := []string{run.Name}
+		for _, copied := range held {
+			if mayBeLastName(run, copied) && !slices.Contains(names, copied.Name) {
+				names = append(names, copied.Name)
+			}
+		}
+		was := renamedRun{
+			conflicting: conflicting(held),
+			replaced: !slices.ContainsFunc(names, func(name string) bool {
+				key, byName := replacementKey(run, name)
+				return !byName || newest[key] <= run.CheckRunID
 			}),
 		}
+		if run.AppID == "" || mayBeJob(run) {
+			for _, name := range names {
+				was.possible = append(was.possible, underName(*run, held, name))
+			}
+		}
+		renamed[run.CheckRunID] = was
 	}
 	return renamed
 }
 
-func renamedCopies(st State) map[checkRunID][]Check {
-	names := map[checkRunID]string{}
+func underName(run Check, held []Check, name string) *Check {
+	var named Check
+	for _, copied := range held {
+		if _, begun := startOf(&copied); begun && copied.Name == name && (named.StartedAt == "" || copyOrder(copied, named) > 0) {
+			named = copied
+		}
+	}
+	run.Name, run.StartedAt = name, cmp.Or(named.StartedAt, run.StartedAt)
+	return &run
+}
+
+func conflicting(held []Check) bool {
+	last := slices.MaxFunc(held, copyOrder)
+	return slices.ContainsFunc(held, func(copied Check) bool {
+		_, dated := readTime(copied.ObservedAt)
+		return copied.Conclusion != last.Conclusion && (progressOrder(copied, last) == 0 || endUnknown(copied) || !dated && copied.Name != last.Name)
+	})
+}
+
+func endUnknown(run Check) bool {
+	return run.Status == "completed" && run.CompletedAt == "" && (run.ObservedAt == "" || sameInstant(run.ObservedAt, run.StartedAt))
+}
+
+func renamedCopies(st State, all []*Check) map[checkRunID][]Check {
 	renamed := map[checkRunID][]Check{}
-	for run := range st.copies() {
-		if first, held := names[run.CheckRunID]; !held {
-			names[run.CheckRunID] = run.Name
-		} else if first != run.Name {
+	for copied := range st.copies() {
+		if run := runOf(all, copied.CheckRunID); run != nil && mayBeLastName(run, copied) {
 			renamed[run.CheckRunID] = nil
 		}
 	}
 	if len(renamed) == 0 {
 		return nil
 	}
-	for run := range st.copies() {
-		if held, named := renamed[run.CheckRunID]; named {
-			renamed[run.CheckRunID] = append(held, run)
-		}
-	}
-	for id, held := range renamed {
-		var known Check
-		for _, run := range held {
-			known = known.placedBy(run)
-		}
-		if known.AppID == contracts.GithubActionsAppID && !postedRun(&known) {
-			delete(renamed, id)
-			continue
-		}
-		for i, run := range held {
-			held[i] = run.placedBy(known)
+	for copied := range st.copies() {
+		if held, asked := renamed[copied.CheckRunID]; asked {
+			renamed[copied.CheckRunID] = append(held, copied)
 		}
 	}
 	return renamed
 }
 
+func mayBeLastName(run *Check, copied Check) bool {
+	_, dated := readTime(copied.ObservedAt)
+	return copied.Name != run.Name && (!dated || progressOrder(copied, *run) >= 0 || endUnknown(copied))
+}
+
 func (s State) copies() iter.Seq[Check] {
 	return func(yield func(Check) bool) {
-		each := func(run Check) bool {
-			job := run.AppID == contracts.GithubActionsAppID && run.URL != "" && !postedRun(&run)
-			return run.CheckRunID == 0 || job || yield(run)
-		}
 		for run := range s.eachRun() {
-			if !each(run) {
+			if !yield(run) {
 				return
 			}
 		}
 		for name := range s.rowNames() {
 			for _, run := range rowRuns(s, name) {
-				if !each(run) {
+				if !yield(run) {
 					return
 				}
 			}
@@ -258,11 +328,12 @@ func (s State) copies() iter.Seq[Check] {
 }
 
 func storedRuns(st State) []*Check {
-	loose := looseRuns(st)
+	runs := distinctRuns(st)
+	loose := looseAmong(st, runs)
 	if len(loose) == 0 {
-		return distinctRuns(st)
+		return runs
 	}
-	runs := slices.DeleteFunc(distinctRuns(st), func(run *Check) bool {
+	runs = slices.DeleteFunc(runs, func(run *Check) bool {
 		return slices.ContainsFunc(loose, func(newer Check) bool { return newer.CheckRunID == run.CheckRunID })
 	})
 	runs = append(runs, pointersTo(loose)...)
@@ -271,15 +342,24 @@ func storedRuns(st State) []*Check {
 }
 
 func looseRuns(st State) []Check {
+	if !st.holdsRows() {
+		return nil
+	}
+	return looseAmong(st, distinctRuns(st))
+}
+
+func looseAmong(st State, listed []*Check) []Check {
 	var rows []Check
 	for name := range st.rowNames() {
 		for _, run := range rowRuns(st, name) {
-			held, listed := st.listed(run.CheckRunID)
-			if listed && !newerResult(run, held) {
-				continue
+			if held := runOf(listed, run.CheckRunID); held != nil {
+				if !newerResult(run, *held) {
+					continue
+				}
+				run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
+				run = run.placedBy(*held)
 			}
-			run.MergeWindow, run.MergeBot = held.MergeWindow, held.MergeBot
-			rows = append(rows, run.placedBy(held))
+			rows = append(rows, run)
 		}
 	}
 	slices.SortStableFunc(rows, func(a, b Check) int { return cmp.Compare(a.Name, b.Name) })
@@ -288,11 +368,22 @@ func looseRuns(st State) []Check {
 		i := slices.IndexFunc(loose, func(kept Check) bool { return kept.CheckRunID == run.CheckRunID })
 		if i < 0 {
 			loose = append(loose, run)
-		} else if newerResult(run, loose[i]) {
-			loose[i] = run
+			continue
 		}
+		if newerResult(run, loose[i]) {
+			run, loose[i] = loose[i], run
+		}
+		loose[i] = loose[i].placedBy(run)
 	}
 	return loose
+}
+
+func runOf(runs []*Check, id checkRunID) *Check {
+	i, found := slices.BinarySearchFunc(runs, id, func(run *Check, id checkRunID) int { return cmp.Compare(run.CheckRunID, id) })
+	if !found || id == 0 {
+		return nil
+	}
+	return runs[i]
 }
 
 func (s State) listed(id checkRunID) (held Check, found bool) {
@@ -342,14 +433,14 @@ func rowRuns(st State, name string) []Check {
 		runs = append(runs, Check{Name: name, CheckRunID: run.CheckRunID, Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt, AppID: app})
 	}
 	check := st.Checks[name]
-	for _, run := range [2]ConcludedRun{check.Concluded, check.BeforeCIOKEnd.ConcludedRun} {
+	for _, run := range [2]CIOKRun{{ConcludedRun: check.Concluded}, check.BeforeCIOKEnd} {
 		for i := range runs {
 			if runs[i].CheckRunID == run.CheckRunID {
 				runs[i].URL = cmp.Or(runs[i].URL, run.URL)
 			}
 		}
 		if run.CheckRunID != 0 {
-			runs = append(runs, Check{Name: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: "completed", Conclusion: run.Conclusion, ObservedAt: run.ObservedAt})
+			runs = append(runs, Check{Name: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: "completed", Conclusion: run.Conclusion, StartedAt: run.StartedAt, ObservedAt: run.ObservedAt})
 		}
 	}
 	return runs
@@ -377,6 +468,25 @@ func pointersTo(runs []Check) []*Check {
 	return pointers
 }
 
+func joinedCopies(copies []Check) []*Check {
+	runs := pointersTo(copies)
+	slices.SortFunc(runs, func(a, b *Check) int {
+		if byID := checkOrderByID(a, b); byID != 0 {
+			return byID
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	kept := runs[:0]
+	for _, run := range runs {
+		if n := len(kept); n > 0 && run.CheckRunID != 0 && kept[n-1].CheckRunID == run.CheckRunID {
+			*kept[n-1] = kept[n-1].placedBy(*run)
+		} else {
+			kept = append(kept, run)
+		}
+	}
+	return kept
+}
+
 func distinctRuns(st State) []*Check {
 	all := make([]Check, 0, st.runCount())
 	for name, check := range st.Checks {
@@ -392,16 +502,20 @@ func distinctRuns(st State) []*Check {
 			all = append(all, run)
 		}
 	}
-	runs := pointersTo(all)
-	slices.SortFunc(runs, func(a, b *Check) int {
-		if byID := checkOrderByID(a, b); byID != 0 {
-			return byID
+	kept := joinedCopies(all)
+	for name := range st.rowNames() {
+		for _, row := range rowRuns(st, name) {
+			if run := runOf(kept, row.CheckRunID); run != nil {
+				*run = run.placedBy(row)
+			}
 		}
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return slices.CompactFunc(runs, func(a, b *Check) bool {
-		return a.CheckRunID != 0 && a.CheckRunID == b.CheckRunID
-	})
+	}
+	for _, run := range kept {
+		if run.AppID == "" && knownJob(st, run) {
+			run.AppID = contracts.GithubActionsAppID
+		}
+	}
+	return kept
 }
 
 func checkOrderByID(a, b *Check) int {
@@ -427,7 +541,7 @@ func failedCheck(run Check) bool {
 func reportingSuites(st State, all []*Check) map[string]actionsSuite {
 	runs := map[string][]*Check{}
 	for _, run := range all {
-		if run.AppID == contracts.GithubActionsAppID {
+		if run.AppID == contracts.GithubActionsAppID && run.SuiteID != "" {
 			runs[run.SuiteID] = append(runs[run.SuiteID], run)
 		}
 	}
@@ -455,13 +569,13 @@ func reportingSuites(st State, all []*Check) map[string]actionsSuite {
 	return suites
 }
 
-func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current []projectedRun, superseded []checkRunID) {
+func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current, superseded []projectedRun) {
 	if len(runs) == 1 {
 		return runs, nil
 	}
 	groups := map[string][]int{}
 	for i, run := range runs {
-		if run.AppID == contracts.GithubActionsAppID && !postedRun(run.Check) {
+		if mayBeJob(run.Check) {
 			groups[run.SuiteID] = append(groups[run.SuiteID], i)
 		}
 	}
@@ -502,7 +616,7 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 	current = make([]projectedRun, 0, len(runs))
 	for i, run := range runs {
 		if replaced[i] {
-			superseded = append(superseded, run.CheckRunID)
+			superseded = append(superseded, run)
 		} else {
 			current = append(current, run)
 		}
@@ -518,6 +632,7 @@ func replaces(next, old actionsSuite) bool {
 type groupStarts struct {
 	first, last time.Time
 	told, skips bool
+	named       bool
 }
 
 func startsOf(runs []projectedRun, members []int) groupStarts {
@@ -534,12 +649,13 @@ func startsOf(runs []projectedRun, members []int) groupStarts {
 			starts.last = start
 		}
 		starts.skips = starts.skips || classify(*runs[i].Check) == catSkipped
+		starts.named = starts.named || runs[i].undecided == nil
 	}
 	return starts
 }
 
 func (next groupStarts) after(old groupStarts) bool {
-	return next.told && old.told && !next.skips && next.first.After(old.last)
+	return next.told && old.told && next.named && !next.skips && next.first.After(old.last)
 }
 
 func startOf(run *Check) (time.Time, bool) {
@@ -583,11 +699,14 @@ func hiddenMergeRun(st State, run *Check) bool {
 	if run.MergeWindow || run.MergeBot {
 		return true
 	}
-	if run.Name != checknames.MergeWindowCheck && run.Name != checknames.MergeBotCheck || run.AppID == "" || run.AppID == st.Checks[run.Name].AppID {
+	if run.Name != checknames.MergeWindowCheck && run.Name != checknames.MergeBotCheck {
 		return false
 	}
-	_, held := st.ChecksByApp[run.Name][run.AppID]
-	return !held
+	if _, held := st.ChecksByApp[run.Name][run.AppID]; held || run.AppID == "" || run.AppID == st.Checks[run.Name].AppID {
+		return false
+	}
+	stored, listed := st.listed(run.CheckRunID)
+	return !listed || stored.AppID != ""
 }
 
 func hashedByName(st State, run *Check) bool {
@@ -597,20 +716,4 @@ func hashedByName(st State, run *Check) bool {
 	held, found := st.ChecksByApp[run.Name][run.AppID]
 	return found && run.AppID != contracts.GithubActionsAppID && held.CheckRunID == run.CheckRunID &&
 		held.Status == run.Status && held.Conclusion == run.Conclusion
-}
-
-func supersededActionRuns(st State, view runView) map[checkRunID]bool {
-	if len(view.superseded) == 0 {
-		return nil
-	}
-	superseded := map[checkRunID]bool{}
-	for run := range st.eachRun() {
-		if run.AppID != contracts.GithubActionsAppID || run.CheckRunID == 0 {
-			continue
-		}
-		if _, replaced := slices.BinarySearch(view.superseded, run.CheckRunID); replaced {
-			superseded[run.CheckRunID] = true
-		}
-	}
-	return superseded
 }

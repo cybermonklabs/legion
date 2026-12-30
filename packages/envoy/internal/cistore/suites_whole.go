@@ -203,20 +203,10 @@ func shortReruns(gaps []suiteGap) []string {
 
 func suiteRuns(st State, verdictApp string) map[string][]*Check {
 	runs := map[string][]*Check{}
-	var seen map[checkRunID]bool
-	var held []Check
-	for run := range st.eachRun() {
-		if run.SuiteID == "" || run.CheckRunID == 0 || !contracts.GithubSuiteCanHold(run.AppID) ||
-			(verdictApp != "" && run.AppID == verdictApp) || seen[run.CheckRunID] {
-			continue
+	for _, run := range distinctRuns(st) {
+		if run.SuiteID != "" && run.CheckRunID != 0 && contracts.GithubSuiteCanHold(run.AppID) && (verdictApp == "" || run.AppID != verdictApp) {
+			runs[run.SuiteID] = append(runs[run.SuiteID], run)
 		}
-		if held == nil {
-			count := st.runCount()
-			seen, held = make(map[checkRunID]bool, count), make([]Check, 0, count)
-		}
-		seen[run.CheckRunID] = true
-		held = append(held, run)
-		runs[run.SuiteID] = append(runs[run.SuiteID], &held[len(held)-1])
 	}
 	return runs
 }
@@ -261,13 +251,23 @@ func mergeNotes(merged *State, st State) {
 }
 
 func newestAttempt(st State, suiteID string) int {
-	var runs []Check
+	members := map[checkRunID]bool{}
+	var copies, noSuite []Check
 	for run := range st.eachRun() {
-		if run.SuiteID == suiteID {
-			runs = append(runs, run)
+		switch run.SuiteID {
+		case suiteID:
+			members[run.CheckRunID] = run.CheckRunID != 0
+			copies = append(copies, run)
+		case "":
+			noSuite = append(noSuite, run)
 		}
 	}
-	return newestAttemptOf(st, suiteID, pointersTo(runs))
+	for _, run := range noSuite {
+		if members[run.CheckRunID] {
+			copies = append(copies, run)
+		}
+	}
+	return newestAttemptOf(st, suiteID, joinedCopies(copies))
 }
 
 func newestAttemptOf(st State, suiteID string, runs []*Check) int {
@@ -286,6 +286,22 @@ func newestAttemptOf(st State, suiteID string, runs []*Check) int {
 
 func postedRun(run *Check) bool {
 	return run.AppID == contracts.GithubActionsAppID && contracts.GithubPostedRunURL(run.URL)
+}
+
+func knownJob(st State, run *Check) bool {
+	return placedAttempt(st, run) > 0 || contracts.GithubJobRunURL(run.URL, uint64(run.CheckRunID))
+}
+
+func mayBeJob(run *Check) bool {
+	return run.AppID == contracts.GithubActionsAppID && !postedRun(run)
+}
+
+func jobRun(st State, run *Check) bool {
+	return mayBeJob(run) && !unlinkedRun(st, run)
+}
+
+func unlinkedRun(st State, run *Check) bool {
+	return run.AppID == contracts.GithubActionsAppID && run.URL == "" && placedAttempt(st, run) == 0
 }
 
 func heldInAttempt(st State, suiteID string, n int, runs []*Check) int {

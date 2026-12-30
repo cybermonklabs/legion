@@ -21,7 +21,16 @@ The three share one module, which pins their dependency versions, and one image;
   A later attempt is complete only once its workflow run's end is on record and the suite's completion is not older, since that completion names no attempt and an earlier one's can arrive late.
   A completion up to 2 seconds older counts as its own where the end before is on record and differs (`completionMargin`), so that a small difference between GitHub's messages costs no read; it is not measured.
   A check run that a workflow posts belongs to no attempt, so no rerun replaces it.
-  A check run that its App or a workflow renamed is replaced once a newer run that was never renamed stands under each of its names, and until then it replaces no run: the record can hold both names at one time, and cannot say which is the last.
+  A renamed check run counts under its last name wherever the times of its stored copies show which one that is.
+  Where they do not, because it stands under two names with one time and one state, a completed copy lacks its end or a copy has no time, a report says only what holds for each name that can be the last.
+  A name that the times show to be earlier than another is not one of them.
+  A run that an App or a workflow posted then replaces no run, and is replaced once a newer run whose name is known stands under each of those names, of the same App and, for a run that a workflow posted, in the same suite.
+  A job that no rerun of its own workflow run replaced counts in the group of each of those names, with the start of its copy under that name: a group needs a job whose name is known to replace another, every start and every skip in it counts, and the job is replaced once its group is, under each name.
+  Such a run is unresolved where its results differ at one time, where a result other than its newest has no completion time and differs, and where a copy under another name has no time at all and another result or none, since that one can have come last.
+  The run-level view takes the App, the suite, the link, the attempt and the start of a run from all its stored copies together, since one copy can lack what another has, and they decide whether the run is a job or was posted.
+  A run whose App no copy has is a job where the record holds its attempt or its link is a job's.
+  A GitHub Actions run with no recorded link or attempt can be either, so it is unresolved, replaces no run and is not replaced, and no job of its suite and name replaces a job of another workflow run; a posted run whose suite no copy has replaces no run and is not replaced either.
+  Jobs whose suite no copy has share no attempt, since nothing says that they belong to one workflow run.
   Across workflow runs, a whole group replaces one of its name, file, and event if its newest attempt and jobs all started later, none is skipped or neutral, and neither suite lacks an attempt.
   A group beside a count of zero can be replaced too, once that count is its attempt's own end.
   Workflow run ids never order execution, and missing workflow facts alone ask for no GitHub read.
@@ -32,7 +41,7 @@ The three share one module, which pins their dependency versions, and one image;
   A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
   Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
-  A run recorded late that was already replaced settles the head once more, so a consumer that holds it learns that it was replaced.
+  A run recorded late that was already replaced, and a current one that a rename shows as replaced, settle the head once more, so a consumer that holds it learns that it was replaced.
   A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
   Existing record and payload bounds refuse overflow instead of truncating structured details; the payload bound is held on the encoded event at the write and again at the publication, since a record that an earlier build wrote was measured without its details.
   `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.

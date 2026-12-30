@@ -371,7 +371,7 @@ func (s State) snapshot() [sha256.Size]byte {
 
 func (s State) snapshotOf(view runView) [sha256.Size]byte {
 	h := sha256.New()
-	s.hashNames(h, supersededActionRuns(s, view))
+	s.hashNames(h, view.supersededActions)
 	hashCurrentRuns(h, s, view.runs)
 	var snapshot [sha256.Size]byte
 	h.Sum(snapshot[:0])
@@ -2074,11 +2074,11 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 func (check Check) placedBy(copied Check) Check {
 	check.AppID = cmp.Or(check.AppID, copied.AppID)
 	check.SuiteID = cmp.Or(check.SuiteID, copied.SuiteID)
+	check.URL = cmp.Or(check.URL, copied.URL)
+	check.RunAttempt = cmp.Or(check.RunAttempt, copied.RunAttempt)
 	if _, begun := startOf(&copied); begun {
 		check.StartedAt = cmp.Or(check.StartedAt, copied.StartedAt)
 	}
-	check.RunAttempt = cmp.Or(check.RunAttempt, copied.RunAttempt)
-	check.URL = cmp.Or(check.URL, copied.URL)
 	return check
 }
 

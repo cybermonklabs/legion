@@ -143,7 +143,7 @@ func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
 func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	t.Parallel()
 	checks := map[string]Check{
-		"actions": {CheckRunID: 1, Status: "completed", Conclusion: "success", AppID: "15368"},
+		"actions": {CheckRunID: 1, URL: "https://github.com/example-org/example-repo/actions/runs/70/job/1", Status: "completed", Conclusion: "success", AppID: "15368"},
 		"none":    {CheckRunID: 2, Status: "completed", Conclusion: "success"},
 		"zero":    {CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: "0"},
 		"padded":  {CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: "015368"},
