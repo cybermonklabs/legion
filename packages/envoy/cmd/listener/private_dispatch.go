@@ -24,7 +24,7 @@ func privateSubject(subject, origin string) string {
 
 func privateFrame(scope copyScope) (project string, verdict frameVerdict, private bool) {
 	subject := privateSubject(scope.subject, scope.origin)
-	if subject == "" {
+	if subject == "" || subject != "" {
 		return "", framePasses(), false
 	}
 	text := scope.text
