@@ -424,7 +424,7 @@ func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string
 func (r *outbox) ownerRuns(coming map[claim.Token]bool) func(claim.Token) bool {
 	return func(token claim.Token) bool {
 		held := r.supervisedClaim(token)
-		return record.WalkHolds(holdsRole(held), held.State, held.Session, coming[token] || held.ProjectReleased())
+		return record.WalkHolds(holdsRole(held) || held.State == supervise.StateFailed, held.State, held.Session, coming[token] || held.ProjectReleased())
 	}
 }
 
