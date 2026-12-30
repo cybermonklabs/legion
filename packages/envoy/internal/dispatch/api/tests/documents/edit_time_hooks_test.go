@@ -429,6 +429,8 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 		{
 			name: "a write of the other server",
 			meanwhile: func(t *testing.T, b between) {
+				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.documents)
+				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.second.documents)
 				response := apitest.DispatchRequest(t, b.rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+b.document.id+"/edits",
 					map[string]any{"ops": replaces("The third place.", written)}, "alice")
 				if response.Code != http.StatusOK {
@@ -464,8 +466,6 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			t.Parallel()
 			rig, rebuilds := newRebuildingEditRig(t)
 			document := rig.upload(t, "open.md", "# Open\n\nThe first place.\n\nThe second place.\n\nThe third place.\n")
-			apitest.RunDocumentRoomSync(t, rig.database, rig.documents)
-			apitest.RunDocumentRoomSync(t, rig.database, rig.second.documents)
 			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
 			testcleanup.Add(t, func() { page.CloseAndWait(t) })
 			var copies atomic.Int64
