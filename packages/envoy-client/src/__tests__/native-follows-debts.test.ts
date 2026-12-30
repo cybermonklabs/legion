@@ -7,12 +7,14 @@ import {
   hostList,
   knownMail,
   list,
+  nextList,
   pageEnded,
   remembered,
   saved,
   send,
   signed,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
@@ -23,12 +25,11 @@ import {
   isHostAsked,
   isRecoveryOpen,
   newFollows,
-  nextList,
   reconnect,
   retryList,
   signIn,
 } from "../native/follows";
-import { takeAnswer, wholeList } from "../native/list-answer";
+import { wholeList } from "../native/list-answer";
 import { askEndFailed, endAsk, saveNews } from "../native/list-save";
 import { queueNews } from "../native/session-news";
 
@@ -451,9 +452,9 @@ describe("rule 7: the mark stands until the list that waits for the host is save
   });
 });
 
-test("rule 7: list_too_large is no answer to take in for a call of ends alone, nor for the whole list", () => {
-  const ends = send(change(signedIn(), [unfollow("a", "A"), unfollow("b", "B")]));
-  expect(takeAnswer(ends.state, ends.call, "list_too_large", 0, () => 0)).toBe(ends.state);
+test("rule 7: list_too_large is no answer to take in for a call of one end alone, nor for the whole list", () => {
+  const end = send(change(signedIn(), [unfollow("a", "A")]));
+  expect(takeAnswer(end.state, end.call, "list_too_large", 0, () => 0)).toBe(end.state);
   const whole = send(forgotten(remembered(hostList(["T"]))));
   expect(takeAnswer(whole.state, whole.call, "list_too_large", 0, () => 0)).toBe(whole.state);
 });

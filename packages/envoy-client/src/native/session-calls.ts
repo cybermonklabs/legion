@@ -1,4 +1,4 @@
-import { endSent, isSignInOwed, nextList, retryList, startList } from "./follows";
+import { endSent, isListWanted, isSignInOwed, retryList, startList } from "./follows";
 import {
   handled,
   isPlaceNew,
@@ -51,7 +51,7 @@ export function callList(turn: Turn): void {
     for (const word of follows.changes.values()) later(turn, word.until);
     return;
   }
-  const { call, version, savedNews, signIn, debts, changes, ...request } = next.call;
+  const { call, version, savedNews, signIn, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);
@@ -140,7 +140,7 @@ function owed(state: Session): boolean {
 export function restLanes(turn: Turn): void {
   const { follows, mailbox, gapDemand, lanes } = turn.state;
   const wants = {
-    list: nextList(retryList(follows), Infinity) !== undefined,
+    list: isListWanted(follows),
     mail:
       isSignInOwed(follows) ||
       readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !==
