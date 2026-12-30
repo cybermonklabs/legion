@@ -208,11 +208,11 @@ function madePictures(host: object): MadePictures | undefined {
 
 function withoutImages(details: unknown): unknown {
   if (typeof details !== "object" || details === null) return details;
-  const { images, ...rest } = details as Record<string, unknown>;
+  const { images, ...rest } = details as { readonly images?: unknown; readonly xdev?: object };
   const kept = listedImages(details) === undefined ? details : rest;
   const inner = dispatchedDetails(details);
   if (inner === undefined) return kept;
-  return { ...kept, xdev: { ...(rest.xdev as object), inner: withoutImages(inner) } };
+  return { ...kept, xdev: { ...rest.xdev, inner: withoutImages(inner) } };
 }
 
 export function withoutMadePictures<Host extends object>(host: Host): Host {
