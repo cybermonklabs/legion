@@ -861,7 +861,11 @@ const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
 var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
 
-var OwnerEventForTest = Owner.Event
+func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
+	event := own.Event(actor)
+	event.Type, event.Payload = eventType, payload
+	return event
+}
 
 type OwnerForTest = Owner
 
