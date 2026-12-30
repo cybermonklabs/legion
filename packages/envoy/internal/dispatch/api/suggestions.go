@@ -190,6 +190,7 @@ type relatedInput struct {
 	record        bool
 	meaningBy     time.Time
 	embedding     *relatedEmbedding
+	read          *relatedLexemes
 	trees         bool
 	viewer        func(context.Context) (model.Viewer, error)
 }
@@ -296,6 +297,7 @@ type relatedStage struct {
 }
 
 type relatedPick struct {
+	read     *relatedLexemes
 	ready    chan struct{}
 	terms    relatedTerms
 	err      error
@@ -410,7 +412,7 @@ func (s *server) runRelatedCheck(
 	excluded := input.excluded()
 	clk := s.clock()
 	stagesStarted := clk.Now()
-	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
+	pick := &relatedPick{read: input.read, ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
 		var stage relatedStage
@@ -766,7 +768,14 @@ func (s *server) relatedKeywordSearch(
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	picked, err := s.pickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	read := pick.read
+	if !read.of(text, title) {
+		if read, err = readRelatedText(ctx, tx, text, title); err != nil {
+			pick.chose(relatedTerms{}, err)
+			return displaymodel.SearchResponse{}, err
+		}
+	}
+	picked, err := read.pick(ctx, tx, project, exclusion, model.Actor{}, viewer, dropUnheldTerms)
 	pick.chose(picked, err)
 	switch {
 	case err != nil:

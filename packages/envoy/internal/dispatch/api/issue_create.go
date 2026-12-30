@@ -795,6 +795,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		record:    true,
 		meaningBy: s.writeMeaningDeadline(committed, gateTook),
 		embedding: embedding,
+		read:      outcome.Read,
 	})
 	answeredAt := s.clock().Now()
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
@@ -886,6 +887,7 @@ type nearCopyOutcome struct {
 	// nil for a create the gate never ran for.
 	Check *nearCopyCheck
 	Step  accesslog.CreateStep
+	Read  *relatedLexemes
 }
 
 // runNearCopyGate runs the gate for a create by who, the creator, and settles every record of it at
@@ -908,7 +910,7 @@ func (s *server) runNearCopyGate(
 	switch {
 	case !gate.answered():
 		check.outcome, check.reason = nearCopyNotMade, gate.NotMade
-		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check, Step: step}
+		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check, Step: step, Read: gate.Read}
 		if force {
 			outcome.Forced = &model.ForcedCreate{Past: []string{}}
 		}
@@ -916,13 +918,13 @@ func (s *server) runNearCopyGate(
 	case len(refusals) == 0:
 		check.outcome = nearCopyPassed
 		if force {
-			return nearCopyOutcome{Check: check, Step: step}
+			return nearCopyOutcome{Check: check, Step: step, Read: gate.Read}
 		}
 		nudge := gate.nudge()
 		if nudge != nil {
 			check.outcome = nearCopyNudged
 		}
-		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check, Step: step}
+		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check, Step: step, Read: gate.Read}
 	case !force:
 		check.outcome = nearCopyRefused
 		return nearCopyOutcome{Refuse: refusals, Check: check, Step: step}
@@ -932,7 +934,7 @@ func (s *server) runNearCopyGate(
 	for _, candidate := range refusals {
 		past = append(past, candidate.Key)
 	}
-	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check, Step: step}
+	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check, Step: step, Read: gate.Read}
 }
 
 // unrecorded is the outcome of a refusal whose near_copy_checks row could not be written: a
