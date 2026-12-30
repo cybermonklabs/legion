@@ -25,11 +25,11 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 md:flex-nowrap md:gap-x-2.5">
+    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2.5 md:gap-x-2.5 md:gap-y-1">
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium md:flex-nowrap md:overflow-hidden ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2.5 text-xs leading-[18px] font-medium md:gap-y-1 ${pageQuietText}`}
       >
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}

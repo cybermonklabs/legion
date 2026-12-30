@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useContext, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { AuthenticatedUser } from "../../api/types";
@@ -13,6 +13,7 @@ import {
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
+import { ShellSearchContext } from "../shell/shell-navigation";
 
 export function IconRail({
   inboxCount,
@@ -28,6 +29,7 @@ export function IconRail({
   user: AuthenticatedUser;
 }): ReactNode {
   const rail = useRef<HTMLElement>(null);
+  const search = useContext(ShellSearchContext);
   useColumnSide(rail, true);
   return (
     <nav
@@ -43,6 +45,18 @@ export function IconRail({
       >
         <i aria-hidden="true" className={`block size-3 rounded-full ${iconRailAccentBg}`} />
       </Link>
+      {search === undefined ? null : (
+        <button
+          aria-expanded={search.open}
+          aria-haspopup="dialog"
+          aria-label="Search and actions"
+          className={`flex h-10 w-full shrink-0 items-center px-[18px] ${iconRailHoverBg} ${focusVisibleRing}`}
+          onClick={search.onOpen}
+          type="button"
+        >
+          {SEARCH_ICON}
+        </button>
+      )}
       <RailLink
         icon={INBOX_ICON}
         label={inboxCount === undefined || inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`}
@@ -143,3 +157,4 @@ const SETTINGS_ICON = icon(
   </>
 );
 const EXPAND_ICON = icon(<path d="M7 5l5 5-5 5" />);
+const SEARCH_ICON = icon(<path d="M8.75 3.5a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5ZM12.6 12.6l3.9 3.9" />);
