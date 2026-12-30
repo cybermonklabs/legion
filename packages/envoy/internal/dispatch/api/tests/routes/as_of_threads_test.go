@@ -852,34 +852,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	}
 }
 
-const deliveredPosts = `
-	with post as (
-		select gen_random_uuid() as id, gen_random_uuid() as message_id, g, $4 || case when $5 then '-' || g else '' end as session,
-			$3::timestamptz + g * interval '1 millisecond' as at,
-			case when $5 then '{"kind":"session","id":"another-author"}'::jsonb else '{"kind":"user","id":"alice"}'::jsonb end as author
-		from generate_series(1, $2::int) g
-	), commented as (
-		insert into comments (id, issue_key, author, body, created_at) select id, $1, author, 'A mention.', at from post
-	), mentioned as (
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
-		select id, 'session:' || session, 1, 'btw', session, 'sent', at from post
-	), sent as (
-		insert into messages (id, issue_key, author, body, target, created_at)
-		select message_id, $1, author, 'A message.', 'session:' || session, at from post
-	), attempted as (
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		select message_id, 1, 'btw', session, 'sent', at from post
-	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author, e.payload, false, at, at
-	from post cross join lateral (values
-		(1, 'comment.created', jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'body', 'A mention.', 'created_at', at)),
-		(2, 'comment.delivery', jsonb_build_object('comment_id', id, 'target', 'session:' || session, 'attempt', 1, 'delivery', 'btw',
-			'session_id', session, 'state', 'sent')),
-		(3, 'message.created', jsonb_build_object('id', message_id, 'issue_key', $1, 'author', author, 'body', 'A message.',
-			'target', 'session:' || session, 'created_at', at)),
-		(4, 'message.delivery', jsonb_build_object('message_id', message_id, 'target', 'session:' || session, 'attempt', 1, 'delivery', 'btw',
-			'session_id', session, 'state', 'sent'))) e(n, type, payload)`
+const deliveredPosts = apitest.DeliveredPosts
 
 // TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
@@ -935,25 +908,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
 
-const askedQuestions = `
-	with ask as (
-		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at,
-			jsonb_build_object('kind', 'session', 'id', $4::text) as author
-		from generate_series(1, $2::int) g
-	), answered as (
-		select id, jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', 'Yes.', 'at', at) as answer from ask where $5
-	), opened as (
-		insert into asks (id, issue_key, author, question, created_at, state, answer)
-		select id, $1, author, 'A question?', at, case when $5 then 'answered' else 'open' end, answer from ask left join answered using (id)
-	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author,
-		jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at) || e.state,
-		false, at, at
-	from ask left join answered using (id) cross join lateral (values
-		(1, 'ask.opened', jsonb_build_object('state', 'open')),
-		(2, 'ask.answered', jsonb_build_object('state', 'answered', 'answer', answer))) e(n, type, state)
-	where $5 or e.n = 1`
+const askedQuestions = apitest.AskedQuestions
 
 // TestTheOpenAsksAtACutBuildNoAskOfAnotherScope: the open asks of a project and of an agent at a
 // cut build none of the thousand more asks of another agent that are open at the cut in another
@@ -1226,7 +1181,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 
 // TestAReplyBlockAtACutIsLeftOut: no record gives at a cut the block a reply names. The block
 // index keeps no record of the blocks of a comment or a message at the cut, and no record gives a
-// part of an ask either (reason P, leaveOutAskParts), whether or not the ask changed after the
+// part of an ask either (reason P, asks.LeaveOutParts), whether or not the ask changed after the
 // cut (one ask answered after it, one not). So every route that shows a reply to such a block
 // leaves out the block's text and whether it is removed, and names both absent (reason E), for a
 // comment or a message edited after the cut and for a comment that was not. A read with display
@@ -1439,7 +1394,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 
 // TestAnAsksPartsAreLeftOutAtEveryCut: an ask's revision and the part ids of its options and of
 // its answer come from the block index now, and no record gives them at a cut. An answer at a cut
-// leaves them out and names them absent (reason P, leaveOutAskParts) for every ask, also for one
+// leaves them out and names them absent (reason P, asks.LeaveOutParts) for every ask, also for one
 // that did not change after the cut: an ask with options, one with no option, and one answered
 // before the cut. Each route that gives the ask leaves them out (its own read, the issue's ask
 // list, the issue read's open asks and the inbox), and so does each of its events in the issue's

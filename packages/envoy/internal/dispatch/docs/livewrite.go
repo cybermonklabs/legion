@@ -367,10 +367,20 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 	return loaded, err
 }
 
+func clientEndedLoad(ctx context.Context, err error) error {
+	if !errors.Is(err, context.Canceled) && store.ClientLeft(ctx, err) {
+		return fmt.Errorf("%w: %w", context.Canceled, err)
+	}
+	return err
+}
+
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	defer accesslog.EditOf(ctx).Load()()
 	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, clientEndedLoad(ctx, err)
+		}
 		if !blamesDocument(err) {
 			return nil, err
 		}
@@ -394,9 +404,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
-	if hook := s.commitHooks.afterColdForkDecoded.Load(); hook != nil {
-		(*hook)(write.artifactID)
-	}
+	s.commitHooks.coldForkDecoded(write.artifactID)
 	write.clientID = fork.ClientID()
 	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
 	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
@@ -580,7 +588,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			s.catchUps.request(write.artifactID, catchUpAsked)
 		}
 	}()
-	s.hooks.parkLiveWrite(s.logger, write.artifactID, PauseAfterCommit)
+	s.hooks.parkAfterCommit(s.logger, write.artifactID)
 	defer s.closeShadow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)
