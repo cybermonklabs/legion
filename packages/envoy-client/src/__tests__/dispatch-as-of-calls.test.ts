@@ -322,6 +322,7 @@ const TABLE: readonly TableRow[] = [
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
     ],
+    calledAtACutBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
@@ -520,6 +521,11 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references"], kind: "no history" },
+  {
+    routes: ["GET /api/v1/artifacts/{id}/reviews"],
+    kind: "no history",
+    calledAtThePresentBy: ["doc-read: --version"],
+  },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
@@ -853,6 +859,8 @@ function answerFor(
       }
       return NOT_FOUND();
     }
+    case "GET /api/v1/artifacts/{id}/reviews":
+      return DOCUMENTS.has(id) ? Response.json([]) : NOT_FOUND();
     case "GET /api/v1/artifacts/{id}/blocks":
       return answer(DOCUMENTS.get(id)?.blocks);
     case "GET /api/v1/issues/{key}/results":
