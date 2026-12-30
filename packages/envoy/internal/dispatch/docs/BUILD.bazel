@@ -815,6 +815,8 @@ go_test(
         "waits_on_person_test.go",
         "websocket_hooks_test.go",
         "websocket_test.go",
+        "window_listing_test.go",
+        "window_measure2_test.go",
         "window_membership_repair_test.go",
         "window_source_test.go",
         "workspace_room_test.go",
@@ -1168,4 +1170,26 @@ go_test_part(
 exports_files(
     ["schema_admission.go"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+go_test_part(
+    name = "docs_measure2_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestMeasurement2TheWholeRepair"]),
+        "-test.v",
+    ],
+    deadline = 3000,
+)
+
+go_test_part(
+    name = "docs_listing_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestMeasurement2TheListingAtProductionsCounts"]),
+        "-test.v",
+    ],
+    deadline = 3000,
 )
