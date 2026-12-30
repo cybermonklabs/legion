@@ -348,6 +348,10 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 - `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
   It may ask an `answer` between them.
+  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
+  Until then, change and delete nothing that its units used: the engine still looks at it for their records.
+  The next request alone does not show that moment, because it can have been on its way when you wrote `done`.
+  Count instead: when `run` request number R comes, the engine has taken at least the first R − `takes` of your `done` lines.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.

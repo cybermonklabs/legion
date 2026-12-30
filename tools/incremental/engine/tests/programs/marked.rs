@@ -27,6 +27,9 @@
 //!
 //! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
 //!
+//! A word `edits:<file>:<text>` writes that file when the plug-in hears its second request to run, and `edits-soon:` before it says
+//! that the unit of the first one ended.
+//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 
 use serde_json::{Value, json};
@@ -266,7 +269,8 @@ fn main() {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
     say(&json!({"plugin": hello}));
-    let mut late = Vec::new();
+    let edit = |kind| of(kind).for_each(|word| std::fs::write(&word[1], &word[2]).expect("a file"));
+    let (mut late, mut runs) = (Vec::new(), 0);
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -290,6 +294,11 @@ fn main() {
             };
             say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
             continue;
+        }
+        runs += 1;
+        // One request is open at most, so with this one the engine has taken the end of the first.
+        if runs == 2 {
+            edit("edits");
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
             let name = unit["unit"].as_str().expect("its name");
@@ -381,12 +390,19 @@ fn main() {
             if name == "skips" {
                 ran["outputs"] = json!({"word": {"text": "skip"}});
             }
+            // One whose plug-in names the file that it read, and leaves the answer to the engine.
+            if name == "named" {
+                ran["asked"] = json!([{"file": what}]);
+            }
             // One that knows of something that nobody can see.
             if name == "claims" {
                 (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));
             }
             if name == "doubts" {
                 ran["complete"] = json!("it asked a person");
+            }
+            if runs == 1 {
+                edit("edits-soon");
             }
             say(&json!({"ran": ran}));
         }

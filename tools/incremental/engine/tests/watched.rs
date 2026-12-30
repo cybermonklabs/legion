@@ -113,6 +113,27 @@ fn a_change_of_an_undeclared_file_or_variable_runs_what_used_it_and_nothing_else
     assert_eq!(project.ran(), NONE);
 }
 
+/// The engine has no more requests to run open than the plug-in's first line says. With one, the second request
+/// shows that the engine has taken the `done` of the first, and has looked for the last time at what that one's unit used. The
+/// plug-in names a file here and leaves the answer to the engine, which looks after the run.
+#[test]
+fn a_plug_in_may_change_what_a_unit_used_once_a_later_request_shows_that_its_end_was_taken() {
+    for (word, is_soon) in [("edits:a.txt:after", false), ("edits-soon:a.txt:after", true)] {
+        let project = Project::new(&["named=read:a.txt", "other=read:b.txt", word], &["--watch"]);
+        project.scratch.write("a.txt", "before");
+        project.scratch.write("b.txt", "one");
+        assert_eq!(project.ran(), ["named", "other"], "{word}");
+        let now = fs::read_to_string(project.scratch.path("a.txt")).unwrap();
+        assert_eq!(now, "after", "{word}: the plug-in changed it");
+        // The record is that of the content before, or there is none that counts.
+        project.scratch.write("a.txt", "before");
+        let again = project.run();
+        assert_eq!(again["named"].starts_with("kept"), !is_soon, "{word}: {again:?}");
+        project.scratch.write("a.txt", "after");
+        assert!(project.ran().contains(&"named".to_owned()), "{word}");
+    }
+}
+
 #[test]
 fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
     let mut project = Project::new(&["file=read:a.txt"], &[]);
