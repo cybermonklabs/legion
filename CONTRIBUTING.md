@@ -55,6 +55,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Run a named Go test yourself with [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md).
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
 
+- `Full CI` runs when a pull request is opened, reopened or marked ready for review, and not on each later push.
+  A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
+  To get it for a later head, convert the pull request to a draft and mark it ready for review again.
+
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.

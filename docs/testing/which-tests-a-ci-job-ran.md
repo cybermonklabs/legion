@@ -19,6 +19,7 @@ For a nonempty selection, both package checks require a complete Bazel event fil
 They reject `FLAKY` and retries even when the final attempt passed.
 The separate `Full CI` workflow has one job, not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+It runs when a pull request is opened, reopened or marked ready for review, so a later head has no `Full CI` result until the pull request becomes ready for review again.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
