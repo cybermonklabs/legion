@@ -335,7 +335,7 @@ func markHeadNotStored(err error) error {
 //     often, overtook before its write (the write judges the pull request again in its own
 //     transaction);
 //   - a close's evidence-fenced credit change (StoreHeadEvidence), or its held answer changing a
-//     stored open blocker's state or credit (api.liveFacts.markRefusedPullsUnread).
+//     stored open blocker's state or credit (core.liveFacts.markRefusedPullsUnread).
 //
 // These last four causes are marks: each takes the next number of pull_request_unread_marks as
 // the row's unread_marks, on a row that is unread already too. A read of GitHub takes the
