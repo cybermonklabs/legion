@@ -2272,6 +2272,7 @@ fn many_stamps_come_back_as_they_were_kept() {
         },
         content: number.is_multiple_of(2).then(|| digest(&number.to_le_bytes())),
         may: number as u8,
+        links: number << 3,
     };
     let path = |number: u64| match number {
         0 => PathBuf::from(OsString::from_vec(b"/a name \xff\n of bytes".to_vec())),
@@ -2410,7 +2411,10 @@ fn the_digests_of_a_run_go_only_to_a_plug_in_that_asks() {
     let stamp = Stamp { file: (1, 2), size: 1, mode: 0o100_644, changed: (3, 4), modified: (5, 6) };
     for asks in [false, true] {
         let scratch = Scratch::new();
-        let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
+        let read = HashMap::from([(
+            scratch.path("elsewhere"),
+            Known { stamp, content: Some(digest(b"1")), may: 0, links: 0 },
+        )]);
         let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
         let read = Stamps { files: read, ..Stamps::default() };
         let mut plugin = Reads { inner, asks, read, handed: Arc::default(), events: VecDeque::new() };
@@ -2437,7 +2441,8 @@ fn the_digests_of_a_run_go_only_to_a_plug_in_that_asks() {
 fn the_list_of_digests_is_empty_again_as_the_next_run_of_the_same_engine_begins() {
     let stamp = Stamp { file: (1, 2), size: 1, mode: 0o100_644, changed: (3, 4), modified: (5, 6) };
     let scratch = Scratch::new();
-    let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
+    let read =
+        HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0, links: 0 })]);
     let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     let read = Stamps { files: read, ..Stamps::default() };
     let handed: Arc<Mutex<Vec<ReadInRun>>> = Arc::default();

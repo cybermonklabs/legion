@@ -4453,7 +4453,15 @@ impl<'a> Engine<'a> {
                     back.push((name.clone(), at));
                     names.push(name);
                 }
-                Ok(false) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),
+                Ok(false) => {
+                    if let Some(object) = self.store.damaged_object() {
+                        let object = object.display();
+                        crate::aside::tell(&format!(
+                            "{unit}: its output {name} is not put back: the store's file {object} has other bytes than it had"
+                        ));
+                    }
+                    return Ok(Err(Ok(Some(Why::OutputLost(name)))));
+                }
                 Err(refused) => return Ok(Err(Err(Unplaced::put(&name, &refused.path, &refused.error)))),
             }
         }
@@ -5622,6 +5630,7 @@ impl<'a> Engine<'a> {
             // Where nobody took the times when the line came, the plug-in is in this process and says it now.
             let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(&ran.wrote()));
             let mut search = self.world.places().search();
+            self.store.copies_are(&ran.copies);
             for (name, output) in &ran.outputs {
                 let kept = self.keep(output, &mut search)?;
                 if let Some(path) = self.store.written_to().first()
@@ -5639,6 +5648,7 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
+            self.store.copies_are(&BTreeMap::new());
             if let Some(why) = self.holds_what_another_left(&unit, &outputs)
                 && !matches!(ran.complete, Complete::No(_))
             {

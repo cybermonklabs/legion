@@ -22,13 +22,14 @@ use memchr::memmem;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::hash::{BuildHasher as _, BuildHasherDefault};
 use std::io::{self, ErrorKind, Read, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -710,12 +711,21 @@ pub struct Known {
     pub content: Option<String>,
     /// What the user may do with it: a bit for each right to which the kernel said "yes" ([`right_bit`]).
     pub may: u8,
+    /// The most links that the file was seen with since it had this content, or 0 where nobody counted them. The one link
+    /// that is left once the others are removed says nothing of their removal, which moved the time of a change
+    /// ([`Stamp::holds`]): a cache whose objects are also in other places removes one of them.
+    pub links: u64,
 }
 
 impl Known {
     /// What was read of a file.
     pub fn content(stamp: Stamp, content: String) -> Self {
-        Self { stamp, content: Some(content), may: 0 }
+        Self { stamp, content: Some(content), may: 0, links: 0 }
+    }
+
+    /// Whether what was found out still holds for a file that has this stamp and so many links now ([`Stamp::holds`]).
+    pub fn holds(&self, now: &Stamp, links: u64) -> bool {
+        self.stamp.holds(now, links.max(self.links))
     }
 }
 
@@ -2405,11 +2415,12 @@ impl World {
             && let Ok((there, _)) = self.looked(&at, true)
             && there.is_file()
             && let stamp = Stamp::of(&there)
-            && let Some(known) = self.seen.borrow().files.get(&at).filter(|known| known.stamp == stamp)
-            && let Some(seen) = &known.content
+            && let Some(seen) = self
+                .still_known(&at, &stamp, there.nlink(), |known| known.content.as_deref().map(|seen| seen == content))
+            && let Some(is) = seen
         {
             self.see_first(&stamp, there.nlink());
-            return Ok(seen == content);
+            return Ok(is);
         }
         match self.answer(&self.question(output, content)) {
             Some(Answer::Found(found)) if found == content => return Ok(true),
@@ -2471,6 +2482,30 @@ impl World {
         self.known(path, &there, looked, read, is_made_up)
     }
 
+    /// What `take` takes of what was found out about the file at this path, where that still holds for a file with this stamp
+    /// and so many links ([`Known::holds`]). Where only the time of a change moved, what was found out is kept with this stamp
+    /// and the most links from now on, and what the user may do with it is not: another access list moves that time too.
+    fn still_known<T>(&self, path: &Path, stamp: &Stamp, links: u64, take: impl FnOnce(&Known) -> T) -> Option<T> {
+        {
+            let seen = self.seen.borrow();
+            let known = seen.files.get(path)?;
+            if known.stamp == *stamp && known.links >= links {
+                return Some(take(known));
+            }
+            if !known.holds(stamp, links) {
+                return None;
+            }
+        }
+        let mut seen = self.seen.borrow_mut();
+        let known = seen.files.get_mut(path)?;
+        if known.stamp != *stamp {
+            (known.stamp, known.may) = (*stamp, 0);
+        }
+        known.links = known.links.max(links);
+        self.learned.set(true);
+        Some(take(known))
+    }
+
     /// The content of the file at this path, which a look at the time `looked` found `there`: what was seen of it where its
     /// stamp is the same, else what `read` gives, which is kept for later looks where it is of that same stamp. `read` says too
     /// whether somebody had the file open for writing. Then it is kept for this run alone, so each run reads the file until one
@@ -2486,11 +2521,13 @@ impl World {
         let stamp = Stamp::of(there);
         self.see_first(&stamp, there.nlink());
         let mut may = 0;
-        if let Some(known) = self.seen.borrow().files.get(path).filter(|known| known.stamp == stamp) {
-            if let Some(content) = &known.content {
-                return Ok(content.clone());
+        if let Some((seen, known_may)) =
+            self.still_known(path, &stamp, there.nlink(), |known| (known.content.clone(), known.may))
+        {
+            if let Some(content) = seen {
+                return Ok(content);
             }
-            may = known.may;
+            may = known_may;
         }
         let is_good = |held: &&Held| {
             held.stamp == stamp && self.shares.get() && (!self.is_after.get() || held.moves == self.moves.get())
@@ -2520,7 +2557,7 @@ impl World {
                 && began.checked_sub(once.at).is_some_and(|it| it >= AGAIN_MS)
         };
         if holds == Holds::Yes || holds == Holds::Again && seen.once.get(path).is_some_and(is_the_same_again) {
-            let known = Known { may, ..Known::content(stamp, content.clone()) };
+            let known = Known { may, links: there.nlink(), ..Known::content(stamp, content.clone()) };
             seen.once.remove(path);
             seen.files.insert(path.to_owned(), known);
             self.learned.set(true);
@@ -2554,9 +2591,12 @@ impl World {
         let is_same = || fs::metadata(path).is_ok_and(|there| Stamp::of(&there) == stamp);
         if matches!(&answer, Answer::Found(text) if text == "yes") && tells && is_same() {
             let mut seen = self.seen.borrow_mut();
-            let fresh = Known { stamp, content: None, may: 0 };
+            let fresh = Known { stamp, content: None, may: 0, links: there.nlink() };
             let known = seen.files.entry(path.to_owned()).or_insert_with(|| fresh.clone());
-            if known.stamp != stamp {
+            if known.stamp != stamp && known.holds(&stamp, there.nlink()) {
+                // What was read holds, and no right: another access list moves the time of a change too.
+                (known.stamp, known.may, known.links) = (stamp, 0, known.links.max(there.nlink()));
+            } else if known.stamp != stamp {
                 *known = fresh;
             }
             known.may |= bit;
@@ -2928,6 +2968,128 @@ pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> i
     reading(path, || {
         let (file, is_written_to) = open(path)?;
         Ok((copy_from(file, Some(to), see)?, is_written_to))
+    })
+}
+
+/// What [`take_in_beside`] found of the host's file.
+pub enum Beside {
+    /// It can't be kept, and nothing was read.
+    Not,
+    /// It had other bytes, or it changed while it was read, or it could not be linked: the file is to be copied, and `see` saw
+    /// each part of it once by then.
+    Other,
+    /// It had the same bytes. It is the object with this digest, or `scratch` is another name of it now.
+    Same {
+        /// The digest.
+        digest: String,
+        /// Whether somebody has the file of the output open for writing.
+        is_written_to: bool,
+        /// Whether `scratch` is another name of it, which goes in place of the object.
+        at_scratch: bool,
+        /// Its stamp and links once it is the object, where only the link moved its time of a change.
+        checked: Option<(Stamp, u64)>,
+    },
+}
+
+/// As [`take_in`], where the host says that the file at `beside` has the same bytes: in place of a copy, each part is compared
+/// with that file. It counts only where it is no link, nobody may write it, it is this user's on the file system of `objects`,
+/// and where its open handle shows the same stamp before the read and after: a write moves its times. Where it is the same,
+/// and is not the object of that digest in `objects` already, `scratch` becomes another name of it. Where it is that object
+/// already, its time of a change moves, as a new name's would: a collection takes the age of a file with several names from
+/// it, and this run names the object in a record only later.
+///
+/// All of this is done with files that are open in the thread that reads ([`reading`]): another one has none of them.
+pub fn take_in_beside(
+    path: &Path,
+    beside: &Path,
+    objects: &Path,
+    scratch: &Path,
+    see: &mut (dyn FnMut(&[u8]) + Send),
+) -> io::Result<Beside> {
+    thread_local! {
+        static PARTS: Cell<(Vec<u8>, Vec<u8>)> = const { Cell::new((Vec::new(), Vec::new())) };
+    }
+    reading(path, move || {
+        let Some((mut other, before)) = open_beside(beside, fs::metadata(objects)?.dev()) else {
+            return Ok(Beside::Not);
+        };
+        let (mut file, is_written_to) = open(path)?;
+        if file.metadata()?.size() != before.size {
+            return Ok(Beside::Not);
+        }
+        if IS_COUNTED.load(Ordering::Relaxed) {
+            READ.lock().unwrap_or_else(PoisonError::into_inner).push(beside.to_owned());
+        }
+        let (mut part, mut theirs) = PARTS.take();
+        part.resize(1 << 17, 0);
+        theirs.resize(1 << 17, 0);
+        let mut hash = Sha256::new();
+        let mut is_same = true;
+        loop {
+            let size = file.read(&mut part)?;
+            if size == 0 {
+                break;
+            }
+            profile::bytes(Class::Hash, size);
+            hash.update(&part[..size]);
+            see(&part[..size]);
+            is_same = is_same && other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size];
+        }
+        PARTS.set((part, theirs));
+        if !(is_same && matches!(other.read(&mut [0]), Ok(0)) && Stamp::of(&other.metadata()?) == before) {
+            return Ok(Beside::Other);
+        }
+        let digest = hex(hash);
+        let is_it = |there: Metadata| (there.dev(), there.ino()) == before.file;
+        let at_scratch = !fs::symlink_metadata(objects.join(&digest)).is_ok_and(is_it);
+        let is_named = if at_scratch {
+            link_open(&other, scratch)
+        } else {
+            // Its mode as it is: that moves its time of a change.
+            other.metadata().and_then(|there| other.set_permissions(there.permissions()))
+        };
+        if is_named.is_err() {
+            return Ok(Beside::Other);
+        }
+        let now = other.metadata()?;
+        let checked = before.holds(&Stamp::of(&now), now.nlink()).then(|| (Stamp::of(&now), now.nlink()));
+        Ok(Beside::Same { digest, is_written_to, at_scratch, checked })
+    })
+}
+
+/// The file at this path, open, and its stamp, where the store can keep it ([`take_in_beside`]).
+fn open_beside(path: &Path, device: u64) -> Option<(File, Stamp)> {
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let there = file.metadata().ok()?;
+    let fits = there.is_file()
+        && there.mode() & 0o222 == 0
+        && there.dev() == device
+        && there.uid() == unsafe { libc::geteuid() };
+    fits.then(|| (file, Stamp::of(&there)))
+}
+
+/// Makes `to` another name of this open file, where nothing is at `to`. It names the file itself and not a path to it, which
+/// can lead to another file by then: by the files that this thread has open, which can be others than those of the process.
+fn link_open(file: &File, to: &Path) -> io::Result<()> {
+    let from = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd())).map_err(io::Error::other)?;
+    let to = CString::new(to.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    let follows = libc::AT_SYMLINK_FOLLOW;
+    match unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), follows) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Whether the file at this path has the content with this digest: its stamp after a whole read where it is, with its links
+/// then. Its open handle has to show the same stamp before the read and after it, and not a look at the path, which can lead
+/// to another file by then.
+pub fn check(path: &Path, digest: &str) -> io::Result<Option<(Stamp, u64)>> {
+    reading(path, || {
+        let file = File::open(path)?;
+        let before = Stamp::of(&file.metadata()?);
+        let found = copy_from(file.try_clone()?, None, &mut |_| {})?;
+        let after = file.metadata()?;
+        Ok((found == digest && Stamp::of(&after) == before).then(|| (before, after.nlink())))
     })
 }
 
@@ -3868,7 +4030,7 @@ mod tests {
             fs::create_dir_all(&root).unwrap();
             fs::write(&at, "1").unwrap();
             mode(0o644);
-            let known = Known { stamp: Stamp::of(&fs::metadata(&at).unwrap()), content: None, may };
+            let known = Known { stamp: Stamp::of(&fs::metadata(&at).unwrap()), content: None, may, links: 0 };
             std::thread::sleep(2 * TICK);
             change();
             let world = World::new(&root);
@@ -3956,7 +4118,7 @@ mod tests {
         let world = World::new("nowhere");
         let stamp = Stamp::of(&fs::metadata("/").unwrap());
         let files = |all: &[(&str, u8)]| {
-            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
+            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may, links: 0 });
             all.iter().map(known).collect()
         };
         world.remember(Stamps {

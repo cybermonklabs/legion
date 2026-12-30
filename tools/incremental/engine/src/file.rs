@@ -47,7 +47,7 @@ const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
-const STAMPS: &str = "incremental stamps 3";
+const STAMPS: &str = "incremental stamps 4";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
 /// record in, or that made one look better than it was.
@@ -1083,10 +1083,11 @@ pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     to.text(&stamps.whose);
     to.count(stamps.files.len());
     // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
-    for (path, Known { stamp, content, may }) in &stamps.files {
+    for (path, Known { stamp, content, may, links }) in &stamps.files {
         write_stamp(&mut to, path, stamp);
         to.maybe(content.as_ref(), |to, content| to.text(content));
         to.0.push(*may);
+        to.number(*links);
     }
     to.count(stamps.once.len());
     for (path, ReadOnce { stamp, content, at }) in &stamps.once {
@@ -1107,13 +1108,15 @@ fn write_stamp(to: &mut Writer, path: &Path, stamp: &Stamp) {
     }
 }
 
-/// Reads a file of stamps.
+/// Reads a file of stamps. Only this version is read: two older layouts had one name, so a file of any older version is
+/// refused, and the store takes it as none (each file is read once more).
 pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
     let mut from = Reader::open(STAMPS, None, bytes)?;
     let whose = from.string();
     let files = from.all(|from| {
         let (path, stamp) = read_stamp(from)?;
-        Some((path, Known { stamp, content: from.maybe(Reader::string)?, may: from.byte()? }))
+        let (content, may, links) = (from.maybe(Reader::string)?, from.byte()?, from.number()?);
+        Some((path, Known { stamp, content, may, links }))
     });
     let once = from.all(|from| {
         let (path, stamp) = read_stamp(from)?;
@@ -1131,4 +1134,55 @@ fn read_stamp(from: &mut Reader) -> Option<(PathBuf, Stamp)> {
     let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
     let (changed, modified) = (time()?, time()?);
     Some((path, Stamp { file, size, mode, changed, modified }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stamps in one of the older layouts: "2" (files), "3" with the files read once, "3" with the links of each file.
+    fn write_older(stamps: &Stamps, version: &str, with_once: bool, with_links: bool) -> Vec<u8> {
+        let mut to = Writer::default();
+        to.text(&stamps.whose);
+        to.count(stamps.files.len());
+        for (path, Known { stamp, content, may, links }) in &stamps.files {
+            write_stamp(&mut to, path, stamp);
+            to.maybe(content.as_ref(), |to, content| to.text(content));
+            to.0.push(*may);
+            if with_links {
+                to.number(*links);
+            }
+        }
+        if with_once {
+            to.count(stamps.once.len());
+            for (path, ReadOnce { stamp, content, at }) in &stamps.once {
+                write_stamp(&mut to, path, stamp);
+                to.text(content);
+                to.number(*at);
+            }
+        }
+        to.finish(version).1
+    }
+
+    #[test]
+    fn stamps_of_an_older_version_are_refused_whatever_their_layout() {
+        let stamp = Stamp { file: (1, 2), size: 3, mode: 0o100_444, changed: (4, 5), modified: (6, 7) };
+        let known = Known { stamp, content: Some("file 00".to_owned()), may: 1, links: 9 };
+        let once = ReadOnce { stamp, content: "file 01".to_owned(), at: 8 };
+        let stamps = Stamps {
+            files: [(PathBuf::from("/a"), known)].into(),
+            whose: "me".to_owned(),
+            once: [(PathBuf::from("/b"), once)].into(),
+        };
+        let older = [
+            ("incremental stamps 2", false, false),
+            ("incremental stamps 3", true, false),
+            ("incremental stamps 3", false, true),
+        ];
+        for (version, with_once, with_links) in older {
+            let bytes = write_older(&stamps, version, with_once, with_links);
+            assert!(read_stamps(&bytes).is_err(), "{version}, once {with_once}, links {with_links} was read");
+        }
+        assert_eq!(read_stamps(&write_stamps(&stamps)).unwrap(), stamps);
+    }
 }

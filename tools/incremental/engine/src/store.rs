@@ -19,7 +19,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileExt as _, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -251,7 +251,14 @@ pub struct Store {
     forgotten: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
-    checked: RefCell<HashSet<String>>,
+    /// Each object that this process found to have its content ([`world::check`]), by its digest: the stamp that it had then,
+    /// and the most links since. It is checked again where what is there now does not hold that ([`world::Stamp::holds`]).
+    checked: RefCell<HashMap<String, (world::Stamp, u64)>>,
+    /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
+    /// ([`Store::copies_are`]).
+    copies: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// The object that the last [`Store::restore`] found damaged, where it did.
+    object_damaged: RefCell<Option<PathBuf>>,
     used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
     /// What [`Store::most_runs`] found.
@@ -327,6 +334,8 @@ impl Store {
             forgotten: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
+            copies: RefCell::default(),
+            object_damaged: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
             runs: Cell::default(),
@@ -362,6 +371,8 @@ impl Store {
         self.used.get_mut().clear();
         self.written_to.get_mut().clear();
         self.checked.get_mut().clear();
+        self.copies.get_mut().clear();
+        self.object_damaged.get_mut().take();
         *self.withdrawn.get_mut() = Rc::default();
         self.runs.set(None);
         self.stamps_in = None;
@@ -1030,21 +1041,42 @@ impl Store {
         matches!(kind, Kind::File | Kind::Program).then(|| self.object_of_any(digest)).filter(|object| object.exists())
     }
 
-    /// Where the store has a file with this content, if it has one that is as it was.
+    /// Where the store has a file with this content, if it has one that is as it was. One that this process found so is not
+    /// read again while what is there holds what it saw then.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
         if matches!(kind, Kind::Tree | Kind::Link) {
             return None;
         }
         let object = self.object_of_any(digest);
-        if !object.exists() {
-            return None;
-        }
-        if !self.checked.borrow().contains(digest) {
-            world::copy(&object, None).ok().filter(|now| now == digest)?;
-            self.checked.borrow_mut().insert(digest.to_owned());
+        let there = fs::metadata(&object).ok()?;
+        if !self.is_checked(digest, &there) {
+            let checked = world::check(&object, digest).ok().flatten()?;
+            self.checked.borrow_mut().insert(digest.to_owned(), checked);
         }
         Some(object)
+    }
+
+    /// Whether this process found the object with this digest to have its content, and what a look finds there now holds
+    /// what it saw then ([`world::Stamp::holds`]).
+    fn is_checked(&self, digest: &str, there: &fs::Metadata) -> bool {
+        let mut checked = self.checked.borrow_mut();
+        let Some((stamp, links)) = checked.get_mut(digest) else { return false };
+        let now = world::Stamp::of(there);
+        *links = there.nlink().max(*links);
+        if !stamp.holds(&now, *links) {
+            return false;
+        }
+        *stamp = now;
+        true
+    }
+
+    /// Takes that the host has a file with the same bytes as each of these files of the outputs that are kept now, by their
+    /// whole paths ([`crate::message::Ran::copies`]), in place of those that it named before.
+    pub fn copies_are(&self, copies: &BTreeMap<PathBuf, PathBuf>) {
+        let mut ours = self.copies.borrow_mut();
+        ours.clear();
+        ours.extend(copies.iter().map(|(path, copy)| (path.clone(), copy.clone())));
     }
 
     /// The output with this name of each good run that has a record here, with its unit and the file of the store that has its
@@ -1129,6 +1161,11 @@ impl Store {
     }
 
     fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
+        if let Object::File(path) = object
+            && let Some(digest) = self.put_beside(path, search)?
+        {
+            return Ok(digest);
+        }
         let scratch = self.scratch();
         let digest = match object {
             Object::File(path) => {
@@ -1149,12 +1186,37 @@ impl Store {
         Ok(digest)
     }
 
+    /// Keeps the file of the host's that it says has the same bytes as the one at `path` ([`Store::copies_are`]) as the object,
+    /// in place of a copy, where that is so ([`world::take_in_beside`]): both are one file then, and nothing is written. An
+    /// object with that digest that is another file goes, as it would for a copy. Gives `None` where the host named no such
+    /// file or it can't be kept, and the caller copies.
+    fn put_beside(&self, path: &Path, search: &mut Search) -> io::Result<Option<String>> {
+        let Some(beside) = self.copies.borrow().get(path).cloned() else { return Ok(None) };
+        let scratch = self.scratch();
+        search.begin();
+        let taken =
+            world::take_in_beside(path, &beside, &self.dir.join("objects"), &scratch, &mut |part| search.part(part))?;
+        let world::Beside::Same { digest, is_written_to, at_scratch, checked } = taken else { return Ok(None) };
+        if at_scratch {
+            fs::rename(&scratch, self.object(&digest))?;
+        }
+        if is_written_to {
+            self.written_to.borrow_mut().push(path.to_owned());
+        }
+        if let Some(checked) = checked {
+            self.checked.borrow_mut().insert(digest.clone(), checked);
+        }
+        Ok(Some(digest))
+    }
+
     /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;
-    /// nothing is changed then. `Refused` where the system refused a step in the project, with the path that it names.
+    /// nothing is changed then, and [`Store::damaged_object`] names an object that is there with other bytes. `Refused` where
+    /// the system refused a step in the project, with the path that it names.
     /// A directory that stands at the path is removed only with `dir_goes`, which the caller gives where it is the
     /// unit's own ([`crate::engine::Engine::dir_is_its_own`]); else it stays, with all that is in it, and the refusal
     /// says `EISDIR`, as an open of a directory does.
     pub fn restore(&self, content: &str, path: &Path, dir_goes: bool) -> Result<std::result::Result<bool, Refused>> {
+        self.object_damaged.borrow_mut().take();
         let Some(parent) = path.parent() else {
             let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
             return Ok(Err(Refused { path: path.to_owned(), error }));
@@ -1176,6 +1238,12 @@ impl Store {
         }
         remove(&note_of(&self.halves(), &beside))?;
         Ok(restored)
+    }
+
+    /// The object that the last [`Store::restore`] found with other bytes than its digest says, where it found one: something
+    /// wrote to it, through another name of the file, say.
+    pub fn damaged_object(&self) -> Option<PathBuf> {
+        self.object_damaged.borrow_mut().take()
     }
 
     /// Whether the store has the object of this content, without a look at what is in it. A link needs none.
@@ -1405,10 +1473,14 @@ impl Store {
             let same = world::copy(&object, Some(path)).map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
+            if !same {
+                *self.object_damaged.borrow_mut() = Some(object);
+            }
             return Ok(same);
         }
         let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
+            *self.object_damaged.borrow_mut() = Some(object);
             return Ok(false);
         };
         fs::create_dir(path).map_err(at)?;
@@ -1708,8 +1780,8 @@ impl Store {
             remove(&self.dir.join(part))?;
         }
         let records = self.take_out(&goes)?;
-        let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
-        self.sweep("scratch", |_, written| written < day)?;
+        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
+        self.sweep_shared("scratch", |_, written| written < day)?;
         Ok(Collected { records, objects })
     }
 
@@ -1949,12 +2021,26 @@ impl Store {
         Ok(())
     }
 
-    fn sweep(&self, part: &str, mut goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
+    fn sweep(&self, part: &str, goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
+        self.sweep_by(part, fs::Metadata::modified, goes)
+    }
+
+    /// As [`Store::sweep`], for `objects` and `scratch`, where a file can be one that the host has too ([`written_or_named`]).
+    fn sweep_shared(&self, part: &str, goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
+        self.sweep_by(part, written_or_named, goes)
+    }
+
+    fn sweep_by(
+        &self,
+        part: &str,
+        age: fn(&fs::Metadata) -> io::Result<SystemTime>,
+        mut goes: impl FnMut(&str, SystemTime) -> bool,
+    ) -> Result<usize> {
         let dir = self.dir.join(part);
         let mut count = 0;
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let entry = entry.on(dir.display())?;
-            let written = match entry.metadata().and_then(|there| there.modified()) {
+            let written = match entry.metadata().and_then(|there| age(&there)) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 written => written.on(entry.path().display())?,
             };
@@ -1965,6 +2051,21 @@ impl Store {
         }
         Ok(count)
     }
+}
+
+/// When a file of `objects` or `scratch` was written, for its age: the later of its time of a modification and its time of a
+/// change where it has other names. A run that keeps a host's file as the object ([`Store::put_beside`]) gives it a name here,
+/// which moves only its time of a change, however long ago the host wrote it, and names it in a record only later. A file of
+/// the store's own has one name, and its time of a modification says when the store wrote it, also in a store that was copied
+/// with its times. Another name or a change of its mode only makes a file younger: it goes later, never earlier.
+fn written_or_named(there: &fs::Metadata) -> io::Result<SystemTime> {
+    let written = there.modified()?;
+    if there.nlink() < 2 {
+        return Ok(written);
+    }
+    let seconds = u64::try_from(there.ctime()).unwrap_or(0);
+    let changed = SystemTime::UNIX_EPOCH + Duration::new(seconds, u32::try_from(there.ctime_nsec()).unwrap_or(0));
+    Ok(written.max(changed))
 }
 
 /// The name of the file that has a record.
