@@ -16,6 +16,7 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { HeadActsContext } from "./head-acts";
+import { PANE_TIGHT_ICON } from "./pane-head-tight";
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -121,7 +122,7 @@ export function AskMoreMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={name}
-        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/askhead:pointer-fine:px-1`}
+        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/askhead:pointer-fine:px-1 ${PANE_TIGHT_ICON}`}
         data-ask-more=""
         onClick={(event) => {
           if (!open) event.currentTarget.focus({ preventScroll: true });

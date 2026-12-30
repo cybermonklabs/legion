@@ -16,6 +16,7 @@ import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice, KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { PANE_TIGHT_ICON } from "./pane-head-tight";
 import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
@@ -32,7 +33,7 @@ export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
 
 function SnoozedUntil({ until }: { until: string }): ReactNode {
   return (
-    <span className="@max-[36rem]/askhead:sr-only">
+    <span className="@max-[36rem]/askhead:sr-only @max-[72rem]/panehead:sr-only">
       {isIndefinite(until) ? (
         "Snoozed until you clear it"
       ) : (
@@ -90,16 +91,21 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={look === "design" ? dsGhostTrigger : badgeSelectTrigger}
+        triggerClassName={
+          look === "design" ? `${dsGhostTrigger} ${PANE_TIGHT_ICON}` : badgeSelectTrigger
+        }
         triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
-            <span aria-hidden="true" className="max-md:sr-only @max-[40rem]/askhead:sr-only">
+            <span
+              aria-hidden="true"
+              className="max-md:sr-only @max-[40rem]/askhead:sr-only @max-[51rem]/panehead:sr-only"
+            >
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden" />
+            <ChevronDownIcon className="max-md:hidden @max-[37rem]/panehead:hidden" />
           </span>
         ) : (
           <span
@@ -200,7 +206,7 @@ export function SnoozeControl({
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
             look === "design"
-              ? dsGhostControl
+              ? `${dsGhostControl} ${PANE_TIGHT_ICON}`
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
           {...heldPress(held, () => write.submit(null))}
@@ -212,7 +218,9 @@ export function SnoozeControl({
           ) : null}
           <span
             className={
-              look === "design" ? "max-md:sr-only @max-[40rem]/askhead:sr-only" : undefined
+              look === "design"
+                ? "max-md:sr-only @max-[40rem]/askhead:sr-only @max-[51rem]/panehead:sr-only"
+                : undefined
             }
           >
             {pendingLabel ?? "Un-snooze"}

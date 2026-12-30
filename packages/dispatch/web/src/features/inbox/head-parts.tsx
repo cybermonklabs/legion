@@ -32,6 +32,7 @@ import { AskMoreMenu } from "./head-more";
 import { HeadStepControls } from "./head-steps";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { PANE_TIGHT_ICON } from "./pane-head-tight";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
@@ -423,9 +424,15 @@ function Snooze({
         </RefusalHost.Provider>
       ) : (
         // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
-        <button aria-disabled="true" className={dsGhostControl} type="button">
-          <ClockIcon className="hidden max-md:block @max-[40rem]/askhead:block" />
-          <span className="max-md:sr-only @max-[40rem]/askhead:sr-only">Snooze</span>
+        <button
+          aria-disabled="true"
+          className={`${dsGhostControl} ${PANE_TIGHT_ICON}`}
+          type="button"
+        >
+          <ClockIcon className="hidden max-md:block @max-[40rem]/askhead:block @max-[51rem]/panehead:block" />
+          <span className="max-md:sr-only @max-[40rem]/askhead:sr-only @max-[51rem]/panehead:sr-only">
+            Snooze
+          </span>
         </button>
       )}
     </span>
@@ -494,8 +501,8 @@ export function HeadControlsPlace({
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
-          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${place}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1 ${place}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -503,7 +510,7 @@ export function HeadControlsPlace({
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-mx-2 md:@max-[26rem]/askhead:-mr-1"
+          className="inline-flex shrink-0 md:-mx-2 md:@max-[26rem]/askhead:-mr-1 md:@max-[37rem]/panehead:-mr-1"
           data-ask-head-priority=""
           data-ask-priority=""
         >
@@ -522,7 +529,7 @@ export function HeadControlsPlace({
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
       {status === undefined ? null : (
         <span
-          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1"
+          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1 @max-[37rem]/panehead:gap-1"
           data-ask-head-status=""
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
@@ -553,8 +560,8 @@ export function HeadControlsPlace({
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
-            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1"
         }
       >
         {assign === undefined ? null : (

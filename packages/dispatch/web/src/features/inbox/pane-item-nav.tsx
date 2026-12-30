@@ -20,6 +20,7 @@ import {
   type HeadSteps,
 } from "./head-parts";
 import { widestKind } from "./kind-fit";
+import { PANE_HEAD_CONTAINER } from "./pane-head-tight";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 export const PaneItemNavContext = createContext<HeadSteps | null>(null);
@@ -200,7 +201,7 @@ export function PaneItemHead({
     <div
       className={
         oneLine
-          ? `${STUCK_LINE} @container/askhead grid grid-cols-[minmax(0,1fr)_auto] gap-x-2`
+          ? `${STUCK_LINE} ${steps === null ? "@container/askhead" : PANE_HEAD_CONTAINER} grid grid-cols-[minmax(0,1fr)_auto] gap-x-2`
           : "contents"
       }
       data-ask-card-actions=""

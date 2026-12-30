@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { dsGhostControl } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import type { HeadSteps } from "./head-parts";
+import { PANE_TIGHT_ICON } from "./pane-head-tight";
 import { ItemStepButtons } from "./phone-controls";
 
 function ListShape({ hidden }: { hidden: boolean }): ReactNode {
@@ -36,7 +37,7 @@ function ListToggle({ list }: { list: HeadSteps["list"] }): ReactNode {
     // biome-ignore lint/plugin/native-control: the pane head's ghost control (dsGhostControl: 28 px tall, 36 px on a coarse pointer), drawn as the head's other controls are, with its own list shape; the design IconButton draws a bordered square sized by the window's width, takes no className and has no list shape
     <button
       aria-label={name}
-      className={dsGhostControl}
+      className={`${dsGhostControl} ${PANE_TIGHT_ICON}`}
       data-inbox-list-toggle=""
       onClick={list.onToggle}
       title={tooltips ? name : undefined}

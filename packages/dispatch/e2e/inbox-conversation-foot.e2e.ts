@@ -1110,8 +1110,10 @@ test("at 1440 px the head's one line stays at the top of the pane with the issue
 const SHARE_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
 const SHARE_WIDTHS = [1024, 1280, 1440, 1728, 1920] as const;
+const SHARE_EDGES = [591, 593, 815, 817, 1023, 1025, 1151, 1153] as const;
 
 interface ShareItem {
+  readonly ask?: string;
   readonly card: string;
   readonly name: string;
   readonly row: string;
@@ -1152,14 +1154,24 @@ async function seedShares(): Promise<ShareItem[]> {
   );
   await snoozeAsk(snoozed.id, "9999-12-31T00:00:00.000Z");
   return [
-    { card: `article[data-ask-card="${approval.id}"]`, name: "an approval", row: approval.id },
+    {
+      ask: approval.id,
+      card: `article[data-ask-card="${approval.id}"]`,
+      name: "an approval",
+      row: approval.id,
+    },
     {
       card: `article[data-ask-card="${snoozed.id}"]`,
       name: "an approval snoozed until cleared",
       row: snoozed.id,
     },
-    { card: `article[data-ask-card="${question.id}"]`, name: "a question", row: question.id },
-    { card: "article", name: "a question's thread", row: replyRowId(asked.id) },
+    {
+      ask: question.id,
+      card: `article[data-ask-card="${question.id}"]`,
+      name: "a question",
+      row: question.id,
+    },
+    { ask: asked.id, card: "article", name: "a question's thread", row: replyRowId(asked.id) },
     {
       card: `article[data-inbox-thread-card="${thread}"]`,
       name: "a comment thread",
@@ -1168,8 +1180,28 @@ async function seedShares(): Promise<ShareItem[]> {
   ];
 }
 
-// SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254 seeded, then each head read at five widths with the list shown and hidden.
-test("from 1024 to 1920 px the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread and a comment thread", async ({
+async function shareOf(head: Locator): Promise<{ head: number; share: number }> {
+  const read = await head.evaluate((root) => ({
+    head: root.getBoundingClientRect().width,
+    issue: root.querySelector("[data-ask-head-issue]")?.getBoundingClientRect().width ?? 0,
+  }));
+  return { head: read.head, share: Math.round((read.issue / read.head) * 1000) / 1000 };
+}
+
+async function headOf(page: Page, card: Locator, width: number): Promise<number> {
+  for (let tries = 0; tries < 4; tries++) {
+    const { head } = await shareOf(headLine(card));
+    if (Math.abs(head - width) < 0.5) return head;
+    const viewport = page.viewportSize();
+    if (viewport === null) throw new Error("the page has no viewport");
+    await page.setViewportSize({ height: viewport.height, width: viewport.width + width - head });
+    await twoFrames(page);
+  }
+  return (await shareOf(headLine(card))).head;
+}
+
+// SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254 seeded, then each head read at five widths with the list shown and hidden, and at 1 px on each side of 37, 51, 64 and 72 rem, open and snoozed.
+test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 72 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread and a comment thread, and for the first, third and fourth snoozed too", async ({
   page,
 }, testInfo) => {
   const items = await seedShares();
@@ -1197,18 +1229,42 @@ test("from 1024 to 1920 px the key and title of INFRA-10253 take at least 30 % o
         }
         await twoFrames(page);
         await expectOneLine(page, card, what);
-        const read = await head.evaluate((root) => ({
-          head: root.getBoundingClientRect().width,
-          issue: root.querySelector("[data-ask-head-issue]")?.getBoundingClientRect().width ?? 0,
-        }));
+        const read = await shareOf(head);
         shares[`${width} px, list ${list}, ${item.name}, head ${Math.round(read.head)} px`] =
-          Math.round((read.issue / read.head) * 1000) / 1000;
+          read.share;
         if (list === "shown") {
           await head.getByRole("button", { exact: true, name: "Hide the list" }).click();
         }
       }
     }
   }
+  const atTheEdges = async (shown: readonly ShareItem[], state: string) => {
+    for (const item of shown) {
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await page.goto(`${INBOX}&${new URLSearchParams({ item: item.row })}`);
+      const card = inboxPane(page).locator(item.card).first();
+      await expect(
+        headLine(card).getByRole("button", { exact: true, name: "Hide the list" }),
+        `${item.name}${state}: the list button`
+      ).toBeVisible();
+      for (const width of SHARE_EDGES) {
+        const what = `${item.name}${state}, head ${width} px, the list shown`;
+        expect(Math.round(await headOf(page, card, width)), `${what}: the head's width`).toBe(
+          width
+        );
+        await expectOneLine(page, card, what);
+        shares[`head ${width} px, list shown, ${item.name}${state}`] = (
+          await shareOf(headLine(card))
+        ).share;
+      }
+    }
+  };
+  await atTheEdges(items, "");
+  const snoozable = items.filter((item) => item.ask !== undefined);
+  for (const { ask } of snoozable) {
+    if (ask !== undefined) await snoozeAsk(ask, "9999-12-31T00:00:00.000Z");
+  }
+  await atTheEdges(snoozable, ", snoozed until cleared");
   await recordNumbers(testInfo, shares, "title-share");
   for (const [at, share] of Object.entries(shares)) {
     expect.soft(share, `${at}: the key and title's share of the head`).toBeGreaterThanOrEqual(0.3);
