@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -570,7 +571,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 	}
 	steps := maps.Clone(chosen)
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	for _, route := range table {
 		if route.Version != core.ApiV1ForTest || route.Method == http.MethodGet {
 			continue

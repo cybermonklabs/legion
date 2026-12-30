@@ -49,23 +49,25 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		apitest.RequireTaken(t, "the comment of the token that names the private project", comment(apitest.NamingToken, private)(), http.StatusCreated)
 	})
 
-	t.Run("createIssue: an issue filed into the private project", func(t *testing.T) {
-		create := func(token, project, title string) func() *httptest.ResponseRecorder {
-			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, token, http.MethodPost, "/api/v1/issues", map[string]any{
-					"project": project, "title": title, "spec": "# Spec", "force": true,
-				})
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("createIssue: an issue filed into the private project at "+path, func(t *testing.T) {
+			create := func(token, project, title string) func() *httptest.ResponseRecorder {
+				return func() *httptest.ResponseRecorder {
+					return rig.Send(t, token, http.MethodPost, path, map[string]any{
+						"project": project, "title": title, "spec": "# Spec", "force": true,
+					})
+				}
 			}
-		}
-		for _, title := range []string{"Filed into another project", ""} {
-			rig.RefusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
-				create(apitest.ScopedToken, apitest.PrivateTestProject, title), create(apitest.ScopedToken, apitest.MissingProject, title))
-		}
-		created := create(apitest.NamingToken, apitest.PrivateTestProject, "Filed into another project")()
-		if issue := apitest.CreatedIssue(t, "the create of the token that names the private project", created); issue.Project != apitest.PrivateTestProject {
-			t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, apitest.PrivateTestProject)
-		}
-	})
+			for _, title := range []string{"Filed into another project", ""} {
+				rig.RefusedAsMissing(t, []string{private}, http.StatusNotFound, "NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
+					create(apitest.ScopedToken, apitest.PrivateTestProject, title), create(apitest.ScopedToken, apitest.MissingProject, title))
+			}
+			created := create(apitest.NamingToken, apitest.PrivateTestProject, "Filed into another project")()
+			if issue := apitest.CreatedIssue(t, "the create of the token that names the private project", created); issue.Project != apitest.PrivateTestProject {
+				t.Fatalf("the create made %s of project %s, want an issue of %s", issue.Key, issue.Project, apitest.PrivateTestProject)
+			}
+		})
+	}
 
 	t.Run("readIssueCreate: an import of a reference that the private project holds", func(t *testing.T) {
 		importInto := func(token, project string) func() *httptest.ResponseRecorder {

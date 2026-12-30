@@ -4,8 +4,6 @@ package access_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const sessionMoveWatch = "system:serviceaccount:workspaces:move-watch"
+const sessionMoveWatch = apitest.SessionMoveWatch
 
 // Only the watch's own projected token, for Dispatch's audience, from the issuer its entry pins,
 // under the exact subject listed, consumes a session move, and on the consume route alone. A token
@@ -128,11 +126,6 @@ func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testi
 	}
 }
 
-func moveProofHash(proof string) string {
-	sum := sha256.Sum256([]byte(proof))
-	return hex.EncodeToString(sum[:])
-}
-
 func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 	t.Parallel()
 	const current = "first-sessions-current-proof"
@@ -141,10 +134,10 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 		status, registryStatus             int
 		keyless                            bool
 	}{
-		{name: "another session on the same key", proof: "second-sessions-proof", hash: moveProofHash(current), code: "NOT_AUTHOR", status: 403},
-		{name: "current registration", proof: current, hash: moveProofHash(current), status: 201},
-		{name: "old proof after re-registration", proof: current, hash: moveProofHash("new-proof"), code: "NOT_AUTHOR", status: 403},
-		{name: "missing proof", hash: moveProofHash(current), code: "NOT_AUTHOR", status: 403},
+		{name: "another session on the same key", proof: "second-sessions-proof", hash: apitest.MoveProofHash(current), code: "NOT_AUTHOR", status: 403},
+		{name: "current registration", proof: current, hash: apitest.MoveProofHash(current), status: 201},
+		{name: "old proof after re-registration", proof: current, hash: apitest.MoveProofHash("new-proof"), code: "NOT_AUTHOR", status: 403},
+		{name: "missing proof", hash: apitest.MoveProofHash(current), code: "NOT_AUTHOR", status: 403},
 		{name: "missing hash", proof: current, code: "NOT_AUTHOR", status: 403},
 		{name: "keyless person", proof: current, keyless: true, code: "NOT_AUTHOR", status: 403},
 		{name: "keyless service", proof: current, principal: "service:build-runner", keyless: true, code: "SESSION_MOVE_NON_PERSON", status: 403},
@@ -652,7 +645,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 				}
 				core.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": row.registered,
-					"proof_hash": moveProofHash(proof),
+					"proof_hash": apitest.MoveProofHash(proof),
 				})
 			}))
 			testcleanup.Add(t, listener.Close)
@@ -718,7 +711,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 			}
 			delete(answer, "state")
 			answer["registration_principal"] = "person:" + apitest.BrokerTestPerson
-			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, moveProofHash(proof)
+			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, apitest.MoveProofHash(proof)
 		}
 		core.WriteJSON(w, http.StatusOK, answer)
 	}))

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -294,7 +295,7 @@ var tourRefusals = map[string][]tourRefusal{
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTour(t).Walking(table)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 	contract := testserver.NewTourContract(t)
 	steps := testserver.TourSteps()
 	first := map[string]testserver.TourStep{}
