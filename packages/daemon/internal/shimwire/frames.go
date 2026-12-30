@@ -348,9 +348,13 @@ type LauncherExit struct {
 const LauncherExitSetupFailed = -2
 const LauncherExitMissingCheckout = -3
 
+// LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
+// saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
 type LauncherState struct {
-	Child    *LauncherChild `json:"child,omitempty"`
-	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Child                *LauncherChild `json:"child,omitempty"`
+	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
+	UnsentReports        int            `json:"unsentReports,omitempty"`
+	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
 }
 
 type LauncherStart struct {
