@@ -1,8 +1,9 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
+import { type FocusEvent, type ReactNode, useId, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { focusGoesTo } from "../../components/press-focus";
 import { pageHairBorder } from "../../theme/classes";
 import {
   pageInkText,
@@ -248,6 +249,7 @@ export function WaitingList({
   page: DashboardPage;
   viewer: string | undefined;
 }): ReactNode {
+  const listId = useId();
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
   return (
@@ -272,7 +274,7 @@ export function WaitingList({
           {EMPTY_STATE_LINES.dashboard}
         </p>
       ) : (
-        <ol className="space-y-3">
+        <ol className="space-y-3" id={listId}>
           {shown.map((item) => (
             <li
               className={`rounded-xl border p-3 ${pageHairBorder}`}
@@ -289,6 +291,7 @@ export function WaitingList({
           className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
           onClick={onMore}
           type="button"
+          {...focusGoesTo(`#${CSS.escape(listId)} > :nth-child(${shown.length + 1})`)}
           {...pageChrome}
         >
           {DASHBOARD_WORDS.next_five}

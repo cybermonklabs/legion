@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
+import { focusGoesTo } from "../../../components/press-focus";
 import {
   focusVisibleRing,
   pageInkText,
@@ -109,6 +110,7 @@ export function RecordEntry({
               data-entry-edit={post.id}
               onClick={onEdit}
               type="button"
+              {...focusGoesTo(`[data-thread-edit="${CSS.escape(post.id)}"] textarea`)}
               {...pageChrome}
             >
               {CONTROL_LABELS.edit}

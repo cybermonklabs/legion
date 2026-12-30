@@ -7,6 +7,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
+import { focusGoesTo } from "../../components/press-focus";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -454,6 +455,7 @@ export function ThreadCard({
         data-comment-edit={comment.id}
         onClick={() => setEditingId(comment.id)}
         variant="link"
+        {...focusGoesTo(`[data-comment-editor="${CSS.escape(comment.id)}"] textarea`)}
       >
         Edit
       </Button>

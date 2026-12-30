@@ -148,7 +148,7 @@ const ACTS_AT_ONCE = [
   "[role='radio']",
 ].join(", ");
 
-function isIdle(control: HTMLElement): boolean {
+export function isIdle(control: HTMLElement): boolean {
   return !takesText(control) && !control.matches(ACTS_AT_ONCE);
 }
 
@@ -174,7 +174,8 @@ function stopAt(part: HTMLElement): void {
 function walkBackInRegion(
   element: Element,
   around: RegionPlace,
-  way = wayBackOfError.get(element)
+  way = wayBackOfError.get(element),
+  accept: (control: HTMLElement) => boolean = () => true
 ): HTMLElement | null {
   const { region, spots } = around;
   if (!present(region)) return null;
@@ -183,7 +184,7 @@ function walkBackInRegion(
   const back = walkBack(drawn, index, atPlaceOf(rowsIn(spots), region));
   const part = way === undefined ? region : partOf(spots, region);
   let landed: HTMLElement | null = null;
-  if (way === undefined) landed = landFirstInSight(back);
+  if (way === undefined) landed = landFirstInSight(back.filter(accept));
   else if (way === "search") {
     const inPart = [...back, ...drawn.slice(index)].filter((control) => part.contains(control));
     landed = landFirstInSight(inPart.filter(isIdle)) ?? landFirstInSight(back.filter(isIdle));
@@ -197,7 +198,7 @@ function walkBackInRegion(
 export function returnFromPlaceOf(
   opener: HTMLElement,
   { partOnly = false }: { partOnly?: boolean } = {}
-): () => void {
+): (accept?: (control: HTMLElement) => boolean) => void {
   const places: RegionPlace[] = [];
   for (
     let element: HTMLElement | null = opener.parentElement;
@@ -208,10 +209,10 @@ export function returnFromPlaceOf(
     const place = regionPlaceOf(element, opener);
     if (place !== null) places.push(place);
   }
-  return () => {
+  return (accept) => {
     for (const place of places) {
       if (!present(place.region)) continue;
-      walkBackInRegion(opener, place, partOnly ? "part" : wayBackOfError.get(opener));
+      walkBackInRegion(opener, place, partOnly ? "part" : wayBackOfError.get(opener), accept);
       return;
     }
   };
@@ -453,7 +454,7 @@ function drawnIn(region: Element): HTMLElement[] {
   );
 }
 
-function present(region: Element): boolean {
+export function present(region: Element): boolean {
   return region.isConnected && rendered(region);
 }
 
@@ -1109,6 +1110,20 @@ function lastFocusedStands(): boolean {
   if (lastFocused === null) return false;
   const { control } = lastFocused;
   return control.isConnected && !control.matches(":disabled") && rendered(control);
+}
+
+export function controlOfPress(event: Event): HTMLElement | null {
+  if (!isPress(event)) return null;
+  if (event instanceof KeyboardEvent && LONE_MODIFIERS[event.key] === true) return null;
+  const { activeElement } = document;
+  return activeElement instanceof HTMLElement && lastFocused?.control === activeElement
+    ? activeElement
+    : null;
+}
+
+export function focusWentWith(control?: Element): boolean {
+  if (lastFocused === null || lastFocused.endsWithPress || lastFocusedStands()) return false;
+  return focusLost() && (control === undefined || lastFocused.control === control);
 }
 
 export function focusGoesWithPlace(): boolean {

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
 import { drawnInProgress } from "../../components/list/status-glyph";
+import { focusGoesTo } from "../../components/press-focus";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -168,6 +169,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
           className={`rounded-lg border px-3 py-1 text-xs font-medium ${pageLineBorder} ${pageMutedText}`}
           onClick={() => setPages((count) => count + 1)}
           type="button"
+          {...focusGoesTo(`#${CSS.escape(id)} > :nth-child(${shown.length + 1})`)}
           {...pageChrome}
         >
           {`${DASHBOARD_WORDS.next_twenty} · `}

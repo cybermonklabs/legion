@@ -48,6 +48,7 @@ import {
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import { focusGoesTo, useFocusAfterPress } from "./components/press-focus";
 import { RETRYING } from "./components/QueryError";
 import { type ButtonRead, useReadButton } from "./components/read-button";
 import {
@@ -991,6 +992,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (continuesExpired) return;
     focusPageMain(mainRef.current);
   }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
+  useFocusAfterPress(mainRef);
 
   const navigation = (
     <NavigationContents
@@ -1170,6 +1172,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
             className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
+            {...focusGoesTo('[aria-label="Hide sidebar"]')}
           >
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <button
@@ -1185,6 +1188,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <aside
             aria-label="Navigation"
             className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
+            {...focusGoesTo('[aria-label="Show sidebar"]')}
           >
             {}
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}

@@ -1144,13 +1144,22 @@ export function MentionComposer({
   const discardPrompt = (
     <ComposerDiscardQuestion
       confirming={confirmingDiscard}
-      onDiscard={discard}
+      onDiscard={() => {
+        lastFocusedField.current?.focus();
+        discard();
+      }}
       onKeep={() => {
         setConfirmingDiscard(false);
         lastFocusedField.current?.focus();
       }}
     />
   );
+  const intoField =
+    <Args extends unknown[]>(take: (...args: Args) => void) =>
+    (...args: Args) => {
+      field.current?.textarea()?.focus({ preventScroll: true });
+      take(...args);
+    };
   const keptOffers = (
     <ComposerKeptOffers
       answers={answers}
@@ -1169,10 +1178,10 @@ export function MentionComposer({
         }
         dropOffered();
       }}
-      onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
-      onTakeGone={takeAway}
+      onTakeChanged={newerRead && keptEdit !== "unchecked" ? intoField(takeChanged) : undefined}
+      onTakeGone={intoField(takeAway)}
       refusedKind={refusedKind}
-      takeOffered={takeOffered}
+      takeOffered={intoField(takeOffered)}
     />
   );
   const statementLook = outline?.statements;
@@ -1857,6 +1866,7 @@ function renderComposerAskOptionRow(
       </div>
       <button
         aria-label={`Remove option ${index + 1}`}
+        data-acts-at-once=""
         className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
         onClick={() =>
           askFields.setAskOptions((current) =>

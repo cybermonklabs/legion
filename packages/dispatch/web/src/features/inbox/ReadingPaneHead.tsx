@@ -11,6 +11,7 @@ import type {
 } from "../../api/types";
 import { PriorityControl } from "../../components/list/priority";
 import { approvalPillClassName } from "../../components/Pill";
+import { focusGoesTo } from "../../components/press-focus";
 import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
@@ -35,6 +36,7 @@ import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, threadReferenceRoute } from "./list-row";
 import { artifactQueryOptions } from "./PaneDocument";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { gateLineState, gateLineWords } from "./RowMarks";
 import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
@@ -253,6 +255,7 @@ export function ReadingPaneHead({
             slots?.closeMenu();
           }}
           type="button"
+          {...focusGoesTo(PANE_SCROLLER_SELECTOR)}
         >
           Skip to the answer
         </button>
@@ -265,6 +268,7 @@ export function ReadingPaneHead({
             slots?.closeMenu();
           }}
           type="button"
+          {...focusGoesTo(PANE_SCROLLER_SELECTOR)}
         >
           Next change
         </button>

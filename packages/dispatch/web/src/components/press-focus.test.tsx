@@ -1,0 +1,260 @@
+import { expect, test } from "bun:test";
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useRef, useState } from "react";
+import { Link, MemoryRouter } from "react-router-dom";
+
+import { disarm } from "../__tests__/armed-press";
+import { afterFrameAndTasks } from "../__tests__/frames";
+import { ARM_ON_PRESS, pressOfWrite, pressWriteOut, useFocusLossOwner } from "./focus-place";
+import { focusGoesTo, useFocusAfterPress } from "./press-focus";
+
+function Shell({ aside, children }: { aside?: ReactNode; children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useFocusAfterPress(main);
+  return (
+    <>
+      {aside}
+      <main ref={main} tabIndex={-1}>
+        {children}
+      </main>
+    </>
+  );
+}
+
+function shell(children: ReactNode, aside?: ReactNode) {
+  return render(
+    <MemoryRouter>
+      <Shell aside={aside}>{children}</Shell>
+    </MemoryRouter>
+  );
+}
+
+function button(name: string): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+async function settled(): Promise<void> {
+  await act(async () => {
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+  });
+}
+
+function Leaving({ onLeave, ...attributes }: { onLeave?: () => void }): ReactNode {
+  const [gone, setGone] = useState(false);
+  if (gone) return null;
+  return (
+    <button
+      onClick={() => {
+        setGone(true);
+        onLeave?.();
+      }}
+      type="button"
+      {...attributes}
+    >
+      Leave
+    </button>
+  );
+}
+
+test("a key that takes its own button away gives the focus to the control before it", async () => {
+  shell(
+    <>
+      <button type="button">Before</button>
+      <Leaving />
+      <button data-acts-at-once="" type="button">
+        Discard
+      </button>
+    </>
+  );
+  button("Leave").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(button("Discard")).toHaveFocus();
+});
+
+test("a click passes over a control at which the reader's next key would act at once", async () => {
+  shell(
+    <>
+      <button type="button">Before</button>
+      <Leaving />
+      <button data-acts-at-once="" type="button">
+        Discard
+      </button>
+    </>
+  );
+  await userEvent.click(button("Leave"));
+  await settled();
+  expect(button("Before")).toHaveFocus();
+});
+
+test("a click whose region holds only controls that act at once gives the focus to the region", async () => {
+  shell(
+    <>
+      <button data-acts-at-once="" type="button">
+        Discard
+      </button>
+      <Leaving />
+    </>
+  );
+  await userEvent.click(button("Leave"));
+  await settled();
+  expect(screen.getByRole("main")).toHaveFocus();
+});
+
+function Rail(): ReactNode {
+  const [shown, setShown] = useState(true);
+  return shown ? (
+    <aside {...focusGoesTo("#show-rail")}>
+      <button onClick={() => setShown(false)} type="button">
+        Hide
+      </button>
+    </aside>
+  ) : (
+    <aside>
+      <button id="show-rail" type="button">
+        Show
+      </button>
+    </aside>
+  );
+}
+
+test("a region that leaves with its button gives the focus to the control it names", async () => {
+  shell(<button type="button">Page</button>, <Rail />);
+  button("Hide").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(button("Show")).toHaveFocus();
+});
+
+test("a region that leaves and names no control gives the focus to the main part", async () => {
+  function Notice(): ReactNode {
+    const [shown, setShown] = useState(true);
+    return shown ? (
+      <section>
+        <button onClick={() => setShown(false)} type="button">
+          Dismiss
+        </button>
+      </section>
+    ) : null;
+  }
+  shell(<button type="button">Page</button>, <Notice />);
+  button("Dismiss").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(screen.getByRole("main")).toHaveFocus();
+});
+
+test("a region that arms each press still hands the focus on when its button leaves without a write", async () => {
+  shell(
+    <div {...ARM_ON_PRESS}>
+      <button type="button">Before</button>
+      <Leaving />
+    </div>
+  );
+  button("Leave").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(button("Before")).toHaveFocus();
+});
+
+test("a button that leaves while its write is out is left to the write's own landing", async () => {
+  let written = () => {};
+  shell(
+    <div {...ARM_ON_PRESS}>
+      <button type="button">Before</button>
+      <Leaving
+        onLeave={() => {
+          written = pressWriteOut(pressOfWrite());
+        }}
+      />
+    </div>
+  );
+  button("Leave").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(document.body).toHaveFocus();
+  written();
+  await disarm();
+});
+
+test("a part that takes the loss of its own control goes first", async () => {
+  let asked = 0;
+  function Part(): ReactNode {
+    const part = useRef<HTMLDivElement>(null);
+    useFocusLossOwner(part, () => {
+      asked += 1;
+      return true;
+    });
+    return (
+      <div ref={part}>
+        <button type="button">Before</button>
+        <Leaving />
+      </div>
+    );
+  }
+  shell(<Part />);
+  button("Leave").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(asked).toBe(1);
+  expect(document.body).toHaveFocus();
+});
+
+test("the focus the reader moved before the button left stays where it is", async () => {
+  shell(
+    <>
+      <button type="button">Before</button>
+      <Leaving />
+      <button type="button">Elsewhere</button>
+    </>
+  );
+  button("Leave").focus();
+  await userEvent.keyboard("{Enter}");
+  button("Elsewhere").focus();
+  await settled();
+  expect(button("Elsewhere")).toHaveFocus();
+});
+
+test("a button that somebody else takes away after the reader's press moves no focus", async () => {
+  let take = () => {};
+  function Shared(): ReactNode {
+    const [gone, setGone] = useState(false);
+    take = () => setGone(true);
+    return gone ? null : <button type="button">Shared</button>;
+  }
+  shell(
+    <>
+      <button type="button">Before</button>
+      <Shared />
+    </>
+  );
+  button("Shared").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  act(() => take());
+  await settled();
+  expect(document.body).toHaveFocus();
+});
+
+test("a link that leaves with a move inside the page gives the focus to the main part", async () => {
+  function Parts(): ReactNode {
+    const [part, setPart] = useState("first");
+    return (
+      <>
+        <button type="button">Before</button>
+        {part === "first" ? (
+          <Link onClick={() => setPart("second")} to="?part=second">
+            Second part
+          </Link>
+        ) : null}
+      </>
+    );
+  }
+  shell(<Parts />);
+  screen.getByRole("link", { name: "Second part" }).focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(screen.getByRole("main")).toHaveFocus();
+});
