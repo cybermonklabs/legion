@@ -13,6 +13,7 @@ import (
 )
 
 func TestCampaignReadsTheCatalogPairFromTheStore(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	failedAt, partialAt, badAt, fellAt, oldestAt := testCatalogNewer.Add(10*time.Minute), testCatalogNewer.Add(-20*time.Minute), testCatalogNewer.Add(-40*time.Minute),
 		testCatalogNewer.Add(-55*time.Minute), testCatalogNewer.Add(-2*time.Hour)
@@ -68,6 +69,7 @@ func TestCampaignReadsTheCatalogPairFromTheStore(t *testing.T) {
 }
 
 func TestTheStoreReadTakesThePairADirectoryOfTheSameSnapshotsGives(t *testing.T) {
+	t.Parallel()
 	at := func(ago int) time.Time { return testCatalogNewer.Add(-time.Duration(ago) * time.Minute) }
 	snapshots := []catalogSnapshot{testCatalogSnapshotAt(at(10), 30), testCatalogSnapshotAt(at(20), 40), testCatalogSnapshotAt(at(75), 35),
 		testCatalogSnapshotAt(at(78), 10), testCatalogSnapshotAt(at(200), 5)}
@@ -99,6 +101,7 @@ func TestTheStoreReadTakesThePairADirectoryOfTheSameSnapshotsGives(t *testing.T)
 }
 
 func TestCampaignStartsNoCountedWaveWithoutAUsablePair(t *testing.T) {
+	t.Parallel()
 	failed := testCatalogSnapshotAt(testCatalogNewer, 40)
 	failed.Complete = false
 	partial := testCatalogSnapshotAt(testCatalogOlder, 10)
@@ -126,6 +129,7 @@ func TestCampaignStartsNoCountedWaveWithoutAUsablePair(t *testing.T) {
 		}, []string{catalogTestFileName(agedOlderAt), "more than 7 days"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			c.change(tc)
 			err := tc.run(tc.start...)
@@ -151,6 +155,7 @@ func TestCampaignStartsNoCountedWaveWithoutAUsablePair(t *testing.T) {
 }
 
 func TestCampaignDryRunWithNoUsablePairRunsOnSeedSizes(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	failed := testCatalogSnapshotAt(testCatalogNewer, 40)
 	failed.Complete = false
@@ -184,6 +189,7 @@ func TestCampaignDryRunWithNoUsablePairRunsOnSeedSizes(t *testing.T) {
 }
 
 func TestCampaignRefusesAProfileMadeFromAnotherPair(t *testing.T) {
+	t.Parallel()
 	other := &neighbourSnapshotRef{StartedAt: testCatalogNewer.Add(-3 * time.Hour), SHA256: strings.Repeat("e", 64)}
 	for _, c := range []struct {
 		name    string
@@ -206,6 +212,7 @@ func TestCampaignRefusesAProfileMadeFromAnotherPair(t *testing.T) {
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			older, newer := testCatalogPairRefs(t, argAfter(tc.start, "-catalog-snapshots"))
 			writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), c.profile(older, newer))
@@ -230,6 +237,7 @@ func TestCampaignRefusesAProfileMadeFromAnotherPair(t *testing.T) {
 }
 
 func TestCampaignKeepsThePairOutOfEveryJobAndTheFilesToAttach(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.store.put(t, "catalog/", testCatalogPair()...)
 	tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")

@@ -13,6 +13,7 @@ import (
 )
 
 func TestCampaignMakesARunWithNoRoomForItsStoreInTimeLateForWantOfAPlace(t *testing.T) {
+	t.Parallel()
 	slow := []string{"slow"}
 	tc := newTestCampaign(t, map[string][]string{"alone-32/first": slow, "large-48/first": slow, "n4-48-inrow/first": slow, "ep-32-cache/first": slow, "shared-64/first": slow})
 	testTightRoom(tc)
@@ -41,6 +42,7 @@ func TestCampaignMakesARunWithNoRoomForItsStoreInTimeLateForWantOfAPlace(t *test
 }
 
 func TestCampaignStartsASecondRunWhileAShapeAtItsPriceIsLate(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"fail"}})
 	tc.cluster.frozenBefore = map[string]time.Duration{tableCopyAPrime: 25 * time.Hour}
 	made, inrowLate := false, false
@@ -67,6 +69,7 @@ func TestCampaignStartsASecondRunWhileAShapeAtItsPriceIsLate(t *testing.T) {
 }
 
 func TestCampaignStartsARunOnlyWhereItsLeastStoreFitsTheRoom(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		room  func(*testCampaign)
@@ -78,6 +81,7 @@ func TestCampaignStartsARunOnlyWhereItsLeastStoreFitsTheRoom(t *testing.T) {
 		}, 2052 * testGiB},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			c.room(tc)
 			most := 0.0
@@ -99,6 +103,7 @@ func TestCampaignStartsARunOnlyWhereItsLeastStoreFitsTheRoom(t *testing.T) {
 }
 
 func TestCampaignSaysBeforeStepFourThatARunTakesLessThanItsFullStore(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	testTightRoom(tc)
 	tc.start = append(tc.start, "-cold-read-rate", "7.5e8")
@@ -148,6 +153,7 @@ func TestCampaignSaysBeforeStepFourThatARunTakesLessThanItsFullStore(t *testing.
 }
 
 func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	const quota = 4800 * testGiB
 	tc.cluster.storage, tc.cluster.otherUsed = quota, 300*testGiB

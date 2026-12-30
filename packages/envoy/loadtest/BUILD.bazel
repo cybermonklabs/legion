@@ -2785,7 +2785,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    shard_count = 4,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2845,7 +2848,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    shard_count = 6,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2869,7 +2875,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    shard_count = 3,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2915,7 +2924,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    shard_count = 2,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2937,7 +2949,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    shard_count = 4,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2962,8 +2977,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
     shard_count = 4,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -2990,11 +3007,14 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     data = [
         "run.go",
         "testdata/run-minutes/warmup.json",
     ],  # keep
     embed = [":loadtest_lib"],
+    shard_count = 3,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3017,7 +3037,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    shard_count = 2,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3040,11 +3063,14 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     data = [
         "cluster/recall.sh",
         "cluster/scratch.sh",
     ],
     embed = [":loadtest_lib"],
+    shard_count = 2,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3063,7 +3089,7 @@ go_test(
         "campaign_records_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
-    shard_count = 4,
+    shard_count = 6,
 )
 
 # gazelle:exclude campaign_recall_retention_test.go
@@ -3081,7 +3107,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3105,8 +3133,11 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     data = ["cluster/cluster.sh"],
     embed = [":loadtest_lib"],
+    shard_count = 3,
+    tags = ["cpu:2"],
     tools = ["tar"],
     deps = [
         "//packages/envoy/internal/metrics",

@@ -317,6 +317,7 @@ func TestCampaignRecallContractNamesItsLoadgenAndItsFailure(t *testing.T) {
 }
 
 func TestCampaignStartsNoRecallThatItsHostsInstanceCannotOutlive(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	attempt := &campaignJob{Name: "example-rc1", Role: campaignRoleRecall, Host: "example-c1", Args: []string{campaignRoleRecall, "--deadline", "7200s"}}
 	for _, tc := range []struct {
