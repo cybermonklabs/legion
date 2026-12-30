@@ -3,11 +3,13 @@ title: Dispatch GitHub integration
 parent: dispatch-server
 depends_on:
   clock: build
+  dispatch-auth: build
   dispatch-lib: build
   dispatch-platform: build
   dispatch-store: build
-  envoy: build
+  dispatch-text: build
   envoy-ci-evidence: build
+  envoy: build
 paths:
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads

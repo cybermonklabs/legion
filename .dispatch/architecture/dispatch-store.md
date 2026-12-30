@@ -5,7 +5,7 @@ depends_on:
   clock: build
   contracts: build
   dispatch-auth: build
-  dispatch-broadcast: runtime
+  dispatch-broadcast: build
   dispatch-duty: build
   dispatch-github: build
   dispatch-lib: build
