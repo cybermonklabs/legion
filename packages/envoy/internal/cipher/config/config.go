@@ -1242,11 +1242,11 @@ type Config struct {
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
-	// paths.
+	// paths and for their lists of projects.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
-	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
-	// connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
+	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
+	// the key of the connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
 	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
 	// The broker starts also while this database is away. Until the broker has read it once, the hub
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
