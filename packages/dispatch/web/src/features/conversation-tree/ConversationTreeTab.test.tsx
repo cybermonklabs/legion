@@ -1349,6 +1349,23 @@ test("a row opened from another tab is unfolded, drawn outside the zoom and focu
   });
 });
 
+test("each drawn row says its place among its siblings and how many they are", async () => {
+  const given = server();
+  await withTree(given, async ({ row }) => {
+    const placeOf = (id: string) => [
+      row(id).getAttribute("aria-posinset"),
+      row(id).getAttribute("aria-setsize"),
+    ];
+    expect(placeOf(Q1)).toEqual(["1", "4"]);
+    expect(placeOf(Q2)).toEqual(["2", "4"]);
+    expect(placeOf(POST)).toEqual(["3", "4"]);
+    expect(placeOf(REPLY2)).toEqual(["1", "2"]);
+    expect(placeOf(R3)).toEqual(["2", "2"]);
+    expect(placeOf(R1)).toEqual(["2", "3"]);
+    expect(placeOf(C2)).toEqual(["1", "1"]);
+  });
+});
+
 function atWidth(width: number): () => void {
   const testWindow = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };

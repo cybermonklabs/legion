@@ -73,6 +73,7 @@ import {
   placeOfKind,
   readKindTag,
   type StoredNode,
+  siblingPlaces,
   storedAddress,
   storedRowId,
   underAddress,
@@ -1151,12 +1152,7 @@ export default function ConversationTreeTab({
       if (served === undefined || served.id === row.parent) return [];
       return [{ id: served.id, words: firstLineIn(tree, served.text, 60) }];
     });
-  const siblingsOf = new Map<string | null, string[]>();
-  for (const item of items) {
-    const list = siblingsOf.get(item.parent) ?? [];
-    list.push(item.id);
-    siblingsOf.set(item.parent, list);
-  }
+  const places = siblingPlaces(items);
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
     const items: BulletItem[] = [];
     const beside = besidePost(row);
@@ -1251,8 +1247,8 @@ export default function ConversationTreeTab({
                     role="tree"
                   >
                     {items.map((item) => {
-                      const siblings = siblingsOf.get(item.parent) ?? [];
-                      const position = siblings.indexOf(item.id) + 1;
+                      const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
+                      const position = places.position.get(item.id) ?? 1;
                       const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
                       const line = lineOf.get(item.id);
                       if (line !== undefined) {
@@ -1319,5 +1315,6 @@ export default function ConversationTreeTab({
 }
 
 const NO_SERVES: readonly never[] = [];
+const NO_SIBLINGS: readonly string[] = [];
 
 const NO_MENU: readonly never[] = [];

@@ -15,6 +15,7 @@ import {
   placeOfKind,
   readKindTag,
   respondsToAddress,
+  siblingPlaces,
   storedFrom,
   underAddress,
   withOpened,
@@ -361,4 +362,26 @@ test("a reply names the post it responds to only while it stands beside that pos
     responds_to: `dispatch://${KEY}/comment/${IDS.post}`,
     under: `dispatch://${KEY}`,
   });
+});
+
+test("each drawn row's place among its siblings is counted in one pass, for forty thousand siblings under one parent", () => {
+  const items = [
+    { depth: 0, id: "root", parent: null },
+    ...Array.from({ length: 40_000 }, (_, index) => ({
+      depth: 1,
+      id: `row-${index}`,
+      parent: "root",
+    })),
+    { depth: 0, id: "second", parent: null },
+  ];
+  const started = performance.now();
+  const places = siblingPlaces(items);
+  const took = performance.now() - started;
+  expect(places.position.get("root")).toBe(1);
+  expect(places.position.get("second")).toBe(2);
+  expect(places.position.get("row-0")).toBe(1);
+  expect(places.position.get("row-39999")).toBe(40_000);
+  expect(places.siblings.get("root")).toHaveLength(40_000);
+  expect(places.siblings.get(null)).toEqual(["root", "second"]);
+  expect(took, `counted in ${took.toFixed(1)} ms`).toBeLessThan(1000);
 });

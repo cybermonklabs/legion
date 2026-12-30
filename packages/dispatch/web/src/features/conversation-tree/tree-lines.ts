@@ -347,6 +347,23 @@ export interface DrawnItem {
   readonly parent: string | null;
 }
 
+export interface SiblingPlaces {
+  readonly siblings: ReadonlyMap<string | null, readonly string[]>;
+  readonly position: ReadonlyMap<string, number>;
+}
+
+export function siblingPlaces(items: readonly DrawnItem[]): SiblingPlaces {
+  const siblings = new Map<string | null, string[]>();
+  const position = new Map<string, number>();
+  for (const item of items) {
+    const list = siblings.get(item.parent) ?? [];
+    list.push(item.id);
+    position.set(item.id, list.length);
+    siblings.set(item.parent, list);
+  }
+  return { position, siblings };
+}
+
 export function drawnItems(
   tree: AssembledTree,
   lines: readonly Line[],
