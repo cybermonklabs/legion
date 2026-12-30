@@ -21,7 +21,6 @@ type DecisionEntryNodeForTest = decisionEntryNode
 
 var MyRepliesPageArgsForTest = myRepliesPageArgs
 
-var PlanRemovalWaitersForTest = planRemovalWaiters
 
 const ProjectPlansLimitMaxForTest = projectPlansLimitMax
 

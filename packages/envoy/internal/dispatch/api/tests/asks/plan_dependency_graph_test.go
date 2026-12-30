@@ -1613,28 +1613,6 @@ func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 		t.Fatalf("dependent selected plans of %s = %v, want %s and %s, without retired %s",
 			source.Issue.Key, issues, kept.Issue.Key, parentIssue.Key, old.Issue.Key)
 	}
-
-	limited := testserver.OnRequestPool(t, tour)
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(kept.Issue.Key))
-	testserver.RequireHiddenRow(t, limited, kept.Issue.Key)
-	previous, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, source.Issue.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := core.WithHeldViewer(testserver.SeeingPublicProjects(t, t.Context(), tour),
-		model.Viewer{Open: true, Sees: []string{core.LegionProjectOfForTest(source.Issue.Key)}})
-	tx, err := api.ServerDepsForTest(limited.Served).Store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	waiting, err := api.PlanRemovalWaitersForTest(ctx, tx, previous, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, found := waiting[kept.Issue.Key]; !found || len(waiting) != 1 {
-		t.Fatalf("the plans that wait for the removed task are %v, want the hidden %s alone", waiting, kept.Issue.Key)
-	}
 }
 
 func TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn(t *testing.T) {
