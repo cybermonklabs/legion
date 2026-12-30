@@ -89,6 +89,7 @@ func TestTheReportOfAWaitsWakeNamesTheWaitAndNotTheAgentsWords(t *testing.T) {
 			worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 			if tc.queued {
 				worker = r.stopped(issue, claim.RoleImplementer)
+				worker.Generation = 2
 			}
 			r.seed(r.root(issue, phase.Implementing), worker)
 			var run record.Run
@@ -106,6 +107,10 @@ func TestTheReportOfAWaitsWakeNamesTheWaitAndNotTheAgentsWords(t *testing.T) {
 			declared := r.clock.Now().UTC().Add(-time.Minute)
 			var sh *shim
 			if tc.queued {
+				if _, err := r.pool.Exec(r.ctx, `insert into claim_launches (claim, generation, role_profile)
+					select $1, launch, 'rebuilt' from generate_series(1, $2::bigint) launch`, worker.Token, worker.Generation); err != nil {
+					t.Fatalf("record the role profile of %s's launches: %v", worker.Token, err)
+				}
 				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := r.records.PutRunWait(ctx, tx, run.Ref, worker.Token, record.RunWait{ID: "marked-wait", WaitingOn: waitingOn,
 						WakeAt: declared.Add(time.Minute), DeclaredAt: declared, Session: worker.Session, TakenEntry: run.Entry.Entry}); err != nil {
