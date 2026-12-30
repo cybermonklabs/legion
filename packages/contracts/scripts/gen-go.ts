@@ -42,9 +42,12 @@ import {
   DISPATCH_EVENT_TYPES,
   DISPATCH_EXPLICIT_ONLY_SCOPES,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_INVOCATION_DIGEST_HEADER,
+  DISPATCH_INVOCATION_ID_HEADER,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
+  DISPATCH_SERVER_STARTED_SUBJECT,
   DISPATCH_SIGN_IN_REQUIRED,
   DISPATCH_SIGN_IN_SCOPES,
   DISPATCH_WEB_BUILD_HEADER,
@@ -238,15 +241,18 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
+  roleTopic,
 } from "../src/legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   DISPATCH_RECORD_TOPIC_PREFIX,
+  dispatchDocumentSubject,
   dispatchIssueSubject,
+  dispatchProjectSubject,
   dispatchRecordSubject,
-  LEGION_STATE_SUFFIX,
+  githubFilter,
   LEGION_WORKER_SUFFIX,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
@@ -270,6 +276,7 @@ import {
   renderEnvelopeReaderGo,
   renderEnvelopeTypescript,
 } from "./gen-envelope";
+import { renderDaemonStateGo } from "./gen-go-daemon-state";
 import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
@@ -349,6 +356,28 @@ const uncapturedTopicWarningText = goConcat(
 
 const issueSentinel = "zzissuezz";
 const typeSentinel = "zztypezz";
+const slugSentinel = "zzslugzz";
+const filterSentinel = "zzfilterzz";
+const dispatchDocumentSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchDocumentSubject(projectSentinel, slugSentinel, typeSentinel),
+    projectSentinel,
+    slugSentinel,
+    typeSentinel
+  ),
+  ["project", "slug", "typ"]
+);
+const dispatchProjectSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchProjectSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["project", "typ"]
+);
+const githubFilterText = goConcat(splitAtSentinels(githubFilter(filterSentinel), filterSentinel), [
+  "pattern",
+]);
 const roleSentinel = "zzrolezz";
 const dispatchIssueSubjectText = goConcat(
   splitAtSentinels(
@@ -392,6 +421,7 @@ const roleSubjectText = goConcat(
   splitAtSentinels(roleSubject(projectSentinel, roleSentinel), projectSentinel, roleSentinel),
   ["project", "role"]
 );
+const roleTopicText = goConcat(splitAtSentinels(roleTopic(roleSentinel), roleSentinel), ["token"]);
 const legionWakeSubjectText = goConcat(
   splitAtSentinels(legionWakeSubject(projectSentinel), projectSentinel),
   ["token"]
@@ -468,6 +498,8 @@ const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)
 
 // PrivatePrefix begins a private project's physical subject wrapper.
 const PrivatePrefix = ${JSON.stringify(PRIVATE_PREFIX)}
+
+const DispatchServerStartedSubject = ${JSON.stringify(DISPATCH_SERVER_STARTED_SUBJECT)}
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
@@ -1224,6 +1256,9 @@ const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPL
 const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
 const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
 
+const DispatchInvocationIDHeader = ${JSON.stringify(DISPATCH_INVOCATION_ID_HEADER)}
+const DispatchInvocationDigestHeader = ${JSON.stringify(DISPATCH_INVOCATION_DIGEST_HEADER)}
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.
@@ -1457,6 +1492,16 @@ func DispatchIssueSubject(project, issueKey, typ string) string {
 	return ${dispatchIssueSubjectText}
 }
 
+// DispatchDocumentSubject names a document event under its project and slug.
+func DispatchDocumentSubject(project, slug, typ string) string {
+	return ${dispatchDocumentSubjectText}
+}
+
+// DispatchProjectSubject names an event of a project.
+func DispatchProjectSubject(project, typ string) string {
+	return ${dispatchProjectSubjectText}
+}
+
 func AgentSubject(project, session string) string {
 	return ${agentSubjectText}
 }
@@ -1485,19 +1530,16 @@ func RoleSubject(project, role string) string {
 	return ${roleSubjectText}
 }
 
+// RoleTopic names the legacy role lane from its unchanged claim token.
+func RoleTopic(token string) string {
+	return ${roleTopicText}
+}
+
 func LegionWakeSubject(token string) string {
 	return ${legionWakeSubjectText}
 }
 
-// LegionStateSuffix ends the state lane of every Legion deployment, so that a reader of every
-// deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
-// LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
-// Legion deployment whose project token is token: the daemon publishes its state events there,
-// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
-// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
-// one lane.
-const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
-
+// LegionStateSubject names one deployment's lane, or every deployment's lane for token "*".
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
 }
@@ -1516,6 +1558,11 @@ func LegionWorkerSubject(token string) string {
 // the runner's publish and the bot's filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return ${mergeBotRunSubjectText}
+}
+
+// GithubFilter names a GitHub subject filter without sanitizing its wildcards.
+func GithubFilter(pattern string) string {
+	return ${githubFilterText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
@@ -2213,6 +2260,12 @@ ${definitions.join("\n\n")}
 `;
 }
 
+const checkOnly = process.argv.includes("--check");
+const envoyWebOnly = process.argv.includes("--envoy-web-only");
+if (checkOnly && envoyWebOnly) {
+  throw new Error("gen-go --check checks every output: remove --envoy-web-only");
+}
+
 const envelope = readEnvelopeSchema(await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
@@ -2242,7 +2295,21 @@ ${POSSIBLY_DELIVERED_CAUSES.map((cause) => `\t${JSON.stringify(cause)},`).join("
 `;
 }
 
+const daemonStateOutputs = envoyWebOnly
+  ? []
+  : [
+      {
+        path: resolve(
+          import.meta.dir,
+          "../../envoy/internal/dispatch/legion/state_wire_generated.go"
+        ),
+        rendered: await renderDaemonStateGo(),
+        language: "go" as const,
+      },
+    ];
+
 const outputs = [
+  ...daemonStateOutputs,
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
@@ -2429,8 +2496,6 @@ function formatGo(gofmt: string, files: readonly string[]): void {
   });
   if (formatted.exitCode !== 0) throw new Error("gofmt failed");
 }
-
-const checkOnly = process.argv.includes("--check");
 
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 if (!checkOnly) {

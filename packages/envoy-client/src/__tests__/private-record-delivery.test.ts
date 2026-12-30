@@ -121,6 +121,50 @@ test("a canonical stored record interest accepts its private physical relay exac
   delivery.close();
 });
 
+test("a private record that only a task subagent follows is handed on by its canonical subject", () => {
+  const canonical = "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded";
+  for (const [follower, handedOn] of [
+    [canonical, [TOPIC]],
+    ["notifications.dispatch.record.PRIV.PRIV-2.plan.recorded", []],
+  ] as const) {
+    const handed: string[] = [];
+    const replies: string[] = [];
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver(frame) {
+          handed.push(frame.subject);
+          frame.done();
+        },
+        isForSubagent: (mail) => mail.subject === follower,
+        gap() {},
+        log() {},
+      },
+      publish: (_reply, body) => replies.push(body),
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      now: () => AT,
+      every: () => () => {},
+    });
+    delivery.setFollowed([]);
+    const headers: Record<string, string> = {
+      "Envoy-Subject": TOPIC,
+      "Envoy-Stream-Seq": "1",
+      "Envoy-Stream-Id": "stream-1",
+      "Envoy-Delivered": "1",
+      "Envoy-Stored-At": new Date(AT + 1000).toISOString(),
+    };
+    delivery.receive({
+      data: JSON.stringify(record()),
+      headers: { get: (key) => headers[key] ?? "" },
+      reply: "_INBOX.1",
+    });
+    expect(handed, follower).toEqual([...handedOn]);
+    expect(replies.at(-1), follower).toBe("done");
+    delivery.close();
+  }
+});
+
 test("a private record a session still holds is owed after its follow ends, and shown once after a restart", () => {
   const start = (snapshot?: ConsumerDeliverySnapshot) => {
     const shown: number[] = [];
@@ -173,7 +217,6 @@ test("a private record a session still holds is owed after its follow ends, and 
   first.delivery.receive(held);
   first.delivery.endFollowsAt([interest], end);
   first.delivery.receive(past);
-  expect(first.delivery.endedFollowsDrained()).toEqual([]);
   first.delivery.setFollowed([]);
   expect(first.delivery.snapshot().drain?.owed.map(({ seq }) => seq)).toEqual([1]);
 

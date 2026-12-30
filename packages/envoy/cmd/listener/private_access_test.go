@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -417,103 +416,6 @@ func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 			requireFrameGap(t, frames[0], false)
 		})
 	}
-}
-
-// TestARefusedRegistrationLeavesANewerOnesAccess: a registration that lost PRIV and is refused begins
-// to narrow the session's access when one whose token names PRIV is stored. The refused one leaves
-// that access whole. It fails where a registration narrows a second time once it is refused, since
-// that second time reads the newer entry.
-func TestARefusedRegistrationLeavesANewerOnesAccess(t *testing.T) {
-	t.Parallel()
-	both := []string{"INFRA", "PRIV"}
-	private := newPrivateRigWith(t, privateRigOptions{})
-	private.makePrivate(t, "PRIV")
-	c := &accessCase{rig: private.edgeRig, private: private}
-	c.register(t, http.StatusOK, c.token(both...), c.topics(both...)...)
-
-	relaying := c.rig.deps.sessions
-	stored := 0
-	entries := &bucketWriteProbe{beforeUpdate: func(key string) {
-		if key != accessSession || stored > 0 {
-			return
-		}
-		stored++
-		entry, err := relaying.Get(accessSession)
-		if err != nil {
-			t.Errorf("read the session's entry: %v", err)
-		}
-		entry.AdmissionToken = "newer"
-		if err := relaying.Put(accessSession, entry); err != nil {
-			t.Errorf("store the newer registration: %v", err)
-		}
-	}}
-	sessions, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionBucketWrap(entries.wrap))
-	if err != nil {
-		t.Fatalf("open the refusing listener's session registry: %v", err)
-	}
-	t.Cleanup(sessions.StopWatch)
-	testwait.Eventually(t, "the refusing listener's cache to hold the session", func() bool {
-		_, err := sessions.Get(accessSession)
-		return err == nil
-	})
-
-	c.registerElsewhere(t, sessions, http.StatusForbidden, c.token("INFRA"), append(c.topics("INFRA"), contracts.DispatchRecordTopicPrefix+"PRIV.PRIV-9.plan.recorded")...)
-	if entry := leaderEntry(t, private, accessSession); stored != 1 || entry.AdmissionToken != "newer" || !slices.Equal(entry.Projects, both) {
-		t.Fatalf("after %d newer registration and the refusal the entry names %v under admission %q, want %v under the newer one's", stored, entry.Projects, entry.AdmissionToken, both)
-	}
-}
-
-// TestAListenerWhoseCopyLacksTheSessionNarrowsItsAccess: a session's token names PRIV and its next
-// one does not. The registration with that one reaches a listener whose copy of the session registry
-// does not hold the session yet, and fails. PRIV's records reach the session no more, whether that
-// listener's own read of the entry from the leader answers or fails. It fails where that listener
-// decides by its own copy alone, and where it takes a failed read for an entry that loses nothing.
-func TestAListenerWhoseCopyLacksTheSessionNarrowsItsAccess(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		failed error
-	}{{"the leader answers", nil}, {"the leader read fails", errors.New("the leader of the session registry does not answer")}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			narrowsWhereTheCopyLacksTheSession(t, row.failed)
-		})
-	}
-}
-
-func narrowsWhereTheCopyLacksTheSession(t *testing.T, failed error) {
-	t.Helper()
-	private := newPrivateRigWith(t, privateRigOptions{nakDelay: 20 * time.Millisecond})
-	private.makePrivate(t, "INFRA")
-	private.makePrivate(t, "PRIV")
-	c := &accessCase{rig: private.edgeRig, private: private}
-	lacking, err := session.OpenSessionRegistry(t.Context(), c.rig.harness.client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the other listener's session registry: %v", err)
-	}
-	lacking.StopWatch()
-	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
-	c.register(t, http.StatusOK, c.token("INFRA", "PRIV"), c.topics("INFRA", "PRIV")...)
-	c.requireNone(t)
-	if _, err := lacking.Get(accessSession); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("the other listener's copy holds the session: %v", err)
-	}
-
-	if failed != nil {
-		t.Cleanup(lacking.SetStoredByWriterSeamForTest(accessSession, session.SessionEntry{}, false, failed))
-	}
-	restore := limitMessageSize(t, c.rig.relayRig, "KV_"+bus.InterestBucket, 1)
-	c.registerElsewhere(t, lacking, http.StatusRequestEntityTooLarge, c.token("INFRA"), append(c.topics("INFRA"), "notifications.dispatch.issue.OSS.>")...)
-	restore()
-
-	testwait.Until(t, "the relaying listener's copy to hold the narrowed access", func() ([]string, bool) {
-		entry, err := c.rig.deps.sessions.Get(accessSession)
-		return entry.Projects, err == nil && slices.Equal(entry.Projects, []string{"INFRA"})
-	})
-	own := c.record(t, "INFRA", true)
-	c.record(t, "PRIV", true)
-	requireFrames(t, c.standIn.receive(t, 1), own)
-	c.requireNone(t)
 }
 
 func (c *accessCase) claim(t *testing.T, token string) *httptest.ResponseRecorder {

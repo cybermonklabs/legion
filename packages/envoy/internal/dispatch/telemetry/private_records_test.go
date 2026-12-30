@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -54,6 +55,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "AA", Visibility: model.ProjectPublic, EventID: 1},
 		{Project: "BB", Visibility: model.ProjectPublic, EventID: 2},
+		{Project: "EE", Visibility: model.ProjectPublic, EventID: 3},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +93,17 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 		t.Fatalf("control: the existing project's public snapshot is %q, want BB", got)
 	}
 
+	beforeTheFilter := privateRecordMessage(t, "plan-recorded.json", "EE", 9001, true)
+	beforeTheSchema := privateRecordMessage(t, "step-recorded.json", "EE", 9002, true)
+	queued := []telemetrytest.Message{
+		privateRecordMessage(t, "plan-recorded.json", "EE", 9003, true),
+		privateRecordMessage(t, "step-recorded.json", "EE", 9004, true),
+	}
 	publish(privateRecordMessage(t, "plan-recorded.json", "BB", 1101, true))
+	skipped, err := store.JS.Publish(beforeTheFilter.Subject, beforeTheFilter.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
 	publish(privateRecordMessage(t, "step-recorded.json", "AA", 1002, false))
 	store.Settle(t)
 	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[1004]")
@@ -125,6 +137,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	}
 	store.StartReader(t)
 	publish(privateRecordMessage(t, "plan-recorded.json", "BB", 1102, true))
+	publish(beforeTheSchema)
 	publish(privateRecordMessage(t, "plan-recorded.json", "AA", 1003, false))
 	store.Settle(t)
 	if got := count(t, store, "SELECT uniqExact(JSONExtractString(body, 'source_event_id')) FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '1102'"); got != 1 {
@@ -132,6 +145,9 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	}
 	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[1004]")
 	store.StopReader(t)
+	for _, message := range queued {
+		publish(message)
+	}
 
 	store.MigrateSchema(t)
 	if applied := store.MigrateSchema(t); len(applied) != 0 {
@@ -151,7 +167,19 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	}
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'AA'", "[1001,1002,1003]")
 	store.StartReader(t)
-	var accepted []telemetrytest.Message
+	store.Settle(t)
+	assertIDs(telemetrytest.DispatchReader, "dispatch_records", "project = 'EE'", "[9003,9004]")
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'EE'", "[]")
+	if held, err := store.JS.GetMsg(bus.Stream, skipped.Sequence); err != nil || !bytes.Equal(held.Data, beforeTheFilter.Data) {
+		t.Errorf("the stream lost the record that the earlier durable did not take: %v", err)
+	}
+	if got := count(t, store, "SELECT count() FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '9002'"); got != 1 {
+		t.Errorf("the raw bus holds %d copies of the record read under the earlier schema, want one", got)
+	}
+	accepted := append(slices.Clone(queued), beforeTheFilter, beforeTheSchema)
+	for _, message := range accepted {
+		publish(message)
+	}
 	for _, row := range []struct {
 		project string
 		id      int64
@@ -192,6 +220,11 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'CC'", "[]")
 	assertIDs(telemetrytest.Admin, "dispatch_records", "event_id >= 4000 AND event_id < 5000", "[]")
 	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'CC'", "[5001]")
+	assertIDs(telemetrytest.DispatchReader, "dispatch_records", "project = 'EE'", "[9001,9002,9003,9004]")
+	if got := count(t, store, "SELECT count() FROM events.dispatch_records FINAL WHERE project = 'EE'"); got != 4 {
+		t.Errorf("EE's records from before and during the upgrade, each sent again after it, are %d rows, want four", got)
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'EE'", "[]")
 	if got := count(t, store, "SELECT count() FROM events.bus WHERE toUInt64OrZero(JSONExtractString(body, 'source_event_id')) >= 4000 AND toUInt64OrZero(JSONExtractString(body, 'source_event_id')) < 5000"); got != 7 {
 		t.Errorf("the reader delivered %d malformed controls to the raw bus, want all seven", got)
 	}

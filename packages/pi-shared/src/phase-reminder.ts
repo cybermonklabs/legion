@@ -32,6 +32,7 @@ import {
 import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
+import { taskReportWaits } from "./task-report-store";
 
 export type EnvoyPublish = (
   input: PublishInput
@@ -406,6 +407,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (architect) return { reminds: true, work: "", quiet: waitStands() };
     if (!answer.owes) {
       deps.log.debug("legion: the daemon says this claim owes nothing; no reminder is sent", {
+        issue: claim.issue,
+        role: claim.role,
+      });
+      return { reminds: false, unread: false };
+    }
+    if (taskReportWaits(claim.sessionID, answer.workId)) {
+      deps.log.debug("legion: this claim's report waits for Dispatch; no reminder is sent", {
         issue: claim.issue,
         role: claim.role,
       });

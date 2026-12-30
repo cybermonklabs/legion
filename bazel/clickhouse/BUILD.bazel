@@ -40,6 +40,16 @@ sh_binary(
     srcs = ["run-clickhouse.sh"],
 )
 
+sh_test(
+    name = "run_clickhouse_test",
+    size = "small",
+    srcs = ["run-clickhouse.test.sh"],
+    data = [
+        "run-clickhouse.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
 sh_binary(
     name = "run_clickhouse_in_memory",
     srcs = ["run-clickhouse-in-memory.sh"],

@@ -4,10 +4,8 @@ import {
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
-  PRIVATE_PREFIX,
   publicForm,
   ROLE_TOPIC_PREFIX,
-  topicForms,
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import type { Interest } from "./transport";
@@ -174,9 +172,6 @@ export function rememberedTopics(topics: readonly string[] | undefined): string[
   return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
 }
 
-export function interestMatchForms(subject: string): string[] {
-  if (!subject.startsWith(PRIVATE_PREFIX) || dispatchRecordSubjectParts(subject) === undefined) {
-    return topicForms(subject);
-  }
-  return topicForms(publicForm(subject));
+export function interestSubject(subject: string): string {
+  return dispatchRecordSubjectParts(subject) === undefined ? subject : publicForm(subject);
 }

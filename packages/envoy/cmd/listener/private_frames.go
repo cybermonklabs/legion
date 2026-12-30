@@ -19,7 +19,7 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -34,7 +34,9 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	}
 	scope := copyScopeOf(sessionID, msg.Subject, origin, msg.Data)
 	if verdict, record := privateRecordVerdict(scope, held.projects); record {
-		return privateRecordAccess(held, service, verdict)
+		return m.privateRecordAccess(held, service, verdict, func(reader *privateReader) frameVerdict {
+			return reader.cut(sessionID, scope.readableText())
+		})
 	}
 	return privateFrameVerdict(held, m.private.current, scope)
 }
@@ -51,60 +53,54 @@ func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, serv
 	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
 }
 
-func privateRecordAccess(held sessionScope, service bool, verdict frameVerdict) frameVerdict {
+func (m *sessionRelays) privateRecordAccess(held sessionScope, service bool, verdict frameVerdict, checkEvent func(*privateReader) frameVerdict) frameVerdict {
 	switch {
-	case verdict.reason != withheldPrivateProject:
+	case verdict.action != framePass && verdict.reason != withheldPrivateProject:
 		return verdict
 	case service:
 		return framePasses()
-	case !held.known:
+	case verdict.action != framePass && !held.known:
 		return frameGivesBack()
+	case verdict.action != framePass || m.private == nil:
+		return verdict
 	}
-	return verdict
+	private, readable := m.private.current()
+	return privateEventVerdict(held, private, readable, checkEvent)
 }
 
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
-	named, unread := privateFrameProjects(scope)
-	return privateAccessVerdict(held, current, named, unread, func(private []string, readable bool) frameVerdict {
-		if scope.text.Owner == "" {
-			return framePasses()
-		}
-		pending := false
-		verdict := cutFrame(scope.text, func(project string) bool {
-			if slices.Contains(held.projects, project) {
-				return true
-			}
-			if readable && !slices.Contains(private, project) {
-				return true
-			}
-			if !readable || !held.known {
-				pending = true
-			}
-			return false
-		}, func() bool {
-			return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
-				return !slices.Contains(held.projects, project)
-			})
-		})
-		if pending && verdict.action == framePass {
-			return frameGivesBack()
-		}
-		return verdict
+	named, text, err := privateFrameProjects(scope)
+	unread := ""
+	if err != nil {
+		unread = frameUnread(err).reason
+	}
+	if text.Event == nil {
+		return privateAccessVerdict(held, current, named, unread, nil)
+	}
+	return privateAccessVerdict(held, current, named, unread, func(reader *privateReader) frameVerdict {
+		return reader.cut(scope.reader, text)
 	})
 }
 
-func privateAccessVerdict(held sessionScope, current func() (private []string, readable bool), named []string, unread string, checkReferences func(private []string, readable bool) frameVerdict) frameVerdict {
-	if len(named) == 0 && unread == "" {
+func privateAccessVerdict(held sessionScope, current func() (private []string, readable bool), named []string, unread string, checkEvent func(*privateReader) frameVerdict) frameVerdict {
+	if len(named) == 0 && unread == "" && checkEvent == nil {
 		return framePasses()
 	}
 	private, readable := current()
 	if verdict := privateProjectsVerdict(private, readable, held, named, unread); verdict.action != framePass {
 		return verdict
 	}
-	if unread != "" || (readable && len(private) == 0) {
+	if unread != "" || checkEvent == nil {
 		return framePasses()
 	}
-	return checkReferences(private, readable)
+	return privateEventVerdict(held, private, readable, checkEvent)
+}
+
+func privateEventVerdict(held sessionScope, private []string, readable bool, checkEvent func(*privateReader) frameVerdict) frameVerdict {
+	if readable && len(private) == 0 {
+		return framePasses()
+	}
+	return checkEvent(&privateReader{held: held, private: private, readable: readable})
 }
 
 func privateProjectsVerdict(private []string, readable bool, scope sessionScope, named []string, unread string) frameVerdict {
@@ -180,10 +176,93 @@ func privateRecordFrame(scope copyScope) (string, frameVerdict, bool) {
 	return project, framePasses(), true
 }
 
-func privateFrameProjects(scope copyScope) (named []string, unread string) {
-	text := scope.text
-	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) &&
-		(scope.direct && scope.ownSubject() || text.Event == nil && dispatchAnnouncement(scope.subject, text.Topic, text.Data)) {
+type privateReader struct {
+	held     sessionScope
+	private  []string
+	readable bool
+	owner    string
+	pending  bool
+}
+
+func (r *privateReader) cut(sessionID string, text frameprojects.Text) frameVerdict {
+	r.owner = text.Owner
+	if verdict := r.undeliveredVerdict(undeliveredProjects(text)); verdict.action != framePass {
+		return verdict
+	}
+	return r.settled(cutFrame(text, frameprojects.Reader{
+		Session: sessionID, Sees: r.sees, SeesResult: r.seesResult,
+		SeesUnplaced: r.seesUnplaced, SeesUnknownQuote: r.seesUnknownQuote,
+	}))
+}
+
+func (r *privateReader) sees(project string) bool {
+	if project == "" {
+		return false
+	}
+	if slices.Contains(r.held.projects, project) || r.readable && !slices.Contains(r.private, project) {
+		return true
+	}
+	if !r.readable || !r.held.known {
+		r.pending = true
+	}
+	return false
+}
+
+func (r *privateReader) seesResult(project string) bool {
+	if project != "" && (project == r.owner || slices.Contains(r.held.projects, project)) {
+		return true
+	}
+	if !r.held.known || project == "" && !r.readable {
+		r.pending = true
+	}
+	return false
+}
+
+func (r *privateReader) seesUnplaced() bool {
+	if !r.readable {
+		r.pending = true
+	}
+	return false
+}
+
+func (r *privateReader) seesUnknownQuote() bool {
+	if !r.readable {
+		r.pending = true
+		return false
+	}
+	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.projects, project) })
+}
+
+func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {
+	switch {
+	case !slices.ContainsFunc(projects, func(project string) bool { return !r.seesResult(project) }):
+		return framePasses()
+	case r.pending:
+		return frameGivesBack()
+	}
+	return frameDrops(withheldDispatchProjectUnread)
+}
+
+func (r *privateReader) settled(verdict frameVerdict) frameVerdict {
+	if r.pending && verdict.action == framePass {
+		return frameGivesBack()
+	}
+	return verdict
+}
+
+func undeliveredProjects(text frameprojects.Text) []string {
+	if roleframe.JSONText(text.Event["type"]) != frameprojects.UndeliveredEventType {
+		return nil
+	}
+	if len(text.Undelivered) == 0 {
+		return []string{""}
+	}
+	return text.Undelivered
+}
+
+func privateFrameProjects(scope copyScope) ([]string, frameprojects.Text, error) {
+	text := scope.readableText()
+	if text.Event == nil && errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) && dispatchAnnouncement(scope.subject, text.Topic, text.Data) {
 		text.EventErr = nil
 	}
 	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
@@ -193,7 +272,7 @@ func privateFrameProjects(scope copyScope) (named []string, unread string) {
 	}
 	named, err := projects(text)
 	if err != nil {
-		return nil, frameUnread(err).reason
+		return nil, text, err
 	}
 	if scope.isForm {
 		named = append(named, contracts.SubjectProjects(text.Topic)...)
@@ -204,7 +283,7 @@ func privateFrameProjects(scope copyScope) (named []string, unread string) {
 	if scope.origin != scope.subject {
 		named = append(named, contracts.SubjectProjects(scope.origin)...)
 	}
-	return named, ""
+	return named, text, nil
 }
 
 func unmarkedFrameProjects(text frameprojects.Text) ([]string, error) {
