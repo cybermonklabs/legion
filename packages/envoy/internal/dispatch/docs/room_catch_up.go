@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -125,30 +126,57 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 }
 
 func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	conn, err := rooms.Acquire(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
-	}
-	defer conn.Release()
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		defer conn.Release()
-		return readCatchUp(ctx, conn, room, through)
-	})
-}
-
-func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		return readCatchUp(ctx, q, room, through)
-	})
-}
-
-func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crdt.Doc, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	instance.catchUp.Lock()
-	defer instance.catchUp.Unlock()
+	if err := lockCatchUp(ctx, instance.catchUpTurn); err != nil {
+		return 0, err
+	}
+	defer instance.catchUpTurn.Release(1)
+	for {
+		conn, err := rooms.Acquire(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+		}
+		if instance.catchUp.TryAcquire(1) {
+			defer instance.catchUp.Release(1)
+			defer conn.Release()
+			return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+				defer conn.Release()
+				return readCatchUp(ctx, conn, room, through)
+			})
+		}
+		conn.Release()
+		if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+			return 0, err
+		}
+		instance.catchUp.Release(1)
+	}
+}
+
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return 0, err
+	}
+	defer instance.catchUp.Release(1)
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func lockCatchUp(ctx context.Context, lock *semaphore.Weighted) error {
+	if err := lock.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for the room's other catch-up: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
@@ -184,7 +212,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	s.countTakenBytes(instance.resident, stored)
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
-		err = fmt.Errorf("prepare the stored updates a catch-up applies: %w", err)
+		err = fmt.Errorf("prepare the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
