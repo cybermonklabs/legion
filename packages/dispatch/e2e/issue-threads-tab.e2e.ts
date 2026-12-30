@@ -31,6 +31,7 @@ import {
 import { threadCard } from "./editor";
 import {
   control,
+  controlRow,
   displayChoice,
   openDisplayMenu,
   openFilterPanel,
@@ -1504,6 +1505,67 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
 
     await page.keyboard.press("Shift+S");
     await expect(chip).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+/** What a reader of a list's bar cannot read: words cut short, and controls that lie over each other. */
+async function barFaults(bar: Locator): Promise<string[]> {
+  return bar.evaluate((row) => {
+    const nameOf = (each: Element) =>
+      each.getAttribute("aria-label") ?? each.textContent?.trim() ?? each.tagName;
+    const shown = [...row.querySelectorAll("button, input")].filter(
+      (each) => each.getClientRects().length > 0
+    );
+    const cut = shown.flatMap((each) =>
+      [each, ...each.querySelectorAll("*")]
+        .filter(
+          (part) =>
+            getComputedStyle(part).overflowX !== "visible" &&
+            getComputedStyle(part).position !== "absolute" &&
+            part.scrollWidth > part.clientWidth
+        )
+        .map(
+          (part) =>
+            `"${nameOf(each)}" shows ${part.clientWidth} px of ${part.scrollWidth} px of words`
+        )
+    );
+    const over = shown.flatMap((one, index) =>
+      shown.slice(index + 1).flatMap((two) => {
+        const [a, b] = [one.getBoundingClientRect(), two.getBoundingClientRect()];
+        const shared = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        return shared > 0.5 ? [`"${nameOf(one)}" and "${nameOf(two)}" share ${shared} px`] : [];
+      })
+    );
+    return [...cut, ...over];
+  });
+}
+
+// SLOW(>=2s): it seeds an issue and loads its Threads tab at three widths.
+test("with the sidebar open, +1 more in the Threads tab's bar is whole and clear of View at 1280, 1312 and 1408 px", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CHIP", name: "Chip" });
+  const issue = await createIssue({ project: "CHIP", title: "A bar with room for no chip" });
+  await createAsk(issue.key, { question: "Which window does the mirror replay?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "shown"));
+    const bar = controlRow(page.locator("[data-issue-threads-head]"));
+    for (const width of [1280, 1312, 1408]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+      await expect(bar.getByRole("button", { exact: true, name: "View" })).toBeVisible();
+      await expect
+        .soft(bar.getByRole("button", { name: "1 more filter" }), `+1 more at ${width} px`)
+        .toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await nextFrames(page);
+      await picture(page, testInfo, `threads-bar-${width}.png`);
+      expect.soft(await barFaults(bar), `the bar at ${width} px`).toEqual([]);
+    }
   } finally {
     await alice.close();
   }
