@@ -110,6 +110,9 @@ body: |-
   record's ids follow the restart that began the replacement, whoever then made the consumer, but a
   consumer that this listener's repair made counts `repair`. A session's first consumer no longer counts
   where a restart creates it. `docs/architecture.md` lists the cases in which the count is wrong.
+  `envoy_sessions_without_consumer` also counts a session whose consumer is gone and whose creates
+  the server refuses, so the alert `envoy_session_without_consumer` fires for it. A session leaves
+  that gauge once a restart finds its consumer, also where the restart then fails.
   With fresh consumer names, a relay whose consumer another process replaces between two of its
   reads takes the new consumer, and no longer pauses as if the session had none. With fixed names, a
   restart that keeps a session's consumer begins again where another process made that consumer
@@ -118,9 +121,10 @@ body: |-
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
   relay holds for that stream, which lost the role receipt of a completed message removed since.
-  A listener that stops just as the write of a session's answer fails tries that write once more, and
-  it settles an answer to a pause probe before it ends. So the message is acknowledged, and the next
-  listener does not send it again.
+  A listener that stops just as the write of a session's answer fails tries that write once more. So
+  the message is acknowledged, and the next listener does not send it again. An answer to a pause
+  probe is settled only where the listener's own stop ends the relay. At a clean stop of the listener
+  that holds the lease, the next listener sends that message again.
   A heartbeat is told a gap from the stream's first sequence without a wait for the expiry walk of
   the same cycle, which held it back by up to 40 s. For that a listener reads the stream's state
   twice a minute instead of once.

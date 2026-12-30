@@ -34,9 +34,9 @@ type gapPair struct {
 	revision, epoch uint64
 }
 
-func (n *gapNotices) count() {
+func (n *gapNotices) count(sessionID string) {
 	if n.delivery != nil {
-		n.delivery.outcomes.count(outcomeGap)
+		n.delivery.outcomes.gap(sessionID)
 	}
 }
 
@@ -83,7 +83,7 @@ func (n *gapNotices) registrationEnds(sessionID string, told bool, revision uint
 	n.setLocked(sessionID, gapAccount{pair: account.pair})
 	n.mu.Unlock()
 	if counts {
-		n.count()
+		n.count(sessionID)
 	}
 }
 
@@ -118,7 +118,7 @@ func (n *gapNotices) frameSent(sessionID string, gap bool) {
 	n.setLocked(sessionID, account)
 	n.mu.Unlock()
 	if counts {
-		n.count()
+		n.count(sessionID)
 	}
 }
 

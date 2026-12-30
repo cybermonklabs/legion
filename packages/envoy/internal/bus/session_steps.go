@@ -116,7 +116,10 @@ func neverServed(err error) bool {
 	return errors.As(err, &unsent) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, nats.ErrNoResponders)
 }
 
-type consumerSteps struct{ steps []SessionConsumerStep }
+type consumerSteps struct {
+	steps   []SessionConsumerStep
+	updated bool
+}
 
 type consumerStepsKey struct{}
 
@@ -128,6 +131,12 @@ func withConsumerSteps(ctx context.Context) (context.Context, *consumerSteps) {
 func takeStep(ctx context.Context, step SessionConsumerStep) {
 	if taken, ok := ctx.Value(consumerStepsKey{}).(*consumerSteps); ok {
 		taken.steps = append(taken.steps, step)
+	}
+}
+
+func tookUpdate(ctx context.Context) {
+	if taken, ok := ctx.Value(consumerStepsKey{}).(*consumerSteps); ok {
+		taken.updated = true
 	}
 }
 

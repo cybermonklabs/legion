@@ -409,11 +409,11 @@ func relayEndCauseOf(name string) (string, bool) {
 }
 
 // A relay writes each replacement of its run and its end before any run of it has started the
-// session's consumer too, and no start where none did. A new epoch comes while the first run has
-// recorded its restart and not yet its start, and its replacement is written then; a run ends on a
-// missing consumer, and a registration resumes the relay; and a relay ends after such a run, or
-// while its first run waits for its turn to restart. With the setting off it writes nothing.
-// Control: record a replacement and an end only once the relay has started.
+// session's consumer too, and no start where none did. A new epoch comes after the first run's start
+// and before the line of that start, and its replacement is written then; a run ends on a missing
+// consumer, and a registration resumes the relay; and a relay ends after such a run, or while its
+// first run waits for its turn to restart. With the setting off it writes nothing. Control: write a
+// replacement only once the line of the relay's start is written.
 func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *testing.T) {
 	t.Parallel()
 	deleteConsumer := func(t *testing.T, rig *outcomeRig, sessionID string) {
@@ -452,7 +452,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 		drive func(t *testing.T, c relayEndCase, lines *cmdtest.LockedBuffer) (runs []string)
 		want  []string
 	}{
-		{name: "a new epoch between the first run's restart and its start",
+		{name: "a new epoch between the first run's start and the line of that start",
 			drive: func(t *testing.T, c relayEndCase, lines *cmdtest.LockedBuffer) []string {
 				rig, sessionID := c.rig, c.sessionID
 				locks, held := &rig.deps.consumers.locks, make(chan struct{})
@@ -461,16 +461,14 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 				rig.relays.setOwned(true)
 				testwait.Receive(t, "the first run to read the session's topics under its lock", held)
 				t.Cleanup(release)
-				first := rig.awaitRelay(t, sessionID, "record its restart", func(view relayView) bool { return view.restarted })
-				unstarted(t, rig, sessionID)
+				first := rig.awaitRelay(t, sessionID, "record its start", func(view relayView) bool { return view.restarted && view.started })
 				rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 				second := rig.awaitRelay(t, sessionID, "pass to the new epoch's run", func(view relayView) bool { return view.owner != first.owner })
 				c.gate.holdLoop(t, rig.relays)
-				unstarted(t, rig, sessionID)
 				replaced := relayRecordsIn(lines.String(), relayEventRunReplaced, map[string]any{"session_id": sessionID, "run_id": second.owner})
 				starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID})
 				if len(replaced) != 1 || len(starts) != 0 {
-					t.Errorf("before the first run's start the relay wrote the replacements %v and the starts %v, want one replacement and no start", replaced, starts)
+					t.Errorf("before the line of the first run's start the relay wrote the replacements %v and the starts %v, want one replacement and no start", replaced, starts)
 				}
 				c.gate.release()
 				release()

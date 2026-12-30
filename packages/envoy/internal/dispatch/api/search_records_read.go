@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -42,7 +43,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
-	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)`
+	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
@@ -60,16 +61,16 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 		else false end))`
 }
 
-var searchRecordsList = listBounds{Default: 100, Max: 500}
+var searchRecordsList = core.ListBoundsForAPI{Default: 100, Max: 500}
 
-var searchedAtPosition = positionField{Field: "searched_at,id", Type: PositionTimeAndID}
+var searchedAtPosition = core.PositionFieldForAPI{Field: "searched_at,id", Type: core.PositionTimeAndID}
 
 const searchRecordsWindowMax = 24 * time.Hour
 
 var searchRecordsWindowRefusal = apicode.Refusal{Condition: apicode.SearchRecordsWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours}
 
 type searchRecordsQuery struct {
-	pageQuery
+	core.PageQuery `dispatch:"private"`
 	From           *time.Time `query:"from"`
 	To             *time.Time `query:"to"`
 	After          *string    `query:"after"`
@@ -84,36 +85,36 @@ type searchRecordsQuery struct {
 }
 
 type searchRecordRead struct {
-	ID              string                `json:"id"`
-	SearchedAt      time.Time             `json:"searched_at"`
-	Source          string                `json:"source"`
-	CallerKind      string                `json:"caller_kind"`
-	CallerID        string                `json:"caller_id"`
-	Client          string                `json:"client"`
-	Words           string                `json:"words"`
-	WordsCut        bool                  `json:"words_cut"`
-	Filters         searchRecordFilters   `json:"filters"`
-	KeywordsOnly    bool                  `json:"keywords_only"`
-	PageLimit       int                   `json:"page_limit"`
-	PageOffset      int                   `json:"page_offset"`
-	Total           *int                  `json:"total"`
-	Broadened       bool                  `json:"broadened"`
-	Shape           string                `json:"shape"`
-	FallbackReason  *string               `json:"fallback_reason"`
-	Degraded        *string               `json:"degraded"`
-	DegradedCause   *string               `json:"degraded_cause"`
-	Embedder        *string               `json:"embedder"`
-	TextVersion     *int                  `json:"text_version"`
-	Steps           []searchStep          `json:"steps"`
-	TotalUS         int64                 `json:"total_us"`
-	EmbedUS         *int64                `json:"embed_us"`
-	LessEmbedUS     int64                 `json:"less_embed_us"`
-	Status          string                `json:"status"`
-	HTTPStatus      *int                  `json:"http_status"`
-	PipelineVersion string                `json:"pipeline_version"`
-	RealCaller      bool                  `json:"real_caller"`
-	Results         []searchRecordResult  `json:"results"`
-	OpenedHits      []searchRecordOpening `json:"opened_hits"`
+	ID              string                   `json:"id"`
+	SearchedAt      time.Time                `json:"searched_at"`
+	Source          string                   `json:"source"`
+	CallerKind      string                   `json:"caller_kind"`
+	CallerID        string                   `json:"caller_id"`
+	Client          string                   `json:"client"`
+	Words           string                   `json:"words"`
+	WordsCut        bool                     `json:"words_cut"`
+	Filters         core.SearchRecordFilters `json:"filters"`
+	KeywordsOnly    bool                     `json:"keywords_only"`
+	PageLimit       int                      `json:"page_limit"`
+	PageOffset      int                      `json:"page_offset"`
+	Total           *int                     `json:"total"`
+	Broadened       bool                     `json:"broadened"`
+	Shape           string                   `json:"shape"`
+	FallbackReason  *string                  `json:"fallback_reason"`
+	Degraded        *string                  `json:"degraded"`
+	DegradedCause   *string                  `json:"degraded_cause"`
+	Embedder        *string                  `json:"embedder"`
+	TextVersion     *int                     `json:"text_version"`
+	Steps           []core.SearchStep        `json:"steps"`
+	TotalUS         int64                    `json:"total_us"`
+	EmbedUS         *int64                   `json:"embed_us"`
+	LessEmbedUS     int64                    `json:"less_embed_us"`
+	Status          string                   `json:"status"`
+	HTTPStatus      *int                     `json:"http_status"`
+	PipelineVersion string                   `json:"pipeline_version"`
+	RealCaller      bool                     `json:"real_caller"`
+	Results         []searchRecordResult     `json:"results"`
+	OpenedHits      []searchRecordOpening    `json:"opened_hits"`
 }
 
 type searchRecordShown struct {
@@ -142,7 +143,7 @@ type searchRecordOpening struct {
 
 func searchRecordsWindowFits(query searchRecordsQuery) error {
 	if query.From == nil || query.To == nil || query.To.Sub(*query.From) > searchRecordsWindowMax {
-		return errorf(apicode.SearchRecordsWindowOver24Hours,
+		return core.Errorf(apicode.SearchRecordsWindowOver24Hours,
 			"a read of the search records needs from and to, at most %d hours apart", int(searchRecordsWindowMax.Hours()))
 	}
 	return nil
@@ -157,7 +158,7 @@ func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedP
 	if raw == nil {
 		return nil, nil
 	}
-	refusal := errorf(positionRefusalCode(r),
+	refusal := core.Errorf(positionRefusalCode(r),
 		"%s reads the search records' %s, an RFC3339 time and a record's id joined by a comma; %q is none",
 		name, searchedAtPosition.Field, *raw)
 	at, id, found := strings.Cut(*raw, ",")
@@ -176,64 +177,64 @@ func readSearchedPosition(r *http.Request, name string, raw *string) (*searchedP
 }
 
 func positionRefusalCode(r *http.Request) apicode.Code {
-	if requestAPIVersion(r) == apiV2 {
+	if core.RequestAPIVersion(r) == core.ApiV2 {
 		return apicode.PositionInvalid
 	}
 	return apicode.InvalidQuery
 }
 
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[searchRecordsQuery](r)
+	query := core.V2Query[searchRecordsQuery](r)
 	if err := searchRecordsWindowFits(query); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	after, err := readSearchedPosition(r, "after", query.After)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	before, err := readSearchedPosition(r, "before", query.Before)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
+	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if after != nil {
 		if err := s.searchRecordsReach(r, *query.After, *after, viewer); err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	records, total, err := s.pageOfSearchRecords(r.Context(), query, after, before, viewer)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := s.readSearchRecordItems(r.Context(), caller, viewer, records); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(records, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
 
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(),
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(),
 		`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
 		after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached); err != nil {
 		return fmt.Errorf("read the newest search record: %w", err)
 	}
 	if !reached {
-		return errorf(positionRefusalCode(r),
+		return core.Errorf(positionRefusalCode(r),
 			"after is %q, above the newest search record's %s: no search was recorded at or after it", raw, searchedAtPosition.Field)
 	}
 	return nil
@@ -288,9 +289,9 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	if before != nil {
 		beforeAt, beforeID = &before.at, &before.id
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement,
-		query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
-		query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement,
+		query.From, query.To, core.NullableText(query.CallerKind), core.NullableText(query.ClientPrefix), core.NullableText(query.Source),
+		query.KeywordsOnly, core.NullableText(query.FallbackReason), core.NullableText(query.Status), query.RealCallers,
 		afterAt, afterID, beforeAt, beforeID, query.Limit, query.Offset, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, 0, fmt.Errorf("read the search records: %w", err)
@@ -353,7 +354,7 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 	if err := json.Unmarshal(row.steps, &record.Steps); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the steps of search record %s: %w", record.ID, err)
 	}
-	if wait := slices.IndexFunc(record.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
+	if wait := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepEmbedWait }); wait >= 0 {
 		record.LessEmbedUS -= record.Steps[wait].US
 	} else if row.embedUS != nil {
 		record.LessEmbedUS -= *row.embedUS
@@ -379,7 +380,7 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	for index, record := range records {
 		ids[index], at[record.ID] = record.ID, index
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, searchRecordOpenedHits, ids)
+	rows, err := s.Deps.Store.Pool.Query(ctx, searchRecordOpenedHits, ids)
 	if err != nil {
 		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
@@ -395,7 +396,16 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
-	reading, err := s.readSearchRecordTargets(ctx, caller, viewer, records)
+	var items []searchRecordShown
+	for _, record := range records {
+		for _, result := range record.Results {
+			items = append(items, result.searchRecordShown)
+		}
+		for _, hit := range record.OpenedHits {
+			items = append(items, hit.searchRecordShown)
+		}
+	}
+	reading, err := s.readSearchRecordTargets(ctx, s.Deps.Store.Pool, caller, viewer, items)
 	if err != nil {
 		return err
 	}
@@ -417,31 +427,19 @@ type searchRecordReading struct {
 	viewer model.Viewer
 }
 
-func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) (searchRecordReading, error) {
-	seen := map[refs.Target]bool{}
-	var targets []refs.Target
-	for _, record := range records {
-		for _, result := range record.Results {
-			if target := searchHitTarget(result.Kind, result.ID); !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
-			}
-		}
-		for _, hit := range record.OpenedHits {
-			if target := searchHitTarget(hit.Kind, hit.ID); !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
-			}
-		}
-	}
-	if len(targets) == 0 {
+func (s *server) readSearchRecordTargets(ctx context.Context, q store.Queryer, caller model.Actor, viewer model.Viewer, items []searchRecordShown) (searchRecordReading, error) {
+	if len(items) == 0 {
 		return searchRecordReading{}, nil
 	}
-	reader, err := s.graphReader(ctx, caller)
+	targets := make([]refs.Target, len(items))
+	for index, item := range items {
+		targets[index] = searchHitTarget(item.Kind, item.ID)
+	}
+	reader, err := s.GraphReader(ctx, caller)
 	if err != nil {
 		return searchRecordReading{}, err
 	}
-	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, reader.Reader(), targets, s.deps.Origins)
+	nodes, err := refs.TargetNodes(ctx, q, reader.Reader(), targets, s.Deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}
@@ -455,9 +453,14 @@ func searchHitTarget(kind, id string) refs.Target {
 	return refs.Target{Kind: kind, ID: id}
 }
 
-func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+func (reading searchRecordReading) readable(item searchRecordShown) (refs.TargetNode, bool) {
 	node, found := reading.nodes[searchHitTarget(item.Kind, item.ID)]
-	if !found || node.DeletedAt != nil || !(reading.viewer.All || slices.Contains(reading.viewer.Sees, node.Project)) {
+	return node, found && node.DeletedAt == nil
+}
+
+func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+	node, readable := reading.readable(item)
+	if !readable || !reading.viewer.Reads(node.Project) {
 		return searchRecordShown{}
 	}
 	return searchRecordShown{

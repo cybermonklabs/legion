@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 const componentDependsKindVersion = 20261222162113
@@ -113,11 +112,10 @@ func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("insert an edge of each kind: %v", err)
 	}
-	var refusal *pgconn.PgError
 	if _, err := store.Pool.Exec(ctx, `
 		insert into component_depends (project_key, from_id, to_id, kind) values ('CORE', 'store', 'web', 'other')
-	`); !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "component_depends_kind_check" {
-		t.Fatalf("an edge of kind other: %v, want SQLSTATE 23514 from component_depends_kind_check", err)
+	`); !ReadSQLState(err).Is(pgerrcode.CheckViolation) || ReadSQLState(err).PgError().ConstraintName != "component_depends_kind_check" {
+		t.Fatalf("an edge of kind other: %v, want SQLSTATE %s from component_depends_kind_check", err, pgerrcode.CheckViolation)
 	}
 
 	if columns := relationColumnNames(t, store, "graph_edges"); !slices.Equal(columns, append(slices.Clone(graphEdgesColumnsBefore), "dependency_kind")) {

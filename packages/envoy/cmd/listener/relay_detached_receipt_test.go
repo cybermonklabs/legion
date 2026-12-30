@@ -262,6 +262,8 @@ func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *t
 			var ahead contracts.Envelope
 			var others float64
 			if row.behind {
+				(&outcomeRig{relayRig: rig.relayRig}).awaitStarted(t, detachedHolder)
+				rig.answerFirst(t, standIn, detachedHolder)
 				item, header, _ := owedFrame("replaced-ahead", receiptDaemon, detachedHolder, "legion-outbox:55", false)
 				storeOwed(t, rig.relayRig, detachedHolder, item, header)
 				ahead, others = item, 1
@@ -283,7 +285,7 @@ func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *t
 				answer, done, open, sent = bus.RelayReplyDone, 1, 0, receipts
 			}
 			standIn.reply(first, answer)
-			awaitCounts(t, met, outcomeCounts{handoverReceiptsMetric: 1, doneOutcome: done, openReceiptsMetric: open})
+			awaitCounts(t, met, outcomeCounts{handoverReceiptsMetric: 1, doneOutcome: done + others, openReceiptsMetric: open})
 			rig.relays.presenceSweep("stream-replacing", 1, rig.relays.presenceReadStarts())
 			settled()
 			requireCounts(t, met, outcomeCounts{owedSeries(recipientLive): 0, owedSeries(recipientUnresponsive): 0, awaitingReceiptMetric: 0, openReceiptsMetric: open})
@@ -297,7 +299,7 @@ func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *t
 			standIn.reply(standIn.next(t, rig.item), bus.RelayReplyDone)
 			relayPassedTo(t, rig.relayRig, standIn, detachedHolder)
 			settled()
-			requireCounts(t, met, outcomeCounts{sentOutcome: 3 + 2*others, redeliveredOutcome: 1 + others, handoverReceiptsMetric: 1 + others, receivedOutcome: 1, doneOutcome: 2 + others, openReceiptsMetric: 0})
+			requireCounts(t, met, outcomeCounts{sentOutcome: 3 + 3*others, redeliveredOutcome: 1 + others, handoverReceiptsMetric: 1 + others, receivedOutcome: 1 + others, doneOutcome: 2 + 2*others, openReceiptsMetric: 0})
 			if row.role != "" {
 				requireReceipt(t, rig.relayRig, rig.item, rig.receipt, detachedKey, detachedHolder, row.role)
 			}

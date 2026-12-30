@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,11 +91,16 @@ func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, e
 	p.beat.register(t, id, l.Port, body)
 }
 
-func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
+func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule, topics ...string) (*listenertest.StandIn, uint64) {
 	t.Helper()
-	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
+	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, func(f listenertest.Frame) []string {
+		if strings.Contains(string(f.Msg.Data), answeredFirst) {
+			return listenertest.Done(f)
+		}
+		return rule(f)
+	})
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
-	body := consumerRegistration(id, "epoch-1")
+	body := consumerRegistration(id, "epoch-1", topics...)
 	p.beat.register(t, id, p.a.Port, body)
 	p.a.Control.AwaitReached(t, 0, hold)
 	start := awaitLogRecords(t, p.a, relayEventStart, map[string]any{"session_id": id}, 1)[0]
@@ -106,8 +112,27 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 	return stand, boundary
 }
 
+const answeredFirst = "answered before the session goes silent"
+
+func (p *outcomesProof) answerFirst(t *testing.T, stand *listenertest.StandIn, id string) {
+	t.Helper()
+	seq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), answeredFirst)
+	nextOf(t, stand, answeredFirst)
+	p.settled(t, id, seq)
+}
+
 func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	t.Helper()
+	ctx, cancel := liveRequestContext(t)
+	defer cancel()
+	counts, err := readOutcomes(ctx, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return counts
+}
+
+func readOutcomes(ctx context.Context, l *listenertest.Listener) (outcomeCounts, error) {
 	series := []string{handoverReceiptsMetric, openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric,
 		moveSeries(moveMachine), moveSeries(moveBinding), moveSeries("other"), refusalSeries("other"), expirySeries("other")}
 	for _, value := range deliveryOutcomeValues {
@@ -119,23 +144,30 @@ func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	for _, value := range deliveryExpiryReasons {
 		series = append(series, expirySeries(value))
 	}
-	text := processMetrics(l.Port)(t)
+	text, err := readMetrics(ctx, l.Port)
+	if err != nil {
+		return nil, err
+	}
 	got := outcomeCounts{}
 	for _, key := range series {
 		value, exists := bodySeriesValue(text, key)
 		if !exists {
-			t.Fatalf("the listener serves no %s", key)
+			return nil, fmt.Errorf("the listener serves no %s", key)
 		}
 		got[key] = value
 	}
-	return got
+	return got, nil
 }
 
 func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, want outcomeCounts) {
 	t.Helper()
 	published := []string{outcomeSeries(outcomeSent), outcomeSeries(outcomeRedelivered)}
+	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("listener port %d's sent and redelivered to grow by %g and %g", l.Port, want[published[0]], want[published[1]]), func() (string, bool) {
-		now := outcomeSnapshot(t, l)
+		now, err := readOutcomes(ctx, l)
+		if err != nil {
+			return err.Error(), false
+		}
 		var short []string
 		for _, key := range published {
 			if grown := now[key] - before[key]; grown < want[key] {
@@ -150,6 +182,52 @@ func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, wa
 			t.Errorf("listener port %d: %s grew by %g, want %g", l.Port, key, got, want[key])
 		}
 	}
+	requireALineForEachCount(t, l)
+}
+
+func deliveryLineCounts(l *listenertest.Listener) outcomeCounts {
+	counts := outcomeCounts{}
+	for line := range strings.Lines(l.Output.String()) {
+		var entry struct {
+			Event, Outcome, Reason string
+			Messages               float64
+		}
+		if !strings.Contains(line, `"envoy.delivery"`) || json.Unmarshal([]byte(line), &entry) != nil || entry.Event != "envoy.delivery" {
+			continue
+		}
+		n := max(entry.Messages, 1)
+		counts[outcomeSeries(entry.Outcome)] += n
+		if entry.Reason != "" {
+			counts[expirySeries(entry.Reason)] += n
+		}
+	}
+	return counts
+}
+
+func requireALineForEachCount(t *testing.T, l *listenertest.Listener) {
+	t.Helper()
+	var series []string
+	for _, value := range deliveryOutcomeValues {
+		series = append(series, outcomeSeries(value))
+	}
+	for _, value := range deliveryExpiryReasons {
+		series = append(series, expirySeries(value))
+	}
+	ctx := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("listener port %d's envoy.delivery lines to name each outcome it counted since its start, once", l.Port), func() (string, bool) {
+		counted, err := readOutcomes(ctx, l)
+		if err != nil {
+			return err.Error(), false
+		}
+		lines := deliveryLineCounts(l)
+		var differ []string
+		for _, key := range series {
+			if counted[key] != lines[key] {
+				differ = append(differ, fmt.Sprintf("%s is %g and its lines name %g", key, counted[key], lines[key]))
+			}
+		}
+		return strings.Join(differ, "; "), len(differ) == 0
+	})
 }
 
 func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before outcomeCounts, stand *listenertest.StandIn) int {
@@ -158,10 +236,14 @@ func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before 
 	type counts struct {
 		Frames int
 		Sent   float64
+		Err    error
 	}
+	ctx := testwait.ReadingContext(t)
 	return testwait.Until(t, fmt.Sprintf("the stand-in to receive every frame listener port %d counted sent", l.Port), func() (counts, bool) {
-		now := counts{Frames: stand.Frames(), Sent: processSeries(t, l, sent) - before[sent]}
-		return now, now.Sent == float64(now.Frames)
+		frames := stand.Frames()
+		total, err := readSeries(ctx, l, sent)
+		now := counts{Frames: frames, Sent: total - before[sent], Err: err}
+		return now, err == nil && now.Sent == float64(now.Frames)
 	}).Frames
 }
 
@@ -241,6 +323,7 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 		return nil
 	})
 	p.beat.drop(id)
+	p.answerFirst(t, stand, id)
 	before := outcomeSnapshot(t, p.a)
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	f := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), "O1 f")
@@ -273,8 +356,8 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	}
 	requireLiveRewinds(t, p.a, id, relayRewindReply.String())
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames()), outcomeSeries(outcomeReceived): 2,
-		outcomeSeries(outcomeDone): 2, outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeSent): float64(stand.Frames() - 1), outcomeSeries(outcomeReceived): 2,
+		outcomeSeries(outcomeDone): 2, outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 3),
 	})
 	p.beat.set(id, p.a.Port, consumerRegistration(id, "epoch-1"))
 }
@@ -348,6 +431,27 @@ func (p *outcomesProof) replacement(t *testing.T) {
 		t.Errorf("replacement and reconnect ended the relay: %v", ends)
 	}
 	p.beat.set(id, p.a.Port, reconnected)
+}
+
+func (p *outcomesProof) roleAndTopic(t *testing.T) {
+	const id, role, topic = "ses_outcomes_routes", "outcomes-routes", "notifications.github.acme.outcomes.push.main"
+	stand, _ := p.session(t, id, listenertest.Done, topic)
+	p.post(t, "/v1/roles/set", map[string]string{"session_id": id, "role": role}, http.StatusOK)
+	for _, message := range []struct {
+		text  string
+		store func(text string)
+	}{
+		{"one message on a topic the session follows", func(text string) { storeFor(t, p.publisher, topic, text) }},
+		{"one message to a role the session holds", func(text string) {
+			p.post(t, "/v1/messages/publish", map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent",
+				"source_session": "ses_outcomes_routes_sender", "message": text}, http.StatusOK)
+		}},
+	} {
+		before := outcomeSnapshot(t, p.a)
+		message.store(message.text)
+		p.settled(t, id, proofFrameSeq(t, nextOf(t, stand, message.text)))
+		p.delta(t, p.a, before, outcomeCounts{outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
+	}
 }
 
 func (p *outcomesProof) nak(t *testing.T) {
@@ -501,10 +605,7 @@ func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 
 func awaitAtLeast(t *testing.T, l *listenertest.Listener, series string, want float64) float64 {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func() (float64, bool) {
-		got := processSeries(t, l, series)
-		return got, got >= want
-	})
+	return awaitSeries(t, l, series, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func(got float64) bool { return got >= want })
 }
 
 func (p *outcomesProof) neverAnswers(t *testing.T) {
@@ -516,8 +617,8 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	hold := p.a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: id})
 	for i := range 2 {
 		storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), fmt.Sprintf("never answered %d", i))
-		stand.Next(t)
 	}
+	stand.Next(t)
 	mark := p.a.Control.Seq(t)
 	p.registerAt(t, p.a, id, "epoch-2")
 	p.a.Control.AwaitReached(t, mark, hold)
@@ -543,10 +644,10 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	p.settled(t, sender, proofFrameSeq(t, dead))
 	p.delta(t, p.a, before, outcomeCounts{
 		outcomeSeries(outcomeSent):        float64(stand.Frames() + senderStand.Frames()),
-		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 2),
+		outcomeSeries(outcomeRedelivered): float64(stand.Frames() - 1),
 		outcomeSeries(outcomeReceived):    1, outcomeSeries(outcomeDone): 1,
 		outcomeSeries(outcomeExpired): 1, expirySeries(expiryKeptHour): 1,
-		outcomeSeries(outcomeDeadLetter): 1, awaitingReceiptMetric: 2,
+		outcomeSeries(outcomeDeadLetter): 1, awaitingReceiptMetric: 1,
 	})
 	if replies := stand.Receipts(); replies != 0 {
 		t.Errorf("the silent stand-in answered %d receipts, want none", replies)
@@ -605,6 +706,7 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	var answer atomic.Bool
 	stand, boundary := p.session(t, id, answerWhen(&answer))
 	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, id)
 	mark := p.a.Control.Seq(t)
 	owed := p.owedFrames(t, stand, id, "O4 owed 1", "O4 owed 2")
 	if owed[0] <= boundary {
@@ -614,7 +716,7 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
-	for range p.received(t, p.a, before, stand) - len(owed) {
+	for range p.received(t, p.a, before, stand) - 1 - len(owed) {
 		stand.Next(t)
 	}
 	if info := sessionConsumerInfo(t, p.publisher, id); uint64(info.NumAckPending)+info.NumPending != uint64(len(owed)) {
@@ -630,8 +732,8 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.settled(t, id, owed[1])
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - len(owed)),
-		handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 1 - len(owed)),
+		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 3,
 	})
 }
 
@@ -641,9 +743,10 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	stand, _ := p.session(t, id, answerWhen(&answer))
 	p.beat.drop(id)
 	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, id)
 	owed := p.owedFrames(t, stand, id, "clean stop owed 1", "clean stop owed 2")
 	p.stopSession(t, id, float64(len(owed)))
-	probes := p.received(t, p.a, before, stand) - len(owed)
+	probes := p.received(t, p.a, before, stand) - 1 - len(owed)
 	for range probes {
 		stand.Next(t)
 	}
@@ -654,7 +757,7 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	p.settled(t, id, owed[1])
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 2,
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 2, outcomeSeries(outcomeDone): 3,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2, outcomeSeries(outcomeRedelivered): float64(probes),
 	})
 }
@@ -669,6 +772,16 @@ func lifecycleValue(t *testing.T, l *listenertest.Listener, series string) float
 	t.Helper()
 	value, _ := bodySeriesValue(processMetrics(l.Port)(t), series)
 	return value
+}
+
+func awaitLifecycle(t *testing.T, l *listenertest.Listener, series, what string, want float64) float64 {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	return testwait.Until(t, what, func() (seriesReading, bool) {
+		text, err := readMetrics(ctx, l.Port)
+		value, _ := bodySeriesValue(text, series)
+		return seriesReading{Value: value, Err: err}, err == nil && value >= want
+	}).Value
 }
 
 func (p *outcomesProof) putRecord(t *testing.T, bucket, key string, record map[string]any) {
@@ -698,10 +811,7 @@ func (p *outcomesProof) reap(t *testing.T) {
 		})
 	}
 	want := reaped + float64(len(ids))
-	got := testwait.Until(t, fmt.Sprintf("%s to count the %d records reaped", sessionsReapedSeries, len(ids)), func() (float64, bool) {
-		got := lifecycleValue(t, p.a, sessionsReapedSeries)
-		return got, got >= want
-	})
+	got := awaitLifecycle(t, p.a, sessionsReapedSeries, fmt.Sprintf("%s to count the %d records reaped", sessionsReapedSeries, len(ids)), want)
 	if got != want {
 		t.Errorf("%s grew by %g, want the %d records reaped", sessionsReapedSeries, got-reaped, len(ids))
 	}
@@ -744,6 +854,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	const stalled, legacy, sender = "ses_outcomes_stalled", "ses_outcomes_legacy", "ses_outcomes_lifecycle_sender"
 	const topic = "notifications.team.outcomes-lifecycle"
 	stand, _ := p.session(t, stalled, listenertest.Nothing)
+	before := outcomeSnapshot(t, p.a)
+	p.answerFirst(t, stand, stalled)
 	p.beat.drop(stalled)
 	stale := time.Now().Add(-2 * session.LiveWindow).UnixMilli()
 	kv, err := p.publisher.JS().KeyValue(bus.SessionBucket)
@@ -773,7 +885,6 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			return body, status == http.StatusOK && strings.Contains(body, `"state":"unresponsive"`)
 		})
 	}
-	before := outcomeSnapshot(t, p.a)
 	lifecycle := map[string]float64{}
 	for _, series := range []string{sendsUnresponsiveSeries, fanoutSkippedSeries, sessionsReapedSeries} {
 		lifecycle[series] = lifecycleValue(t, p.a, series)
@@ -800,10 +911,7 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			"message": fmt.Sprintf("lifecycle topic delivery %d", i+1),
 		}, http.StatusOK)
 	}
-	testwait.Until(t, "the fan-out to skip the past-window follower twice", func() (float64, bool) {
-		got := lifecycleValue(t, p.a, fanoutSkippedSeries)
-		return got, got >= lifecycle[fanoutSkippedSeries]+2
-	})
+	awaitLifecycle(t, p.a, fanoutSkippedSeries, "the fan-out to skip the past-window follower twice", lifecycle[fanoutSkippedSeries]+2)
 	for series, want := range map[string]float64{sendsUnresponsiveSeries: 2, fanoutSkippedSeries: 2, sessionsReapedSeries: 0} {
 		if got := lifecycleValue(t, p.a, series) - lifecycle[series]; got != want {
 			t.Errorf("%s grew by %g, want %g", series, got, want)
@@ -842,7 +950,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	}
 	frames := p.received(t, p.a, before, stand)
 	p.delta(t, p.a, before, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 2),
+		outcomeSeries(outcomeSent): float64(frames), outcomeSeries(outcomeRedelivered): float64(frames - 3),
+		outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1,
 		outcomeSeries(outcomeExpired): 2, expirySeries(expirySessionGone): 2,
 	})
 }
@@ -1335,11 +1444,14 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfAFrameGa
 	t.Run("O6 frame gap with a framed copy", p.frameGap)
 }
 
-// Each named step is one D12 case of a relayed frame's resend, replacement, duplicate receipt or
-// refusal, driven through the processes' own routes and barriers.
+// Each named step is one D12 case of a relayed frame's delivery on a role or a topic, resend,
+// replacement, duplicate receipt or refusal, driven through the processes' own routes and barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfResentAndRefusedFrames(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
+	if !t.Run("O0 one message on a topic and one to a role", p.roleAndTopic) {
+		return
+	}
 	if !t.Run("O1 delivery one resend after a pause", p.pauseResend) {
 		return
 	}

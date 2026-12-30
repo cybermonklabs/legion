@@ -27,6 +27,7 @@
 # TYPE envoy_listener_proxy_refusals_total counter
 # TYPE envoy_listener_record_writes_total counter
 # TYPE envoy_listener_registrations_total counter
+# TYPE envoy_listener_reports_dropped_total counter
 # TYPE envoy_listener_requests_total counter
 # TYPE envoy_listener_start_time_seconds gauge
 # TYPE envoy_listener_wakes_without_project_total counter
@@ -89,6 +90,21 @@ envoy_listener_interest_row_held_total{writer="unanswered registration",cause="a
 envoy_listener_interest_row_held_total{writer="unanswered registration",cause="undecodable"}
 envoy_listener_interest_row_held_total{writer="unsubscribe",cause="absent"}
 envoy_listener_interest_row_held_total{writer="unsubscribe",cause="undecodable"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="full"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="refused"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="full"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="refused"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="full"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="refused"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="full"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="refused"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="full"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="refused"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="stopped"}
 envoy_listener_start_time_seconds{machine="served-series"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="unread"}
