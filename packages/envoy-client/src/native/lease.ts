@@ -863,7 +863,9 @@ function foundBy(lease: Lease, read: OpenRead, judgement: Judgement, now: number
   const isNew = epoch !== epochOf(lease);
   if (!isNew && !isFound) return lease;
   const isClaimed = isWanted(lease) && !lease.isRefused;
-  const claim = isClaimed ? { at: now, after: lastCall, isAfterLoss: false } : undefined;
+  const isPaused = !isNew && lease.claim?.isAfterLoss;
+  const follows = isPaused ? lease.claim : { at: now, after: lastCall, isAfterLoss: false };
+  const claim = isClaimed ? follows : undefined;
   const isLeftToKnown = word.isLeftToKnown || isFound;
   const named: Lease = { ...lease, word: { ...word, isLeftToKnown }, claim };
   if (!isNew) return named;

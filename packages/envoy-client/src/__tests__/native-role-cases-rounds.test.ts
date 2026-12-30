@@ -265,6 +265,40 @@ describe("claims whose looks change from second to second", () => {
     for (const pair of pairs) expect(pair).toBeGreaterThanOrEqual(60);
   });
 
+  test("rule 10: the look for a claim by force confirms the hold after a held with an older epoch, and the soft claim after it counts", async () => {
+    const bench = await held();
+    const epoch = epochOf(bench);
+    answersWith(bench, {
+      claim: () => heldAs(1n),
+      read: inTurn(
+        () => lease(undefined, 1n),
+        () => lease("process-1", epoch)
+      ),
+      release: () => encodeRoleEndAnswer({ result: "superseded" }),
+    });
+    bench.program.mail.take(REVIEWER);
+    await bench.run(MINUTE);
+    expect(bench.asked("claim").slice(0, 2)).toEqual([
+      "claim reviewer hard seen 1",
+      "claim reviewer soft",
+    ]);
+    expect(waits(bench.askedAt("claim"))).toEqual(about([0, 5, 10, 20]));
+  });
+
+  test("rule 10: a superseded leaves the pause as it is that a refusal in its own name has begun", async () => {
+    const bench = await held();
+    answersWith(bench, {
+      claim: () => refusedFor("process-1"),
+      catchup: () => SUPERSEDED,
+      read: () => NO_LEASE,
+    });
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    bench.service.store("m1");
+    await bench.run(MINUTE);
+    expect(waits(bench.askedAt("claim"))).toEqual(about([0, 5, 10, 20]));
+  });
+
   test("rule 10: every other late held changes nothing, and the tries after it still belong to the claim that counts", async () => {
     const bench = newBench();
     let epoch = 100n;
