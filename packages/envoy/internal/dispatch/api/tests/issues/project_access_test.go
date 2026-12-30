@@ -292,12 +292,17 @@ func TestTheSwitchToPrivateIsRefusedWhereItIsNotTurnedOn(t *testing.T) {
 	if after := events(); after != eventsBefore {
 		t.Errorf("the refused switches moved the event log from %d events to %d", eventsBefore, after)
 	}
-	f.Project(t, "CLOSED")
-	f.MakePrivate(t, "CLOSED")
-	apitest.WantAccess(t, "the owner switches CLOSED, already private, public", f.Send(t, http.MethodPut, "/api/v2/projects/CLOSED/access",
-		map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
-	if after := record("CLOSED"); after.Visibility != model.ProjectPublic {
-		t.Errorf("CLOSED after its switch to public reads %+v, want public", after)
+	for key, state := range map[string]string{"CLOSING": "preparing", "CLOSED": "committed"} {
+		f.Project(t, key)
+		f.MakePrivate(t, key)
+		if _, err := f.Database.Pool.Exec(t.Context(), `update project_privacy_preparations set state = $2 where project_key = $1`, key, state); err != nil {
+			t.Fatalf("mark %s's switch %s: %v", key, state, err)
+		}
+		apitest.WantAccess(t, "the owner switches "+key+", which is private, public", f.Send(t, http.MethodPut, "/api/v2/projects/"+key+"/access",
+			map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+		if after := record(key); after.Visibility != model.ProjectPublic {
+			t.Errorf("%s after its switch to public reads %+v, want public", key, after)
+		}
 	}
 }
 
