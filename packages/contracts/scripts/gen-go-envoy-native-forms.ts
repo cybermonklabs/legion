@@ -296,7 +296,7 @@ function writeStatement(forms: Forms, name: string, field: FormField): string {
   const value = `v.${field.go}`;
   let write: string;
   if (isForm(forms, field) && field.exactly !== undefined) {
-    write = `o.raw(${k}, markList(${value}[:], func(item ${field.kind}) []byte { return write${field.kind}(&item) }))`;
+    write = `o.raw(${k}, jsonList(${value}[:], func(item ${field.kind}) []byte { return write${field.kind}(&item) }))`;
   } else if (isForm(forms, field)) {
     write = `o.raw(${k}, write${field.kind}(${standsAlways(field) ? "&" : ""}${value}))`;
   } else {
@@ -332,7 +332,7 @@ function writeStatement(forms: Forms, name: string, field: FormField): string {
 function writeFunction(forms: Forms, name: string): string {
   const fields = fieldsOf(forms, name);
   return `func write${name}(v *${name}) []byte {
-o := newMarkObject()
+o := newJSONObject()
 ${fields.map((field) => writeStatement(forms, name, field)).join("\n")}
 return o.bytes()
 }

@@ -54,6 +54,8 @@ _HOST_RECORDS = [
     "attempts",
     "conformance",
     "follows",
+    "native",
+    "native-stops",
     "repeats",
     "saves",
     "shell",
@@ -502,3 +504,147 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_ends_the_sessions_own_follows",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/ends-the-sessions-own-follows/src/borrowed-follows.ts packages/pi-envoy/src/borrowed-follows.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a topic followed on the native path is registered when the session starts again on the relay)'"],
+    data = _TEST_DATA + glob(["c/ends-the-sessions-own-follows/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_leaves_a_late_grant_untold",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/leaves-a-late-grant-untold/src/native-registry.ts packages/pi-envoy/src/native-registry.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a claim that is granted after the tool has stopped waiting is told)'"],
+    data = _TEST_DATA + glob(["c/leaves-a-late-grant-untold/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_follows_its_own_address",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/follows-its-own-address/src/native-registry.ts packages/pi-envoy/src/native-registry.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a follow and an unfollow go to Envoy, and none to the listener)'"],
+    data = _TEST_DATA + glob(["c/follows-its-own-address/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_takes_a_role_that_it_comes_back_to",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/takes-a-role-that-it-comes-back-to/src/native-registry.ts packages/pi-envoy/src/native-registry.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a session that comes back asks for its role, and takes it from nobody)'"],
+    data = _TEST_DATA + glob(["c/takes-a-role-that-it-comes-back-to/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_ends_no_session_at_a_new",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/ends-no-session-at-a-new/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a new conversation names the old session and ends it)'"],
+    data = _TEST_DATA + glob(["c/ends-no-session-at-a-new/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_nothing_at_the_stop",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-nothing-at-the-stop/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(one whose fate waits for the end of the session before is told in time as not known)'"],
+    data = _TEST_DATA + glob(["c/tells-nothing-at-the-stop/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_nothing_at_the_opening",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-nothing-at-the-opening/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(one whose end is not known is told at the next start where Dispatch gave no answer)'"],
+    data = _TEST_DATA + glob(["c/tells-nothing-at-the-opening/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_names_although_the_turn_goes_on",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/names-although-the-turn-goes-on/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(one that a Stop took back is told as withdrawn where the turn could not be ended)'"],
+    data = _TEST_DATA + glob(["c/names-although-the-turn-goes-on/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_forgets_what_it_did_not_name",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/forgets-what-it-did-not-name/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(one whose withdrawal is saved after the Stop.s answer is told at a later heartbeat)'"],
+    data = _TEST_DATA + glob(["c/forgets-what-it-did-not-name/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_tells_the_one_before_that_it_did_not_run",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/tells-the-one-before-that-it-did-not-run/src/mail-harness.ts packages/pi-envoy/src/mail-harness.ts",
+    bun_args = _TIMEOUT + ["-t", "'(one to the session before a new one is told to its sender in the new one.s name, and not listed)'"],
+    data = _TEST_DATA + glob(["c/tells-the-one-before-that-it-did-not-run/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_1",
+    size = "small",
+    srcs = ["src/host-records-native.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-1/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a claim that is granted after the tool has stopped waiting is told|a follow and an unfollow go to Envoy, and none to the listener|a session that comes back asks for its role, and takes it from nobody|a topic followed on the native path is registered when the session starts again on the relay)'"],
+    data = _TEST_DATA + glob(["c/unchanged-1/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged_2",
+    size = "small",
+    srcs = ["src/host-records-native-stops.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unchanged-2/extensions/envoy.ts packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a new conversation names the old session and ends it|one that a Stop took back is told as withdrawn where the turn could not be ended|one to the session before a new one is told to its sender in the new one.s name, and not listed|one whose end is not known is told at the next start where Dispatch gave no answer|one whose fate waits for the end of the session before is told in time as not known|one whose withdrawal is saved after the Stop.s answer is told at a later heartbeat)'"],
+    data = _TEST_DATA + glob(["c/unchanged-2/**"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
