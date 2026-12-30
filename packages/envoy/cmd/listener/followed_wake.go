@@ -154,8 +154,16 @@ func (m *followedWakeMemo) project(now time.Time, sessionID string, read func() 
 func (m *followedWakeMemo) forgetProjectAt(sessionID string, at time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if pending, found := m.projects[sessionID]; found && pending.until.IsZero() {
-		pending.until = at
+	pending, found := m.projects[sessionID]
+	if !found || !pending.until.IsZero() {
+		return
+	}
+	select {
+	case <-pending.done:
+		if pending.project.session.unread {
+			pending.until = at
+		}
+	default:
 	}
 }
 
@@ -235,9 +243,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(contracts.PublicForm(subject))
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	wake := func(sessionID string) error {
-		project := cfg.followedWakes.project(now, sessionID, func() wakeProject {
+		asked := false
+		read := func() wakeProject {
+			asked = true
 			return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
-		})
+		}
+		project := cfg.followedWakes.project(now, sessionID, read)
+		if project.session.unread && !asked && !canRetry {
+			project = read()
+		}
 		entryUnread := project.session.unread
 		project.event = event()
 		project = cfg.wakeStore.judgedSession(project, sessionID)
@@ -279,7 +293,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				} else {
 					<-pending.done
 				}
-				if unsent = asUnsentWake(pending.err); publish || unsent == nil || unsent.waits {
+				if unsent = asUnsentWake(pending.err); publish || unsent == nil || unsent.waits && canRetry {
 					break
 				}
 			}

@@ -565,7 +565,7 @@ func TestTheMemoOfFollowedWakesStaysBounded(t *testing.T) {
 		t.Helper()
 		if got := memo.project(now, session, func() wakeProject {
 			reads++
-			return wakeProject{token: session}
+			return wakeProject{token: session, session: wakeSession{unread: true}}
 		}); got.token != session {
 			t.Errorf("the memo answers the project %q for session %s, want its own", got.token, session)
 		}
@@ -591,6 +591,24 @@ func TestTheMemoOfFollowedWakesStaysBounded(t *testing.T) {
 	project("0")
 	if held := len(memo.projects); held != followedWakesKept || reads != 1 {
 		t.Errorf("the memo holds %d projects after %d reads of one that it was to forget, want %d after one", held, reads, followedWakesKept)
+	}
+}
+
+func TestAnUnreadAnswerThatEndsLateEndsNoOtherReadOfTheEntry(t *testing.T) {
+	t.Parallel()
+	const follower = "ses_follower"
+	memo := &followedWakeMemo{}
+	first := time.Unix(1_800_000_000, 0)
+	memo.project(first, follower, func() wakeProject { return wakeProject{session: wakeSession{unread: true}} })
+	next := first.Add(followedWakeInterval)
+	end := next.Add(followedUnreadKept)
+	memo.project(next, follower, func() wakeProject {
+		memo.forgetProjectAt(follower, end)
+		return wakeProject{token: "acme"}
+	})
+	memo.forgetProjectAt(follower, end)
+	if got := memo.project(end, follower, func() wakeProject { return wakeProject{token: "read again"} }); got.token != "acme" {
+		t.Errorf("%s after the entry was read, the memo answers %q, want the answer of that read, %q", followedUnreadKept, got.token, "acme")
 	}
 }
 

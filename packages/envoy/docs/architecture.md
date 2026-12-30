@@ -4335,6 +4335,7 @@ The send route makes that read off its answer, so the read delays no answer.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
 While some project is private, an entry that it could not read counts as unread for 2 s (`followedUnreadKept`), the wait before the first redelivery of a held wake, and is then read afresh.
 So a registry that does not answer delays the messages for one session by one read in that time, not by one for each message, and the redelivery asks it again.
+The last delivery of a message reads such an entry again at once, so no wake is given up there for what another message could not read.
 It keeps the answers for 10,000 sessions in an interval (`followedWakesKept`), and reads the entry of each further session again for each wake.
 
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
@@ -4388,8 +4389,9 @@ A session that registers with a token that names no project has no such registra
 
 While the listener has no list that it read in the last 10 seconds (`wakeListAge`), it sends no wake, not for a public project either, because it cannot tell which wake is private.
 It also sends none for a session whose records it cannot read while some project is private.
-It asks for the list every 2 s, and each of these reads waits at most 3 s for its answers (`privateProjectsReadLimit`).
-So after one read with no answer the next one ends before the last list is 10 seconds old, and one lost answer holds no wake.
+It asks for the list every 2 s, and each question to the hub waits at most 3 s for its answer (`privateProjectsReadLimit`): the stream's state, each page of the keys and each entry.
+So after one lost answer the next refresh reads the list before the last one is 10 seconds old, and the loss holds no wake.
+The whole refresh has 10 s (`bus.RequestTimeout`), so a hub that answers each question slowly still gives a new list.
 It holds a wake that it cannot judge and sends it by itself after the read answers again, with no further message:
 
 - A wake that a stored message raises waits with that message.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,69 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type listReads struct {
+	list  *privateProjects
+	clock *clocktest.Fake
+	logs  *lockedBuffer
+	ticks chan time.Time
+	began time.Time
+}
+
+func startListReads(t *testing.T, conn *natsgo.Conn) *listReads {
+	t.Helper()
+	start := time.Unix(1_800_000_000, 0)
+	reads := &listReads{clock: clocktest.New(start), logs: &lockedBuffer{}, ticks: make(chan time.Time), began: start}
+	reads.list = newPrivateProjects(func() *natsgo.Conn { return conn }, logging.NewWithWriter("test", reads.logs))
+	reads.list.now, reads.list.clock = reads.clock.Now, reads.clock
+	reads.list.refresh(t.Context())
+	if _, readable := reads.list.currentWithin(wakeListAge); !readable {
+		t.Fatalf("the listener holds no list after its first read:\n%s", reads.logs.String())
+	}
+	ended := make(chan struct{})
+	ctx, stop := context.WithCancel(t.Context())
+	go func() {
+		defer close(ended)
+		reads.list.run(ctx, reads.ticks)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	return reads
+}
+
+func (r *listReads) begin(t *testing.T, what string) (began time.Time) {
+	t.Helper()
+	if due := r.began.Add(privateProjectsRefresh); r.clock.Now().Before(due) {
+		r.clock.Set(due)
+	}
+	r.began = r.clock.Now()
+	select {
+	case r.ticks <- r.began:
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the loop did not begin %s", what)
+	}
+	return r.began
+}
+
+func (r *listReads) end(t *testing.T, what string) (failing bool) {
+	t.Helper()
+	testwait.Returns(t, what+" to end", func() {
+		r.list.mu.Lock()
+		defer r.list.mu.Unlock()
+		failing = r.list.failing
+	})
+	return failing
+}
+
+func awaitAsked(t *testing.T, what string, relay *testnats.UnansweredRelay) {
+	t.Helper()
+	testwait.Until(t, "the hub to be asked for "+what, func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent > 0
+	})
+}
+
 func TestAReadOfTheListWithNoAnswerLeavesTimeForTheNextOneBeforeTheWakesStop(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -30,72 +94,88 @@ func TestAReadOfTheListWithNoAnswerLeavesTimeForTheNextOneBeforeTheWakesStop(t *
 		t.Fatal(err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
-	conn := testnats.Connect(t, relay.URL())
-	start := time.Unix(1_800_000_000, 0)
-	fake := clocktest.New(start)
-	logs := &lockedBuffer{}
-	list := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.NewWithWriter("test", logs))
-	list.now, list.clock = fake.Now, fake
-	list.refresh(t.Context())
-	if _, readable := list.currentWithin(wakeListAge); !readable {
-		t.Fatalf("the listener holds no list after its first read:\n%s", logs.String())
-	}
-
-	ticks, ended := make(chan time.Time), make(chan struct{})
-	ctx, stop := context.WithCancel(t.Context())
-	go func() {
-		defer close(ended)
-		list.run(ctx, ticks)
-	}()
-	t.Cleanup(func() {
-		stop()
-		<-ended
-	})
-	begin := func(what string, last time.Time) (began, limit time.Time) {
+	reads := startListReads(t, testnats.Connect(t, relay.URL()))
+	limitOf := func(what string) time.Time {
 		t.Helper()
-		if due := last.Add(privateProjectsRefresh); fake.Now().Before(due) {
-			fake.Set(due)
-		}
-		began = fake.Now()
-		select {
-		case ticks <- began:
-		case <-testwait.Context(t).Done():
-			t.Fatalf("the loop did not begin %s", what)
-		}
-		return began, fake.AwaitArmed(t, "the limit of "+what, 1)[0]
+		awaitAsked(t, what, relay)
+		return reads.clock.AwaitArmed(t, "the limit of "+what, 1)[0]
 	}
 	awaitListFrom := func(what string, began time.Time) {
 		t.Helper()
 		testwait.Until(t, what, func() (time.Time, bool) {
-			readAt := list.view.Load().readAt
+			readAt := reads.list.view.Load().readAt
 			return readAt, readAt.Equal(began)
 		})
 	}
 
 	answer := make(chan struct{})
 	relay.HoldNext(answer)
-	listed, limit := begin("a read that is answered at the end of its limit", start)
-	fake.Set(limit.Add(-time.Nanosecond))
+	const late = "a read that is answered at the end of its limit"
+	listed := reads.begin(t, late)
+	reads.clock.Set(limitOf(late).Add(-time.Nanosecond))
 	close(answer)
 	awaitListFrom("the list of the late answer", listed)
 
 	relay.Arm(math.MaxInt)
-	lost, limit := begin("a read with no answer", listed)
-	fake.Set(limit)
-	testwait.Until(t, "the read with no answer to end", func() (string, bool) {
-		said := logs.String()
-		return said, strings.Contains(said, "listener could not read the private projects")
-	})
+	const lost = "a read with no answer"
+	reads.begin(t, lost)
+	reads.clock.Set(limitOf(lost))
+	if failing := reads.end(t, lost); !failing {
+		t.Fatalf("a read that got no answer in its limit did not fail:\n%s", reads.logs.String())
+	}
 
 	answer = make(chan struct{})
 	relay.HoldNext(answer)
-	next, limit := begin("the read after it", lost)
-	fake.Set(limit.Add(-time.Nanosecond))
-	if _, readable := list.currentWithin(wakeListAge); !readable {
-		t.Errorf("the read after one with no answer can end when the list is %s old, and wakes need one of at most %s", fake.Now().Sub(listed), wakeListAge)
+	const after = "the read after it"
+	next := reads.begin(t, after)
+	reads.clock.Set(limitOf(after).Add(-time.Nanosecond))
+	if _, readable := reads.list.currentWithin(wakeListAge); !readable {
+		t.Errorf("the read after one with no answer can end when the list is %s old, and wakes need one of at most %s", reads.clock.Now().Sub(listed), wakeListAge)
 	}
 	close(answer)
 	awaitListFrom("the list of the read after it", next)
+}
+
+func TestAHubThatAnswersEachQuestionSlowlyStillGivesANewList(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, stream := createSyncedBucket(t, js), "KV_"+bus.PrivateProjectsBucket
+	keys := testnats.StartUnansweredSubjectInfoRelayOn(t, url, stream, testnats.KVSubject(bus.PrivateProjectsBucket, ">"))
+	entries := testnats.StartUnansweredRelayOn(t, keys.URL(), "$JS.API.STREAM.MSG.GET."+stream)
+	reads := startListReads(t, testnats.Connect(t, entries.URL()))
+	if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+
+	keys.Arm(math.MaxInt)
+	const lost = "a listing whose keys the hub does not give"
+	reads.begin(t, lost)
+	awaitAsked(t, "the keys", keys)
+	reads.clock.Advance(privateProjectsReadLimit)
+	if failing := reads.end(t, lost); !failing {
+		t.Fatalf("a listing with an unanswered question did not fail after %s:\n%s", privateProjectsReadLimit, reads.logs.String())
+	}
+
+	keysAnswer, entryAnswer := make(chan struct{}), make(chan struct{})
+	keys.HoldNext(keysAnswer)
+	entries.HoldNext(entryAnswer)
+	const slow = "a listing with slow answers"
+	began := reads.begin(t, slow)
+	awaitAsked(t, "the keys", keys)
+	reads.clock.Advance(privateProjectsReadLimit - time.Nanosecond)
+	close(keysAnswer)
+	awaitAsked(t, "the entries", entries)
+	reads.clock.Advance(privateProjectsReadLimit - time.Nanosecond)
+	close(entryAnswer)
+	failing := reads.end(t, slow)
+	if projects, readable := reads.list.currentWithin(wakeListAge); failing || !readable || !slices.Equal(projects, []string{"PRIV"}) {
+		t.Errorf("after a listing that took %s of answers within %s each, the listener holds the list %v for its wakes (readable %t), want PRIV:\n%s",
+			reads.clock.Now().Sub(began), privateProjectsReadLimit, projects, readable, reads.logs.String())
+	}
 }
 
 func TestTheWakeOfAMessageThatFindsNoRoomToWaitIsGivenUpAtItsFirstDelivery(t *testing.T) {
@@ -355,6 +435,22 @@ func TestARegisterThatDoesNotAnswerIsAskedOnceInTwoSecondsForAHeldWake(t *testin
 	if answer, reads := rig.hand(t, second, 2); !answer.acknowledged() || reads != 0 {
 		t.Errorf("a minute after the entry was read a message was answered %s after %d reads of it, want it acknowledged after none", answer, reads)
 	}
+}
+
+func TestTheLastDeliveryOfAMessageReadsAgainAnEntryThatAnotherMessageLeftUnread(t *testing.T) {
+	t.Parallel()
+	const follower = "ses_inner_agent"
+	rig := newSilentRegisterRig(t, follower, vaultedKey)
+	first, last := rig.event(t, "first-event"), rig.event(t, "last-event")
+	if answer, reads := rig.hand(t, first, 1); !answer.waited(heldWakeDelay(1)) || reads != 1 {
+		t.Fatalf("the first message was answered %s after %d reads of the entry, want it sent back for %s after one", answer, reads, heldWakeDelay(1))
+	}
+	rig.answerAgain()
+	if answer, reads := rig.hand(t, last, consumerMaxDeliver); !answer.acknowledged() || reads != 1 {
+		t.Errorf("the last delivery of another message was answered %s after %d reads of the entry, want it acknowledged after one", answer, reads)
+	}
+	requireWakesOn(t, "at the last delivery of another message", everyWakeOf(t, rig.harness.client, wakeKindFollowed, follower), vaultedWake)
+	requireUnsentWakes(t, rig.harness, map[string]int64{unsentSessionUnread: 1})
 }
 
 func TestAnUnreadEntryIsKeptForItsIntervalWhileNoProjectIsPrivate(t *testing.T) {

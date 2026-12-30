@@ -1141,14 +1141,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   For a wake the list counts as unread 10 seconds after that moment.
-  Each 2-second refresh waits at most 3 seconds for its answers, so one lost answer does not bring the list to that age.
+  Each question of a 2-second refresh to the hub waits at most 3 seconds for its answer, so one lost answer does not bring the list to that age.
+  The whole refresh has 10 seconds, so a hub that answers slowly still gives a new list.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
   A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
   Another copy counts only once it delivered the leader's last sequence: a copy that is behind can hold a deletion from before the project's newest private switch.
   It counts only where nothing was written to the stream during its watch: a write removes the entry that it replaces, and a copy that catches up can lose a private switch before the watch comes to it.
   NATS puts each watch on a copy at random, and a watch on a copy that cannot open the block of an entry never reaches the last sequence, so a listing makes up to three watches of a second each.
-  The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
+  The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds of the whole refresh.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
 

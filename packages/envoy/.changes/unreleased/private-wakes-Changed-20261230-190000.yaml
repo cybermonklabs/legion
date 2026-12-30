@@ -21,8 +21,8 @@ body: |-
   started less than 5 minutes ago. Where a send through the HTTP API raises it, it holds it for one
   hour. While 128 stored messages wait so, it gives up the wake of the next one at once: that
   message stays stored, but nothing wakes the agent for it until a later message does. The listener
-  beside Dispatch now reads that list too. Each read of the list after the first waits at most 3
-  seconds for its answers, not 10, so one lost answer stops no wake.
+  beside Dispatch now reads that list too. After the first list, a listener waits at most 3 seconds
+  for each answer of the hub, so one lost answer stops no wake. A whole read still has 10 seconds.
 
   While a project is private, a listener that cannot read a stopped session's `legion_agents` entry
   holds the session's wakes and reads the entry again after 2 seconds.

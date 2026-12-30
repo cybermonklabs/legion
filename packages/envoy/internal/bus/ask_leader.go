@@ -45,7 +45,28 @@ func ShareLeaderAsks(ctx context.Context) context.Context {
 	return new(LeaderAsks).Share(ctx)
 }
 
-func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) bool, ask func(ctx context.Context) (T, error)) (T, error) {
+type questionLimitKey struct{}
+
+type questionLimit struct {
+	clock clock.Timeouts
+	limit time.Duration
+}
+
+// WithQuestionLimit is ctx for ReadLeadersState and HeldEntriesFrom, which then wait at most limit for the answer to
+// each of their questions to the stream's leader. The deadline of ctx still ends them.
+func WithQuestionLimit(ctx context.Context, clk clock.Timeouts, limit time.Duration) context.Context {
+	return context.WithValue(ctx, questionLimitKey{}, questionLimit{clock: clk, limit: limit})
+}
+
+func askLeader[T any](ctx context.Context, kv KeyValue, leaders func(T, error) bool, send func(ctx context.Context) (T, error)) (T, error) {
+	ask := send
+	if each, limited := ctx.Value(questionLimitKey{}).(questionLimit); limited {
+		ask = func(ctx context.Context) (T, error) {
+			ctx, cancel := clock.WithShownTimeout(each.clock, ctx, each.limit)
+			defer cancel()
+			return send(ctx)
+		}
+	}
 	first, firstErr := ask(ctx)
 	asks, shared := ctx.Value(leaderAsksKey{}).(*LeaderAsks)
 	if leaders(first, firstErr) || shared && asks.unanswered.Load() {

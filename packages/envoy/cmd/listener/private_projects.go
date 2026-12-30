@@ -316,14 +316,14 @@ func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			limited, cancel := clock.WithShownTimeout(p.clock, ctx, privateProjectsReadLimit)
-			p.refresh(limited)
-			cancel()
+			p.refreshAsking(ctx, privateProjectsReadLimit)
 		}
 	}
 }
 
-func (p *privateProjects) refresh(ctx context.Context) {
+func (p *privateProjects) refresh(ctx context.Context) { p.refreshAsking(ctx, bus.RequestTimeout) }
+
+func (p *privateProjects) refreshAsking(ctx context.Context, each time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
@@ -338,7 +338,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	ctx, cancel := clock.WithShownTimeout(p.clock, ctx, bus.RequestTimeout)
 	defer cancel()
 	asked := p.now()
-	projects, held, err := p.read(ctx, conn, asked)
+	projects, held, err := p.read(ctx, conn, asked, each)
 	switch {
 	case err == nil:
 		p.seenSynced = true
@@ -436,7 +436,7 @@ func (p *privateProjects) recordRead(projects []string, none string, asked time.
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) ([]string, *bus.Held, error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time, each time.Duration) ([]string, *bus.Held, error) {
 	if conn == nil {
 		return nil, nil, errors.New("the listener has no NATS connection")
 	}
@@ -445,12 +445,15 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 		if err != nil {
 			return nil, nil, fmt.Errorf("open the private projects' JetStream: %w", err)
 		}
-		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
+		opening, cancel := clock.WithShownTimeout(p.clock, ctx, each)
+		kv, err := bus.OpenKeyValue(opening, conn, js, bus.PrivateProjectsBucket)
+		cancel()
 		if err != nil {
 			return nil, nil, err
 		}
 		p.kv, p.kvConn, p.fullAt = kv, conn, time.Time{}
 	}
+	ctx = bus.WithQuestionLimit(ctx, p.clock, each)
 	state, err := p.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return nil, nil, err
