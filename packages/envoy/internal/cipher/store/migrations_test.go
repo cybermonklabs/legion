@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {
@@ -80,4 +81,11 @@ func loggedTables(ctx context.Context, s *Store) (map[string]string, error) {
 		}
 	}
 	return tables, nil
+}
+
+func TestTheMigrationsAreNumberedOneToNOnce(t *testing.T) {
+	t.Parallel()
+	if err := pgmigratetest.CheckNumberedOneToN(migrationFiles, "migrations"); err != nil {
+		t.Fatal(err)
+	}
 }

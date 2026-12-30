@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -266,4 +269,41 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 		listed, _ := late.Membership(team, ada)
 		return listed, listed
 	})
+}
+
+func ageSample(t *testing.T, r *metrics.Registry) float64 {
+	t.Helper()
+	text := string(r.Text(groups.AgeMetric))
+	_, sample, found := strings.Cut(text, "\n"+groups.AgeMetric+" ")
+	if !found {
+		t.Fatalf("the scrape holds no %s sample:\n%s", groups.AgeMetric, text)
+	}
+	sample, _, _ = strings.Cut(sample, "\n")
+	age, err := strconv.ParseFloat(sample, 64)
+	if err != nil {
+		t.Fatalf("the %s sample %q is no number: %v", groups.AgeMetric, sample, err)
+	}
+	return age
+}
+
+func TestTheAgeGaugeIsTheHeldSetsAgeAtEachScrape(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	read := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	c := &clock{now: read}
+	d, _ := directory(t, st, c)
+	r := metrics.New()
+	d.NewAgeGauge(r)
+	if age := ageSample(t, r); !math.IsNaN(age) {
+		t.Fatalf("before any set the gauge is %v, want NaN", age)
+	}
+	if _, err := d.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	for _, after := range []time.Duration{0, 10 * time.Minute, groups.StaleAfter + time.Second, 3 * time.Hour} {
+		c.set(read.Add(after))
+		if age := ageSample(t, r); age != after.Seconds() {
+			t.Errorf("%s after the set's as_of the gauge is %v, want %v", after, age, after.Seconds())
+		}
+	}
 }

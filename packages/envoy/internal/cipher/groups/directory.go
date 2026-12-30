@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -87,6 +89,22 @@ func (d *Directory) now() time.Time {
 }
 
 func (d *Directory) log() *slog.Logger { return cmp.Or(d.Log, slog.Default()) }
+
+// AgeMetric is the gauge NewAgeGauge registers.
+const AgeMetric = "broker_group_members_age_seconds"
+
+// NewAgeGauge registers AgeMetric on r: at each scrape, the seconds from the as_of of the set this
+// process holds to d's clock, NaN while no sync has told it a set. A set past StaleAfter admits
+// nobody, so an alert below it warns before admission by group stops.
+func (d *Directory) NewAgeGauge(r *metrics.Registry) {
+	r.NewFloatGaugeFunc(AgeMetric, "Seconds since the sync read the set of group members this broker process holds (its as_of); NaN while no sync has told the broker a set.", func() float64 {
+		v := d.View()
+		if v.AsOf.IsZero() {
+			return math.NaN()
+		}
+		return d.now().Sub(v.AsOf).Seconds()
+	})
+}
 
 // View is the snapshot the next check reads.
 func (d *Directory) View() *View {

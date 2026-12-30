@@ -295,6 +295,7 @@ func main() {
 	}
 	members := &groups.Directory{Pool: st.Pool}
 	fatal(members.Load(ctx))
+	members.NewAgeGauge(registry)
 	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, members)
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()

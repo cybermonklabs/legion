@@ -7,6 +7,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -22,6 +23,7 @@ go_test(
         ":groups",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
     ],
 )
