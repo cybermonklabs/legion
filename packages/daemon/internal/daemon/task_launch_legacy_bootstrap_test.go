@@ -462,8 +462,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			if tc.unproved != "" {
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-				if err := w.prepareTaskWorkflow(ctx, owner.Issue); err == nil || imports.Load() != 0 || len(r.rt.CallsOf("Probe")) != 0 {
-					t.Fatalf("an unproved release must leave the exact old launch pending: import error %v, writes %d, probes %d",
+				err := w.prepareTaskWorkflow(ctx, owner.Issue)
+				if !errors.Is(err, errReleasedImportWaits) || imports.Load() != 0 || len(r.rt.CallsOf("Probe")) != 0 {
+					t.Fatalf("an unproved release must leave the exact old launch pending on its wait: import error %v, writes %d, probes %d",
 						err, imports.Load(), len(r.rt.CallsOf("Probe")))
 				}
 				if old, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt); err != nil || found {
