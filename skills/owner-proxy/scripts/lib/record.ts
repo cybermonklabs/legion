@@ -5,24 +5,37 @@ import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
+  if (entry.mode === "decide" && !entry.instructions_revision) {
+    throw new Error("A deciding verdict requires its instruction revision");
+  }
   const matching = records.filter(
     (record) =>
       record.item === entry.item &&
       record.kind === entry.kind &&
       isDeepStrictEqual(record.revision, entry.revision)
   );
-  const first = matching.find((record) => record.type === "verdict_before");
+  const session = entry.judge_session ?? entry.session;
+  const first = matching.findLast(
+    (record) =>
+      record.type === "verdict_before" && (record.judge_session ?? record.session) === session
+  );
   if (
     !first ||
     !entry.verdict_before ||
     entry.verdict_before_hash !== first.verdict_before_hash ||
     entry.verdict_before_at !== first.verdict_before_at ||
+    entry.instructions_revision !== first.instructions_revision ||
     !isDeepStrictEqual(entry.verdict_before, first.verdict_before)
   ) {
     throw new Error("The final verdict needs its persisted first verdict and hash");
   }
   const latest = matching.at(-1);
-  if (latest?.id !== entry.id && !["judging", "verdict_before"].includes(latest?.type ?? "")) {
+  if (
+    latest?.id !== entry.id &&
+    (!latest ||
+      !["judging", "verdict_before"].includes(latest.type) ||
+      (latest.judge_session ?? latest.session) !== session)
+  ) {
     throw new Error("The item has no current judgement claim for this verdict");
   }
   return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true });

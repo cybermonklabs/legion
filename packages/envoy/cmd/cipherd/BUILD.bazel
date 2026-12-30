@@ -12,6 +12,7 @@ go_library(
         "approvals.go",
         "approve.go",
         "boot.go",
+        "database_command.go",
         "edge_server.go",
         "issuer_keys.go",
         "judge_dispatch_check.go",
@@ -19,6 +20,7 @@ go_library(
         "logs.go",
         "main.go",
         "natscallout_boot.go",
+        "old_sessions.go",
         "policyaddresses.go",
         "policyconfig.go",
         "policyhead.go",
@@ -186,6 +188,13 @@ _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
 _PATHS_OUTAGE = "TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead"
+
+_LOGIN_SILENCE_TESTS = [
+    "TestLoginLevelHealthOfABrokerWhoseHubIsDown",
+    "TestLoginLevelHealthOfABrokerWhoseHubIsSilent",
+]
+
+_MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
 
 _TYPESCRIPT_HOST_TESTS = [
     "TestATypeScriptHostComesBackOnItsSessionsPathByItself",
@@ -357,8 +366,11 @@ go_test(
         "named_issuers_test.go",
         "nats_hold_reader_test.go",
         "nats_hold_test.go",
+        "natscallout_generation_multiprocess_test.go",
         "natscallout_issuers_test.go",
+        "natscallout_login_test.go",
         "oauth_secret_timeout_test.go",
+        "old_sessions_test.go",
         "ordering_test.go",
         "outage_test.go",
         "peer_reread_test.go",
@@ -412,6 +424,7 @@ go_test(
         "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
+        "session_wake_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
         "stored_sessions_test.go",
@@ -432,7 +445,7 @@ go_test(
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
             _WEBSOCKET_BOUND,
-        ] + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
+        ] + _LOGIN_SILENCE_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -522,6 +535,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
@@ -543,7 +557,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -558,7 +571,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -573,7 +585,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -588,7 +599,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -603,7 +613,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -618,7 +627,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -633,7 +641,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -648,7 +655,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -663,7 +669,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -678,7 +683,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -693,7 +697,6 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/holdrecord",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natsholdwire",
@@ -830,10 +833,43 @@ go_control_run_test(
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
+    args = [
+        "-test.skip",
+        anchored([_MULTIPROCESS_LOGIN]),
+    ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shards = 4,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_multiprocess_login_test",
+    size = "small",
+    of = "cipherd_multiprocess_test",
+    args = [
+        "-test.run",
+        anchored([_MULTIPROCESS_LOGIN]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_login_silence_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_LOGIN_SILENCE_TESTS),
+        "-test.parallel=%d" % len(_LOGIN_SILENCE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
 )
 
 # keep

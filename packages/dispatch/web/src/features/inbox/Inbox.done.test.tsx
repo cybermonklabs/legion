@@ -17,6 +17,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import type {
   AnswerAskInput,
+  ArtifactReview,
   Ask,
   AskAnswer,
   AskRead,
@@ -552,6 +553,113 @@ test("Change answer opens the seeded form in the column; after Save the row keep
     expect(top.querySelector('[data-done-entry-state="current"]')).not.toBeNull();
     expect(within(older).getByText("Changed since")).toBeTruthy();
     expect(within(older).getByText("Ship")).toBeTruthy();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("Change answer on a delegated approval sends one correction for all its settled reviews", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  const delegated: AskAnswer = {
+    ...SHIP_ANSWER,
+    selected: ["Approve"],
+    text: null,
+    act: { token_id: "owner-proxy-token", session: "proxy-session" },
+  };
+  const spec = { artifact_id: "spec-1", name: "Spec", requested_version: 1, version: 2 };
+  const plan = { artifact_id: "plan-1", name: "Plan", requested_version: 2, version: 3 };
+  const documents = [spec, plan];
+  const original = answeredQuestion(delegated, {
+    approval: { ...spec, documents },
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  const corrected: AskAnswer = {
+    at: "2026-10-08T09:00:00Z",
+    selected: ["Request changes"],
+    text: "The plan needs a rollback step.",
+    user: "alice",
+  };
+  let saved = false;
+  doneReads({
+    answers: () =>
+      answersPage([
+        ...(saved
+          ? [
+              answerEntry({
+                answer: corrected,
+                at: corrected.at,
+                ask_kind: "approval",
+                event_id: 103,
+              }),
+            ]
+          : []),
+        answerEntry({ answer: delegated, ask_kind: "approval", current: !saved, event_id: 102 }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async () =>
+      saved
+        ? askRead({ ...original, answer: corrected }, [delegated, corrected])
+        : askRead(original, [delegated])
+    ),
+    spyOn(api, "listArtifactReviews").mockImplementation(async (id) => {
+      const document = documents.find((document) => document.artifact_id === id);
+      if (document === undefined) return [];
+      const review: ArtifactReview = {
+        actor: { id: "alice", kind: "user" },
+        artifact_id: id,
+        ask_id: original.id,
+        carries_version: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: delegated.at,
+        id: `review-${id}`,
+        kind: "person",
+        reason: null,
+        state: "approved",
+        version: document.version,
+      };
+      return [review];
+    })
+  );
+  const sendApproval = spyOn(api, "correctApprovalReview").mockImplementation(async () => {
+    saved = true;
+    return { ask: { ...original, answer: corrected }, reviews: [] };
+  });
+  const sendAnswer = answerAskAnswers();
+  restores.push(sendApproval, sendAnswer);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(await within(pane).findByRole("radio", { name: "Approve" })).toBeChecked();
+    await user.click(within(pane).getByRole("radio", { name: "Request changes" }));
+    await user.type(
+      within(pane).getByRole("textbox", { name: "Reason (required)" }),
+      "The plan needs a rollback step."
+    );
+    await user.click(within(pane).getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(sendApproval).toHaveBeenCalledTimes(1));
+    expect(sendApproval.mock.calls[0]?.slice(0, 2)).toEqual([
+      "ask-1",
+      {
+        actor: { kind: "session", id: "proxy-session" },
+        documents: [
+          { artifact_id: "spec-1", expected_review_id: "review-spec-1", version: 2 },
+          { artifact_id: "plan-1", expected_review_id: "review-plan-1", version: 3 },
+        ],
+        expected_answer_at: delegated.at,
+        expected_edited_at: null,
+        reason: corrected.text,
+        state: "changes_requested",
+      },
+    ]);
+    expect(sendAnswer).not.toHaveBeenCalled();
+    await waitFor(() => expect(ask1Answers(pane)).toHaveLength(2));
   } finally {
     unmount();
     widthWas();
@@ -1233,12 +1341,63 @@ test("a refused read of the Agree marks holds each Agree and says the read faile
       if (found === null) throw new Error("no line for the refused marks read");
       return found;
     });
-    expect(failed).toHaveAttribute("role", "alert");
-    expect(failed.textContent).toBe("Could not load your Agree marks: Dispatch is down");
+    expect(within(failed).getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Could not load your Agree marks: Dispatch is down"
+    );
     const agree = within(row("ask-1")).getByRole("button", { name: "Agree" });
     expect(agree).toHaveAttribute("aria-disabled", "true");
     await user.click(agree);
     expect(agreements).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("a refused read of the Agree marks offers Retry, which reads the marks again", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(mockIssueReads());
+  restores.push(
+    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+  );
+  const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
+    if (refuse) throw new Error("Dispatch is down");
+    return NO_MARKS;
+  });
+  restores.push(marks);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+      if (found === null) throw new Error("no line for the refused marks read");
+      return found;
+    });
+    const reads = marks.mock.calls.length;
+    refuse = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-done-marks-failed]")).toBeNull());
+    expect(marks.mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    unmount();
+  }
+});
+
+test("Done narrowed to another person waits for the answers read before it says that nothing matches", async () => {
+  const answers = Promise.withResolvers<MyAnswersResponse>();
+  const listMyAnswers = doneReads({ answers: () => answers.promise });
+  const { unmount } = renderInbox("/?show=done&assignee=bob");
+  try {
+    await waitFor(() => expect(listMyAnswers).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+    await act(async () =>
+      answers.resolve(answersPage([answerEntry({ waiting_on_person: "bob" })]))
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
   } finally {
     unmount();
   }
@@ -1280,7 +1439,7 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     });
     expect(rowIds()).toEqual([]);
     expect(screen.getByText("Nothing matches in what is loaded")).toBeTruthy();
-    expect(screen.queryByText("Nothing matches this filter")).toBeNull();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
     await user.click(more);
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
     expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });

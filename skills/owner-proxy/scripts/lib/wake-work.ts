@@ -1,7 +1,7 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
-import { type JudgeActivity, planQueue } from "./wake-queue.ts";
-import { itemKey, lastOf, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
+import { type JudgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
+import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 
 function workReason(
   entry: WakeEntry,
@@ -32,10 +32,10 @@ function workReason(
   }
 }
 
-function currentJudges(state: WakeState): Map<string, JudgeActivity> {
+export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeActivity> {
   const judges = new Map<string, JudgeActivity>();
   const claimedByItem = new Map<string, string>();
-  for (const entry of state.records) {
+  for (const entry of records) {
     if (typeof entry.item !== "string" || entry.revision === undefined) continue;
     const key = itemKey(entry.kind, entry.item) + stableRevision(entry.revision as JsonValue);
     const session =
@@ -56,12 +56,6 @@ function currentJudges(state: WakeState): Map<string, JudgeActivity> {
         judge.ended = Date.parse(typeof entry.finished === "string" ? entry.finished : entry.at);
     }
   }
-  if (state.runtime.judgeRunning) {
-    for (const [session, judge] of judges) {
-      if (judge.ended === undefined && !state.runtime.judgeRunning(session))
-        judge.ended = state.runtime.now.getTime();
-    }
-  }
   return judges;
 }
 
@@ -74,9 +68,14 @@ export async function listWork(
   eligibleOverdue?: ReadonlySet<string>,
   remainsWithOwner?: (kind: string, item: string) => boolean
 ) {
-  const now = state.runtime.now.getTime();
+  const now = (state.runtime.clock?.() ?? state.runtime.now).getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
-  const judges = currentJudges(state);
+  const judges = judgeActivity(state.records);
+  if (state.runtime.judgeRunning) {
+    for (const [session, judge] of judges) {
+      if (judge.ended === undefined && !state.runtime.judgeRunning(session)) judge.ended = now;
+    }
+  }
   const recordedSlots = new Map<string, string>();
   for (const entry of state.records) {
     if (
@@ -183,13 +182,8 @@ export async function listWork(
       cap: scope.cap,
     });
   }
-  const previous = lastOf(state.records, "wake")?.limit;
-  const plan = planQueue(
-    queue,
-    [...judges.values()],
-    now,
-    typeof previous === "number" ? previous : undefined
-  );
+  const limits = recordedJudgeLimits(state.records);
+  const plan = planQueue(queue, [...judges.values()], now, limits.at(-1)?.limit, limits);
   for (const { id, slot, freeAt } of plan.ready) {
     const item = work.get(id);
     if (!item) continue;

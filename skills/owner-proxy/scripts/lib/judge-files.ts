@@ -1,10 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
+  DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
   describeDispatchItem,
   dispatchArgument,
@@ -102,6 +103,8 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   ) {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
+  if (job.work.kind === "questions" && packet.facts.subject !== DISPATCH_QUESTION_SUBJECT)
+    throw new Error("The question facts packet contains an unsealed subject");
   return packet;
 }
 
@@ -112,7 +115,7 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
-  await Promise.all([
+  const [, , instructionsRevision] = await Promise.all([
     writeFile(
       join(directory, "facts.json"),
       JSON.stringify({ ...facts, as_of: item.evidence_at, withheld }),
@@ -131,7 +134,7 @@ export async function prepareJudgeInputs(
     ),
     writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
   ]);
-  return { item, facts };
+  return { item, facts, instructionsRevision };
 }
 
 export async function readJudgeArgument(job: JudgeJob): Promise<ArgumentFile> {
@@ -143,4 +146,14 @@ export async function readJudgeArgument(job: JudgeJob): Promise<ArgumentFile> {
     throw new Error("The argument packet is unreadable");
   }
   return packet;
+}
+
+export async function readLoggedJudgeArgument(job: JudgeJob, logPath: string): Promise<string> {
+  const packet = await readJudgeArgument(job);
+  await appendFile(
+    logPath,
+    `${JSON.stringify({ name: "owner_proxy_argument", at: new Date().toISOString(), value: packet })}\n`,
+    { mode: 0o600 }
+  );
+  return packet.argument;
 }

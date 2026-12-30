@@ -45,7 +45,11 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  ApprovalReviewCorrectionInput,
+  CommentBodyInput,
+  CommentBodyV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -597,6 +601,10 @@ export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answ
   return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
 }
 
+export function correctApprovalReviewRequest(id: string, input: ApprovalReviewCorrectionInput) {
+  return writeRequest("post", "/api/v2/asks/{id}/approval-review-corrections", { id }, input);
+}
+
 export function declineAskRequest(id: string, input: DeclineAskInput) {
   return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
 }
@@ -621,6 +629,18 @@ export function createArtifactCommentRequest(
 
 export function askHandOnRequest(id: string, askedOf: string) {
   return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+}
+
+export function projectAccessRequest(
+  key: string,
+  input: Body<"/api/v2/projects/{key}/access", "put">
+) {
+  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+}
+
+export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
+  const path = "/api/v2/projects/{key}/access/persons/{email}";
+  return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
@@ -1397,31 +1417,6 @@ export class DispatchApiClient {
     return this.read("/api/v2/projects/{key}/access", { key: project });
   }
 
-  putProjectAccess(
-    project: string,
-    input: Body<"/api/v2/projects/{key}/access", "put">,
-    bounds: WriteBounds
-  ) {
-    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
-  }
-
-  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
-    return this.put(
-      "/api/v2/projects/{key}/access/persons/{email}",
-      { key: project, email },
-      undefined,
-      bounds
-    );
-  }
-
-  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
-    return this.remove(
-      "/api/v2/projects/{key}/access/persons/{email}",
-      { key: project, email },
-      bounds
-    );
-  }
-
   listMembers(query: Query<"/api/v2/members", "get"> = {}) {
     return this.read("/api/v2/members", {}, query);
   }
@@ -1754,6 +1749,10 @@ export class DispatchApiClient {
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
     return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
+  }
+
+  correctApprovalReview(id: string, input: ApprovalReviewCorrectionInput, bounds: WriteBounds) {
+    return this.send(correctApprovalReviewRequest(id, input), bounds);
   }
 
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {

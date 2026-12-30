@@ -105,7 +105,7 @@ export function handledWord(answered: AnsweredAsk): string {
 
 export function unchangeableReason(entry: MyAnswerRow): string | undefined {
   const words = DONE_WORDS.unchangeable;
-  if (entry.ask_kind === "approval") return words.approval;
+  if (entry.ask_kind === "approval" && answerAgent(entry) === undefined) return words.approval;
   if (entry.ask_state === "resolved") return words.closed;
   if (entry.ask_state !== "answered") return words.reopened;
   if (!entry.current) return words.changed;

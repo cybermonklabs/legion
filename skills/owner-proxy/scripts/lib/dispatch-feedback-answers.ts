@@ -66,7 +66,7 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
     answer: readAnswerValue(answer),
     stamp: {
       at: text(row.at, "answer event time"),
-      actor: legacyToken === null ? feedbackActor(user, act, sources, { eventId }) : "other",
+      actor: act === null ? "other" : feedbackActor(user, act, sources, { eventId }),
       act: act ?? legacyToken,
     },
   };
@@ -86,11 +86,15 @@ function answerKey(askId: string, time: string): string {
   return `${askId}/${time}`;
 }
 
-function agreementStamp(row: JsonObject, sources: DispatchFeedbackSources): DispatchFeedbackStamp {
+function agreementStamp(
+  row: JsonObject,
+  user: string,
+  sources: DispatchFeedbackSources
+): DispatchFeedbackStamp {
   const act = readAct(row.through_token);
   return {
     at: text(row.agreed_at, "agreement time"),
-    actor: act?.session ? feedbackActor(sources.owner, act, sources, {}) : "owner",
+    actor: feedbackActor(user, act, sources, {}),
     act,
   };
 }
@@ -113,7 +117,7 @@ export async function readAnswerFeedback(
     const eventId = integer(row.answer_event_id, "agreement answer_event_id");
     const answer = answers.get(eventId);
     if (answer?.askId === text(row.ask_id, "agreement ask_id")) {
-      agreements.set(eventId, agreementStamp(row, sources));
+      agreements.set(eventId, agreementStamp(row, answer.user, sources));
     }
   }
 
@@ -126,8 +130,7 @@ export async function readAnswerFeedback(
   for (const answer of ordered) {
     const latest = latestByAsk.get(answer.askId);
     if (
-      ((answer.stamp.act === null || answer.stamp.actor === "owner") &&
-        (latest !== undefined || agreements.has(answer.eventId))) ||
+      (answer.stamp.act === null && (latest !== undefined || agreements.has(answer.eventId))) ||
       (latest !== undefined && sameAnswer(answer.answer, latest.answer))
     ) {
       needEvents.push(answer);
@@ -156,7 +159,7 @@ export async function readAnswerFeedback(
     }
     changed.stamp = actorStamp(
       changed.stamp.at,
-      { ...eventActor, act: eventActor.act ?? eventAnswer.act },
+      { ...eventActor, act: eventActor.act ?? eventAnswer.act ?? changed.stamp.act },
       sources,
       { eventId: changed.eventId }
     );

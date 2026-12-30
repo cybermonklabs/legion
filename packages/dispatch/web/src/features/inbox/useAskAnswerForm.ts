@@ -1,3 +1,7 @@
+import type {
+  ApprovalReviewCorrectionInput,
+  ApprovalReviewCorrectionResponse,
+} from "@legion/contracts/dispatch-api-v2";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
@@ -14,7 +18,13 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
+import {
+  ApiError,
+  answerAskRequest,
+  api,
+  correctApprovalReviewRequest,
+  isSpecFormRefusal,
+} from "../../api/client";
 import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
@@ -78,9 +88,14 @@ import {
 } from "./answer-drafts";
 import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
+import {
+  approvalCorrectionSession,
+  readApprovalCorrectionDocuments,
+} from "./approval-answer-change";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
+import { REQUEST_CHANGES } from "./done";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
@@ -108,6 +123,7 @@ interface UseAskAnswerFormOptions {
 }
 
 interface AnswerPress extends AskPress {
+  readonly approvalCorrection?: ApprovalReviewCorrectionInput;
   readonly inboxSend: boolean;
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
@@ -391,7 +407,15 @@ export function useAskAnswerForm({
   };
   const keptPressOf = (id: number) =>
     pressOfKeptRetry(queryClient, id, refusalSurface, formRefusalVersionsOf(displayedAsk));
-  const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
+  function refreshApprovalReviews(updated: Ask) {
+    for (const document of updated.approval?.documents ?? []) {
+      void queryClient.invalidateQueries({ queryKey: ["artifact-reviews", document.artifact_id] });
+    }
+  }
+  const mutation = useOutstandingAnswerWrite<
+    AskWithTrees | ApprovalReviewCorrectionResponse,
+    AnswerPress
+  >(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
@@ -406,7 +430,9 @@ export function useAskAnswerForm({
         press: readerHandOff(at),
       });
     },
-    onKeptSuccess: (updatedAsk, write, body) => {
+    onKeptSuccess: (written, write, body) => {
+      const updatedAsk = written !== null && "ask" in written ? written.ask : written;
+      if (written !== null && "ask" in written) refreshApprovalReviews(written.ask);
       const at = keptPressOf(write.id);
       justAnsweredByReader.current = at.byReader;
       settlePress(at);
@@ -426,13 +452,18 @@ export function useAskAnswerForm({
       void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
       void invalidateOwnerReads(queryClient, ask);
     },
-    request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
+    request: (press: AnswerPress) =>
+      press.approvalCorrection === undefined
+        ? answerAskRequest(press.ask.id, press.input)
+        : correctApprovalReviewRequest(press.ask.id, press.approvalCorrection),
     write: (press: AnswerPress, bounds) => {
       if (press.timing !== undefined) {
         registerNamedWrite(bounds.key, press.timing);
         delete press.timing;
       }
-      return api.answerAsk(press.ask.id, press.input, bounds);
+      return press.approvalCorrection === undefined
+        ? api.answerAsk(press.ask.id, press.input, bounds)
+        : api.correctApprovalReview(press.ask.id, press.approvalCorrection, bounds);
     },
     subject: (press: AnswerPress) => answerSubject(press.ask.id),
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
@@ -460,8 +491,12 @@ export function useAskAnswerForm({
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       settlePress(press.at);
       const changed = changesAnswer(press);
+      const writtenAsk = written !== null && "ask" in written ? written.ask : written;
+      if (written !== null && "ask" in written) refreshApprovalReviews(written.ask);
       const updatedAsk =
-        written === null ? null : { ...written, question_document: press.ask.question_document };
+        writtenAsk === null
+          ? null
+          : { ...writtenAsk, question_document: press.ask.question_document };
       if (drawnFor(press)) {
         justAnsweredByReader.current = true;
         replacing.current = undefined;
@@ -610,9 +645,21 @@ export function useAskAnswerForm({
     setAnswerText((note) => withRefusalReason(reason, note));
   }, [formRefusal, formRefusalKey, setAnswerText]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
+  const approvalSession = recordedAsk === null ? undefined : approvalCorrectionSession(recordedAsk);
+  const approvalReviews = useQuery({
+    enabled: changing && approvalSession !== undefined,
+    queryFn: () => readApprovalCorrectionDocuments(displayedAsk),
+    queryKey: [
+      "approval-correction-reviews",
+      ask.id,
+      recordedAsk?.answer?.at,
+      displayedAsk.edited_at,
+    ],
+    retry: false,
+  });
   const canChangeAnswer =
     recordedAsk !== null &&
-    recordedAsk.kind !== "approval" &&
+    (recordedAsk.kind !== "approval" || approvalSession !== undefined) &&
     recordedAsk.state === "answered" &&
     recordedAsk.answer !== null &&
     isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
@@ -727,11 +774,16 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
+  const correctingApproval = isApproval && changing;
+  const reviewRefusal =
+    !correctingApproval || (approvalReviews.isSuccess && !approvalReviews.isFetching)
+      ? null
+      : (approvalReviews.error?.message ?? ASK_FORM_WORDS.approval_reviews_loading);
   const answerRefusal = holdsFailedQuestionBack
     ? ASK_FORM_WORDS.refused.question_back
     : holdsDraftQuestionBack
       ? ASK_FORM_WORDS.refused.question_back_no_retry
-      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+      : (reviewRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -756,6 +808,27 @@ export function useAskAnswerForm({
         return;
       }
     }
+    let approvalCorrection: ApprovalReviewCorrectionInput | undefined;
+    if (correctingApproval) {
+      const documents = approvalReviews.data;
+      const choice = answerSelection[0];
+      if (
+        previous === undefined ||
+        approvalSession === undefined ||
+        documents === undefined ||
+        (choice !== "Approve" && choice !== REQUEST_CHANGES)
+      ) {
+        return;
+      }
+      approvalCorrection = {
+        actor: { kind: "session", id: approvalSession },
+        documents,
+        expected_answer_at: previous.at,
+        expected_edited_at: displayedAsk.edited_at,
+        ...(input.text === undefined ? {} : { reason: input.text }),
+        state: choice === "Approve" ? "approved" : "changes_requested",
+      };
+    }
     if (
       offerClarification &&
       !isApproval &&
@@ -770,6 +843,7 @@ export function useAskAnswerForm({
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       mutation.mutate({
+        ...(approvalCorrection === undefined ? {} : { approvalCorrection }),
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
         inboxSend: inInbox,

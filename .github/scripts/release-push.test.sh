@@ -602,7 +602,7 @@ git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 git -C "$pp/a" commit -q --allow-empty -m "before the release"
 old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
-printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
+printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nBASE_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9\n' "$old_pin" \
   > "$pp/a/packages/envoy/scripts/dispatch-build-pins.txt"
 git -C "$pp/a" add -A
 git -C "$pp/a" commit -q -m "the release"
@@ -951,7 +951,7 @@ partial_pins=packages/envoy/scripts/dispatch-build-pins.txt
 mkdir -p "$partial_pin/source/packages/envoy/scripts" "$partial_pin/tmp"
 git init -q -b main "$partial_pin/source"
 identity "$partial_pin/source"
-printf 'PREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=%s\n' "$old_pin" "$old_pin" \
+printf 'PREVIOUS_RELEASE_COMMIT=%s\nBASE_COMMIT=%s\n' "$old_pin" "$old_pin" \
   > "$partial_pin/source/packages/envoy/scripts/dispatch-build-pins.txt"
 printf 'This unrelated release input must stay absent from the partial clone.\n' > "$partial_pin/source/unrelated"
 git -C "$partial_pin/source" add -A
@@ -981,7 +981,7 @@ check "partial pin construction: only the pins file changes" \
   "$(is "$(git -C "$partial_pin/filtered" diff-tree --no-commit-id --name-only -r "$partial_source" "$filtered_pin")" "$partial_pins")"
 check "partial pin construction: the new pins blob preserves the other pin" \
   "$(is "$(git -C "$partial_pin/filtered" cat-file blob "$filtered_pin:$partial_pins")" \
-    "PREVIOUS_RELEASE_COMMIT=$partial_source"$'\n'"FIRST_ROLLOUT_COMMIT=$old_pin")"
+    "PREVIOUS_RELEASE_COMMIT=$partial_source"$'\n'"BASE_COMMIT=$old_pin")"
 check "partial pin construction: unrelated blob remains unfetched" \
   "$(is "$(contains "$partial_after" "^$unrelated_blob$")" false)"
 

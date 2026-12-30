@@ -220,16 +220,16 @@ test("feedback attributes the owner, the cover and each paired proxy sender", as
     .filter((row) => row.kind === "agreement")
     .map((row) => [row.originalAnswerEventId, row.original.actor, row.actor]);
   expect(labels).toContainEqual([11, "proxy", "other"]);
-  expect(labels).toContainEqual([12, "owner", "owner"]);
-  expect(labels).toContainEqual([13, "owner", "owner"]);
+  expect(labels).toContainEqual([12, "other", "owner"]);
+  expect(labels).toContainEqual([13, "other", "owner"]);
   expect(labels).toContainEqual([14, "proxy", "owner"]);
-  expect(labels).toContainEqual([15, "owner", "owner"]);
-  expect(labels).toContainEqual([16, "owner", "owner"]);
+  expect(labels).toContainEqual([15, "other", "owner"]);
+  expect(labels).toContainEqual([16, "other", "owner"]);
   expect(labels).toContainEqual([17, "other", "owner"]);
   expect(labels).toContainEqual([18, "cover", "owner"]);
   expect(labels).toContainEqual([19, "other", "owner"]);
   expect(labels).toContainEqual([20, "owner", "owner"]);
-  expect(labels).toContainEqual([32, "other", "owner"]);
+  expect(labels).toContainEqual([32, "other", "other"]);
 });
 
 test("both feedback reads require the confirmed source receipt as well as the sender pair", async () => {
@@ -269,13 +269,10 @@ test("both feedback reads require the confirmed source receipt as well as the se
 test.each([
   { token_id: "approver-token" },
   { token_id: "proxy-token", session: "owner-api-session" },
-])("both readers count the owner's API feedback through %p", async (ownerAct) => {
+])("both readers withhold owner credit for delegated acts through %p", async (delegatedAct) => {
   const original = answer(1, proxyAct);
-  const change = changeEvent(25, 3, original);
-  change.actor.act = ownerAct;
-  change.payload.answer.act = ownerAct;
   const agreements = [
-    { ask_id: askId, answer_event_id: 11, agreed_at: at(2), through_token: ownerAct },
+    { ask_id: askId, answer_event_id: 11, agreed_at: at(2), through_token: delegatedAct },
   ];
   for (const getFeedback of [
     (read: DispatchRead) => readDispatchFeedback(read, sources),
@@ -288,7 +285,7 @@ test.each([
         kind: "agreement",
         originalAnswerEventId: 11,
         original: { actor: "proxy" },
-        actor: "owner",
+        actor: "other",
       },
     ]);
     expect(
@@ -298,24 +295,7 @@ test.each([
           agreements: [{ ...agreements[0], through_token: { token_name: "older token label" } }],
         })
       )
-    ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "owner" }]);
-    expect(
-      await getFeedback(
-        reader({
-          answers: [answerRow(11, original), answerRow(25, change.payload.answer)],
-          events: [change],
-        })
-      )
-    ).toMatchObject([
-      {
-        kind: "disagreement",
-        originalAnswerEventId: 11,
-        changedAnswerEventId: 25,
-        original: { actor: "proxy" },
-        actor: "owner",
-        act: ownerAct,
-      },
-    ]);
+    ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "other" }]);
     expect(
       await getFeedback(
         reader({
@@ -325,6 +305,20 @@ test.each([
       )
     ).toMatchObject([{ kind: "agreement", original: { actor: "proxy" }, actor: "other" }]);
   }
+});
+
+test("an answer from a different session sharing the proxy token gives no owner credit", async () => {
+  const original = answer(1, proxyAct);
+  const otherAct = { token_id: proxyAct.token_id, session: "another-session" };
+  const change = changeEvent(25, 3, original);
+  change.actor.act = otherAct;
+  change.payload.answer.act = otherAct;
+  const read = reader({
+    answers: [answerRow(11, original), answerRow(25, change.payload.answer)],
+    events: [change],
+  });
+  expect(await readDispatchFeedback(read, sources)).toEqual([]);
+  expect(await readDispatchAskFeedback(read, sources, [askId])).toEqual([]);
 });
 
 test("an owner correction supersedes only the agreement on the answer it replaced", async () => {

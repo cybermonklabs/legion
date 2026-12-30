@@ -53,10 +53,9 @@ function view(
   byEvent: ReadonlyMap<number, MyAgreementRow> = new Map(),
   { error, known = true }: { error?: Error; known?: boolean } = {}
 ) {
-  const changed: AnsweredAsk[] = [];
   const marks: DoneMarks = { byEvent, error, known };
   const done: DoneView = {
-    changeAnswer: (answered) => changed.push(answered),
+    changeAnswer: () => undefined,
     changeEnded: () => undefined,
     changeOpened: () => undefined,
     changeOwed: () => false,
@@ -64,7 +63,7 @@ function view(
     keepPlace: () => undefined,
     marks,
   };
-  return { changed, done };
+  return { done };
 }
 
 function renderLine(answered: AnsweredAsk, done: DoneView = view().done) {
@@ -240,6 +239,18 @@ test.each<[string, Partial<MyAnswerRow>]>([
 test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   ["a current answer to an answered question", {}, undefined, true],
   ["an approval", { ask_kind: "approval" }, "An approval can't be changed", true],
+  [
+    "a current delegated approval",
+    { ask_kind: "approval", through_token: throughToken(["person", "approve"]) },
+    undefined,
+    true,
+  ],
+  [
+    "a superseded delegated approval",
+    { ask_kind: "approval", current: false, through_token: throughToken(["person", "approve"]) },
+    "Changed since",
+    false,
+  ],
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed", true],
   ["a question open again", { ask_state: "open" }, "Open again: answer it from the Inbox", true],
   ["an answer replaced since", { current: false }, "Changed since", false],
@@ -259,13 +270,19 @@ test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
   expect(line.querySelector("[data-done-agree]") !== null).toBe(agrees);
 });
 
-test("Change answer hands Done the row's answered ask in one press", async () => {
+test("Change answer hands Done the row's answered ask and the button in one press", async () => {
   const user = userEvent.setup();
   const answered = answeredAsk([answerEntry()]);
-  const { changed, done } = view();
-  renderLine(answered, done);
-  await user.click(screen.getByRole("button", { name: "Change answer" }));
-  expect(changed).toEqual([answered]);
+  const changed: [AnsweredAsk, HTMLElement][] = [];
+  renderLine(answered, {
+    ...view().done,
+    changeAnswer: (ask, pressed) => changed.push([ask, pressed]),
+  });
+  const change = screen.getByRole("button", { name: "Change answer" });
+  await user.click(change);
+  expect(changed).toHaveLength(1);
+  expect(changed[0]?.[0]).toBe(answered);
+  expect(changed[0]?.[1]).toBe(change);
 });
 
 test("an ask the reader only replied on draws no act line, and reads Replied", () => {

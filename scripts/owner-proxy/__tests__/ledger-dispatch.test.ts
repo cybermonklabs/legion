@@ -63,6 +63,25 @@ function fixture(mode: "project" | "document") {
   return { docs, deps, ledger, slug, name };
 }
 
+test("a known arrival selects the document without listing the ledger's other days", async () => {
+  const { ledger, deps } = fixture("project");
+  const calls: string[] = [];
+  const get = deps.get;
+  deps.get = (path) => {
+    calls.push(path);
+    return get(path);
+  };
+  expect(await ledger.append(found)).toEqual(found);
+  expect(calls).not.toContain("/api/v1/projects/REC/artifacts?unlinked=true");
+  expect(calls.filter((call) => call.endsWith(`/artifacts/${daySlug}`))).toHaveLength(2);
+
+  const { arrived, ...unknownArrival } = claim;
+  expect(arrived).toBe(`${day}T23:59:00.000Z`);
+  expect(await ledger.append(unknownArrival)).toEqual(unknownArrival);
+  expect(calls).toContain("/api/v1/projects/REC/artifacts?unlinked=true");
+  expect(await ledger.readDays(day, day)).toEqual([found, unknownArrival]);
+});
+
 for (const mode of ["project", "document"] as const) {
   test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
     const { docs, ledger, slug } = fixture(mode);

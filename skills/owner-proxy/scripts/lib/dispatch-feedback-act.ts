@@ -60,14 +60,15 @@ export function feedbackActor(
   }
   if (act === null) return "owner";
   if (!act.token_id) {
-    return act.session && act.session === sources.coverSession && !act.token_name
+    return act.session_proven === true &&
+      act.session &&
+      act.session === sources.coverSession &&
+      !act.token_name
       ? "cover"
       : "other";
   }
-  let paired = false;
   for (const sender of sources.proxySenders ?? []) {
     if (sender.session !== act.session || sender.tokenId !== act.token_id) continue;
-    paired = true;
     if (
       (sender.sourceId !== undefined && sender.sourceId === receipt.sourceId) ||
       (sender.eventId !== undefined && sender.eventId === receipt.eventId)
@@ -75,7 +76,7 @@ export function feedbackActor(
       return "proxy";
     }
   }
-  return paired ? "other" : "owner";
+  return "other";
 }
 
 export function actorStamp(

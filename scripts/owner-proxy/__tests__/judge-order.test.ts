@@ -4,7 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { parseVerdict } from "../../../skills/owner-proxy/scripts/lib/judge-model.ts";
 import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
+import * as judgement from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -17,6 +19,11 @@ const before = {
   evidence,
 };
 const after = { verdict: "hold" as const, hold_reason: "owner-only-setting", evidence };
+
+const verifiedFact = { supported: true, novel: true, explains_revision: true };
+async function unexpectedVerification(): Promise<never> {
+  throw new Error("The proposal should be refused before semantic verification");
+}
 
 test("a GitHub item with an external packet uses the same staged judge work", () => {
   const input = {
@@ -74,6 +81,11 @@ test("argument transport opens only after the original verdict is fixed and read
         new_fact: "The change applies to the entire organization.",
         new_fact_span: argument,
       }),
+      verifyNewFact: async ({ fact, span }) => {
+        expect(fact).toBe("The change applies to the entire organization.");
+        expect(span).toBe("The second project is an organization-wide setting.");
+        return { ...verifiedFact, span };
+      },
       now: () => new Date("2026-01-01T00:02:00Z"),
     });
     expect(result.verdict).toEqual(after);
@@ -97,6 +109,7 @@ test("an ambiguous first-verdict write leaves the judgment incomplete and hides 
         return "sealed";
       },
       final: async () => ({ verdict: after }),
+      verifyNewFact: unexpectedVerification,
     })
   ).rejects.toThrow("write unconfirmed");
   expect(argumentReads).toBe(0);
@@ -112,6 +125,7 @@ test("a cited span absent from the late evidence cannot change the verdict", asy
       new_fact: "The second project opted in.",
       new_fact_span: "Both projects opted in.",
     }),
+    verifyNewFact: unexpectedVerification,
   });
   expect(result.verdict).toEqual(before);
 });
@@ -128,6 +142,7 @@ test("a quoted fact already present in the first reads cannot change a verdict",
       new_fact: "The second project opted in.",
       new_fact_span: fact,
     }),
+    verifyNewFact: unexpectedVerification,
   });
   expect(result.verdict).toEqual(before);
 });
@@ -141,9 +156,120 @@ test("a wider citation cannot make a verbatim first-packet fact new", async () =
     persistBefore: async () => {},
     readArgument: async () => argument,
     final: async () => ({ verdict: after, new_fact: fact, new_fact_span: argument }),
+    verifyNewFact: unexpectedVerification,
   });
   expect(result.verdict).toEqual(before);
   expect(result).not.toHaveProperty("new_fact");
+});
+
+test.each([
+  {
+    first: "The procedure takes 30 minutes.",
+    span: "The procedure lasts half an hour.",
+    fact: "The procedure runs for thirty minutes.",
+    verified: { supported: true, novel: false, explains_revision: true },
+  },
+  {
+    first: "The procedure takes 30 minutes.",
+    span: "The report uses Markdown.",
+    fact: "The procedure requires administrator access.",
+    verified: { supported: false, novel: true, explains_revision: true },
+  },
+  {
+    first: "The procedure takes 30 minutes.",
+    span: "The next test report uses Markdown.",
+    fact: "The next test report will use Markdown.",
+    verified: { supported: true, novel: true, explains_revision: false },
+  },
+])(
+  "keeps the first verdict without relevant new evidence: $fact",
+  async ({ first, span, fact, verified }) => {
+    const result = await judgeInStages({
+      initial: async () => before,
+      initialReads: () => first,
+      persistBefore: async () => {},
+      readArgument: async () => span,
+      final: async () => ({ verdict: after, new_fact: fact, new_fact_span: span }),
+      verifyNewFact: async (proposal) => {
+        expect(proposal).toMatchObject({ fact, span, before, after });
+        expect(proposal.firstReads).toContain(first);
+        return { ...verified, span };
+      },
+    });
+    expect(result.verdict).toEqual(before);
+    expect(result).not.toHaveProperty("new_fact");
+  }
+);
+
+test.each(["unavailable", "different excerpt"] as const)(
+  "keeps the sealed verdict when revision verification returns %s",
+  async (failure) => {
+    const span = "Only an organization owner may change the setting.";
+    let proposals = 0;
+    const result = await judgeInStages({
+      initial: async () => before,
+      persistBefore: async () => {},
+      readArgument: async () => span,
+      final: async () => ({
+        verdict: after,
+        new_fact: "Only organization owners can change the setting.",
+        new_fact_span: span,
+      }),
+      verifyNewFact: async () => {
+        proposals++;
+        if (failure === "unavailable") throw new Error("Verifier deadline elapsed");
+        return { ...verifiedFact, span: "An unrelated excerpt from the first reads." };
+      },
+    });
+    expect(proposals).toBe(1);
+    expect(result.verdict).toEqual(before);
+    expect(result.verdict_before_hash).toBe(
+      createHash("sha256").update(JSON.stringify(before)).digest("hex")
+    );
+    expect(result).not.toHaveProperty("new_fact");
+  }
+);
+
+test("the verdict parser refuses model uncertainty as a reason to wait for the owner", () => {
+  expect(() =>
+    parseVerdict(
+      { verdict: "cannot_judge", cannot_judge_reason: "I am not confident", evidence: [] },
+      []
+    )
+  ).toThrow("A cannot-judge verdict needs an established unreadable fact or deployment rule gap");
+});
+
+test("the verdict parser accepts only the established unreadable fact or rule gap", () => {
+  const fact = "The required deployment preview could not be read";
+  const unreadable = { verdict: "cannot_judge" as const, cannot_judge_reason: fact, evidence: [] };
+  const noClause = {
+    verdict: "cannot_judge" as const,
+    cannot_judge_reason: "rule with no clause",
+    evidence: [],
+  };
+  expect(parseVerdict(unreadable, [], { unreadableFact: fact })).toEqual(unreadable);
+  expect(parseVerdict(noClause, [], { deploymentRuleHasNoClause: true })).toEqual(noClause);
+  expect(() => parseVerdict(noClause, [], { unreadableFact: fact })).toThrow();
+  expect(() => parseVerdict(unreadable, [])).toThrow();
+});
+
+test("the internal deployment selection reaches the fixed rule before strict verdict parsing", () => {
+  const signal = {
+    verdict: "cannot_judge",
+    cannot_judge_reason: "apply deployment rule",
+    evidence: [],
+  };
+  const noClause = {
+    verdict: "cannot_judge" as const,
+    cannot_judge_reason: "rule with no clause",
+    evidence: [],
+  };
+  expect(() => parseVerdict(signal, [])).toThrow(/established unreadable fact/);
+  expect(judgement.routeDeploymentRule(signal, () => noClause)).toEqual(noClause);
+  expect(judgement.routeDeploymentRule(noClause, () => noClause)).toBeUndefined();
+  expect(() =>
+    judgement.routeDeploymentRule({ ...signal, evidence: ["not a quotation"] }, () => noClause)
+  ).toThrow(/link and a quotation/);
 });
 
 test("an argument cannot remove a mandatory hold", async () => {
@@ -152,6 +278,7 @@ test("an argument cannot remove a mandatory hold", async () => {
     persistBefore: async () => {},
     readArgument: async () => "The second project opted in.",
     final: async (argument) => ({ verdict: before, new_fact: argument, new_fact_span: argument }),
+    verifyNewFact: unexpectedVerification,
   });
   expect(result.verdict).toEqual(after);
 });
@@ -171,6 +298,7 @@ test("a resumed judge uses the already fixed verdict", async () => {
     },
     readArgument: async () => "The second project is an organization-wide setting.",
     final: async (argument) => ({ verdict: after, new_fact: argument, new_fact_span: argument }),
+    verifyNewFact: async ({ span }) => ({ ...verifiedFact, span }),
     resume,
   });
   expect(result.verdict).toEqual(after);
