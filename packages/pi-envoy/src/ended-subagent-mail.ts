@@ -335,7 +335,6 @@ export class EndedSubagentMail {
               (told) => told.topic === topic && told.waiting.has(message.key)
             );
     if (mail !== undefined) this.#hold(mail, delivery);
-    else if (this.#hadTwice.has(message.key)) this.#keepForParent(delivery);
     else return false;
     return true;
   }
