@@ -85,8 +85,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				if step.Method != http.MethodGet || step.Status != http.StatusOK {
 					return
 				}
-				testserver.AwaitBackgroundWrites(t, tour.Served)
-				testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+				awaitTourQuiet(t, tour)
 				if requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 					sending := tour.Request(t, route, request, "")
 					if gzip {
@@ -229,6 +228,14 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 }
 
+// awaitTourQuiet waits for what the steps before left running. A step's document settles after its
+// answer, so a settlement can write beside the next request.
+func awaitTourQuiet(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	testserver.AwaitQuietDatabase(t, tour.Database, false)
+	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+}
+
 // requireUndeclaredKeyRefused sends the step with ?zz_undeclared=1: the refusal names the key and
 // every key the route declares, and a write so refused writes nothing.
 func requireUndeclaredKeyRefused(t *testing.T, tour *testserver.RouteTour, contract *testserver.TourContract, route core.ApiRouteForTest, request testserver.TourRequest) {
@@ -241,8 +248,7 @@ func requireUndeclaredKeyRefused(t *testing.T, tour *testserver.RouteTour, contr
 	var proofsBefore map[apitest.DpopProof]bool
 	var ownersBefore map[string]bool
 	if write {
-		testserver.AwaitBackgroundWrites(t, tour.Served)
-		testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+		awaitTourQuiet(t, tour)
 		if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 			t.Fatalf("stamp the personal tokens' last use: %v", err)
 		}
@@ -250,6 +256,9 @@ func requireUndeclaredKeyRefused(t *testing.T, tour *testserver.RouteTour, contr
 	}
 	response := tour.Serve(sending)
 	contract.HoldRefusal(t, route, response, apicode.QueryKeyUnknown)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("answered %d %s, want 400", response.Code, response.Body.String())
+	}
 	refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 	if want := testserver.DeclaredQueryKeys(route); refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 		t.Fatalf("answered %s, want a refusal naming zz_undeclared and %v", response.Body.String(), want)
@@ -257,8 +266,7 @@ func requireUndeclaredKeyRefused(t *testing.T, tour *testserver.RouteTour, contr
 	if !write {
 		return
 	}
-	testserver.AwaitBackgroundWrites(t, tour.Served)
-	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
+	awaitTourQuiet(t, tour)
 	for _, problem := range apitest.RefusedWriteProblems(before, apitest.DatabaseFingerprint(t, tour.Database),
 		proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
 		tour.ExpectedTie(request.As.Token)) {

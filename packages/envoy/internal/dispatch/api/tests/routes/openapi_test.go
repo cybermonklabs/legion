@@ -667,4 +667,3 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 		})
 	}
 }
-

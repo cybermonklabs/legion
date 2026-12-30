@@ -3,7 +3,7 @@
 package routes_test
 
 import (
-	"maps"
+	"cmp"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -49,8 +51,9 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 	}
 
 	every := read("/api/v2/nodes?person=bob")
-	if every.Total != 2 || len(every.Items) != 2 || every.Limit != 50 || every.Offset != 0 {
-		t.Fatalf("bob's nodes = %+v, want his two comments in the envelope at limit 50, offset 0", every)
+	if every.Total != 2 || len(every.Items) != 2 || every.Limit != 50 || every.Offset != 0 ||
+		!strings.HasPrefix(every.Items[0].Href, "/issues/"+second.Key+"/") {
+		t.Fatalf("bob's nodes = %+v, want his two comments, the newer first, in the envelope at limit 50, offset 0", every)
 	}
 	if paged := read("/api/v2/nodes?person=bob&limit=1&offset=1"); paged.Total != 2 || len(paged.Items) != 1 ||
 		paged.Items[0].ID != every.Items[1].ID || paged.Limit != 1 || paged.Offset != 1 {
@@ -105,9 +108,11 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 
 // requirePersonNodesFollowTheGraph holds the page to the ties and the nodes that stand. Of Dave's
 // page: a tie taken back, a session that is his no more and a gone node give no row; a node that he
-// wrote and received is one row; and what stands on a check's result is shown only to a reader who
-// sees the project that recorded the result. Erin's nodes are all of kinds the list never shows, so
-// her page is there and has no row.
+// wrote and received is one row; what stands on a check's result is shown only to a reader who sees
+// the project that recorded the result; a comment on a project document is of the document's
+// project; and the rows stand newest first, those of one time by kind and then by ID, so that no
+// page repeats a row of the page before. Erin's nodes are all of kinds the list never shows, so her
+// page is there and has no row.
 func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, database *store.Store, issue, spec string) {
 	t.Helper()
 	hidden := apitest.CreateInteractionIssue(t, handler, "HIDE", "The issue of a private project", "# Spec\n\nA passage.\n")
@@ -116,12 +121,18 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		return apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": body}, author).ID
 	}
 	both, received := remark("dave", "Written and received."), remark("bob", "Received.")
+	document := testserver.CreateProjectDocument(t, handler, "OTHER", "Charter", "# Charter\n\nA passage.\n")
+	written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "On a document."}, "dave")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("dave's comment on a project document: status=%d body=%s", written.Code, written.Body.String())
+	}
+	onDocument := apitest.DecodeBody[model.Comment](t, written).ID
 	takenBack, gone, former := remark("dave", "Its tie is taken back."), remark("dave", "Its node is gone."), remark("bob", "It reached a former session.")
 	apitest.SeedExec(t, database, "the readers", `insert into people (email, member_kind) values ('alice', 'full'), ('carol', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	apitest.SeedExec(t, database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 	apitest.SeedExec(t, database, "the gone comment", `update graph_nodes set state = 'gone' where kind = 'comment' and id = $1`, gone)
-	result, lens, risk, constraint, goneConstraint := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	result, lens, risk, constraint, onIssue, goneConstraint := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	finding := "lens/" + lens + "#f1"
 	apitest.SeedExec(t, database, "a check's result that the private project recorded", `
 		insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
@@ -144,13 +155,14 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		{"block", finding, "part_of", "lens", lens, true},
 		{"risk", risk, "part_of", "lens", lens, true},
 		{"constraint", constraint, "part_of", "result", result, true},
+		{"constraint", onIssue, "part_of", "issue", issue, true},
 		{"constraint", goneConstraint, "part_of", "issue", issue, true},
 	}
 	node := func(kind, id, supertag, state, author string) {
 		t.Helper()
 		apitest.SeedExec(t, database, "the "+supertag+" "+id, `
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-			values ($1, $2, $3, 'project', $4, '{}', now(), jsonb_build_object('kind', 'user', 'id', $5::text), 0, 'PAGE')
+			values ($1, $2, $3, 'project', $4, '{}', '2020-01-01T00:00:00Z', jsonb_build_object('kind', 'user', 'id', $5::text), 0, 'PAGE')
 			on conflict (kind, id) do nothing`, kind, id, supertag, state, author)
 		if kind != "person" {
 			ties = append(ties, tie{kind, id, "authored_by", "person", author, true})
@@ -160,6 +172,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	node("block", finding, "finding", "live", "dave")
 	node("risk", risk, "risk", "live", "dave")
 	node("constraint", constraint, "constraint", "live", "dave")
+	node("constraint", onIssue, "constraint", "live", "dave")
 	node("constraint", goneConstraint, "constraint", "gone", "dave")
 	node("person", "erin", "person", "live", "erin")
 	for _, kind := range []string{"ask", "message", "issue", "artifact", "block", "session"} {
@@ -172,18 +185,37 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 			tie.fromKind, tie.from, tie.relation, tie.toKind, tie.to, tie.asserted)
 	}
 
+	type row struct{ kind, id, relations string }
+	comments := []row{
+		{graphstore.KindComment, onDocument, "authored_by"},
+		{graphstore.KindComment, received, "delivered_to"},
+		{graphstore.KindComment, both, "authored_by delivered_to"},
+	}
+	ofOneTime := []row{
+		{graphstore.KindLens, lens, "authored_by"},
+		{graphstore.KindLensBlock, finding, "authored_by"},
+		{graphstore.KindRisk, risk, "authored_by"},
+		{graphstore.KindConstraint, constraint, "authored_by"},
+		{graphstore.KindConstraint, onIssue, "authored_by"},
+	}
+	slices.SortFunc(ofOneTime, func(a, b row) int {
+		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(b.id, a.id))
+	})
 	for _, page := range []struct {
-		person, reader string
-		want           map[string]string
+		person, project, reader string
+		want                    []row
 	}{
-		{"dave", "alice", map[string]string{
-			both: "authored_by delivered_to", received: "delivered_to",
-			lens: "authored_by", finding: "authored_by", risk: "authored_by", constraint: "authored_by",
-		}},
-		{"dave", "carol", map[string]string{both: "authored_by delivered_to", received: "delivered_to"}},
-		{"erin", "alice", map[string]string{}},
+		{"dave", "", "alice", slices.Concat(comments, ofOneTime)},
+		{"dave", "", "carol", append(slices.Clone(comments), row{graphstore.KindConstraint, onIssue, "authored_by"})},
+		{"dave", "OTHER", "alice", comments[:1]},
+		{"dave", "PAGE", "alice", slices.Concat(comments[1:], ofOneTime)},
+		{"erin", "", "alice", nil},
 	} {
-		for _, target := range []string{"/api/v1/people/" + page.person + "/nodes", "/api/v2/nodes?person=" + page.person} {
+		targets := []string{"/api/v2/nodes?person=" + page.person + "&project=" + page.project}
+		if page.project == "" {
+			targets = []string{"/api/v1/people/" + page.person + "/nodes", "/api/v2/nodes?person=" + page.person}
+		}
+		for _, target := range targets {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, page.reader)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, page.reader, response.Code, response.Body.String())
@@ -192,13 +224,15 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 				core.PersonNodesForTest
 				Items []core.PersonNodeForTest `json:"items"`
 			}](t, response)
-			rows := slices.Concat(answer.Rows, answer.Items)
-			got := make(map[string]string, len(rows))
-			for _, row := range rows {
-				got[row.ID] = strings.Join(row.Relations, " ")
+			var got []row
+			for _, item := range slices.Concat(answer.Rows, answer.Items) {
+				got = append(got, row{item.Kind, item.ID, strings.Join(item.Relations, " ")})
+				if want := "/projects/OTHER/documents/" + document.Slug + "?comment=" + onDocument; item.ID == onDocument && item.Href != want {
+					t.Errorf("GET %s as %s opens the comment on a document at %q, want %q", target, page.reader, item.Href, want)
+				}
 			}
-			if !maps.Equal(got, page.want) || len(rows) != len(page.want) || answer.Total != len(page.want) {
-				t.Errorf("GET %s as %s lists %d rows of %d, by node and relations %v\nwant %v", target, page.reader, len(rows), answer.Total, got, page.want)
+			if !slices.Equal(got, page.want) || answer.Total != len(page.want) {
+				t.Errorf("GET %s as %s lists %d rows of %d:\n%v\nwant:\n%v", target, page.reader, len(got), answer.Total, got, page.want)
 			}
 		}
 	}

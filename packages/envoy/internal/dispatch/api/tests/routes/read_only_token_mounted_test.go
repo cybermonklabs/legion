@@ -45,7 +45,7 @@ func tokensOfEveryRow(t *testing.T, tokens []testserver.ReadOnlyWalkToken) map[s
 		"a broker's token that holds person with no cut": func(token testserver.ReadOnlyWalkToken) bool {
 			return !token.Personal && token.Cut == "" && token.Credential.Holds(model.ScopePerson)
 		},
-		"a broker's token with a cut":         func(token testserver.ReadOnlyWalkToken) bool { return token.Cut != "" },
+		"a broker's token with a cut": func(token testserver.ReadOnlyWalkToken) bool { return token.Cut != "" },
 		"a personal token that holds no person": func(token testserver.ReadOnlyWalkToken) bool {
 			return token.Personal && !token.Credential.Holds(model.ScopePerson)
 		},
