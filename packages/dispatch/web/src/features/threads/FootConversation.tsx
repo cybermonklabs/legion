@@ -88,11 +88,13 @@ function useFootOpen(
   const choices = choicesOf(useQueryClient());
   const [state, setState] = useState<FootState>({ cap: 0, decided: false, open: false });
   useLayoutEffect(() => {
-    const foot = root?.closest<HTMLElement>("[data-held-foot]");
-    const column = root?.closest("[data-held-foot-slot]")?.parentElement;
+    if (root === null) return;
+    const foot = root.closest<HTMLElement>("[data-held-foot]");
+    const column = root.closest("[data-held-foot-slot]")?.parentElement;
     const scroller = column?.querySelector<HTMLElement>(":scope > [data-inbox-pane-scroller]");
     const drawn = scroller?.firstElementChild;
     if (foot == null || column == null || scroller == null || !(drawn instanceof HTMLElement)) {
+      setState({ cap: 0, decided: true, open: choices.get(threadId) ?? false });
       return;
     }
     const read = (): FootState => {

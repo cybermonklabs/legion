@@ -172,6 +172,29 @@ test("the conversation opens with its item when the item and the foot leave 35 %
   tight.unmount();
 });
 
+test("a foot with no pane around it shows its line at once, folded", () => {
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client()}>
+        <div data-held-foot="">
+          <FootConversation
+            count={14}
+            newest={NEWEST}
+            order="oldest"
+            threadId="thread-1"
+            unread={false}
+          >
+            <p>The newest replies</p>
+          </FootConversation>
+        </div>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(form(view)).toBe("line");
+  expect(screen.getByRole("button", { expanded: false })).toBeDefined();
+  view.unmount();
+});
+
 test("while its item still draws, the foot keeps the line's room with no line in it, and decides once the item has come in", async () => {
   const view = render(conversation(false, true));
   expect(form(view)).toBe("waiting");

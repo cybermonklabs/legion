@@ -1326,6 +1326,10 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
   const place = async (row: string) => {
     await expect(item(row), "the pane shows the item").toBeVisible();
     await expect(foot(item(row)).getByRole("textbox").first()).toBeVisible();
+    await expect(conversation(item(row)), "the foot has decided its form").toHaveAttribute(
+      "data-foot-conversation",
+      /^(open|line)$/
+    );
     return item(row).evaluate((card) => {
       const held = [...card.querySelectorAll<HTMLElement>("[data-held-foot]")].at(-1);
       const box = held?.querySelector("[data-whole-lines]")?.getBoundingClientRect();

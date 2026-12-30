@@ -2321,7 +2321,7 @@ test("an approval draws the replies on its ask from the row's own thread in its 
     if (foot == null) throw new Error("the card holds no foot under its scroller");
     expect(foot.contains(thread)).toBe(true);
     expect(scroller.contains(thread)).toBe(false);
-    const line = within(thread).getByRole("button", { expanded: false });
+    const line = await within(thread).findByRole("button", { expanded: false });
     expect(line).toHaveTextContent(AGENT_REPLY.slice(0, 20));
     expect(within(thread).queryByText(PERSON_REPLY)).toBeNull();
     await userEvent.setup().click(line);
