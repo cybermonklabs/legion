@@ -176,8 +176,8 @@ test("the Agents page lists its sessions in four collapsible counted groups", as
   }
 });
 
-// SLOW(>=2s): an ask and two dated comments are seeded, then one page load and one move of a row.
-test("a selection over two agents takes in no other agent when the first of them moves below both", async ({
+for (const turn of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+test(`a selection over two agents takes in no other agent when the first of them moves below both, ${turn}`, async ({
   browser,
 }) => {
   await setLiveSessions([
@@ -225,6 +225,7 @@ test("a selection over two agents takes in no other agent when the first of them
     await context.close();
   }
 });
+}
 
 // SLOW(>=2s): a session seeded with an open ask and a two-hour silence, then one page load.
 test("a session with an open ask is in Needs you however long the registry has been silent", async ({
