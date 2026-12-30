@@ -29,6 +29,7 @@ import { engineOf } from "./host-records-codex-role-new";
 import { rolloutThreads, shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { newRegistration, registeredProcess } from "./host-records-host";
+import { claimedRole } from "./host-records-role";
 import {
   DeadlineError,
   type Json,
@@ -1433,6 +1434,169 @@ export async function codexResumeHookCut(scenarios: CodexScenarios, dir: string)
     "A side question to the session that the person left was asked in the conversation that the person went back to"
   );
   await host.capture("after-the-next-prompt");
+}
+
+/**
+ * Two conversations follow the same topic. The later one shows an event, and then a person goes back to the earlier
+ * one with `/resume`. The earlier one follows the topic itself, so it must show the event too. With a role, which
+ * moves with the person, one event also comes on the role's topic first and on the followed topic second.
+ */
+export async function codexResumeSharedTopic(
+  scenarios: CodexScenarios,
+  dir: string,
+  hasRole: boolean
+): Promise<void> {
+  const { relay, rig } = scenarios;
+  requireOrdinaryLayout();
+  const host = scenarios.host(join(dir, "resume-shared-topic"));
+  const note = (step: string, value: Json): void =>
+    record(join(host.dir, "resume-shared-topic.jsonl"), { at: Date.now(), step, ...value });
+  // The earlier thread stays loaded, as it does when a person goes back to it soon.
+  unloadThreadsAfter(host, AFTER_THE_RUN_SECS);
+  const topic = `notifications.team.host-records-shared-${randomUUID()}`;
+  const shownIn = (thread: string, words: string): number =>
+    copiesOf(linesOf(host, words).filter((line) => line.thread === thread));
+  const sentTo = (session: string, words: string, since: number) =>
+    relay.deliveries
+      .slice(since)
+      .filter((frame) => frame.session === session && frame.data.includes(words))
+      .map((frame) => ({
+        at: frame.at,
+        subject: [frame.headers["Envoy-Subject"]].flat()[0],
+        answers: relay.answers(frame).map(({ data }) => String(data).split("\n")[0]),
+      }));
+
+  await asSetup(host.start());
+  const back = host.id;
+  await asSetup(host.follow(topic));
+  const baseline = marker("earlier-session-follows-the-topic");
+  await asSetup(scenarios.send(host, baseline, "card", {}, "", topic));
+  await asSetup(scenarios.shown(host, baseline));
+  const role = hasRole ? await asSetup(claimedRole(host, relay, rig.listener)) : undefined;
+  if (role !== undefined)
+    await reached(
+      "the plugin to save the role of the earlier session",
+      () =>
+        present(join(host.stateDir, "roles", `${encodeURIComponent(back)}.json`)).includes(role.name)
+          ? true
+          : undefined,
+      MOVE_MS
+    );
+  const backWords = (await asSetup(scenarios.handled(host, marker("in-the-earlier-session")))).words;
+
+  const left = await asSetup(host.newSession());
+  if (role !== undefined) await asSetup(role.heldBy(left));
+  await asSetup(host.follow(topic));
+  premise(
+    (await asSetup(registeredProcess(rig.listener, back))) === undefined,
+    "The listener still holds a registration of the earlier session"
+  );
+  /** One event, published on each topic in turn, that the later session shows once. */
+  const shownByTheLater = async (label: string, topics: readonly string[]): Promise<string> => {
+    const words = marker(label);
+    const id = randomUUID();
+    const same = {
+      event_id: id,
+      source_event_id: id,
+      dedupe_key: `host-records-${id}`,
+      trace_id: id,
+      issued_at: Date.now(),
+    };
+    const since = relay.deliveries.length;
+    for (const each of topics) {
+      await relay.publish(host.id, words, same, each);
+      await relay.done(await relay.delivery(host.id, words, since));
+      await scenarios.shown(host, words);
+      await host.idle();
+    }
+    premise(
+      shownIn(left, words) === 1 && shownIn(back, words) === 0,
+      `The later session did not show the event ${label} once and alone`
+    );
+    note("shown-by-the-later-session", { label, words, topics, deliveries: sentTo(left, words, since) });
+    return words;
+  };
+  const own = [{ name: "an event", words: await asSetup(shownByTheLater("shared-event", [topic])) }];
+  let ofTheRole: string | undefined;
+  if (role !== undefined) {
+    const roleTopic = `notifications.role.${role.name}`;
+    ofTheRole = await asSetup(shownByTheLater("role-only", [roleTopic]));
+    own.push({
+      name: "an event that also came to its role",
+      words: await asSetup(shownByTheLater("role-first-then-shared", [roleTopic, topic])),
+    });
+  }
+  const leftWords = (await asSetup(scenarios.handled(host, marker("in-the-session-left")))).words;
+  await asSetup(host.idle());
+  await host.capture("before-the-resume");
+
+  const since = relay.deliveries.length;
+  await asSetup(host.type(`/resume ${back}`));
+  await reached(
+    "the terminal to show the earlier conversation",
+    async () => {
+      const screen = await host.screen();
+      return screen.includes(backWords) && !screen.includes(leftWords) ? true : undefined;
+    },
+    MOVE_MS
+  );
+  host.thread = back;
+  await asSetup(host.prompt(marker("first-prompt-after-the-resume")));
+  assert(
+    await isRegistered(host, back, undefined, MOVE_MS),
+    "The session that a person went back to was not registered after its first prompt"
+  );
+  if (role !== undefined)
+    try {
+      await role.heldBy(back);
+    } catch (error) {
+      if (!(error instanceof DeadlineError)) throw error;
+      assert.fail("The role did not move to the session that a person went back to");
+    }
+  premise(
+    (await asSetup(host.interests())).includes(topic),
+    "The listener no longer holds the earlier session's own follow of the topic"
+  );
+
+  const look = (step: string): void =>
+    note(step, {
+      events: [...own.map(({ words }) => words), ...(ofTheRole === undefined ? [] : [ofTheRole])].map(
+        (words) => ({
+          words,
+          inTheEarlier: shownIn(back, words),
+          inTheLater: shownIn(left, words),
+          deliveries: sentTo(back, words, since),
+        })
+      ),
+    });
+  for (const { name, words } of own) {
+    await waitFor(`${name} to show`, () => shownIn(back, words) > 0, SHOWN_MS);
+    look("own-event");
+    assert(
+      sentTo(back, words, since).length > 0 || shownIn(back, words) > 0,
+      `The session that a person went back to never got ${name} on a topic that it follows itself`
+    );
+    assert(
+      shownIn(back, words) > 0,
+      `The session that a person went back to passed over ${name} on a topic that it follows itself, because the session left had shown it`
+    );
+  }
+  const next = marker("shared-event-after-the-resume");
+  await asSetup(relay.publish(back, next, {}, topic));
+  await waitFor("the next event to show", () => shownIn(back, next) > 0, SHOWN_MS);
+  const judge = (): void => {
+    for (const { name, words } of [...own, { name: "the next event", words: next }]) {
+      const copies = shownIn(back, words);
+      assert.equal(copies, 1, `The session that a person went back to showed ${name} ${copies} times`);
+    }
+  };
+  judge();
+  const { waits } = await judgedFirst(judge, quietQueue(host, next));
+  look("after-the-quiet-time");
+  judge();
+  assert(!waits, "A further copy of the next event waits in Codex's own queue");
+  assert.equal(shownIn(left, next), 0, "The session that the person left showed an event that came after");
+  await host.capture("after-the-resume");
 }
 
 interface ClientFrame {

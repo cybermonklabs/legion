@@ -48,6 +48,7 @@ import {
   codexPodQueueOfAThreadThatWent,
   codexQueueHistoryUnreadableOnce,
   codexResumeHookCut,
+  codexResumeSharedTopic,
   codexSourceEventUnderAnotherEnvelope,
   codexWorkerKilledBeforeTheAdd,
   codexWorkerPluginRestart,
@@ -854,6 +855,12 @@ export class CodexScenarios {
           break;
         case "follows/resume-hook-cut":
           await codexResumeHookCut(this, dir);
+          break;
+        case "follows/resume-shared-topic":
+          await codexResumeSharedTopic(this, dir, false);
+          break;
+        case "follows/resume-shared-topic-role":
+          await codexResumeSharedTopic(this, dir, true);
           break;
         case "upgrade/torn-sent-upgrade":
           await codexTornSentUpgrade(this, dir);
