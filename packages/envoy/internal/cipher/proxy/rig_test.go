@@ -301,6 +301,11 @@ func (f *fakeGrants) PolicyVersion() string {
 	return f.version
 }
 
+// AirlockHandoffLive answers every grant live: the fake holds no grant row for a writer to hold.
+func (f *fakeGrants) AirlockHandoffLive(context.Context, map[string]string) error {
+	return nil
+}
+
 // setPolicyVersion is a policy change the broker took: the version every later read answers,
 // and the one the proxy compares what it holds against.
 func (f *fakeGrants) setPolicyVersion(version string) {

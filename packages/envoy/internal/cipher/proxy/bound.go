@@ -453,7 +453,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if legacyPodProof && current.LegacyOwnerUntil.IsZero() {
 			return requests.ErrGrantNotLive
 		}
-		return nil
+		return s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, current.GrantID: current.EnrollmentID})
 	}
 	handoffRefused := false
 	verifyHandoff := func() error {

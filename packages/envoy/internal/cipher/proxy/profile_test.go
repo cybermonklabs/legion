@@ -121,6 +121,10 @@ func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder st
 }
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
 
+func (g *rolledGrants) AirlockHandoffLive(ctx context.Context, grants map[string]string) error {
+	return g.machine.Load().AirlockHandoffLive(ctx, grants)
+}
+
 func (g *rolledGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
 	return g.machine.Load().ScopeTokenRefused(ctx, token)
 }
