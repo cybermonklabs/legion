@@ -123,6 +123,36 @@ func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	}
 }
 
+func TestANativeTaskLaunchIntoAPodWithoutItsSlotIsHeldForTheRound(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(brokered))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	worker, err := claim.AgentToken(testProject, testTree, "task-0123456789abcdef01234567")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.clearActions()
+
+	task := testSpec(t, worker, claim.RoleImplementer, testTree)
+	reviews := false
+	task.ReviewTask = &reviews
+	_, err = g.r.Spawn(refusalContext(t, g), task)
+	var refusal *runtime.AwaitingPodRound
+	if !errors.Is(err, runtime.ErrTaskPodHeld) || !errors.As(err, &refusal) || refusal.Pod.Claim != worker ||
+		refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the launch of the native task %s into the pod %s, built without its slot = %v; "+
+			"want runtime.ErrTaskPodHeld joined with the wait that names %s's locator in that pod", worker, loc.Sandbox.PodUID, err, worker)
+	}
+	if writes := g.writes(); len(writes) > 0 {
+		t.Fatalf("the native task's launch wrote %v, want nothing written", writes)
+	}
+
+	_, err = g.r.Spawn(refusalContext(t, g), testSpec(t, worker, claim.RoleImplementer, testTree))
+	if errors.Is(err, runtime.ErrTaskPodHeld) || !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		t.Fatalf("the same launch with no task = %v, want the role's own wait for the round, not runtime.ErrTaskPodHeld", err)
+	}
+}
+
 func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locator) *runtime.AwaitingPodRound {
 	t.Helper()
 	var refusal *runtime.AwaitingPodRound

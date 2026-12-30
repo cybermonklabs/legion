@@ -115,7 +115,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			switch {
 			case taskPod:
 				failed = fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, failed)
-			case spec.WaitForPodRound:
+			// Only a native task launch carries its review classification (ReviewTask). Its start waits
+			// for the round held, not charged, and the joined error still names the pod the round reads.
+			case spec.WaitForPodRound, spec.ReviewTask != nil:
 				failed = errors.Join(runtime.ErrTaskPodHeld, failed)
 			}
 		}
