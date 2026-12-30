@@ -1,6 +1,6 @@
 # proxy-held-body-channels-only-gained-unread: the read after a held body is not compared by the Legion
 # Slack bot token's channels it gained, so a private project's post whose grant came to serve
-# that token while its body was held is held to checks it was never decided on.
+# that token while its body was held is sent with none of that token's checks.
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
 # Applied with patch -p1 from a copy.
 
