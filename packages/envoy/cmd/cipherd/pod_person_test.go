@@ -1605,6 +1605,34 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	refused(keptUnrostered, "/v1/unrostered-after-pod-token-expiry", http.StatusForbidden, unverified)
 	b.state.Store(&replacement)
 	refusedCONNECT(fresh, expiring, http.StatusForbidden, unverified)
+
+	const adoptedSession = "16f8b7b4-20a0-40e1-a729-41cda63bfd44"
+	holderPod := replacement
+	holderPod.podUID, holderPod.recorded = "holder-pod-uid", adoptedSession
+	b.state.Store(&holderPod)
+	holderToken := b.expiringToken(holderPod.podUID, time.Now().Add(time.Hour))
+	holder := b.enrol(holderToken, holderPod.podUID)
+	adopted := b.airlockGrant(holder, readProfile, holderToken)
+	holderExpires := time.Now().Add(4 * time.Second)
+	heldOpen := proxyClient(adopted, b.expiringToken(holderPod.podUID, holderExpires))
+	if !forwarded(heldOpen, "/v1/holder-before-adoption", false) {
+		t.FailNow()
+	}
+	devBox, err := reread.db.Exec(t.Context(), `update enrollments set kind='session', managed_recipient=null
+		where id=$1 and session_id=$2`, holder.enrollmentID, adoptedSession)
+	if err != nil || devBox.RowsAffected() != 1 {
+		t.Fatalf("make the holder the owner's dev-box session on %s: %d rows, error %v", adoptedSession, devBox.RowsAffected(), err)
+	}
+	adopting := replacement
+	adopting.podUID, adopting.recorded = "adopting-pod-uid", adoptedSession
+	b.state.Store(&adopting)
+	adopter := b.enrol(b.expiringToken(adopting.podUID, time.Now().Add(time.Hour)), adopting.podUID)
+	var heldBy string
+	if err := reread.db.QueryRow(t.Context(), `select enrollment_id::text from grants where id=$1`, adopted.id).Scan(&heldBy); err != nil || heldBy != adopter.enrollmentID {
+		t.Fatalf("the adopted grant is held by %s (read error %v); want the adopting Pod's enrollment %s", heldBy, err, adopter.enrollmentID)
+	}
+	time.Sleep(time.Until(holderExpires.Add(2 * time.Second)))
+	refused(heldOpen, "/v1/holder-after-adoption", http.StatusForbidden, unverified)
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
