@@ -641,3 +641,108 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 	}
 	w.t.Fatal("window returned no persisted facts for #7")
 }
+
+func TestEventWindowCheckReadKeepsItsOriginalRequiredStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head, required = "acme/widgets", "h1", "build"
+	view := windowBuildView(1, "success")
+	view.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	at := time.Unix(1700000000, 0).UTC()
+	record := func(ctx context.Context, now time.Time) {
+		t.Helper()
+		if _, err := recordWindowObservation(withWindowReadAt(ctx, now), pool, repo, 7, head, view, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() *time.Time {
+		t.Helper()
+		var start *time.Time
+		if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		return start
+	}
+	record(ctx, at)
+	if got := read(); got != nil {
+		t.Fatalf("recorded a start before any rules were known: %v", got)
+	}
+	record(withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{required}}), at.Add(time.Minute))
+	if got := read(); got == nil || !got.Equal(at) {
+		t.Fatalf("start = %v; want original event-view read at %v", got, at)
+	}
+}
+
+func TestDelayedEventReadKeepsTheEarlierRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "acme/widgets", "h1"
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: repo, required: []string{"build"}})
+	start := time.Unix(1700000000, 0).UTC()
+	early := windowBuildView(1, "success")
+	early.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	if _, err := pool.Exec(ctx, `insert into ci_head_evidence values ($1, $2, 1)`, repo, head); err != nil {
+		t.Fatal(err)
+	}
+	late := windowBuildView(2, "failure")
+	late.Evidence = mustWindowEvidence(t, ctx, pool, head)
+	if _, err := recordWindowObservation(withWindowReadAt(ctx, start.Add(time.Minute)), pool, repo, 7, head, late, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordWindowObservation(withWindowReadAt(ctx, start), pool, repo, 7, head, early, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := windowChecksRowOfSeven(t, ctx, pool); got != "failed=[build] source=lane generation=2" {
+		t.Fatalf("the delayed read replaced the current event view: %s", got)
+	}
+	var stored time.Time
+	if err := pool.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+		where repo = $1 and number = 7 and head_sha = $2`, repo, head).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored.Equal(start) {
+		t.Fatalf("required check start = %v, want the earlier valid read at %v", stored, start)
+	}
+}
+
+func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "cybermonklabs/legion", "head"
+	cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
+	before := windowCheckRules{repo: repo, required: []string{"title", "ci"}, apps: map[string][]int64{"title": {17}, "ci": {15368}}}
+	now := time.Unix(1700000000, 0).UTC()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	write := func(number int, rules windowCheckRules, name string, app int64, at time.Time) {
+		t.Helper()
+		read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: name, App: app, Running: true}}, nil, at)
+		if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, rules), tx, repo, number, head, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(number int, want time.Time) {
+		t.Helper()
+		var started *time.Time
+		if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		if want.IsZero() && started != nil || !want.IsZero() && (started == nil || !started.Equal(want)) {
+			t.Fatalf("#%d first required check start = %v, want %v (zero means unset)", number, started, want)
+		}
+	}
+	write(1, cutover, "ci", 18, now)
+	expect(1, time.Time{})
+	write(1, cutover, "another Workflow", 15368, now.Add(time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(1, cutover, "ci", 15368, now.Add(2*time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(2, before, "ci", 15368, now)
+	write(2, cutover, "ci", 15368, now.Add(time.Minute))
+	expect(2, now)
+}
