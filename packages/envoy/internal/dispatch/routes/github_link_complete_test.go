@@ -106,10 +106,10 @@ type linkCompletionRig struct {
 
 func newLinkCompletionRig(t *testing.T, github *linkGitHub) linkCompletionRig {
 	t.Helper()
-	return newLinkCompletionRigOn(t, github, nil)
+	return newLinkCompletionRigOn(t, github, nil, nil)
 }
 
-func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), prepare ...func(*AppContext)) linkCompletionRig {
+func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool.Config), principalErr error, prepare ...func(*AppContext)) linkCompletionRig {
 	t.Helper()
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
@@ -124,7 +124,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 		People:     newMemoryPeople(),
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal}},
+			Principals: linkPrincipals{email: linkEmail, run: linkRun, principal: linkPrincipal, err: principalErr}},
 		ServerURL:     linkOrigin,
 		ServedOrigins: []string{linkServedOrigin},
 		GitHubLink:    GitHubLink{ClientID: linkClientID, ClientSecret: linkClientSecret, WebOrigin: server.URL, CallbackURL: linkCallback},
@@ -219,7 +219,7 @@ func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 	var closed sync.Map
 	rig := newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) {
 		config.BeforeClose = func(conn *pgx.Conn) { closed.Store(conn.PgConn().PID(), true) }
-	})
+	}, nil)
 	holder, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the pending links: %v", err)
@@ -415,7 +415,7 @@ func TestACompletionThatPassesItsRequestsLimitRevokesTheExchangedToken(t *testin
 	arrived := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
 	runs := clocktest.New(arrived)
 	github := &linkGitHub{readUser: func() { runs.Set(arrived.Add(contracts.IdempotencyRunLimit)) }}
-	rig := newLinkCompletionRigOn(t, github, nil, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
+	rig := newLinkCompletionRigOn(t, github, nil, nil, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)
 	if completed.Code < http.StatusInternalServerError || errorCodeOf(t, completed) != codeGitHubLinkFailed {
@@ -451,7 +451,7 @@ func TestACompletionWhoseCommitMeetsItsRequestsLimitKeepsOrRevokesTheExchangedTo
 			github := &linkGitHub{}
 			rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
 				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-			}, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
+			}, nil, func(ctx *AppContext) { ctx.apiDeps.RunLimitClock = runs })
 			flow := rig.startAt(t, linkOrigin, rig.cookies)
 			if row.committed {
 				fault.Arm(commitfaulttest.LostAnswer, "insert into github_connections")
@@ -498,7 +498,7 @@ func TestACompletionWhoseOutcomeIsUnknownRevokesNothing(t *testing.T) {
 	github := &linkGitHub{}
 	rig := newLinkCompletionRigOn(t, github, func(config *pgxpool.Config) {
 		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-	})
+	}, nil)
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
 	fault.Arm(commitfaulttest.Cut, "insert into github_connections")
 	completed := rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state)

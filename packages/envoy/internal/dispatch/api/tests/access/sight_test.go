@@ -62,6 +62,8 @@ func answersEveryBrowserItsRule(route core.ApiRouteForTest) bool {
 
 func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
+	case core.CallerFenceRaiserForTest:
+		return true
 	case core.CallerExclusionRosterReaderForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
 		core.CallerProvenSessionForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
 		return true

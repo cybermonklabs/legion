@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/runlimit"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const maxQueuedConditionalEdits = 32
@@ -51,15 +51,19 @@ func (g *conditionalEditGate) full() bool {
 
 func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
 	gate := s.joinConditionalGate(artifactID)
-	if err := s.admitConditionalEdit(ctx, artifactID, gate); err != nil {
+	err := s.admitConditionalEdit(ctx, artifactID, gate)
+	if s.afterConditionalEditAdmission != nil {
+		s.afterConditionalEditAdmission(artifactID)
+	}
+	if err != nil {
 		s.leaveConditionalGate(artifactID, gate)
 		return nil, err
 	}
 	select {
 	case <-gate.turn:
-		return func() { s.releaseConditionalEdit(ctx, artifactID, gate, true) }, nil
+		return func() { s.releaseConditionalEdit(artifactID, gate, true) }, nil
 	case <-ctx.Done():
-		s.releaseConditionalEdit(ctx, artifactID, gate, false)
+		s.releaseConditionalEdit(artifactID, gate, false)
 		return nil, ctx.Err()
 	}
 }
@@ -149,7 +153,7 @@ func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate, heldTurn bool) {
+func (s *Service) releaseConditionalEdit(artifactID string, gate *conditionalEditGate, heldTurn bool) {
 	gate.mu.Lock()
 	gate.queued--
 	gate.mu.Unlock()
@@ -162,13 +166,13 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 	gate.mu.Lock()
 	queued := gate.queued
 	gate.mu.Unlock()
-	settling, cancel := runlimit.SettlingFor(ctx, s.clock, conditionalEditReleaseTimeout)
+	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.Background()), conditionalEditReleaseTimeout)
 	defer cancel()
 	var err error
 	if queued == 0 {
-		_, err = s.store.Pool.Exec(settling, conditionalEditQueueClear, artifactID, s.processID)
+		_, err = s.store.Pool.Exec(ctx, conditionalEditQueueClear, artifactID, s.processID)
 	} else {
-		_, err = s.store.Pool.Exec(settling, conditionalEditQueueWrite, artifactID, s.processID, queued)
+		_, err = s.store.Pool.Exec(ctx, conditionalEditQueueWrite, artifactID, s.processID, queued)
 	}
 	if err != nil {
 		s.log().Warn("dispatch: write this process's queued conditional edits of a document; the other processes count the last one written until the next",

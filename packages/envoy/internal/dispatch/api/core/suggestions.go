@@ -1091,7 +1091,7 @@ func (s *Server) retryRecord(request context.Context, err error, write func(cont
 	}
 	s.Detached.Go(func() {
 		defer s.RelatedRecordRetrying.Add(-1)
-		retrying, endRetrying := runlimit.Within(request, s.Lifetime)
+		retrying, endRetrying := runlimit.Within(request, store.WithFenceStep(s.Lifetime, store.FenceStepOf(request)))
 		defer endRetrying()
 		ctx, cancel := s.Clock().WithTimeout(retrying, RelatedRecordRetryTimeout)
 		defer cancel()
@@ -1099,6 +1099,20 @@ func (s *Server) retryRecord(request context.Context, err error, write func(cont
 			s.Log().Warn(message, logged(err)...)
 		}
 	})
+}
+
+// ExecRecord runs one statement that records what a request did, in a transaction of its own
+// without the caller's step before the commit. The fence's step of a daemon's write still runs.
+func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) error {
+	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Server) insertRelatedChecks(ctx context.Context, checks []asks.RelatedCheck) error {
@@ -1137,7 +1151,19 @@ func (s *Server) persistSuggestions(ctx context.Context, source suggestionSource
 	if len(offered) == 0 {
 		return
 	}
-	if err := asks.RecordSuggestions(ctx, s.Deps.Store.Pool, storedSource(source), offered); err != nil {
+	batch := &pgx.Batch{}
+	asks.QueueSuggestions(batch, storedSource(source), offered)
+	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+		return
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		slog.Warn("dispatch: write suggestion not recorded", "error", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
 		slog.Warn("dispatch: write suggestion not recorded", "error", err)
 	}
 }
