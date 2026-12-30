@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -158,11 +159,11 @@ func memoryRowRefused(t *testing.T) {
 	r := newMemoryRow(t, "refused")
 	refused := r.s.body.with("delivery", map[string]any{"consumer": false})
 	r.registerBody(t, r.s, refused, "a registration the listener refuses, from a client that asks for no consumer and reads no relay frame it did not ask for",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()})
 	requireRegistrationMemory(t, r.a, 0, "a refused registration of the kept session")
 	fresh := newCauseSession(t, "memory_refused_first", "notifications.team.memory")
 	r.registerBody(t, fresh, fresh.body.with("delivery", map[string]any{"consumer": false}), "the first registration of another session, which the listener refuses",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()})
 	requireRegistrationMemory(t, r.a, 0, "a refused first registration of a session never kept")
 	r.fullThenUnchanged(t, r.s, "a refused registration, which kept nothing")
 	requireRegistrationMemory(t, r.a, 1, "the kept session's full registration after the refusal")

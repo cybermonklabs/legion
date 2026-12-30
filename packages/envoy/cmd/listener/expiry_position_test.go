@@ -325,6 +325,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			rig.awaitStartJudged(t)
 			standIn.reply(opened, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, rig.sessionID, old)
+			rig.awaitAnswerJudged(t)
 			answered, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 			frames := standIn.receive(t, 2)
 			if frames[0].seq != answered || frames[1].seq != waits {
@@ -700,6 +701,7 @@ func (r *readingRig) takes(t *testing.T, sequence uint64) {
 	t.Helper()
 	r.hearsFrame(t, r.standIn.receive(t, 1)[0])
 	awaitAcked(t, r.consumers, r.sessionID, sequence)
+	r.awaitAnswerJudged(t)
 	for {
 		select {
 		case frame := <-r.standIn.frames:

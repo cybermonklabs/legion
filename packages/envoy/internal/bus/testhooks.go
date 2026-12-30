@@ -94,6 +94,12 @@ func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
 	s.requeueHooks.fault = fault
 }
 
+func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.recordFault = fault
+}
+
 func (s *SessionConsumers) requeueHooksNow() requeueHooks {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()

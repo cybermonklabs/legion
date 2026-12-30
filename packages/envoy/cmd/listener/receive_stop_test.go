@@ -540,9 +540,7 @@ func TestACleanStopBoundsAHungRoleReceiptBeforeTheStandbyTakesOver(t *testing.T)
 		t.Fatalf("the standby took the lease by %s, want a clean release", status.How)
 	}
 	publishDurable(t, standby.client, "after the hung receipt")
-	if message := awaitReceived(t, received, 5*time.Second, "the standby after the bounded write wait"); message.data != "after the hung receipt" {
-		t.Fatalf("the standby received %q", message.data)
-	}
+	awaitReceivedPastHandBacks(t, received, "after the hung receipt", 5*time.Second, "the standby after the bounded write wait")
 	testwait.Receive(t, "the bounded clean stop to return", stopped)
 	if pending, err := rig.consumers.Info(testwait.Context(t), holder); err != nil || pending.NumAckPending != 1 {
 		t.Fatalf("the blocked receipt's consumer = %+v, %v; want the answered frame still pending", pending, err)

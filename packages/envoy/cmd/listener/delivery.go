@@ -605,7 +605,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 	return c.claims.RoleClaim(readCtx, role)
 }
 
-func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string) (string, uint64, session.SessionEntry, bool) {
+func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string, sequence uint64) (string, uint64, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	var failure *roles.ReadError
@@ -616,7 +616,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 		if resolved.State == roles.Live {
 			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
-		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
+		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, origin, sequence, reason, sessionID) {
 			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
@@ -641,7 +641,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		if keepRoleLaneMessage(cfg, role, item, origin, roleClaimUnread, "") {
+		if keepRoleLaneMessage(cfg, role, item, origin, sequence, roleClaimUnread, "") {
 			cfg.logger.Warn("listener role holder lookup failed; the message was kept until a claim read answers, or ended where its copy may not be stored",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
@@ -676,13 +676,13 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
-	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
+	if forward, ok := resolveRoleForward(cfg, item, message.subject, message.storedSeq()); ok {
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)
 }
 
-func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
+func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string, sequence uint64) (roleForward, bool) {
 	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -697,7 +697,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 	role, _ := roleframe.RoleOfTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
+	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin, sequence)
 	if !ok {
 		return roleForward{}, false
 	}
@@ -709,7 +709,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
-	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin}, true
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin, sequence: sequence}, true
 }
 
 func roleLaneProjectError(lane string) error {

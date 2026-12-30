@@ -46,6 +46,7 @@ func newSizedRig(t *testing.T) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap)))
+	harness.config.outcomes = newDeliveryOutcomes(harness.metrics)
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
@@ -595,12 +596,13 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 		name, source, sender, mark string
 		held                       bool
 		letters                    int
+		sequence                   uint64
 	}{
-		{"from a session, to a held role", "agent", sizedSender, "", true, 1},
-		{"from a session, to a role nobody holds", "agent", sizedSender, "", false, 1},
-		{"from no session", "agent", "", "", true, 0},
-		{"under a publisher's source", "dispatch", sizedSender, "", true, 0},
-		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true, 1},
+		{"from a session, to a held role", "agent", sizedSender, "", true, 1, 41},
+		{"from a session, to a role nobody holds", "agent", sizedSender, "", false, 1, 42},
+		{"from no session", "agent", "", "", true, 0, 43},
+		{"under a publisher's source", "dispatch", sizedSender, "", true, 0, 0},
+		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true, 1, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -616,7 +618,13 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 				return item
 			}
 			deliver := func(cfg listenerDeliveryHandlerConfig, item contracts.Envelope) {
-				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: arrival, Data: marshalListenerEnvelope(t, item)})
+				data := marshalListenerEnvelope(t, item)
+				if row.sequence == 0 {
+					coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: arrival, Data: data})
+				} else {
+					metadata := &natsgo.MsgMetadata{Sequence: natsgo.SequencePair{Stream: row.sequence}, NumDelivered: 1}
+					listenerDeliveryHandler(cfg)(deliveryMessage{data: data, mode: durableDelivery, subject: arrival, msg: &natsgo.Msg{}, metadata: metadata})
+				}
 				cfg.roleForwards.settled(t)
 			}
 			const calibration = 300
@@ -659,7 +667,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 				}
 				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
 			}
-			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival}); len(lines) != 2 {
+			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival, "sequence": float64(row.sequence)}); len(lines) != 2 {
 				t.Errorf("the two listeners logged %v, want one %s line each", lines, level)
 			}
 			if failed := linesIn(rig.harness.logs.String(), roleKeepFailedLine, map[string]any{"event_id": large.EventID}); len(failed) != 0 {
@@ -668,6 +676,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 			if got := counterValue(t, metricsBody(t, rig.harness), `envoy_origin_copies_too_large_total{path="lane"}`); got != 2 {
 				t.Errorf("the lane counts %d messages ended, want one for each listener", got)
 			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): float64(2 * row.letters)})
 		})
 	}
 }
@@ -906,6 +915,7 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": "ERROR", "path": row.path, "event_id": large.EventID}); len(lines) != 1 || lines[0]["dead_letter_refused"] == nil {
 				t.Errorf("the pass logged %v, want one ERROR line that says the dead letter was refused", lines)
 			}
+			requireCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeDeadLetter): 0})
 		})
 	}
 }

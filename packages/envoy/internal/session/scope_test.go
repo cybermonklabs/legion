@@ -123,7 +123,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 			ctx := testwait.Context(t)
 			const sessionID = "ses_claim_credential"
-			if _, _, err := r.PutWithin(ctx, sessionID, row.registered, nil); err != nil {
+			if _, err := r.PutWithin(ctx, sessionID, row.registered, nil); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
 			read := func(what string) SessionEntry {
@@ -172,7 +172,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				now.Advance(time.Second)
 			}
 			entry := SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: brokerToken, AdmissionToken: admission}
-			if _, _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+			if _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
 		}
@@ -261,7 +261,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 			entry := SessionEntry{MachineID: "listener-a", Projects: []string{"INFRA", "PRIV"}, BrokerToken: true, AdmissionToken: admission,
 				Delivery: DeliveryConsumer, Epoch: "epoch-1", ConsumerStart: 7}
-			if _, _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+			if _, err := r.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
 		}
@@ -378,7 +378,7 @@ func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 		{"a service's entry", "ses_service_refused", SessionEntry{MachineID: "listener-a", Projects: []string{}}, false},
 		{"control: a broker token's entry", "ses_broker_refused", SessionEntry{MachineID: "listener-a", Projects: []string{"PRIV"}, BrokerToken: true}, true},
 	} {
-		if _, _, err := r.PutWithin(ctx, row.sessionID, row.entry, nil); err != nil {
+		if _, err := r.PutWithin(ctx, row.sessionID, row.entry, nil); err != nil {
 			t.Fatalf("%s: register: %v", row.name, err)
 		}
 		_, narrows, err := r.NarrowCredentialWithin(ctx, row.sessionID, []string{"INFRA"})
@@ -407,7 +407,7 @@ func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
 	const sessionID = "ses_credential_stamp"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{}}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{}}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	read := func(what string) SessionEntry {
@@ -886,7 +886,7 @@ func TestAStopWhoseCopyFailsDeletesNothing(t *testing.T) {
 	known := openKnown(t, time.Now)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_stop_copy_fails"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, BrokerToken: true}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	failed := errors.New("the known-session bucket did not answer")

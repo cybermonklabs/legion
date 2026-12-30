@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -54,7 +55,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
 		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listenerwire.ServiceStarting, Code: listenerwire.CodeRoleClaimNotWritten})
 	} else {
-		g.refusals.writeError(w, r, refusedNotReady, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
+		g.refusals.writeError(w, r, refusal.NotReady, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
 	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)
@@ -76,7 +77,7 @@ func isListRead(r *http.Request) bool {
 }
 
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
+	return auth.refusals.countUncaused(auth.logger, recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate))))
 }
 
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {

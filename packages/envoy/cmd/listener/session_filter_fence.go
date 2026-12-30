@@ -387,6 +387,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 		return 0, filterWriteNotMade, err
 	}
 	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	m.looks.calls(sessionID)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}
@@ -425,7 +426,8 @@ func lostWaitEnded(ctx context.Context, err error) error {
 }
 
 func consumerCallAnswered(err error) bool {
-	if errors.Is(err, bus.ErrConsumerWriteUnconfirmed) {
+	var created *bus.UnconfirmedCreateError
+	if errors.As(err, &created) || errors.Is(err, bus.ErrConsumerWriteUnconfirmed) || errors.Is(err, bus.ErrRestartUpdated) {
 		return false
 	}
 	var api *jetstream.APIError

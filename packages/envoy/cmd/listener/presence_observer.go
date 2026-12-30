@@ -44,12 +44,20 @@ type presenceObserver struct {
 	logger   *logging.Logger
 	state    bus.StreamPresence
 	present  map[uint64]struct{}
+	readTo   uint64
+	sweepTo  uint64
+	again    []uint64
 	clock    clock.Clock
 	walkHeld bool
 }
 
+func newPresenceObserver(relays *sessionRelays, reads presenceReads, logger *logging.Logger) *presenceObserver {
+	return &presenceObserver{relays: relays, reads: reads, logger: logger, present: map[uint64]struct{}{}}
+}
+
 func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads presenceReads, clk clock.Clock, interval time.Duration, logger *logging.Logger) (done <-chan struct{}) {
-	o := &presenceObserver{relays: relays, reads: reads, logger: logger, present: map[uint64]struct{}{}, clock: clk}
+	o := newPresenceObserver(relays, reads, logger)
+	o.clock = clk
 	ended := make(chan struct{})
 	ticks := clock.NewTicker(clk, interval, false)
 	go func() {
@@ -71,7 +79,11 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 }
 
 func (o *presenceObserver) cycle(ctx context.Context) {
+	if state, err := o.reads.StreamPresence(ctx); err == nil {
+		o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
+	}
 	o.walkExpiry(ctx)
+	since := o.relays.presenceReadStarts()
 	state, err := o.reads.StreamPresence(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -82,32 +94,29 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 	}
 	o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
 	if state != o.state {
+		if state.StreamID != o.state.StreamID {
+			o.readTo, o.sweepTo, o.again = 0, 0, nil
+		}
 		o.state = state
 		clear(o.present)
 	}
-	owed := o.relays.presenceSweep(state.StreamID, state.FirstSeq)
+	owed := o.relays.presenceSweep(state.StreamID, state.FirstSeq, since)
 	for seq := range o.present {
 		if _, found := slices.BinarySearch(owed, seq); !found {
 			delete(o.present, seq)
 		}
 	}
-	if state.NumDeleted == 0 {
-		o.relays.outcomes().presenceBacklog(0)
-		return
-	}
 	queue := slices.DeleteFunc(owed, func(seq uint64) bool {
 		_, present := o.present[seq]
 		return present
 	})
-	if len(queue) == 0 {
+	if state.NumDeleted == 0 || len(queue) == 0 {
+		o.again = nil
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}
-	targets := make([]bus.SequenceTarget, min(len(queue), presenceReadLimit))
-	for i := range targets {
-		targets[i].Sequence = queue[i]
-	}
-	results := o.reads.ReadSequencePresence(ctx, bus.SequenceBinding{StreamID: state.StreamID}, targets)
+	results := o.reads.ReadSequencePresence(ctx, bus.SequenceBinding{StreamID: state.StreamID}, o.nextReads(queue))
+	o.readsEnded(results, queue[len(queue)-1])
 	waiting := len(queue)
 	var unresolved *bus.SequenceResult
 	for i := range results {
@@ -127,7 +136,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 	}
 	o.relays.outcomes().presenceBacklog(waiting)
 	if unresolved != nil && ctx.Err() == nil {
-		o.logger.Warn("presence observer could not resolve an owed message; unresolved messages wait for the next cycle",
+		o.logger.Warn("presence observer could not resolve an owed message; unresolved messages wait for a later cycle",
 			slog.Uint64("stream_seq", unresolved.Sequence), slog.Int("waiting", waiting), slog.String("error", unresolved.Err.Error()))
 	}
 }
@@ -143,27 +152,112 @@ func (o *presenceObserver) walkExpiry(ctx context.Context) {
 	o.walkHeld = err != nil
 }
 
-func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64 {
+func (o *presenceObserver) nextReads(queue []uint64) []bus.SequenceTarget {
+	o.again = slices.DeleteFunc(o.again, func(seq uint64) bool {
+		_, waits := slices.BinarySearch(queue, seq)
+		return !waits
+	})
+	from, _ := slices.BinarySearch(queue, o.readTo+1)
+	to, _ := slices.BinarySearch(queue, o.sweepTo+1)
+	to = max(from, to)
+	order := [][]uint64{queue[from:to], queue[:from], queue[to:]}
+	if len(o.again) > 0 {
+		order = [][]uint64{o.again}
+	}
+	targets := make([]bus.SequenceTarget, 0, min(len(queue), presenceReadLimit))
+	for _, seqs := range order {
+		for _, seq := range seqs[:min(len(seqs), cap(targets)-len(targets))] {
+			targets = append(targets, bus.SequenceTarget{Sequence: seq})
+		}
+	}
+	return targets
+}
+
+func (o *presenceObserver) readsEnded(results []bus.SequenceResult, highest uint64) {
+	again := len(o.again) > 0
+	o.again = nil
+	for i, result := range results {
+		if !again {
+			if result.Sequence <= o.readTo || result.Sequence > o.sweepTo {
+				o.sweepTo = highest
+			}
+			o.readTo = result.Sequence
+		}
+		if !result.Answered {
+			for j, other := range results {
+				if other.Presence == bus.SequenceUnknown && (other.Answered || again && j > i) {
+					o.again = append(o.again, other.Sequence)
+				}
+			}
+			return
+		}
+	}
+}
+
+func (m *sessionRelays) streamStartedLocked(streamID string) {
+	if _, known := m.streamStarts[streamID]; known || streamID == "" {
+		return
+	}
+	if m.streamStarts == nil {
+		m.streamStarts = map[string]uint64{}
+	}
+	m.lastStreamStart++
+	m.streamStarts[streamID] = m.lastStreamStart
+}
+
+func (m *sessionRelays) presenceReadStarts() uint64 {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return m.lastStreamStart
+}
+
+func (m *sessionRelays) presenceSweep(streamID string, firstSeq, since uint64) []uint64 {
 	var owed []uint64
 	var removed map[string]uint64
 	m.framesMu.Lock()
+	unseen := m.unseenLocked()
 	for record := range m.records {
+		if record.stream == streamID {
+			record.streamRetired = false
+		} else if m.streamStarts[record.stream] <= since {
+			record.streamRetired = true
+		}
+		gone := func(id string) bool {
+			return id != streamID && m.streamStarts[id] <= since && !record.stillFramesLocked(id)
+		}
 		for key, identity := range record.identities {
+			if key.streamID != streamID {
+				switch {
+				case gone(key.streamID):
+					m.dropAfterReceiptCheckLocked(record, identity)
+				case identity.phase.completed() && m.streamStarts[key.streamID] <= since:
+					m.dropRemovedLocked(record, identity)
+				}
+				continue
+			}
+			owes := owedNow(record, identity, unseen)
 			switch {
-			case key.streamID != streamID:
-				m.retireLocked(record, identity)
-			case identity.sends == 0:
 			case key.seq < firstSeq:
-				m.settleLocked(record, identity)
-				removed = removedOf(removed, record.sessionID)
-			default:
+				if m.removedLocked(record, identity, relayRemovalBelowFirst, owes) {
+					removed = removedOf(removed, record.sessionID)
+				}
+			case owes && !identity.phase.acknowledged():
 				owed = append(owed, key.seq)
 			}
 		}
 		for id := range record.done {
-			if id != streamID {
+			if gone(id) {
 				delete(record.done, id)
 			}
+		}
+		record.dropUnackedLocked(func(key relayIdentityKey) bool { return gone(key.streamID) })
+		if len(record.unacked) > 0 {
+			m.floorReadDueLocked(record)
+		}
+	}
+	for id, start := range m.streamStarts {
+		if id != streamID && start <= since {
+			delete(m.streamStarts, id)
 		}
 	}
 	m.framesMu.Unlock()
@@ -176,10 +270,20 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	key := relayIdentityKey{streamID: streamID, seq: seq}
 	var removed map[string]uint64
 	m.framesMu.Lock()
+	var unseen map[*relayIdentity]bool
 	for record := range m.records {
-		if identity := record.identities[key]; identity != nil && identity.sends > 0 {
-			m.settleLocked(record, identity)
+		identity := record.identities[key]
+		if identity == nil {
+			continue
+		}
+		if unseen == nil && identity.phase.settled() && !identity.phase.completed() {
+			unseen = m.unseenLocked()
+		}
+		if m.removedLocked(record, identity, relayRemovalNotFound, owedNow(record, identity, unseen)) {
 			removed = removedOf(removed, record.sessionID)
+		}
+		if len(record.unacked) > 0 {
+			m.floorReadDueLocked(record)
 		}
 	}
 	m.framesMu.Unlock()

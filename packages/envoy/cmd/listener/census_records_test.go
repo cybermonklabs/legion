@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -280,7 +281,7 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 				var answer http.Handler = subscribeHandler(&listenerDeps{records: c}, "census-wrapper", logging.NewWithWriter("census-wrapper", io.Discard))
 				if row.standIn {
 					answer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, nil)
+						writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, func(bool) {}, nil)
 						c.testHooks().registrationAnswered()
 					})
 				}
@@ -332,7 +333,7 @@ func TestAnAnswerThatTellsOfALossArrivesBeforeItIsNoted(t *testing.T) {
 	var recorded string
 	chain := startRegistrationChain(t, c, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, func() {
+		writeToldAnswer(w, r, listenerwire.SubscribeResponse{}, func(bool) {}, func() {
 			select {
 			case <-arrived:
 				recorded = logs.String()
@@ -411,7 +412,7 @@ func TestARegistrationRecordNamesTheRefusalItsAnswerWrites(t *testing.T) {
 	}{
 		{"an API error", http.StatusConflict, listenerwire.APIError{Code: "interest_plan_conflict", Error: "the plan moved", Expected: []string{"topics"}}, "interest_plan_conflict", "topics"},
 		{"an edge refusal", http.StatusForbidden, listenerwire.EdgeRefusal{Error: "not in the project", Reason: "not_in_project", Expected: []string{"project", "session_id"}}, "not_in_project", "project,session_id"},
-		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: string(refusedConsumerError)}, string(refusedConsumerError), nil},
+		{"a delivery refusal", http.StatusServiceUnavailable, listenerwire.DeliveryRefusal{Error: "no session consumer", Reason: refusal.ConsumerError.String()}, refusal.ConsumerError.String(), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

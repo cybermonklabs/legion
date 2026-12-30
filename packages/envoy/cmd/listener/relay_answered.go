@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -20,6 +21,7 @@ type answerWrite struct {
 type heldRelayAnswer struct {
 	waitsUntil time.Time
 	frame      *relayFrame
+	lastTried  bool
 }
 
 func (f *relayFrame) expiryKey() session.ExpiryKey {
@@ -85,7 +87,7 @@ func (m *sessionRelays) acknowledgeAnswered(frame *relayFrame) {
 			return
 		}
 	}
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	m.ackFrame(frame)
 }
 
 func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
@@ -93,16 +95,20 @@ func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if frame.write.first && frame.write.err != nil && m.expiryAnswerMarked(sessionID) && m.reserveAnswerLocked(sessionID, key) {
-		m.heldAnswers[sessionID][key].frame = frame
+		held := m.heldAnswers[sessionID][key]
+		held.frame = frame
+		if m.lastTries != nil && m.lastTries.Err() == nil && !held.lastTried {
+			m.tryLastLocked(held)
+		}
 		return true
 	}
 	m.dropHeldAnswerLocked(sessionID, key)
 	return false
 }
 
-func (m *sessionRelays) answersRepeat(run *relayRun, streamID string, msg bus.SessionMessage) bool {
-	repeat := &relayFrame{run: run, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
-		streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
+func (m *sessionRelays) answersRepeat(run *relayRun, held relayHeldMessage, msg bus.SessionMessage) bool {
+	repeat := &relayFrame{run: run, relay: held.record, identity: held.identity, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
+		streamID: held.key.streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
 	if !m.answerHeld(repeat) {
 		return false
 	}
@@ -143,18 +149,27 @@ func (m *sessionRelays) answerAgainLocked(frame *relayFrame) {
 	m.lines.Go(func() { m.acknowledgeAnswered(frame) })
 }
 
-func (m *sessionRelays) retryHeldAnswers() {
+func (m *sessionRelays) retryHeldAnswers(stop context.Context) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	m.lastTries = stop
+	if stop.Err() != nil {
+		return
+	}
 	for _, answers := range m.heldAnswers {
 		for _, held := range answers {
 			if held.frame != nil {
-				again := *held.frame
-				held.frame = nil
-				m.answerAgainLocked(&again)
+				m.tryLastLocked(held)
 			}
 		}
 	}
+}
+
+func (m *sessionRelays) tryLastLocked(held *heldRelayAnswer) {
+	held.lastTried = true
+	again := *held.frame
+	held.frame = nil
+	m.answerAgainLocked(&again)
 }
 
 func (m *sessionRelays) judgeAfterAnswer(sessionID string) {

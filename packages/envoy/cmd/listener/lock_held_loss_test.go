@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -386,42 +387,76 @@ func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 	}
 }
 
-//nolint:paralleltest // the registration must answer within sendRequestBudget's 3.5 s of its arrival, and that span holds the main connection's reconnect and a second pass.
-func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(t *testing.T) {
-	rig, hold, _ := mainHeldRig(t, bus.WithPromptReconnect())
-	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
-	const sessionID = "ses_register_lost_write"
-	held := hold.Hold("$KV." + bus.InterestBucket + ".")
-	type answer struct {
-		status int
-		body   string
-	}
-	answers := make(chan answer, 1)
+func registerThroughALostWrite(t *testing.T, rig *sessionConsumerRig, hold *testnats.ReplyHold, bucket, body string, lost func()) *httptest.ResponseRecorder {
+	t.Helper()
+	held := hold.Hold("$KV." + bucket + ".")
+	answers := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
-		answers <- answer{recorder.Code, recorder.Body.String()}
+		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		answers <- recorder
 	}()
-	early := testwait.Until(t, "the hold to withhold the answer to the registration's write of its interest row, or the registration to answer first", func() (*answer, bool) {
+	early := testwait.Until(t, "the hold to withhold the answer to the registration's write to "+bucket+", or the registration to answer first", func() (*httptest.ResponseRecorder, bool) {
 		select {
 		case <-held.Withheld():
 			return nil, true
 		case got := <-answers:
-			return &got, true
+			return got, true
 		default:
 			return nil, false
 		}
 	})
 	if early != nil {
-		t.Fatalf("the registration answered %d %s before the hold withheld its interest row's write, so the write never met the dropped connection this row makes", early.status, early.body)
+		t.Fatalf("the registration answered %d %s before the hold withheld its write to %s, so the write never met the dropped connection this row makes", early.Code, early.Body.String(), bucket)
 	}
+	lost()
 	hold.Drop()
 	got := testwait.Receive(t, "the registration's answer", answers)
-	if got.status != http.StatusOK {
-		t.Fatalf("the registration whose row write lost its connection answered %d %s, want 200 once it planned again on the connection that came back", got.status, got.body)
+	if got.Code != http.StatusOK {
+		t.Fatalf("the registration whose write to %s lost its connection answered %d %s, want 200 once it planned again on the connection that came back", bucket, got.Code, got.Body.String())
 	}
 	const again = "listener registers the session again: a store request lost its NATS connection, which is back"
 	if logs := rig.harness.logs.String(); !strings.Contains(logs, again) {
 		t.Fatalf("the registration answered 200 without the line %q, so the row did not see the pass made again:\n%s", again, logs)
 	}
+	return got
+}
+
+//nolint:paralleltest // the registration must answer within sendRequestBudget's 3.5 s of its arrival, and that span holds the main connection's reconnect and a second pass.
+func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(t *testing.T) {
+	rig, hold, _ := mainHeldRig(t, bus.WithPromptReconnect())
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	registerThroughALostWrite(t, rig, hold, bus.InterestBucket, consumerRegistration("ses_register_lost_write", "epoch-1"), func() {})
+}
+
+// The gap that counts is the one the 200 tells. A pass finds the resume point past the stream's end,
+// its entry write loses its connection, and mail for another session brings the end to that point
+// before the next pass, which answers no gap. Control: a count of what a pass found counts it.
+//
+//nolint:paralleltest // the registration must answer within sendRequestBudget's 3.5 s of its arrival, and that span holds the main connection's reconnect and a second pass.
+func TestAGapThatOnlyALostPassFoundCountsNothing(t *testing.T) {
+	url := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, url)
+	rig := newSessionConsumerRigWithConnections(t, setupPublishTestClientOn(t, hold.URL(), bus.WithPromptReconnect()), url, url, nil, nil)
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	met := metrics.New()
+	rig.deps.consumers.outcomes = newDeliveryOutcomes(met)
+	rig.deps.consumers.gaps = &gapNotices{delivery: rig.deps.consumers}
+	const sessionID = "ses_gap_lost_pass"
+	direct := setupPublishTestClientOn(t, url)
+	store := func() uint64 {
+		publish(t, direct, newEnvelope("agent", contracts.LegacyAgentSubject("ses_gap_lost_pass_other"), "mail for another session"))
+		return streamLastSeq(t, direct)
+	}
+	last := store()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	requireAnswerGap(t, rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), last+1)), true)
+	requireCounts(t, met, outcomeCounts{gapSeries: 1})
+	answer := registerThroughALostWrite(t, rig, hold, bus.SessionBucket, consumerResumeRegistration(sessionID, "epoch-3", rig.streamID(t), last+1), func() {
+		if now := store(); now != last+1 {
+			t.Errorf("UNKNOWN: the stream ends at %d, want it at the resume point %d", now, last+1)
+		}
+	})
+	requireAnswerGap(t, subscribeAnswerOf(t, answer.Body.String()), false)
+	requireCounts(t, met, outcomeCounts{gapSeries: 1})
 }

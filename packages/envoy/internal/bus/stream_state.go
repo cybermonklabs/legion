@@ -28,6 +28,10 @@ const sessionStreamReadWait = 5 * time.Second
 
 const sessionStreamReadOverlap = 250 * time.Millisecond
 
+// StreamPresenceWait is the longest that SessionConsumers.StreamPresence waits for the stream's state on a Client whose
+// request wait is the default one.
+const StreamPresenceWait = sessionStreamReadOverlap + sessionStreamReadWait
+
 type streamRead struct {
 	client *Client
 	done   chan struct{}

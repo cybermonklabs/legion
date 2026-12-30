@@ -183,7 +183,7 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	}
 	presence, err := consumers.StreamPresence(testwait.Context(t))
 	if err != nil || presence.StreamID == "" || presence.FirstSeq != stored[0] || presence.NumDeleted != 1 {
-		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d and one message deleted from inside it", presence, err, stored[0])
+		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d, and one message deleted from inside it", presence, err, stored[0])
 	}
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
