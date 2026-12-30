@@ -1,8 +1,5 @@
 kind: Fixed
 body: |-
-  A search answers a document that holds one block with too many different words for PostgreSQL's
-  limit of 1 MiB for a search vector. Before, a search that found such a document by meaning
-  answered 500.
   The answerer's model is told when its search can have missed items, as while a search index is
   being built or where no embedder answers, and to say so where the items do not hold the answer.
   Before, it was told only what the search found, so it could say that Dispatch holds nothing on
