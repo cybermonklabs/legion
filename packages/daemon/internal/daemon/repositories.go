@@ -1567,7 +1567,7 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 
 func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	own := issue.Delivered
-	if w.taskIssues == nil || own == nil || !own.DaemonActor || own.StatusMoveSeq != own.Seq || !dispatch.Parked(own.Status) {
+	if w.taskIssues == nil || own == nil || issue.TaskBound || !own.DaemonActor || own.StatusMoveSeq != own.Seq || !dispatch.Parked(own.Status) {
 		return issue, nil
 	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: own.Key, Project: w.dispatchProject, Status: own.Status, Revision: own.Seq}
@@ -1593,9 +1593,33 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
+func (w *workflowRuntime) readTaskBinding(ctx context.Context, issue intake.DispatchIssue, recorded record.Issue) (intake.DispatchIssue, error) {
+	if w.taskIssues == nil || w.engine == nil || issue.Parent == "" || !w.engine.LeavesTaskRootStatus(recorded, issue) {
+		return issue, nil
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
+	if err != nil {
+		return issue, fmt.Errorf("read whether a task of its parent binds the root %s: %w", issue.Key, err)
+	}
+	if snapshot.Issue != issue.Key || snapshot.Revision < issue.Seq {
+		return issue, fmt.Errorf("Dispatch workflow of %s at revision %d does not cover the root %s at revision %d",
+			snapshot.Issue, snapshot.Revision, issue.Key, issue.Seq)
+	}
+	issue.TaskBound = snapshot.Parent != nil
+	if issue.Delivered != nil {
+		event := *issue.Delivered
+		event.TaskBound = issue.TaskBound
+		issue.Delivered = &event
+	}
+	return issue, nil
+}
+
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
+		if issue, err = w.readTaskBinding(ctx, issue, *recorded); err != nil {
+			return issue, err
+		}
 		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
 			// A later edit can arrive before the close. Read the status event before
 			// applying the edit so it cannot be mistaken for an ordinary close.
@@ -1692,6 +1716,11 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {
+		bound, err := w.readTaskBinding(ctx, issue, *recorded)
+		if err != nil {
+			w.log.Warn("could not read whether a task binds the listed root; its status waits for the next read", "issue", issue.Key, "error", err)
+		}
+		issue = bound
 		var owesFollow bool
 		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
 			w.requestFollowOf(issue.Key)

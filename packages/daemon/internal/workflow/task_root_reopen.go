@@ -14,8 +14,16 @@ import (
 )
 
 // NeedsTaskRootReopen reports whether the stored verified close requires an authorized Dispatch reopen.
-func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
-	return taskSynchronize && issue.VerifiedClosedRoot()
+// The daemon does not read the history of a root that Dispatch binds to a task of its parent, so there
+// only a person's own move to todo reopens it.
+func (e *Engine) NeedsTaskRootReopen(issue record.Issue, fact intake.DispatchIssue) bool {
+	return taskSynchronize && fact.Status != record.DoneStatus && issue.VerifiedClosedRoot() &&
+		!(fact.TaskBound && TodoMoveClearsStop(issue, fact))
+}
+
+// LeavesTaskRootStatus reports whether the engine applies the status in fact only with a read of the root's history.
+func (e *Engine) LeavesTaskRootStatus(issue record.Issue, fact intake.DispatchIssue) bool {
+	return e.TaskRootStatusWaitsForHistory(issue, fact) || e.NeedsTaskRootReopen(issue, fact)
 }
 
 // TaskRootStatusWaitsForHistory reports whether admission or stop needs its preceding Dispatch events.
@@ -30,7 +38,7 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	read := fact.TaskRootHistory
 	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
 		fact.Status != record.DoneStatus && !fact.HandedOver
-	return admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
+	return admissionOrStop && !fact.TaskBound && issue.TaskRootNeedsHistory(fact.Seq) &&
 		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
 }
 

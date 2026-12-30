@@ -103,6 +103,7 @@ type DispatchIssue struct {
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
+	TaskBound         bool                 `json:",omitempty"`
 	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
 
 	FoldedCloseSeq int64

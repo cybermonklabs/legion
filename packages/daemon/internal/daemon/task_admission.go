@@ -83,6 +83,14 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			continue
 		}
+		if recorded := records[fact.Key]; recorded != nil {
+			var err error
+			if fact, err = w.readTaskBinding(ctx, fact, *recorded); err != nil {
+				w.log.Warn("could not read whether a task binds the listed root", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+				continue
+			}
+		}
 		if !fact.AdmissionBound() {
 			if recorded := records[fact.Key]; recorded != nil {
 				standing = append(standing, fact)
@@ -116,7 +124,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		if recorded != nil {
+		if recorded != nil && !fact.TaskBound {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
