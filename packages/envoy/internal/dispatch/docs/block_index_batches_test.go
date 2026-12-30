@@ -518,7 +518,7 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	for range random.IntN(3) {
 		d.edit(t, d.randomEdit(t, random, 3, true))
 	}
-	// An edit that brings back the empty document indexes its small version itself.
+	// An edit that leaves one block or none indexes its version itself where no more blocks stand.
 	for blockIndexAt(t, database, d.id) != nil {
 		d.edit(t, d.randomEdit(t, random, 3, false))
 	}

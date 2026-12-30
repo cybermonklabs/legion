@@ -114,8 +114,8 @@ func (r owedSpecRig) Reconcile() {
 func (r owedSpecRig) RequireOwed(name string, response *httptest.ResponseRecorder) apitest.RefusalAnswer {
 	r.t.Helper()
 	refusal := apitest.RequireRefusedNaming(r.t, name, response, http.StatusConflict, "BLOCK_INDEX_OWED", r.Spec, strconv.Itoa(r.Owed))
-	if got, want := response.Header().Get("Retry-After"), strconv.Itoa(int(docs.BlockIndexReconcileInterval/time.Second)); got != want {
-		r.t.Fatalf("%s: Retry-After %q, want %q, the block-index reconciliation's period", name, got, want)
+	if got, want := response.Header().Get("Retry-After"), strconv.Itoa(int(docs.BlockIndexOwedWait/time.Second)); got != want {
+		r.t.Fatalf("%s: Retry-After %q, want %q, the wait for the pass and for one run of it", name, got, want)
 	}
 	return refusal
 }

@@ -168,6 +168,20 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 	return whole, nil
 }
 
+// Blocks is how many blocks an index that was read whole holds.
+func (i BlockIndex) Blocks() int { return len(i.blocks) }
+
+// BlocksLost is how many of them a version that holds blocks no longer has.
+func (i BlockIndex) BlocksLost(blocks []pmdoc.BlockOffset) int {
+	lost := len(i.blocks)
+	for _, block := range blocks {
+		if _, held := i.blocks[block.ID]; held {
+			lost--
+		}
+	}
+	return lost
+}
+
 // storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := q.Query(ctx, `
@@ -2547,8 +2561,8 @@ func owedVersionJoin(alias, document string) string {
 // block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // document version (owedVersionJoin). No document_block_versions row of it holds a
-// version, as a write of more than 2,000 blocks leaves the index (docs' deferBlockIndexBlocks) to
-// the block-index reconciliation, and the index holds no record of that version
+// version, as a write of a large document leaves the index to the block-index reconciliation (docs'
+// indexOutgrowsWrite), and the index holds no record of that version
 // (document_indexed_versions). A document whose newest version the index recorded owes nothing
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
 // docs' oweDocumentIndex one it owes a re-index: document_blocks holds that version's rows, which
@@ -2562,11 +2576,11 @@ func blockIndexOwedSQL(document, version string) string {
 
 // writeStatedBlock is the rule of which block of a document whose block index is owed resolves
 // while the index is owed, over the graph_nodes row alias names: a block whose node the store holds
-// under a decision's or a reading's supertag and not gone, whichever write stated it. A write of
-// more than 2,000 blocks runs the typed-node pass on its own (docs' indexDeferredVersion,
-// PlanDecisionNodes), which states the node of each decision and each reading its version holds
-// and takes gone the node of each one that version no longer holds, so after such a write the rule
-// admits exactly the owed version's decisions and readings. A write that owes the index with no
+// under a decision's or a reading's supertag and not gone, whichever write stated it. A write
+// that leaves the blocks to a later pass runs the typed-node pass on its own (docs'
+// indexDeferredVersion, PlanDecisionNodes), which states the node of each decision and each reading
+// its version holds and takes gone the node of each one that version no longer holds, so after such
+// a write the rule admits exactly the owed version's decisions and readings. A write that owes the index with no
 // tree to read runs no such pass, states no node and takes none gone - one whose tree does not
 // render as its markdown, or that wrote no tree, which docs' indexDocument indexes unrendered, and
 // an older build's write: the rule then admits each decision and reading an earlier version's pass

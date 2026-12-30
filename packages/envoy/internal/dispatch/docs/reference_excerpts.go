@@ -42,7 +42,8 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
+	index, err := s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
+	return index.changes, index.stated, err
 }
 
 func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
@@ -82,28 +83,80 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
+// documentIndex is what the index of a version changes and states. left says that its blocks wait for
+// the pass.
+type documentIndex struct {
+	changes model.ReferenceChanges
+	stated  graphstore.Uncaused
+	left    bool
+}
+
+func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (documentIndex, error) {
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
-			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+			return documentIndex{}, err
 		}
 		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown)
 		if err != nil {
-			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+			return documentIndex{}, err
 		}
 		removals, err := queueRemovals(ctx, tx, artifactID)
-		return changes, removals, err
+		return documentIndex{changes: changes, stated: removals, left: true}, err
 	}
-	if deferBlocks && len(rendered.offsets) > s.blockIndexBound {
-		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
-		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
+	if deferBlocks {
+		large, err := s.indexOutgrowsWrite(ctx, tx, artifactID, rendered.offsets)
+		if err != nil {
+			return documentIndex{}, err
+		}
+		if large {
+			s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request, or its index does",
+				"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
+			changes, stated, err := s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
+			return documentIndex{changes: changes, stated: stated, left: true}, err
+		}
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
 		artifactID: artifactID, number: version, at: versionAt,
 		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled,
 	})
-	return index.changes, index.stated, err
+	return documentIndex{changes: index.changes, stated: index.stated}, err
+}
+
+// indexOutgrowsWrite says whether the index of a version is one for the pass: the version holds more
+// blocks than a write indexes, or the index that stands does, and the write would delete those it
+// loses under the owner's lock.
+func (s *Service) indexOutgrowsWrite(ctx context.Context, tx pgx.Tx, artifactID string, blocks []pmdoc.BlockOffset) (bool, error) {
+	if len(blocks) > s.blockIndexBound {
+		return true, nil
+	}
+	index, err := standingBlockIndex(ctx, tx, artifactID)
+	return index.Blocks() > s.blockIndexBound, err
+}
+
+// editLeavesIndex says whether an edit leaves the blocks of its version to the pass: an index that is
+// one for the pass is still owed, or the edit takes more blocks out of it than a write indexes. Any
+// other edit writes the few blocks that it changed, so a new block can be named at once.
+func (s *Service) editLeavesIndex(ctx context.Context, tx pgx.Tx, artifactID string, blocks []pmdoc.BlockOffset) (bool, error) {
+	large, err := s.indexOutgrowsWrite(ctx, tx, artifactID, blocks)
+	if err != nil || !large {
+		return false, err
+	}
+	owed, err := s.owesBlockIndex(ctx, tx, artifactID)
+	if err != nil || owed {
+		return owed, err
+	}
+	index, err := standingBlockIndex(ctx, tx, artifactID)
+	return index.BlocksLost(blocks) > s.blockIndexBound, err
+}
+
+// standingBlockIndex is the index that the transaction's plan is made against, read once for both.
+func standingBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
+	index, err := heldBlockIndex(ctx, tx, artifactID)
+	if err != nil {
+		return refs.BlockIndex{}, err
+	}
+	recordBlockIndex(ctx, tx, artifactID, index)
+	return index, nil
 }
 
 func (s *Service) owesBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {

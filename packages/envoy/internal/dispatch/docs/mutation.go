@@ -44,8 +44,9 @@ type versionWrite struct {
 	closedIssue      bool
 	settlement       bool
 	deferBlockIndex  bool
-	// leaveOwedIndex leaves the index of a large document to the pass where the pass still has to write it: the write
-	// would else make the whole index under the owner's lock.
+	// leaveOwedIndex is for the write of one edit, which indexes its few changed blocks itself: it leaves
+	// the index to the pass only where the write would else hold the owner's lock for the whole of a large
+	// one (editLeavesIndex).
 	leaveOwedIndex bool
 	keptEditor     *model.Actor
 	// kept for one release: decisions-step
@@ -2531,9 +2532,10 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 }
 
 type versionWriteResult struct {
-	version model.Version
-	changes model.ReferenceChanges
-	blocks  graphstore.Uncaused
+	version    model.Version
+	changes    model.ReferenceChanges
+	blocks     graphstore.Uncaused
+	leftBlocks bool // to the block-index pass
 }
 
 type renderedTree struct {
@@ -2551,12 +2553,12 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	deferBlockIndex := spec.deferBlockIndex
 	// The insert of a version owes the index too, so what the document owed is read before it.
-	if spec.leaveOwedIndex && len(rendered.offsets) > s.blockIndexBound {
-		owed, err := s.owesBlockIndex(ctx, tx, artifactID)
+	if spec.leaveOwedIndex {
+		left, err := s.editLeavesIndex(ctx, tx, artifactID, rendered.offsets)
 		if err != nil {
 			return versionWriteResult{}, err
 		}
-		deferBlockIndex = deferBlockIndex || owed
+		deferBlockIndex = deferBlockIndex || left
 	}
 
 	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), pmdoc.DocumentSince(tree))
@@ -2566,7 +2568,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, deferBlockIndex)
+	index, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, deferBlockIndex)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2588,7 +2590,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 			ledger.recordVersion(artifactID, version, *spec.capture)
 		}
 	}
-	return versionWriteResult{version: version, changes: changes, blocks: blocks}, nil
+	return versionWriteResult{version: version, changes: index.changes, blocks: index.stated, leftBlocks: index.left}, nil
 }
 
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {

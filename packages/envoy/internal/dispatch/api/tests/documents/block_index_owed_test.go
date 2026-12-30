@@ -85,6 +85,23 @@ func TestAWriteOnABlockTheOwedVersionDroppedIsRefused(t *testing.T) {
 		http.StatusConflict, "NODE_GONE")
 }
 
+func TestANewBlockOfASpecThatShrankAnswersOnceThePassRan(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOwedSpecRig(t)
+	rig.Reconcile()
+	shrunk := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", ":::requirement{#r1}\nEvery write is idempotent.\n:::\n")
+	apitest.WantStatus(t, "an edit of the spec that shrank",
+		rig.InsertIn(rig.SpecID, "end", ":::requirement{#r8}\nEvery read names its version.\n:::\n"), http.StatusOK)
+	rig.Owed = shrunk.Version.Number + 1
+	propose := func() *httptest.ResponseRecorder {
+		return apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("r8"), graphstore.StateProposed, "alice")
+	}
+	rig.RequireOwed("proposed on the requirement that the edit added", propose())
+
+	rig.Reconcile()
+	apitest.WantStatus(t, "proposed on it once the pass ran", propose(), http.StatusOK)
+}
+
 func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)

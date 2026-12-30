@@ -59,7 +59,7 @@ func documentBlockNode(ctx context.Context, q store.Queryer, who model.Actor, ke
 	return node, found, false, err
 }
 
-const BlockIndexOwedRetryAfter = int(docs.BlockIndexReconcileInterval / time.Second)
+const BlockIndexOwedRetryAfter = int(docs.BlockIndexOwedWait / time.Second)
 
 func BlockIndexOwed(document, block string, version int) error {
 	refusal := Errorf(apicode.BlockIndexOwed,

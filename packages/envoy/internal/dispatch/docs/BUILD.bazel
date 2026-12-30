@@ -320,6 +320,7 @@ go_test(
         "block_index_pass_test.go",
         "block_index_replaced_read_test.go",
         "block_index_roll_owner_lock_test.go",
+        "block_index_shrunk_hooks_test.go",
         "block_index_test.go",
         "block_index_timed_edit_test.go",
         "block_index_timed_size_test.go",
