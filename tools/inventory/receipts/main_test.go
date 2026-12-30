@@ -101,6 +101,8 @@ func fixtureRunEvidence(t *testing.T, args, command []string) ([]string, []runEv
 	} else {
 		args = append(args, "--current-revision", revision)
 	}
+	args = append(args, "--current-tree", testBaselineRevision, "--current-toolchain", "go1.27.4")
+	goFlags := ""
 	var records []runEvidence
 	seen := make(map[string]bool)
 	for i, arg := range args {
@@ -108,6 +110,9 @@ func fixtureRunEvidence(t *testing.T, args, command []string) ([]string, []runEv
 			continue
 		}
 		raw, err := os.ReadFile(args[i+1])
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +139,7 @@ func fixtureRunEvidence(t *testing.T, args, command []string) ([]string, []runEv
 			}
 		}
 		records = append(records, runEvidence{StdoutSHA256: digest, Revision: revision, Tree: testBaselineRevision,
-			Toolchain: "go1.27.4", RunnerRecord: "controlled test invocation", Args: command, Exit: &exit, Selection: selection})
+			Toolchain: "go1.27.4", RunnerRecord: "controlled test invocation", Args: command, GoFlags: &goFlags, Exit: &exit, Selection: selection})
 	}
 	return args, records
 }
@@ -159,6 +164,14 @@ func invoke(t *testing.T, code int, args ...string) ([]map[string]any, string) {
 
 func invokeRaw(t *testing.T, code int, args ...string) ([]map[string]any, string) {
 	t.Helper()
+	if !slices.Contains(args, "--baseline-sha256") {
+		path := args[slices.Index(args, "--baseline")+1]
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--baseline-sha256", fmt.Sprintf("%x", sha256.Sum256(raw)))
+	}
 	var stdout, stderr bytes.Buffer
 	if got := run(args, &stdout, &stderr); got != code {
 		t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", got, code, &stdout, &stderr)
@@ -251,6 +264,12 @@ func TestReceiptBindsInvocationAndSelection(t *testing.T) {
 		{"wrong source", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
 			r.Revision = testBaselineRevision
 		}},
+		{"wrong tree", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Tree = testCurrentRevision
+		}},
+		{"wrong toolchain", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Toolchain = "go1.27.3"
+		}},
 		{"no exit", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
 			r.Exit = nil
 		}},
@@ -259,6 +278,22 @@ func TestReceiptBindsInvocationAndSelection(t *testing.T) {
 		}},
 		{"count used as a flag value", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
 			r.Args = []string{"go", "test", "-json", "-coverpkg", "-count=1", "./..."}
+		}},
+		{"count forwarded to the test process", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "./...", "-short", "extra", "-count=1"}
+		}},
+		{"replacement test execution", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "-count=1", "-exec=/tmp/worker-wrapper", "./..."}
+		}},
+		{"test wrapper in GOFLAGS", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			flags := "-exec=/tmp/worker-wrapper"
+			r.GoFlags = &flags
+		}},
+		{"unknown effective GOFLAGS", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.GoFlags = nil
+		}},
+		{"three hyphens before count", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "---count=1", "./..."}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,6 +340,22 @@ func TestReceiptInvalidInventory(t *testing.T) {
 	}
 }
 
+func TestReceiptBindsTheHistoricalChildren(t *testing.T) {
+	child := caseLog(oldPackage, failedCase+"/child", "fail")
+	baseline := packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+child+
+		eventLine("fail", oldPackage, failedCase)+caseLog(oldPackage, skippedCase, "skip"))
+	dir := t.TempDir()
+	args := baselineArgs(t, dir, strings.Replace(baseline, child, "", 1))
+	args = append(args, "--inventory-only", "--baseline-sha256", fmt.Sprintf("%x", sha256.Sum256([]byte(baseline))))
+	rows, stderr := invokeRaw(t, 2, args...)
+	if len(rows) != 0 || !strings.Contains(stderr, "baseline stdout does not match the retained SHA-256") {
+		t.Fatalf("changed historical log emitted %v / %q", rows, stderr)
+	}
+	writeFixture(t, dir, "baseline.jsonl", baseline)
+	rows, _ = invokeRaw(t, 0, args...)
+	wantOutcomes(t, rows, "UNKNOWN", "inventory-only", "UNKNOWN", "inventory-only")
+}
+
 func TestReceiptMissingEvidence(t *testing.T) {
 	rows, _, _ := compareFixture(t, 2, defaultMap()[1:], passingCandidate())
 	wantOutcomes(t, rows, "UNKNOWN", "absent-mapping", "PASS", "passed")
@@ -333,6 +384,26 @@ func TestReceiptIdentifiesCasesWithAnEmptyCurrentLog(t *testing.T) {
 		if !reflect.DeepEqual(row["current_files"], []any{files[0]}) {
 			t.Fatalf("empty current log was not identified: %v", row)
 		}
+	}
+}
+
+func TestReceiptPreservesObservationsBesideUnavailableInput(t *testing.T) {
+	for _, status := range []string{"empty-current-log", "unavailable-current-log"} {
+		t.Run(status, func(t *testing.T) {
+			candidate := packageLog(newPackage, "pass", caseLog(newPackage, failedCase, "pass"))
+			args, files := comparisonArgs(t, defaultMap(), candidate, "")
+			if status == "unavailable-current-log" {
+				if err := os.Remove(files[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, stderr := invoke(t, 2, args...)
+			wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", status)
+			if !reflect.DeepEqual(rows[0]["current_files"], []any{files[0]}) ||
+				!reflect.DeepEqual(rows[1]["current_files"], []any{files[1]}) || !strings.Contains(stderr, files[1]) {
+				t.Fatalf("the receipt lost evidence or the missing source: %v / %q", rows, stderr)
+			}
+		})
 	}
 }
 
@@ -688,10 +759,11 @@ func TestReceiptKeepsSummaryCoverageContinuation(t *testing.T) {
 				outputEvent(newPackage, "ok  \t"+newPackage+"\t"+tc.continuation+"\n")
 			log := eventLine("start", newPackage, "") + caseLog(newPackage, failedCase, "pass") +
 				caseLog(newPackage, skippedCase, "pass") + fragments + eventLine("pass", newPackage, "")
-			command := []string{"go", "test", "-json", "./..."}
+			command := []string{"go", "test", "-json"}
 			if tc.name == "fresh" {
 				command = append(command, "-count=1")
 			}
+			command = append(command, "./...")
 			args, _ := comparisonArgs(t, defaultMap(), log)
 			args, records := fixtureRunEvidence(t, args, command)
 			rows, _ := invokeRaw(t, tc.code, withRunEvidence(t, args, records)...)

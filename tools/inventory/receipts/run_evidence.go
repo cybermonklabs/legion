@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -16,6 +17,7 @@ type runEvidence struct {
 	Toolchain    string           `json:"toolchain"`
 	RunnerRecord string           `json:"runner_record"`
 	Args         []string         `json:"args"`
+	GoFlags      *string          `json:"go_flags"`
 	Exit         *int             `json:"exit"`
 	Selection    []selectedGoTest `json:"selected_tests"`
 }
@@ -30,7 +32,7 @@ type recordedRun struct {
 	exit     int
 }
 
-func readRunEvidence(path, revision string) (map[string]recordedRun, error) {
+func readRunEvidence(path, revision, tree string, toolchains []string) (map[string]recordedRun, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -55,8 +57,8 @@ func readRunEvidence(path, revision string) (map[string]recordedRun, error) {
 			return nil, fmt.Errorf("%s: current run row %d repeats the stdout SHA-256", path, index+1)
 		}
 		runs[evidence.StdoutSHA256] = recordedRun{}
-		if evidence.Revision != revision || !validRevision(evidence.Revision) || !validRevision(evidence.Tree) ||
-			!validName(evidence.Toolchain) || strings.TrimSpace(evidence.RunnerRecord) == "" ||
+		if evidence.Revision != revision || evidence.Tree != tree || !slices.Contains(toolchains, evidence.Toolchain) ||
+			strings.TrimSpace(evidence.RunnerRecord) == "" || evidence.GoFlags == nil || *evidence.GoFlags != "" ||
 			evidence.Exit == nil || (*evidence.Exit != 0 && *evidence.Exit != 1) || !isUncachedGoTest(evidence.Args) {
 			continue
 		}
@@ -78,12 +80,17 @@ func isUncachedGoTest(args []string) bool {
 		return false
 	}
 	var jsonOutput, count string
+	packages := false
 	for i := 2; i < len(args); i++ {
 		flag, value, assigned := strings.Cut(args[i], "=")
 		if !strings.HasPrefix(flag, "-") {
+			packages = true
 			continue
 		}
-		name := strings.TrimLeft(flag, "-")
+		if packages {
+			return false
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(flag, "-"), "-")
 		switch name {
 		case "", "args":
 			return false
@@ -92,7 +99,7 @@ func isUncachedGoTest(args []string) bool {
 				value = "true"
 			}
 			jsonOutput = value
-		case "count", "test.count", "run", "skip", "p", "parallel", "tags", "timeout", "coverpkg", "vet":
+		case "count", "test.count", "run", "skip", "p", "parallel", "tags", "timeout", "coverpkg", "vet", "mod":
 			if !assigned {
 				i++
 				if i == len(args) {
@@ -106,10 +113,8 @@ func isUncachedGoTest(args []string) bool {
 		case "cover", "race", "trimpath", "v", "short", "failfast":
 			// Boolean flags can stand alone.
 		default:
-			if !assigned {
-				return false
-			}
+			return false
 		}
 	}
-	return jsonOutput == "true" && count == "1"
+	return packages && jsonOutput == "true" && count == "1"
 }

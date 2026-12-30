@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/version"
 	"io"
 	"os"
 	"slices"
@@ -508,34 +509,53 @@ func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision st
 	return approved, nil
 }
 
-func currentLogs(paths []string, baseline log, evidence map[string]recordedRun) (map[string][]*packageRun, []string, error) {
-	current := make(map[string][]*packageRun)
-	var empty []string
+type currentInputs struct {
+	packages    map[string][]*packageRun
+	missing     []string
+	unavailable bool
+}
+
+func (c currentInputs) missingStatus() string {
+	if c.unavailable {
+		return "unavailable-current-log"
+	}
+	return "empty-current-log"
+}
+
+func currentLogs(paths []string, baseline log, evidence map[string]recordedRun) (currentInputs, error) {
+	current := currentInputs{packages: make(map[string][]*packageRun)}
 	for _, path := range paths {
 		loaded, err := readLog(path)
 		if err != nil {
-			return nil, nil, err
+			var fileError *os.PathError
+			if errors.As(err, &fileError) {
+				current.missing = append(current.missing, path)
+				current.unavailable = true
+				continue
+			}
+			return currentInputs{}, err
 		}
 		if len(loaded.packages) == 0 {
-			empty = append(empty, path)
+			current.missing = append(current.missing, path)
 		}
 		run := evidence[loaded.digest]
 		for pkg, runs := range loaded.packages {
 			for _, r := range runs {
 				for _, original := range baseline.packages[pkg] {
 					if !original.startTime.IsZero() && original.startTime.Equal(r.startTime) {
-						return nil, nil, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
+						return currentInputs{}, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
 					}
 				}
 				if len(runs) == 1 && loaded.failed == (run.exit == 1) {
 					r.selected = run.selected
 				}
 			}
-			current[pkg] = append(current[pkg], runs...)
+			current.packages[pkg] = append(current.packages[pkg], runs...)
 		}
 	}
-	slices.Sort(empty)
-	return current, slices.Compact(empty), nil
+	slices.Sort(current.missing)
+	current.missing = slices.Compact(current.missing)
+	return current, nil
 }
 
 func currentOutcome(packages map[string][]*packageRun, target testID, required []string) (verdict, status string, files, missing []string) {
@@ -664,10 +684,13 @@ type row struct {
 
 type options struct {
 	baseline, expectedBaseline string
+	baselineSHA256             string
 	mapPath                    string
 	replacementEvidence        string
 	baselineRevision           string
 	currentRevision            string
+	currentTree                string
+	currentToolchains          []string
 	currentEvidence            string
 	inventory                  bool
 	current                    []string
@@ -688,11 +711,13 @@ func compare(opts options, out io.Writer) (int, error) {
 	if err := validateBaseline(opts.expectedBaseline, baseline); err != nil {
 		return 2, err
 	}
+	if history.digest != opts.baselineSHA256 {
+		return 2, fmt.Errorf("%s: baseline stdout does not match the retained SHA-256", opts.baseline)
+	}
 	var mapped map[testID]testID
 	var approved map[testPair]replacement
 	var ambiguous map[testID]bool
-	var current map[string][]*packageRun
-	var empty []string
+	var current currentInputs
 	if !opts.inventory {
 		mapped, ambiguous, err = readMap(opts.mapPath, baseline)
 		if err != nil {
@@ -704,11 +729,11 @@ func compare(opts options, out io.Writer) (int, error) {
 				return 2, err
 			}
 		}
-		evidence, err := readRunEvidence(opts.currentEvidence, opts.currentRevision)
+		evidence, err := readRunEvidence(opts.currentEvidence, opts.currentRevision, opts.currentTree, opts.currentToolchains)
 		if err != nil {
 			return 2, err
 		}
-		current, empty, err = currentLogs(opts.current, history, evidence)
+		current, err = currentLogs(opts.current, history, evidence)
 		if err != nil {
 			return 2, err
 		}
@@ -729,8 +754,8 @@ func compare(opts options, out io.Writer) (int, error) {
 		switch {
 		case opts.inventory:
 			result.CurrentStatus = "inventory-only"
-		case len(empty) != 0:
-			result.CurrentStatus, result.CurrentFiles = "empty-current-log", empty
+		case len(current.packages) == 0 && len(current.missing) != 0:
+			result.CurrentStatus, result.CurrentFiles = current.missingStatus(), current.missing
 		case !exists:
 			result.CurrentStatus = "absent-mapping"
 		case ambiguous[target]:
@@ -749,7 +774,10 @@ func compare(opts options, out io.Writer) (int, error) {
 					}
 				}
 			}
-			result.Verdict, result.CurrentStatus, result.CurrentFiles, result.MissingSubtests = currentOutcome(current, target, required)
+			result.Verdict, result.CurrentStatus, result.CurrentFiles, result.MissingSubtests = currentOutcome(current.packages, target, required)
+			if result.CurrentStatus == "missing-observation" && len(current.missing) != 0 {
+				result.CurrentStatus, result.CurrentFiles = current.missingStatus(), current.missing
+			}
 			if len(result.MissingSubtests) > 0 && result.Verdict != "UNKNOWN" {
 				result.ObservedCurrentVerdict = result.Verdict
 				result.Verdict, result.CurrentStatus = "UNKNOWN", "missing-historical-subtest"
@@ -767,18 +795,25 @@ func compare(opts options, out io.Writer) (int, error) {
 			return 2, err
 		}
 	}
+	if len(current.missing) != 0 {
+		return 2, fmt.Errorf("%s: %s", current.missingStatus(), strings.Join(current.missing, ", "))
+	}
 	return code, nil
 }
 
 const help = `Compare named historical Go test failures and skips with current Go test events.
 
-  receipts --baseline old.jsonl --expected-baseline original-roots.json --inventory-only
-  receipts --baseline old.jsonl --expected-baseline original-roots.json \
-      --map reviewed.json --current new.jsonl --current-evidence runner-records.json \
-      --current-revision COMMIT
+  receipts --baseline old.jsonl --baseline-sha256 SHA256 \
+      --expected-baseline original-roots.json --inventory-only
+  receipts --baseline old.jsonl --baseline-sha256 SHA256 \
+      --expected-baseline original-roots.json --map reviewed.json \
+      --current new.jsonl --current-evidence runner-records.json \
+      --current-revision COMMIT --current-tree TREE --current-toolchain go1.27.3
 
 The expected baseline is a separate, independently enumerated JSON array of
 rows with baseline_package, baseline_test and baseline_verdict (fail or skip).
+Obtain the baseline SHA-256 from the independently retained original
+runner capture. It binds the historical subtests as well as the roots.
 
 The map is a JSON array of rows with baseline_package, baseline_test,
 current_package and current_test. Name both packages on every row.
@@ -792,10 +827,11 @@ name in replaces_subtests. The comparison map cannot supply this evidence.
 
 Use complete, unbatched stdout from go test -json -count=1. Supply a JSON
 array under --current-evidence with stdout_sha256, revision, tree, toolchain,
-runner_record, args, exit, and selected_tests. Each selected test names its
-package and test. Project these fields from independently retained runner
-records and their immutable artifacts. A raw event log can support
-diagnostics without a matching record, but it cannot settle an outcome.
+runner_record, args, go_flags, exit, and selected_tests. Each selected test
+names its package and test. Record the effective GOFLAGS, which must be
+empty. Pass Go flags before the package arguments. Project these fields
+from independently retained runner records and their immutable artifacts.
+Raw events without a matching record can identify unresolved observations.
 Every credited case needs the selected package start, an untagged package
 terminal, and matching named result frames. The output lists each
 historical fail or skip root once in terminal line order.
@@ -814,12 +850,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	flags.Usage = func() {}
 	flags.StringVar(&opts.baseline, "baseline", "", "historical Go JSONL log")
+	flags.StringVar(&opts.baselineSHA256, "baseline-sha256", "", "retained historical stdout SHA-256")
 	flags.StringVar(&opts.expectedBaseline, "expected-baseline", "", "independently enumerated baseline roots JSON file")
 	flags.BoolVar(&opts.inventory, "inventory-only", false, "list the historical cases without current evidence")
 	flags.StringVar(&opts.mapPath, "map", "", "per-case comparison mapping JSON file")
 	flags.StringVar(&opts.replacementEvidence, "replacement-evidence", "", "independently reviewed replacement evidence JSON file")
 	flags.StringVar(&opts.baselineRevision, "baseline-revision", "", "full Git revision of the historical log")
 	flags.StringVar(&opts.currentRevision, "current-revision", "", "full Git revision of the current logs")
+	flags.StringVar(&opts.currentTree, "current-tree", "", "expected tested Git tree")
+	flags.Func("current-toolchain", "expected Go release version (repeatable)", func(toolchain string) error {
+		if !version.IsValid(toolchain) {
+			return errors.New("expected a Go release version such as go1.27.3")
+		}
+		opts.currentToolchains = append(opts.currentToolchains, toolchain)
+		return nil
+	})
 	flags.StringVar(&opts.currentEvidence, "current-evidence", "", "completed uncached Go runner records")
 	flags.Func("current", "current Go JSONL log (repeatable)", func(path string) error {
 		if path == "" {
@@ -837,8 +882,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || opts.baseline == "" || opts.expectedBaseline == "" {
-		fmt.Fprintln(stderr, "supply --baseline and --expected-baseline; see --help")
+	if flags.NArg() != 0 || opts.baseline == "" || opts.expectedBaseline == "" ||
+		len(opts.baselineSHA256) != 2*sha256.Size || !validRevision(opts.baselineSHA256) {
+		fmt.Fprintln(stderr, "supply --baseline, --baseline-sha256 and --expected-baseline; see --help")
 		return 2
 	}
 	if opts.inventory == (opts.mapPath != "") || opts.inventory == (len(opts.current) != 0) {
@@ -851,8 +897,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if opts.currentEvidence != "" && (opts.inventory || !validRevision(opts.currentRevision)) {
-		fmt.Fprintln(stderr, "use --current-evidence with a full current Git revision in comparison mode")
+	if opts.currentEvidence != "" && (opts.inventory || !validRevision(opts.currentRevision) ||
+		!validRevision(opts.currentTree) || len(opts.currentToolchains) == 0) {
+		fmt.Fprintln(stderr, "use --current-evidence with the current Git revision, tree and Go toolchain in comparison mode")
 		return 2
 	}
 	code, err := compare(opts, stdout)
