@@ -19,15 +19,16 @@ const (
 )
 
 type boxItem struct {
-	key   string
-	copy  *native.SessionMailCopy
-	gap   *native.SessionMailPageGap
-	fault *mailFault
-	state entryState
-	old   bool
-	given uint64
-	page  bool
-	slept bool
+	key        string
+	copy       *native.SessionMailCopy
+	gap        *native.SessionMailPageGap
+	fault      *mailFault
+	state      entryState
+	old        bool
+	given      uint64
+	page       bool
+	slept      bool
+	recordOnly bool
 }
 
 type boxCall struct {
@@ -121,6 +122,7 @@ type inbox struct {
 	reads     bool
 	listDue   bool
 	sign      uint64
+	signRead  bool
 	first     listNumber
 	items     []*boxItem
 	run       uint64
@@ -184,7 +186,7 @@ func (b *inbox) count(state entryState) (n int) {
 func (b *inbox) connect(now time.Time) {
 	b.run++
 	b.connected()
-	b.online, b.restUntil = true, time.Time{}
+	b.online, b.signRead, b.restUntil = true, false, time.Time{}
 	b.restart(now, false)
 }
 
@@ -223,7 +225,7 @@ func (b *inbox) restart(now time.Time, sameConnection bool) {
 func (b *inbox) opens(sign uint64, first listNumber) {
 	if sign != b.sign {
 		b.shuts()
-		b.sign, b.restUntil = sign, time.Time{}
+		b.sign, b.signRead, b.restUntil = sign, true, time.Time{}
 		b.read.tries, b.read.at = 0, b.read.until
 	}
 	b.reads, b.first = true, first
@@ -282,7 +284,8 @@ func (b *inbox) put(c native.SessionMailCopy, page bool, now time.Time) {
 
 func (b *inbox) refusesUnasked(i *boxItem, now time.Time) bool {
 	i.fault = b.limits.judge(*i.copy)
-	if i.fault != nil && i.fault.isMode && i.page && !b.known[i.key].isHad {
+	i.recordOnly = i.fault != nil && i.fault.isMode && i.page
+	if i.recordOnly {
 		i.fault = nil
 	}
 	if i.fault == nil || !i.fault.silent {
@@ -354,7 +357,7 @@ func (b *inbox) mayGo(kind callKind, now time.Time) bool {
 }
 
 func (b *inbox) readNamesStore(now time.Time) bool {
-	return b.reading == readingStands || b.reach != 0 && (b.reading != noReading || b.mayGo(aRead, now))
+	return b.reading == readingStands || b.reach != 0 && (b.reading != noReading && !b.signRead || b.mayGo(aRead, now))
 }
 
 func (b *inbox) readDue(now time.Time) bool {
@@ -658,6 +661,10 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	i.state = putOff
 	if i.old || b.reading == readingAgain {
 		b.oldsPutOff = true
+		if b.reading == readingAgain && b.signRead {
+			b.items = slices.DeleteFunc(b.items, func(old *boxItem) bool { return old == i })
+			return
+		}
 		at := b.pauses[i.key]
 		if !b.restUntil.IsZero() {
 			at = b.restUntil
@@ -726,7 +733,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	b.readWanted, b.readForOther = false, false
 	if b.reading == readingStands {
-		b.restUntil = time.Time{}
+		b.restUntil, b.signRead = time.Time{}, false
 	}
 	if store != "" && store != b.store {
 		b.entersStore(now)

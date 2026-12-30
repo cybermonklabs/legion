@@ -162,9 +162,18 @@ func (m *messages) isOwedARead(number uint64, isHeld func(string) bool) bool {
 	return false
 }
 
+func (m *messages) isNewer(at, than spot) bool {
+	if at.LogID != than.LogID {
+		return at.LogID == m.log
+	}
+	return at.LogSeq > than.LogSeq
+}
+
 func (m *messages) takesPlace(at spot) {
 	if i, found := slices.BinarySearchFunc(m.places, at.Seq, bySeq); !found {
 		m.places = slices.Insert(m.places, i, at)
+	} else if m.isNewer(at, m.places[i]) {
+		m.places[i] = at
 	}
 }
 
@@ -185,7 +194,7 @@ func (m *messages) placeBelow(seq uint64) (at spot) {
 	}
 	for _, k := range m.known {
 		for _, c := range k.copies {
-			if m.isPlace(k, c) && at.Seq < c.Seq && c.Seq < seq {
+			if m.isPlace(k, c) && c.Seq < seq && (at.Seq < c.Seq || at.Seq == c.Seq && m.isNewer(c.spot, at)) {
 				at = c.spot
 			}
 		}

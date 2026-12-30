@@ -811,8 +811,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What a page or a live copy that was dropped has said counts too, since nobody else says it: such a message holds the place until a page has gone over its number whose read went out after that word, and until then one read from the start is owed.
   That also holds for a number at or below the answered place, since the service can have been set back without the part's knowing.
   Whether the host takes the mode of a message is asked when the message comes and again each time it goes to the host, since the modes can change while it waits.
-  The library refuses by the mode only what came live and what this program's host has put off.
-  What a page brings goes to the host first, since the host of an earlier program can have finished it.
+  The library refuses by the mode only what came live.
+  What a page brings goes to the host each time, also after a "not now", since the host of an earlier program can have finished it.
   A message that was refused, and a gap that was saved, are known while the program runs, so neither reaches the host again when the service is set back.
   Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.

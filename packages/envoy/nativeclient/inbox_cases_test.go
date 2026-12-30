@@ -6974,7 +6974,12 @@ func TestInbox_NF6_TheModeIsJudgedEachTimeTheMessageGoesToTheHost(t *testing.T) 
 			w.saysKey(copies[0].MessageID, boxNotNow)
 			narrows()
 			w.after(putOffPause)
-			w.hears(copies[0].MessageID)
+			want := copies[0].MessageID
+			if !isLive {
+				want += "; " + copies[0].MessageID
+				w.saysKey(copies[0].MessageID, boxNever)
+			}
+			w.hears(want)
 			isRefused(w, copies[0])
 		})
 		t.Run(fmt.Sprintf("live %t, while it waits behind another", isLive), func(t *testing.T) {
@@ -7238,24 +7243,6 @@ func TestInbox_RD5_ALaterNotNowMovesNoReadThatIsDueAlready(t *testing.T) {
 	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
 }
 
-func TestInbox_RD5_ANotNowAfterTheReadHasGoneWaitsItsOwnFiveSeconds(t *testing.T) {
-	t.Parallel()
-	w := newInboxCase(t, 16)
-	p := pageOf(2, 1, 2)
-	w.page(p)
-	w.reconnect()
-	w.page(p)
-	w.says(1, boxNotNow)
-	w.after(5 * time.Second)
-	w.says(2, boxNotNow)
-	w.calls = nil
-	w.page(p)
-	w.after(5*time.Second - time.Nanosecond)
-	w.sees("", "copy 1; copy 2")
-	w.after(time.Nanosecond)
-	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
-}
-
 func TestInbox_NF6_AMessageWhoseModeIsRefusedHoldsTheNextOneForNoStep(t *testing.T) {
 	t.Parallel()
 	isNarrow := false
@@ -7283,18 +7270,32 @@ func TestInbox_NF6_AMessageWhoseModeIsRefusedHoldsTheNextOneForNoStep(t *testing
 
 func TestInbox_NF6_WhatAnEarlierProgramHasFinishedIsConfirmedAlsoIfTheHostNoLongerTakesItsMode(t *testing.T) {
 	t.Parallel()
-	w := newInboxCase(t, 16)
-	w.b.limits.judge = mailJudge(me, []string{"steer"})
-	c := judgeCopy(1)
-	c.Body = judgeWithPayload(`{"delivery":{"mode":"btw"}}`)
-	p := pageOf(1)
-	p.Copies = []native.SessionMailCopy{c}
-	w.page(p)
-	w.hears("copy 1")
-	w.says(1, boxHandled)
-	w.receiptsAt(spotOf(1))
-	if len(w.refusals) != 0 {
-		t.Fatalf("the refusals are %+v, want none of a message that the host knows as finished", w.refusals)
+	for _, isPutOffFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the record cannot be read at first %t", isPutOffFirst), func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.b.limits.judge = mailJudge(me, []string{"steer"})
+			c := judgeCopy(1)
+			c.Body = judgeWithPayload(`{"delivery":{"mode":"btw"}}`)
+			p := pageOf(1)
+			p.Copies = []native.SessionMailCopy{c}
+			w.page(p)
+			heard := "copy 1"
+			if isPutOffFirst {
+				w.says(1, boxNotNow)
+				w.after(putOffPause)
+				heard = "copy 1; copy 1"
+			}
+			w.hears(heard)
+			if !w.b.items[0].recordOnly {
+				t.Fatal("the message does not say that only the host's record can take it")
+			}
+			w.says(1, boxHandled)
+			w.receiptsAt(spotOf(1))
+			if len(w.refusals) != 0 {
+				t.Fatalf("the refusals are %+v, want none of a message that the host knows as finished", w.refusals)
+			}
+		})
 	}
 }
 
@@ -7452,4 +7453,141 @@ func TestInbox_RD5_ALaterNotNowMovesNoReadThatIsDueBeforeTheFirstPage(t *testing
 	w.sees("", "copy 1; copy 2")
 	w.after(time.Nanosecond)
 	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
+}
+
+func TestInbox_RD3_ANotNowGivesUpNoReadAfterARecovery(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	g := caseGap(1)
+	p := pageOf(2, 1, 2)
+	w.page(p)
+	w.opens()
+	w.calls = nil
+	w.after(time.Second)
+	w.says(1, boxNotNow)
+	p.Gaps = pageGaps(g)
+	w.page(p)
+	w.hears("copy 1; copy 2; " + gapKey(g.GapID))
+	w.after(5*time.Second - time.Nanosecond)
+	w.sees("", "copy 1; copy 2; "+gapKey(g.GapID))
+	w.after(time.Nanosecond)
+	w.sees("", "copy 1; copy 2; "+gapKey(g.GapID)+"; copy 1")
+}
+
+func TestInbox_RD5_ANotNowAfterTheReadHasGoneWaitsItsOwnFiveSeconds(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	p := pageOf(2, 1, 2)
+	w.page(p)
+	w.reconnect()
+	w.page(p)
+	w.says(1, boxNotNow)
+	w.after(5 * time.Second)
+	w.says(2, boxNotNow)
+	w.calls = nil
+	w.page(p)
+	w.after(5*time.Second - time.Nanosecond)
+	w.sees("", "copy 1; copy 2")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
+}
+
+func TestInbox_RD3_TheReadAfterARecoveryWaitsForNoPauseAfterAnotherMailbox(t *testing.T) {
+	t.Parallel()
+	w, one := inPauseAfterOtherMailbox(t)
+	w.opens()
+	w.sees("mail after=map[] reach=0", "copy 1")
+	if w.mail == nil || w.mail.MailboxID != "" {
+		t.Fatalf("the read after the recovery is %+v within the pause, want one that names no mailbox", w.mail)
+	}
+	w.page(one)
+	w.after(5 * time.Second)
+	w.sees("mail after=map[] reach=0; mail after=map[ses_a:1] reach=5", "copy 1")
+}
+
+func TestInbox_RD3_ANotNowDoesNotHoldTheReadAfterARecovery(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(2, 1, 2))
+	w.reconnect()
+	p := pageOf(2, 1, 2)
+	p.RetryAfterMs = 8000
+	w.page(p)
+	w.opens()
+	w.says(1, boxNotNow)
+	w.calls = nil
+	w.after(8*time.Second - time.Nanosecond)
+	w.sees("", "copy 1; copy 2")
+	w.after(time.Nanosecond)
+	w.sees("mail after=map[] reach=2", "copy 1; copy 2")
+}
+
+func TestInbox_RC4_OfTwoMessagesWithOneNumberTheNewerOneGivesThePlace(t *testing.T) {
+	t.Parallel()
+	for _, isConfirmed := range []bool{false, true} {
+		for range 16 {
+			w := newInboxCase(t, 16)
+			w.page(pageWith(storeOne, 41, numbered(41, "the first")))
+			w.saysKey("the first", boxHandled)
+			if isConfirmed {
+				w.confirms()
+			}
+			w.reconnect()
+			p := pageWith(storeOne, 42, numbered(41, "the second"), numbered(42, "open"))
+			p.Copies[0].LogSeq = 4110
+			w.page(p)
+			if w.receipt != nil {
+				w.confirms()
+			}
+			w.saysKey("the second", boxHandled)
+			want := spotOf(41)
+			want.LogSeq = 4110
+			if at := w.b.placeBelow(42); at != want {
+				t.Fatalf("the place below 42 is %+v, want the one of the second message %+v", at, want)
+			}
+			if !isConfirmed {
+				w.receiptsAt(want)
+				w.confirms()
+			}
+			w.b.forgets(41, w.b.isHeld)
+			if at := w.b.placeBelow(42); at != want {
+				t.Fatalf("the remembered place below 42 is %+v, want the one of the second message %+v", at, want)
+			}
+		}
+	}
+}
+
+func TestInbox_RD5_AHostThatSaysNotNowForEverGetsTheMessageEveryFiveSeconds(t *testing.T) {
+	t.Parallel()
+	for _, isOld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("from before the connection %t", isOld), func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.b.limits.judge = mailJudge(me, []string{"steer"})
+			c := judgeCopy(1)
+			c.Body = judgeWithPayload(`{"delivery":{"mode":"btw"}}`)
+			p := pageOf(1)
+			p.Copies = []native.SessionMailCopy{c}
+			w.page(p)
+			if isOld {
+				w.reconnect()
+				w.page(p)
+			}
+			for round := 1; round <= 120; round++ {
+				w.calls = nil
+				w.says(1, boxNotNow)
+				w.after(putOffPause - time.Nanosecond)
+				if len(w.heard) != round || len(w.calls) != 0 {
+					t.Fatalf("in round %d the host has heard it %d times and %q went before the five seconds were over", round, len(w.heard), w.calls)
+				}
+				w.after(time.Nanosecond)
+				if w.mail != nil {
+					w.page(p)
+				}
+				if len(w.heard) != round+1 || len(w.calls) > 1 || len(w.refusals) != 0 {
+					t.Fatalf("after round %d the host has heard it %d times, %q went and the refusals are %+v, want it once more", round, len(w.heard), w.calls, w.refusals)
+				}
+			}
+		})
+	}
 }
