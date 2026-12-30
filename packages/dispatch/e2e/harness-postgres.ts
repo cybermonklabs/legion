@@ -1069,8 +1069,11 @@ const touchUpdate =
   'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+(?:from|where)\\M';
 // A propagation's touch with its join, `update t x set c = x.c from (select (new).*) p where
 // p.k = x.o`: the touched table, the column, the trigger row's column k and the table's column o.
+// The join is the whole predicate: right after it comes the statement's end (`;`), its RETURNING
+// clause, or the `)` that closes the WITH query that holds it. A touch whose predicate goes on
+// (`... or x.i = p.i`, `... and false`) is not read as that join, and reads (?).
 const touchJoin =
-  'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+from\\s*\\(\\s*select\\s+\\((?:new|old)\\)\\.\\*\\s*\\)\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+where\\s+\\4\\."?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?([a-z_][a-z0-9_]*)';
+  'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+from\\s*\\(\\s*select\\s+\\((?:new|old)\\)\\.\\*\\s*\\)\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+where\\s+\\4\\."?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?([a-z_][a-z0-9_]*)"?\\s*(?:;|\\)|returning\\M)';
 
 /**
  * A table whose row-security keys an ordinary trigger of a table the restore puts back gives
