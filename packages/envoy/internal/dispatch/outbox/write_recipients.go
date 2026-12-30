@@ -43,8 +43,9 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-			return nil, err
+		var err error
+		if item.event.Payload, err = model.DecodeEventPayload(item.event.Type, payload); err != nil {
+			return nil, fmt.Errorf("decode the payload of event %d (%s): %w", item.event.ID, item.event.Type, err)
 		}
 		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
 		item.event, item.asksUnfollow = asPublished(item.event)
