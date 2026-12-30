@@ -1011,9 +1011,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intakes), `commit_history` (a delivery read of a merged pull request's whole history past
-  GitHub's list of its 250 newest commits: the read of the pull request for its count and base
-  commit, and the pages of the comparison of its base and head, from the intakes and the delivery
-  reconcile alike), `results` (results reads, including check-run listings only in legacy serving),
+  the 250 commits that GitHub lists: the pages of the comparison of its base and head, from the
+  intakes and the delivery reconcile alike, and the intake's own read of the pull request for its
+  count and base commit), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API), `rate_reading` (the reading
   itself) and `other` (a call no part of Dispatch names, which none makes).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
