@@ -86,8 +86,9 @@ func startReadService(t *testing.T, stack *brokerStack, session, context string)
 			t.Errorf("the read service got %s: %v", m.Data, err)
 			return
 		}
+		silent := s.silent.Load()
 		s.heard <- request
-		if s.silent.Load() {
+		if silent {
 			return
 		}
 		answer := native.HeartbeatAnswer{RequestID: request.RequestID, Presence: native.HeartbeatPresenceStands}
@@ -130,11 +131,13 @@ func heartbeatGrant(session, context string) (natsgrant.Permissions, error) {
 }
 
 // The built probe holds its third session on the native path at a hub that admits each session by the
-// auth service: its trade asks for the path, its login is admitted with rights for its own heartbeat
-// and its own answers alone, and a stand-in for the read service answers it there. A read service that
-// falls silent shows in the gauge from the send of the first heartbeat with no answer, while both of
-// today's messages still arrive, and one that answers again takes the gauge back to 0. At SIGTERM the
-// probe says goodbye as the process it is and exits 0.
+// auth service: its trade asks for the path, and a stand-in for the read service answers its heartbeat
+// there. The login's rights are this test's own (heartbeatGrant), not those that the auth service gives
+// a session of the native path: its own heartbeat, its own answers and its own live subject. A read
+// service that falls silent shows in the gauge from the send of the first heartbeat with no answer. A
+// message of each of today's paths that the probe sends after it has said so still arrives. A read
+// service that answers again takes the gauge back to 0. At SIGTERM the probe says goodbye as the
+// process it is and exits 0.
 func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	t.Parallel()
 	const session, sender, nativeSession = "ses_probe_native", "ses_probe_native_sender", "ses_probe_native_third"
@@ -204,30 +207,52 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 	body = p.scrape(t)
 	require(t, body, probe.NativeMissingSinceMetric, unix(silentFrom))
 	require(t, body, heartbeats(probe.NativeUnanswered), 1)
+	now := silentFrom.Add(probe.DefaultInterval)
+	p.step(t, now)
 	for _, path := range []string{probe.PathDirect, probe.PathRole} {
-		if line := p.await(t, "its first send "+path, sent(path, 1)); line.Result != probe.ResultAccepted {
-			t.Fatalf("the first send of %s is %+v, want it accepted beside the session on the native path", path, line)
+		for n := 1; n <= 7; n++ {
+			at := start.Add(time.Duration(n) * probe.DefaultInterval)
+			if line := p.await(t, "its send "+path, sent(path, n)); line.Result != probe.ResultAccepted || line.SentAt == nil || !line.SentAt.Equal(at) {
+				t.Fatalf("send %d of %s is %+v, want it accepted at %s beside the session on the native path", n, path, line, at)
+			}
+			p.await(t, "the receipt of "+path, received(path, n))
 		}
-		p.await(t, "the receipt of "+path, received(path, 1))
 	}
+	require(t, p.scrape(t), probe.NativeMissingSinceMetric, unix(silentFrom))
 
-	service.silent.Store(false)
-	again := silentFrom.Add(20 * time.Second)
-	if status, raw := p.controlCall(t, http.MethodPost, "/test/clock", map[string]time.Time{"set": again}); status != http.StatusOK {
-		t.Fatalf("set the probe's clock to %s: %d %s", again, status, raw)
+	secondsUntil := func(what string, holds func() bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (time.Time, bool) {
+			p.requireRunning(t)
+			if holds() {
+				return now, true
+			}
+			now = now.Add(time.Second)
+			if status, raw := p.controlCall(t, http.MethodPost, "/test/clock", map[string]time.Time{"set": now}); status != http.StatusOK {
+				t.Fatalf("set the probe's clock to %s: %d %s", now, status, raw)
+			}
+			return now, false
+		})
 	}
-	change(probe.NativeStands, 2)
+	secondsUntil("a second heartbeat that gets no answer", func() bool { return len(service.heard) > 0 })
+	service.silent.Store(false)
+	secondsUntil("the session to stand again", func() bool {
+		return len(p.matching(func(l probeLine) bool { return l.Event == "native" && l.Result == probe.NativeStands })) == 2
+	})
 	body = p.scrape(t)
 	require(t, body, probe.NativeMissingSinceMetric, 0)
 	require(t, body, heartbeats(probe.NativeStands), 2)
-	testwait.Receive(t, "the heartbeat that is answered again", service.heard)
 
 	p.Terminate(t)
 	p.WaitExit(t, "SIGTERM")
 	if code := p.Cmd.ProcessState.ExitCode(); code != exitStopped {
 		t.Fatalf("the probe exited %d at SIGTERM, want %d", code, exitStopped)
 	}
-	if last := testwait.Receive(t, "the goodbye", service.heard); last.End != first.Presence.ClientInstanceID {
+	last := testwait.Receive(t, "the goodbye", service.heard)
+	for last.End == "" {
+		last = testwait.Receive(t, "the goodbye", service.heard)
+	}
+	if last.End != first.Presence.ClientInstanceID {
 		t.Fatalf("after SIGTERM the read service heard %+v, want the goodbye of the process %s", last, first.Presence.ClientInstanceID)
 	}
 	if output := p.Output.String(); strings.Contains(output, "tok-") {
