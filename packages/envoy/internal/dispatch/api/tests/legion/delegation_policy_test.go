@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -107,7 +108,7 @@ func delegationInventoryProbe(t *testing.T, caller *testserver.BrokerCaller, rou
 func TestDelegationPolicyInventory(t *testing.T) {
 	t.Parallel()
 	listenerURL, sends := apitest.DelegationListener(t, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL}, apitest.ServeDelegationForTest)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL, Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "delegation-policy-population"
 	rig.Broker.SaysRaw(token, apitest.DelegationWireAnswer(t, caller.Jkt, "s1"))
@@ -119,7 +120,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		answer := apitest.LiveNamedToken(caller.Jkt)
 		answer.Session, answer.Projects, answer.Scope = "s1", []string{"ACME"}, ""
 		rig.Broker.Says(ordinary, answer)
-		for _, route := range testserver.ReadOnlyTable() {
+		for _, route := range apptest.Table(true) {
 			name := route.Method + " " + route.Pattern
 			if name != "GET /api/v1/whoami" && name != "POST /api/v1/issues/{key}/comments" {
 				continue
@@ -139,7 +140,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		}
 	})
 
-	for index, route := range testserver.ReadOnlyTable() {
+	for index, route := range apptest.Table(true) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			outsideRoster := name == apitest.OutsideTaskGrantsReadRow

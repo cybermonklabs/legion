@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -653,7 +654,7 @@ func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *
 		"GET /api/v1/issues/{key}/artifacts/{slug}/text": "/api/v1/issues/" + issue + "/artifacts/spec/text",
 		"GET /api/v1/asks/{id}":                          "/api/v1/asks/" + ask,
 	})
-	text := testserver.IntrospectionRoute(t, testserver.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
+	text := testserver.IntrospectionRoute(t, apptest.Table(true), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
 	mux := http.NewServeMux()
 	mux.Handle(text.Method+" "+text.Pattern, api.ServerRouteHandlerForTest(f.rig.Served, text))
 	request := f.Class(judgeFixtureService).Request(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/other/text", nil)
@@ -706,7 +707,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 		return testserver.LayerVerdict{Passed: ran != 0, Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})}
 	}
 
-	table := testserver.ReadOnlyTable()
+	table := apptest.Table(true)
 	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); mounted == 0 || len(table) < mounted {
 		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
 	}
