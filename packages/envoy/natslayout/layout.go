@@ -313,8 +313,8 @@ func ReaderUser(storeAccount string) string {
 	return natscred.ReaderUserPrefix + AccountWord(storeAccount)
 }
 
-// ReaderUsers are the diagnostic readers' users of every store account.
-func ReaderUsers() []string {
+// JSReadUsers are the diagnostic readers' users of every store account.
+func JSReadUsers() []string {
 	var users []string
 	for _, account := range storeAccountNames() {
 		users = append(users, ReaderUser(account))
@@ -322,7 +322,7 @@ func ReaderUsers() []string {
 	return users
 }
 
-var readerUsers = ReaderUsers()
+var readerUsers = JSReadUsers()
 
 // IsReaderUser reports whether user is the diagnostic reader's user of a store account.
 func IsReaderUser(user string) bool { return slices.Contains(readerUsers, user) }
