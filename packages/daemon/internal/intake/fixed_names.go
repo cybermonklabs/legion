@@ -60,7 +60,7 @@ func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.Consume
 	return consumer.CachedInfo(), nil
 }
 
-func (f *fixedNaming) connection(string) *nats.Conn { return f.js.Conn() }
+func (f *fixedNaming) connection(string) (*nats.Conn, error) { return f.js.Conn(), nil }
 
 func (f *fixedNaming) watch(ctx context.Context) error {
 	ticker := time.NewTicker(markerCheckEvery)

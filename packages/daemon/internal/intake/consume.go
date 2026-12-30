@@ -138,7 +138,7 @@ type consumerNaming interface {
 	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	again(ctx context.Context, physical string) (jetstream.Consumer, error)
-	connection(physical string) *nats.Conn
+	connection(physical string) (*nats.Conn, error)
 	watch(ctx context.Context) error
 	close()
 }
@@ -1220,10 +1220,9 @@ type ownReading struct {
 
 func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec ConsumerSpec, take func(jetstream.Msg, *jetstream.MsgMetadata)) (*ownReading, error) {
 	info := consumer.CachedInfo()
-	stopped := fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)
-	conn := names.connection(info.Name)
-	if conn == nil {
-		return nil, stopped
+	conn, err := names.connection(info.Name)
+	if err != nil {
+		return nil, err
 	}
 	own := natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
 	var pinned atomic.Bool
@@ -1266,9 +1265,13 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 		unwatch()
 		return nil, err
 	}
-	reading := &ownReading{end: end, closed: make(chan struct{}), err: stopped}
+	reading := &ownReading{end: end, closed: make(chan struct{}), err: fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)}
 	go func() {
-		defer close(reading.closed)
+		defer func() {
+			inHand.Lock()
+			defer inHand.Unlock()
+			close(reading.closed)
+		}()
 		defer unwatch()
 		for {
 			select {
@@ -1286,15 +1289,11 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 				consuming.Drain()
 			}
 			if !endedAndConnected(running, consuming, conn, broke, changed) {
-				inHand.Lock()
-				defer inHand.Unlock()
 				return
 			}
-			var err error
-			if pinned.Load() {
-				if consumer, err = lookUpAgain(running, names, info.Name, spec.Logger); running.Err() != nil {
-					return
-				}
+			consumer, err := lookUpAgain(running, names, info.Name, spec.Logger)
+			if running.Err() != nil {
+				return
 			}
 			if err == nil {
 				consuming, err = begin(consumer)
@@ -1357,11 +1356,10 @@ const (
 func lookUpAgain(ctx context.Context, names consumerNaming, physical string, logger *slog.Logger) (jetstream.Consumer, error) {
 	for wait := lookupWait; ; wait = min(2*wait, lookupWaitMost) {
 		consumer, err := names.again(ctx, physical)
-		var answer jetstream.JetStreamError
-		if err == nil || errors.As(err, &answer) || errors.Is(err, nats.ErrConnectionClosed) {
+		if err == nil || errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) || errors.Is(err, nats.ErrConnectionClosed) {
 			return consumer, err
 		}
-		logger.Warn("intake: the lookup of a durable consumer got no answer and is tried again", "consumer", physical, "wait", wait, "error", err)
+		logger.Warn("intake: the lookup of a durable consumer failed and is tried again", "consumer", physical, "wait", wait, "error", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

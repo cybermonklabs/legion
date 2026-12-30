@@ -379,17 +379,19 @@ func (n *answersToLookups) again(context.Context, string) (jetstream.Consumer, e
 	return nil, next
 }
 
-func TestALookupWithNoAnswerIsTriedAgain(t *testing.T) {
+func TestAFailedLookupIsTriedAgain(t *testing.T) {
 	t.Parallel()
+	starting := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
 	for name, last := range map[string]error{
-		"until the server answers":       jetstream.ErrConsumerNotFound,
+		"until the consumer is gone":     jetstream.ErrConsumerNotFound,
+		"until the stream is gone":       jetstream.ErrStreamNotFound,
 		"until its connection is closed": nats.ErrConnectionClosed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			names := &answersToLookups{left: []error{nats.ErrTimeout, nats.ErrNoResponders, last}}
+			names := &answersToLookups{left: []error{nats.ErrTimeout, nats.ErrNoResponders, starting, last}}
 			if _, err := lookUpAgain(testwait.Context(t), names, "reader", slog.New(slog.DiscardHandler)); !errors.Is(err, last) || len(names.left) != 0 {
-				t.Fatalf("a lookup that got no answer twice ended with %v, %d answers unread; want %v", err, len(names.left), last)
+				t.Fatalf("a lookup that failed three times ended with %v, %d answers unread; want %v", err, len(names.left), last)
 			}
 		})
 	}

@@ -96,6 +96,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - Each durable consumer of the daemon has at most one open pull, and none while a message is in hand, so the hub delivers it one message at a time: the time a message has to be acknowledged starts at its delivery.
   The NATS client forgets an open pull, without ending it, when its connection breaks or it misses the hub's heartbeats.
   So `consumeOwn` (`internal/intake/consume.go`) ends the reading there, once the message in hand is handled, and begins a new one on an inbox of its own; the hub drops a pull whose inbox nobody hears.
+  It asks the hub for the consumer before each new reading, because a pull of a consumer that is gone gets no error that ends the reading.
+  The reader ends with an error only when the hub says that the consumer or its stream is gone, or when the connection is closed; every other answer, such as a starting hub's refusal, is asked again.
 
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.

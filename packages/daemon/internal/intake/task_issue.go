@@ -1165,21 +1165,19 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	connections := map[*nats.Conn]bool{c.js.Conn(): true}
-	if names, ok := c.names.(*durableNames); ok {
-		c.mu.Lock()
-		lanes := slices.Clone(c.lanes)
-		c.mu.Unlock()
-		for _, lane := range lanes {
-			if !lane.dispatch {
-				continue
-			}
-			js, err := names.on(ctx, lane.consumer.CachedInfo().Name)
-			if err != nil {
-				c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "consumer", lane.progress.name, "error", err)
-				continue
-			}
-			connections[js.Conn()] = true
+	c.mu.Lock()
+	lanes := slices.Clone(c.lanes)
+	c.mu.Unlock()
+	for _, lane := range lanes {
+		if !lane.dispatch {
+			continue
 		}
+		conn, err := c.names.connection(lane.consumer.CachedInfo().Name)
+		if err != nil {
+			c.spec.Logger.Warn("intake: could not observe the Dispatch consumer's connection", "consumer", lane.progress.name, "error", err)
+			continue
+		}
+		connections[conn] = true
 	}
 	var watchers sync.WaitGroup
 	for conn := range connections {

@@ -228,14 +228,22 @@ func (d *durableNames) opened(logical string) (done func()) {
 	}
 }
 
-func (d *durableNames) connection(physical string) *nats.Conn {
+func (d *durableNames) generation(physical string) (jetstream.JetStream, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	open, ok := d.generations[physical]
 	if !ok {
-		return nil
+		return nil, fmt.Errorf("durable consumer %s: %w", physical, nats.ErrConnectionClosed)
 	}
-	return open.Conn()
+	return open, nil
+}
+
+func (d *durableNames) connection(physical string) (*nats.Conn, error) {
+	open, err := d.generation(physical)
+	if err != nil {
+		return nil, err
+	}
+	return open.Conn(), nil
 }
 
 func (d *durableNames) watch(context.Context) error { return nil }
@@ -428,11 +436,11 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 type durableServer struct{ d *durableNames }
 
 func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	js, err := d.on(ctx, physical)
+	open, err := d.generation(physical)
 	if err != nil {
 		return nil, err
 	}
-	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	consumer, err := open.Consumer(ctx, notificationStream, physical)
 	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
 	return consumer, err
 }

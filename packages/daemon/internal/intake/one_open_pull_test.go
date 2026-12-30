@@ -2,7 +2,9 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"strings"
@@ -105,10 +107,22 @@ func (r pullRig) publishOne(t *testing.T, i int) {
 
 func (r pullRig) publishToTheClient(t *testing.T, i int) {
 	t.Helper()
+	r.reachesTheClient(t, func() { r.publishOne(t, i) })
+}
+
+func (r pullRig) reachesTheClient(t *testing.T, send func()) {
+	t.Helper()
 	before := r.conn.Stats().InMsgs
-	r.publishOne(t, i)
+	send()
 	testwait.Eventually(t, "the message in the client", func() bool { return r.conn.Stats().InMsgs > before })
 	if err := r.conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r pullRig) deleteReader(t *testing.T) {
+	t.Helper()
+	if err := r.stream.DeleteConsumer(testwait.Context(t), pullReader); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -554,31 +568,111 @@ func TestAReaderStopsWhileItsConnectionIsAway(t *testing.T) {
 
 func TestAReadersUnexpectedEndIsAnErrorAlsoAfterItsConnectionBroke(t *testing.T) {
 	t.Parallel()
-	for end, act := range map[string]func(*testing.T, pullRig){
-		"its consumer is deleted": func(t *testing.T, r pullRig) {
-			if err := r.stream.DeleteConsumer(testwait.Context(t), pullReader); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"its connection is closed while it is away": func(t *testing.T, r pullRig) {
+	const stopped = pullReader + " stopped unexpectedly"
+	for end, c := range map[string]struct {
+		held bool
+		act  func(*testing.T, pullRig)
+		want string
+	}{
+		"its consumer is deleted": {act: func(t *testing.T, r pullRig) { r.deleteReader(t) }, want: stopped},
+		"its connection is closed while it is away": {act: func(t *testing.T, r pullRig) {
 			r.proxy.Cut()
 			testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
 			r.conn.Close()
-		},
+		}, want: stopped},
+		"its consumer is deleted while its connection is away": {act: func(t *testing.T, r pullRig) {
+			r.proxy.Cut()
+			testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
+			r.deleteReader(t)
+			r.proxy.Restore()
+		}, want: jetstream.ErrConsumerNotFound.Error()},
+		"its connection breaks after the notice of a deletion came in behind a message in hand": {held: true, act: func(t *testing.T, r pullRig) {
+			r.reachesTheClient(t, func() { r.deleteReader(t) })
+			r.breaks(t, 1, r.conn)
+		}, want: jetstream.ErrConsumerNotFound.Error()},
 	} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
 			r := newPullRig(t)
 			asked := r.pulls(t, pullReader)
-			_, ended := r.read(t, r.consumer(t, time.Minute), func(jetstream.Msg) {})
+			entered, release := make(chan struct{}), make(chan struct{})
+			twoAtOnce := readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(2)}}
+			_, ended := r.read(t, twoAtOnce, func(jetstream.Msg) {
+				close(entered)
+				<-release
+			})
 			testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 })
 			r.breaks(t, 1, r.conn)
 			testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() == 2 && r.info(t).NumWaiting > 0 })
-			act(t, r)
+			if c.held {
+				r.publish(t, 1)
+				testwait.Receive(t, "the message", entered)
+			}
+			c.act(t, r)
+			close(release)
 			err := testwait.Receive(t, "the reader's end", ended)
-			if err == nil || !strings.Contains(err.Error(), pullReader+" stopped unexpectedly") {
-				t.Errorf("the reader ended with %v, want that it stopped unexpectedly", err)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("the reader ended with %v, want an error that holds %q", err, c.want)
 			}
 		})
+	}
+}
+
+type closedAtStop struct{ jetstream.Consumer }
+
+func (c closedAtStop) Consume(handle jetstream.MessageHandler, options ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	consuming, err := c.Consumer.Consume(handle, options...)
+	return stopsClosed{consuming}, err
+}
+
+type stopsClosed struct{ jetstream.ConsumeContext }
+
+func (c stopsClosed) Stop() {
+	c.ConsumeContext.Stop()
+	testwait.Holds(10*time.Second, time.Millisecond, func() bool {
+		select {
+		case <-c.Closed():
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func TestAStoppedReaderEndsOnceItsMessageInHandIsHandled(t *testing.T) {
+	t.Parallel()
+	r := newPullRig(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	stop, ended := r.read(t, closedAtStop{r.consumer(t, time.Minute)}, func(jetstream.Msg) {
+		close(entered)
+		<-release
+	})
+	r.publish(t, 1)
+	testwait.Receive(t, "the message", entered)
+	stop()
+	early := testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return len(ended) > 0 })
+	close(release)
+	if err := testwait.Receive(t, "the reader's end", ended); err != nil || early {
+		t.Errorf("the stopped reader ended with %v, before its message was handled: %t; want no error, after it", err, early)
+	}
+}
+
+func TestAReaderOfAClosedFreshConnectionEndsAndOpensNone(t *testing.T) {
+	t.Parallel()
+	r := newPullRig(t)
+	physical := consumernames.FreshName(pullReader)
+	consumer, err := r.js.CreateConsumer(testwait.Context(t), notificationStream, jetstream.ConsumerConfig{Durable: physical, AckPolicy: jetstream.AckExplicitPolicy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := &durableNames{connect: func(context.Context, string) (*nats.Conn, error) {
+		t.Error("the reader opened a new connection")
+		return nil, nats.ErrNoServers
+	}}
+	if _, err := consumeOwn(consumer, names, consumerSpec(&lockedBuffer{}), nil); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Errorf("a reading began with %v, want %v", err, nats.ErrConnectionClosed)
+	}
+	if _, err := lookUpAgain(testwait.Context(t), names, physical, slog.New(slog.DiscardHandler)); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Errorf("the lookup before a new reading ended with %v, want %v", err, nats.ErrConnectionClosed)
 	}
 }

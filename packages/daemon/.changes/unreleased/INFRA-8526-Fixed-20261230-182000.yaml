@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The daemon ends with an error when one of its durable consumers on the NATS hub is deleted while its connection is
+  away, so that its next start opens the consumer again. Before, it ran on, said nothing and got no more events from
+  that consumer. A hub that is starting, and refuses the question whether the consumer is there, no longer ends the
+  daemon: it asks again.
+time: 2026-12-30T18:20:00Z
+custom:
+  Issue: INFRA-8526
