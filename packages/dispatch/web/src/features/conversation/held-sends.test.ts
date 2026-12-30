@@ -50,10 +50,11 @@ import {
   type HeldSends,
   heldSends,
   stoppable,
+  useHeldSend,
 } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
-import { type SentRequest, saveCommentEdit } from "./send-request";
+import { type Address, SendMovedError, type SentRequest, saveCommentEdit } from "./send-request";
 import { useComposerSend } from "./useComposerSend";
 import { type SessionSends, useSessionSends } from "./useSessionSends";
 
@@ -1516,3 +1517,67 @@ test.each(["Retry", "new Send", "prepared Send"] as const)(
     }
   }
 );
+
+test("a moved send keeps one refusal across renders of a new address, and a new refusal of its row makes a new one", async () => {
+  await onFakeClock(async () => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      (sessionID, input, bounds) => {
+        bounds.sent?.({
+          body: input,
+          method: "POST",
+          path: `/api/v1/agents/${sessionID}/messages`,
+        });
+        return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      }
+    );
+    const client = signedIn();
+    const writes = writesOf(client);
+    const held = heldSends(client);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const elsewhere = (): Address => ({
+      anchor: agentSend.anchor,
+      edit: undefined,
+      kind: agentSend.kind,
+      owner: agentSend.owner,
+      replyTo: {
+        actor: { id: "planner-session", kind: "session" },
+        excerpt: "The relay is fixed",
+        id: "message-9",
+        mentions: [],
+        parentKind: "comment",
+      },
+      statement: agentSend.statement,
+    });
+    const refusalOf = (send: HeldSend | undefined) =>
+      send?.status === "refused" ? send.refusal : undefined;
+    const stopAgain = async () => {
+      await pastTheDeadline();
+      held.stop(agentKey);
+      await settle();
+      jest.advanceTimersByTime(60_000);
+      await settle();
+    };
+    try {
+      held.send(agentKey, agentSend);
+      await stopAgain();
+      const before = renderHook(() => useHeldSend(agentKey, elsewhere()), { wrapper });
+      const first = refusalOf(before.result.current);
+      before.rerender();
+      const second = refusalOf(before.result.current);
+      before.unmount();
+      expect(first).toBeInstanceOf(SendMovedError);
+      expect(second).toBe(first);
+      writes.retry(held.get(agentKey)?.id ?? 0);
+      await stopAgain();
+      const after = renderHook(() => useHeldSend(agentKey, elsewhere()), { wrapper });
+      const third = refusalOf(after.result.current);
+      after.unmount();
+      expect(third).toBeInstanceOf(SendMovedError);
+      expect(third).not.toBe(first);
+    } finally {
+      createAgentMessage.mockRestore();
+      writes.clear();
+    }
+  });
+});
