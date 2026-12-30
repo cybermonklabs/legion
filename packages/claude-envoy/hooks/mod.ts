@@ -925,7 +925,7 @@ function createLink(): SessionLink {
       const requested = writer.stepBegins()
       let isOpen = true
       void sleep(UNSENT_STEP_MS).then((isOver) => {
-        if (isOver && isOpen) requested()
+        if (isOver && isOpen && requested === undefined) return
       })
       return {
         requested,
