@@ -234,8 +234,8 @@ func TestACloseThatAnInstallRefusesNamesTheContentItReadLast(t *testing.T) {
 	database := storetest.Open(t)
 	id := createDocument(t, database, "# First")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: id, entered: make(chan struct{}), release: make(chan struct{})}
-	testcleanup.Add(t, appends.let)
 	service := newShutdownTestService(t, database, appends)
+	testcleanup.Add(t, appends.let)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, id, "A paragraph.\n\n:::callout{#c1}\n- An item.\n:::\n")
