@@ -517,6 +517,7 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
     const digest = /^([0-9a-f]{64})\.json$/.exec(name)?.[1]
     if (digest === undefined) continue
     const sent = await readKeptFile(join(sentDirectory, name), asSent)
+    if (sent === undefined) throw new Error(`${name} is damaged`)
     for (const [index, entry] of (sent ?? []).entries()) {
       const fields = record(entry)
       const at = fields?.["at"]
