@@ -1447,7 +1447,8 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 A process whose roles include `worker` and that runs with `DISPATCH_MIGRATE_STEP=off` is sure to serve every caller from a shared pool of 9 on, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1: an index migration that it builds in the background keeps two connections until the meaning graph builds that it waits for end.
-With fewer, it starts and logs a warning that names both numbers.
+With fewer, it starts and logs one WARN line, `msg="dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds"`, with `shared_pool`, `needed` and `remedy`.
+Those builds can take hours.
 Give it that many, or run its migrations as a [step of their own](#migrations).
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
@@ -1458,10 +1459,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 135 | 45 |
-| `api,worker` or `all` | 140 | 48 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 144 | 52 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, two for the search upkeep's and two for the embedding queue's.
 
 ### Delivery-rank cutover
 
