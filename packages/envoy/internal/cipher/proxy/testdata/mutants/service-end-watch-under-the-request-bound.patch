@@ -1,0 +1,14 @@
+# service-end-watch-under-the-request-bound: a watch read has the 25 seconds of a request's grant reads, so one stalled read hides the end from the grant's calls
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_answers
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -485,7 +485,7 @@
+ 
+ // watchReads is the context of one watch read of a grant: ctx, ended watchReadBound after now.
+ func (s *Server) watchReads(ctx context.Context) (context.Context, context.CancelFunc) {
+-	return context.WithTimeout(ctx, s.watchBound)
++	return s.grantReads(ctx)
+ }
+ 
+ // publishCarried makes reading g's latest, checks each call that depends on g and was admitted before

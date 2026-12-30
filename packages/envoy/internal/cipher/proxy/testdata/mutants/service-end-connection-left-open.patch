@@ -1,0 +1,15 @@
+# service-end-connection-left-open: nothing closes the connection of an ended call under its TLS close
+# package: ./internal/cipher/proxy/
+# must fail: TestTheEndOfAnOpenCallClosesItsConnectionUnderTheTLSClose
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_answers
+--- a/packages/envoy/internal/cipher/proxy/conn.go
++++ b/packages/envoy/internal/cipher/proxy/conn.go
+@@ -200,7 +200,7 @@
+ 		left = true
+ 		c.calls--
+ 		c.cut = c.cut || cut
+-		if c.cut && c.calls == 0 {
++		if false && c.cut && c.calls == 0 {
+ 			s.clock.AfterFunc(watchCloseBound, c.closeUnused)
+ 		}
+ 	}

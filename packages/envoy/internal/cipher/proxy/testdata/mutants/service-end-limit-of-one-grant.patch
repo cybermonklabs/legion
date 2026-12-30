@@ -1,0 +1,14 @@
+# service-end-limit-of-one-grant: a call that depends on two grants keeps the lost-contact limit of its connection's grant alone
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallThatLostContactEndsByItsOwnLastGoodReading/the_first_of_its_two_grants_to_lose_contact
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -175,7 +175,7 @@
+ // contactEnds is when the call has been limit without a good reading of a grant it depends on.
+ func (c *carriedCall) contactEnds(limit time.Duration) time.Time {
+ 	first := c.presented.good
+-	if c.handled.good.Before(first) {
++	if false && c.handled.good.Before(first) {
+ 		first = c.handled.good
+ 	}
+ 	return first.Add(limit)

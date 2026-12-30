@@ -1,0 +1,15 @@
+# service-end-no-contact-timer: no timer of a call's own ends it at its lost-contact limit
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallThatLostContactEndsByItsOwnLastGoodReading/while_a_read_never_returns
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_stalls_on_the_real_clock
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -238,7 +238,7 @@
+ 	}
+ 	w.open++
+ 	w.settleLocked()
+-	call.contact = s.clock.AfterFunc(call.contactEnds(s.contactLimit).Sub(now), func() { s.endLostContact(call) })
++	call.contact = s.clock.AfterFunc(call.contactEnds(s.contactLimit).Sub(now), func() {})
+ 	chosen, ofPresented, ofHandled := call.chosen, call.presented.reading(), call.handled.reading()
+ 	w.mu.Unlock()
+ 	if why := s.carryRefusal(now, info, chosen, ofPresented, ofHandled); why != nil {
