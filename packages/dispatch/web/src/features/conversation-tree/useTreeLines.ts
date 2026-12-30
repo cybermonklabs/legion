@@ -133,7 +133,10 @@ export function useTreeLines({
       if (onlyAKind(line.text) && line.stored === undefined) return;
       /** A check the server refuses for want of its negative control is not sent at all: the line
           keeps the words, and says what it still needs. */
-      if (needsFailsWhen(line)) return;
+      if (needsFailsWhen(line)) {
+        if (line.tried !== true) patch(key, { tried: true });
+        return;
+      }
       if (flying.current.has(key)) {
         again.current.add(key);
         return;
