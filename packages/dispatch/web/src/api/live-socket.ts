@@ -228,7 +228,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
-        return sub.seq !== null && sub.revs !== null && sub.refusal === null
+        return sub.seq !== null && sub.revs !== null && sub.refusal !== undefined
           ? {
               type: "subscribe",
               sub: sub.id,
