@@ -282,8 +282,44 @@ func TestAnOwnerThatIsBackAfterTheBatchAskedForItIsRepairedByItsOwnEntry(t *test
 	}
 }
 
+func commitOnceTheBatchHasWritten(t *testing.T, ctx context.Context, db *Store, repair *meaningVectorOwnerRepair, remover pgx.Tx) {
+	t.Helper()
+	missing, writes := len(repair.differ), 0
+	removerPID := remover.Conn().PgConn().PID()
+	readerSQL(t, remover, `set local lock_timeout = '0'`)
+	var repairPID uint32
+	removed := make(chan error, 1)
+	pool := tracedPool(t, db, func(sql string) {
+		if strings.Contains(sql, writeOfACopy) {
+			writes++
+		}
+		if !strings.Contains(sql, endOfARepair) {
+			return
+		}
+		go func() { removed <- remover.Commit(ctx) }()
+		if err, early := awaitBlockedBy(t, db, repairPID, removerPID, removed); early {
+			t.Errorf("the removal committed while the batch held the owner's key, want it to wait for the batch")
+			removed <- err
+		}
+	})
+	if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&repairPID); err != nil {
+		t.Fatal(err)
+	}
+	repairs := meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: time.Minute, turn: time.Minute}
+	if done, err := repairs.takeTurn(ctx, repair, time.Now().Add(time.Minute)); err != nil || !done {
+		t.Fatalf("the turn ends with done = %t, %v; want it done", done, err)
+	}
+	if writes != missing {
+		t.Fatalf("control: the batch wrote %d copies before the removal committed, want all %d", writes, missing)
+	}
+	if err := testwait.Receive(t, "the removal beside the batch", removed); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 	t.Parallel()
+	const beforeTheBatch, afterTheBatch, onceItHasWritten = "committed before the batch", "open during the batch", "committed once the batch has written"
 	const comment = `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`
 	const message = `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`
 	for _, owner := range []struct{ name, kind, key, make, remove string }{
@@ -296,8 +332,8 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 		{"an ask", "ask_part", "ask/" + repairedDocument, `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, `delete from asks where id = '` + repairedDocument + `'`},
 		{"an issue", "issue", "LABL-9", `insert into issues (key, project_key, number, title, created_by, rank) select 'LABL-9', 'LABL', 9, 'Issue ' || $1::text, '{"kind":"user","id":"alice"}', '00000009'`, `delete from issues where key = 'LABL-9'`},
 	} {
-		for _, open := range []bool{false, true} {
-			t.Run(owner.name+map[bool]string{false: ", committed before the batch", true: ", open during the batch"}[open], func(t *testing.T) {
+		for _, order := range []string{beforeTheBatch, afterTheBatch, onceItHasWritten} {
+			t.Run(owner.name+", "+order, func(t *testing.T) {
 				t.Parallel()
 				db := openLabelTestStore(t)
 				ctx := testwait.Context(t)
@@ -322,21 +358,25 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 				}
 				defer func() { _ = remover.Rollback(context.WithoutCancel(ctx)) }()
 				readerSQL(t, remover, owner.remove)
-				if !open {
-					if err := remover.Commit(ctx); err != nil {
-						t.Fatal(err)
-					}
-				}
-				finishTurn(t, ctx, db, repair)
 				copies := func() int {
 					return repairCount(t, db, `select count(*) from meaning_vectors where kind = $1`, owner.kind)
 				}
-				if open {
+				switch order {
+				case beforeTheBatch:
 					if err := remover.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
-				} else if back := copies(); back != 0 {
-					t.Errorf("after the turn the deleted owner has %d copies, want none", back)
+					finishTurn(t, ctx, db, repair)
+					if back := copies(); back != 0 {
+						t.Errorf("after the turn the deleted owner has %d copies, want none", back)
+					}
+				case afterTheBatch:
+					finishTurn(t, ctx, db, repair)
+					if err := remover.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+				case onceItHasWritten:
+					commitOnceTheBatchHasWritten(t, ctx, db, repair, remover)
 				}
 				if sources := repairCount(t, db, `select count(*) from embeddings where kind = $1`, owner.kind); sources != len(windows) {
 					t.Fatalf("control: the deletion leaves %d sources, want all %d, from which a copy could come back", sources, len(windows))
