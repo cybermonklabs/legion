@@ -70,7 +70,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
+	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	at := time.Now().UTC()
@@ -122,7 +122,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if st.owner.IssueKey == nil {
 			versionEvent.ArtifactID = &room
 		}
-		if err := st.appendEvents(ctx, []model.Event{versionEvent}, map[int][]*graphstore.Uncaused{0: {&result.blocks}}); err != nil {
+		if err := st.appendEvents(ctx, settlementEvent{event: versionEvent, facts: []*graphstore.Uncaused{&result.blocks}}); err != nil {
 			return settleDone, st.abandon(err)
 		}
 		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
@@ -137,20 +137,13 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	caused, err := st.reconciliation.causedByEvent(st.reconciliation.events)
-	if err != nil {
-		return settleDone, st.abandon(err)
-	}
 	if reindexed {
-		last := len(st.reconciliation.events) - 1
-		if caused == nil {
-			caused = map[int][]*graphstore.Uncaused{}
-		}
+		last := &st.reconciliation.events[len(st.reconciliation.events)-1]
 		for index := range cited {
-			caused[last] = append(caused[last], &cited[index])
+			last.causes(&cited[index])
 		}
 	}
-	if err := st.appendEvents(ctx, st.reconciliation.events, caused); err != nil {
+	if err := st.appendEvents(ctx, st.reconciliation.events...); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if reindexed {
