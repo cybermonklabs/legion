@@ -73,7 +73,7 @@ func agentModels(env settingValues) (*changeplan.Writer, *going.Answerer, bool) 
 	}
 	group := writing.CommandBarModel
 	pacer := modelpace.New(modelpace.Config{Quotas: barQuotas(writing.DeploymentQuotas, group, agentQuotaShare)})
-	answerer, writer, err := newAnswerer(group, pacer, goingagent.CheckedModel)
+	answerer, writer, err := newAnswerer(group, pacer)
 	switch {
 	case err != nil:
 		slog.Error("dispatch: the agent's model", "error", err)

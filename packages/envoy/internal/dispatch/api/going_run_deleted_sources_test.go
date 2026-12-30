@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -416,12 +415,12 @@ func TestAModelIsTriedAgainOnlyWhileThePersonSeesTheSources(t *testing.T) {
 						Kind: kind, BaseURL: provider.URL, Token: func(context.Context) (string, error) { return goingModelBearer, nil },
 					}}
 				}
-				answerer, err := going.NewAnswerer(going.AnswererConfig{Model: goingagent.CheckedModel(served(agentloop.OpenAIChat))})
+				answerer, err := going.NewAnswerer(going.AnswererConfig{Model: served(agentloop.OpenAIChat)})
 				if err != nil {
 					t.Fatal(err)
 				}
 				w.server.deps.Decider = &Decider{timeout: 5 * time.Second, model: served(agentloop.SystemOne)}
-				run.agent.Writer = &changeplan.Writer{Model: goingagent.CheckedModel(served(agentloop.OpenAIChat))}
+				run.agent.Writer = &changeplan.Writer{Model: served(agentloop.OpenAIChat)}
 				run.agent.Proser = answerer
 				ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 				defer stop()

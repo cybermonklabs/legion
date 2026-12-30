@@ -307,15 +307,13 @@ func (w *Work) checked(ctx context.Context, words []string, write func(context.C
 	if err := check.run(ctx); err != nil {
 		return "", err
 	}
-	written, tokens, err := write(context.WithValue(ctx, grantKey{}, check))
+	written, tokens, err := write(agentloop.WithGate(ctx, check.run))
 	w.tokens += tokens
 	if refusal := check.refused(); refusal != nil {
 		return "", refusal
 	}
 	return written, err
 }
-
-type grantKey struct{}
 
 type grantCheck struct {
 	w       *Work
@@ -345,30 +343,4 @@ func (c *grantCheck) refused() *agentwire.Error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.refusal
-}
-
-// CheckedModel wraps a model so that each request it sends first asks the server whether the
-// person of the run that sends it may still be served. The check runs as the model reads its
-// token, which is after the pacer granted the call and right before the request, so a person who
-// lost access while the call waited for its quota gets no model call: the request is not sent, and
-// the run's Write answers the server's refusal. A request made outside a run's Write is sent as it
-// is.
-func CheckedModel(model agentloop.Model) agentloop.Model {
-	read := model.Endpoint.Token
-	if read == nil {
-		return model
-	}
-	model.Endpoint.Token = func(ctx context.Context) (string, error) {
-		token, err := read(ctx)
-		if err != nil {
-			return "", err
-		}
-		if check, set := ctx.Value(grantKey{}).(*grantCheck); set {
-			if err := check.run(ctx); err != nil {
-				return "", err
-			}
-		}
-		return token, nil
-	}
-	return model
 }
