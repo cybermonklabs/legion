@@ -138,6 +138,21 @@ func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
 	if _, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err != nil {
 		t.Fatalf("a gate whose profile the broker serves = %v; want a writer", err)
 	}
+	asked := make(chan struct{}, 1)
+	resume := rig.StopAnswering(func(w http.ResponseWriter) {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	go func() {
+		<-asked
+		resume()
+	}()
+	if _, err := newMergeWindowLabels(t.Context(), rigBroker(t, rig), brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err != nil {
+		t.Fatalf("a gate whose broker answers only after the first ask = %v; want a writer", err)
+	}
 	rig.Refuse(brokertokens.GITHUB_MERGE_WINDOW_LABEL, "requester-not-listed")
 	if _, err := newMergeWindowLabels(t.Context(), rigBroker(t, rig), brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
 		!strings.Contains(err.Error(), brokertokens.GITHUB_MERGE_WINDOW_LABEL) || !strings.Contains(err.Error(), "requester-not-listed") {

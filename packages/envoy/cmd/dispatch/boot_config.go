@@ -25,6 +25,7 @@ type bootConfig struct {
 	EnvoyURL                   string
 	NATSDisabled               bool
 	NATSCredential             natscred.Credential
+	NATSSeedRead               bool
 	NATSReplicas               int
 	MachineID                  string
 	SettleDelay                time.Duration

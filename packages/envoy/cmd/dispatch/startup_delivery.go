@@ -140,11 +140,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 
 func (state *startupState) connectIntake(extra ...bus.ConnectOption) func(name string) (*bus.Client, error) {
 	return func(name string) (*bus.Client, error) {
-		options, err := dispatchClientOptions(state.boot, state.env, name)
-		if err != nil {
-			return nil, err
-		}
-		return bus.Connect(state.envoyConfig.Envoy.NatsURLs, append(append(options, extra...), state.natsTries.After(state.natsClient))...)
+		return state.connectNATS(name, append(extra, state.natsTries.After(state.natsClient))...)
 	}
 }
 
