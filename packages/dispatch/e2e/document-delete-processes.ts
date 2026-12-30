@@ -60,7 +60,8 @@ async function settlementsInFlight(): Promise<number> {
   return Number(
     await sql(
       `select count(*) from pg_stat_activity
-       where datname = current_database() and application_name = '${SETTLEMENT_APPLICATION_NAME}'`
+       where datname = current_database()
+         and split_part(application_name, ' ', 1) = '${SETTLEMENT_APPLICATION_NAME}'`
     )
   );
 }
