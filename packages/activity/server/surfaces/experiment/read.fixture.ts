@@ -165,6 +165,8 @@ export interface StoredRecord {
   reason?: string | null;
   failure?: "read" | "answer" | null;
   answerReason?: string | null;
+  /** The ID a `read` failure asked for; `recordExperiment` by default. */
+  failedRecord?: string | null;
 }
 
 /** Stores a record of `forest-exp-a`, read at `day.to + hour`, with the given parts replaced. */
@@ -181,6 +183,7 @@ export function recordStored(model: Model, record: StoredRecord = {}) {
     reason = null,
     failure = null,
     answerReason = failure === "answer" ? reason : null,
+    failedRecord = failure === "read" ? recordExperiment : null,
   } = record;
   model.db.run("INSERT OR REPLACE INTO experiment_record_runs VALUES (?, ?, ?, ?, ?)", [
     experiment,
@@ -200,9 +203,9 @@ export function recordStored(model: Model, record: StoredRecord = {}) {
       ]);
   model.db.run(
     `INSERT OR REPLACE INTO experiment_record_status
-       (experiment, observed_at, failed_at, reason, failure, answer_reason)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [experiment, observedAt, failedAt, reason, failure, answerReason]
+       (experiment, observed_at, failed_at, reason, failure, answer_reason, failed_record)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [experiment, observedAt, failedAt, reason, failure, answerReason, failedRecord]
   );
 }
 

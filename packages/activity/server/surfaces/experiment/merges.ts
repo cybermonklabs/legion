@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Buffer } from "node:buffer";
 import { type SurfacePreparation, type SurfaceStepContext, surfacePreparation } from "../../model";
+import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
 import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
 import type { Experiment, MergeKind } from "./contract";
 import {
@@ -46,9 +47,6 @@ export type ExperimentId =
   | { experimentId: string; reason: null }
   | { experimentId: null; reason: string };
 
-/** The published experiment membership rows, as `experimentIdOf` reads them unless told otherwise. */
-export const publishedExperimentMembers = "SELECT * FROM experiment_memberships";
-
 /**
  * The experiment membership rows a refresh step reads at prepare time: the generation's own, so an
  * experiment new in this refresh is read in it, or the published rows where the caller gives none.
@@ -69,7 +67,7 @@ export const generationMembers = (generation: SurfaceStepContext["generation"]) 
 export function experimentIdOf(
   db: Database,
   id: string,
-  members = publishedExperimentMembers
+  members: ExperimentMembers = publishedExperimentMembers
 ): ExperimentId {
   const sessions = db
     .query<{ sessions: number; launched: number | null }, [string]>(

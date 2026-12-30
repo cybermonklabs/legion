@@ -6,6 +6,7 @@ import {
   surfacePreparation,
   type WriteGeneration,
 } from "../../model";
+import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
 import { iso } from "../../selection";
 import {
   experimentOf,
@@ -14,7 +15,7 @@ import {
   recordInWindow,
 } from "../../sources/mlflow";
 import type { Experiment } from "./contract";
-import { experimentIdOf, generationMembers, publishedExperimentMembers } from "./merges";
+import { experimentIdOf, generationMembers } from "./merges";
 
 /**
  * The model's copy of the record each experiment keeps of itself in MLflow, read whole for every
@@ -33,7 +34,8 @@ import { experimentIdOf, generationMembers, publishedExperimentMembers } from ".
  * `experiment_record_status` holds `observed_at`, the time of the last good read, which the run
  * and its readings come from; `answer_reason`, why that read's record is unknown when MLflow's
  * own answer was the cause (an `answer` failure), null when it gave the readings; and the last
- * failure: `failed_at`, `reason` and `failure`. A `read` failure (no credential, a refusal, an
+ * failure: `failed_at`, `reason`, `failure` and, for a `read` failure, `failed_record`, the ID the
+ * failed read asked MLflow for. A `read` failure (no credential, a refusal, an
  * answer the reader cannot use, or a read the refresh's time ended) leaves the run, its readings,
  * `observed_at` and `answer_reason` as they are, so the last good record stays; it stores the run
  * it names only where no run is stored. An `answer` failure is a good read: it replaces the
@@ -56,6 +58,7 @@ export const recordMigrations: readonly Migration[] = [
       CREATE TABLE experiment_record_status (
         experiment TEXT NOT NULL, observed_at INTEGER, failed_at INTEGER, reason TEXT,
         failure TEXT CHECK (failure IS NULL OR failure IN ('read', 'answer')), answer_reason TEXT,
+        failed_record TEXT,
         PRIMARY KEY (experiment)
       ) WITHOUT ROWID, STRICT;
     `,
@@ -92,7 +95,7 @@ export type RecordExperiment = { record: string; reason: null } | { record: null
 export function recordExperimentOf(
   db: Database,
   experiment: string,
-  members = publishedExperimentMembers
+  members: ExperimentMembers = publishedExperimentMembers
 ): RecordExperiment {
   const launched = experimentIdOf(db, experiment, members);
   if (launched.experimentId !== null) return { record: launched.experimentId, reason: null };
@@ -138,7 +141,7 @@ async function readOne(
  * read in turn; a read that fails or never finishes goes to the back too, so it cannot keep the
  * others waiting.
  */
-function readQueue(db: Database, members: string): Asked[] {
+function readQueue(db: Database, members: ExperimentMembers): Asked[] {
   const lastOf = db.query<{ tried: number | null; read: number | null }, [string]>(
     `SELECT max(coalesce(observed_at, failed_at), coalesce(failed_at, observed_at)) AS tried,
        observed_at AS read
@@ -191,25 +194,30 @@ function writeRecords(db: Database, results: readonly Result[], observedAt: numb
   const dropReadings = db.query("DELETE FROM experiment_record_readings WHERE experiment = ?");
   const putReading = db.query("INSERT INTO experiment_record_readings VALUES (?, ?, ?, ?, ?)");
   const putStatus = db.query(
-    `INSERT INTO experiment_record_status VALUES (?1, ?2, NULL, ?3, ?4, ?3)
-     ON CONFLICT (experiment) DO UPDATE
-       SET observed_at = ?2, failed_at = NULL, reason = ?3, failure = ?4, answer_reason = ?3`
+    `INSERT INTO experiment_record_status
+       (experiment, observed_at, failed_at, reason, failure, answer_reason, failed_record)
+     VALUES (?1, ?2, NULL, ?3, ?4, ?3, NULL)
+     ON CONFLICT (experiment) DO UPDATE SET observed_at = ?2, failed_at = NULL, reason = ?3,
+       failure = ?4, answer_reason = ?3, failed_record = NULL`
   );
   const keepRecord = db.query(
-    `INSERT INTO experiment_record_status VALUES (?1, NULL, ?2, ?3, 'read', NULL)
-     ON CONFLICT (experiment) DO UPDATE SET failed_at = ?2, reason = ?3, failure = 'read'`
+    `INSERT INTO experiment_record_status
+       (experiment, observed_at, failed_at, reason, failure, answer_reason, failed_record)
+     VALUES (?1, NULL, ?2, ?3, 'read', NULL, ?4)
+     ON CONFLICT (experiment) DO UPDATE
+       SET failed_at = ?2, reason = ?3, failure = 'read', failed_record = ?4`
   );
   for (const result of results)
     for (const experiment of result.experiments) {
       const { answer } = result;
       if (answer === null) {
-        keepRecord.run(experiment, observedAt, result.reason);
+        keepRecord.run(experiment, observedAt, result.reason, result.record);
         continue;
       }
       if (answer.state === "unknown" && answer.failure === "read") {
         if (answer.runId !== null)
           nameRun.run(experiment, result.record, answer.runId, answer.runName, answer.repository);
-        keepRecord.run(experiment, observedAt, answer.reason);
+        keepRecord.run(experiment, observedAt, answer.reason, result.record);
         continue;
       }
       putRun.run(experiment, result.record, answer.runId, answer.runName, answer.repository);
@@ -316,6 +324,8 @@ interface StatusRow {
   reason: string | null;
   failure: "read" | "answer" | null;
   answerReason: string | null;
+  /** The ID a `read` failure asked MLflow for. */
+  failedRecord: string | null;
 }
 
 const neverRead = "its record is not read yet";
@@ -344,7 +354,8 @@ export function readExperimentRecord(
      FROM experiment_record_runs WHERE experiment = ?`
   );
   const statusOf = db.query<StatusRow, [string]>(
-    `SELECT observed_at AS observedAt, reason, failure, answer_reason AS answerReason
+    `SELECT observed_at AS observedAt, reason, failure, answer_reason AS answerReason,
+       failed_record AS failedRecord
      FROM experiment_record_status WHERE experiment = ?`
   );
   // The window's readings and the newest one before it, which the reason names.
@@ -380,10 +391,10 @@ export function readExperimentRecord(
     const run = runOf.get(experiment) ?? null;
     const resolved = recordExperimentOf(db, experiment);
     const record = run?.recordExperiment ?? resolved.record;
-    // Every selected experiment's failed read is noted, named by the ID that read tried, also
-    // when another experiment's entry shows the record.
+    // Every selected experiment's failed read is noted, named by the ID that read asked MLflow
+    // for, also when another experiment's entry shows the record.
     if (status?.failure === "read" && status.reason !== null)
-      notCurrent.push(`${resolved.record ?? record ?? experiment}: ${status.reason}`);
+      notCurrent.push(`${status.failedRecord ?? record ?? experiment}: ${status.reason}`);
     const key = record ?? `\u0000${experiment}`;
     const held = chosen.get(key);
     if (!held || readOf(status) > readOf(held.status))
@@ -395,12 +406,15 @@ export function readExperimentRecord(
         recordExperiment: record ?? experiment,
       });
   }
+  // Each run's reason as the whole record's reason names it: an experiment that keeps no record
+  // has a reason that names it already, and any other is named before its reason.
+  const selfNamed = new Map<RecordRun, string>();
   for (const { experiment, status, run, resolved, recordExperiment } of chosen.values()) {
     if (!status) {
-      // An experiment that keeps no record has a reason that names it already.
-      notCurrent.push(resolved.reason ?? `${recordExperiment}: ${neverRead}`);
+      const line = resolved.reason ?? `${recordExperiment}: ${neverRead}`;
+      notCurrent.push(line);
       const reason = resolved.reason ?? neverRead;
-      runs.push({
+      const entry = {
         experiment: recordExperiment,
         runId: null,
         runName: null,
@@ -408,13 +422,15 @@ export function readExperimentRecord(
         readings: [],
         reason,
         version: null,
-      });
+      };
+      runs.push(entry);
+      selfNamed.set(entry, line);
       continue;
     }
     if (status.observedAt !== null)
       observedAt =
         observedAt === null ? status.observedAt : Math.min(observedAt, status.observedAt);
-    const named = {
+    const ofRun = {
       runId: run?.runId ?? null,
       runName: run?.runName ?? null,
       repository: run?.repository ?? null,
@@ -426,15 +442,15 @@ export function readExperimentRecord(
         ? {
             experiment: recordExperiment,
             state: "read",
-            runId: named.runId ?? "",
-            runName: named.runName ?? "",
-            repository: named.repository,
+            runId: ofRun.runId ?? "",
+            runName: ofRun.runName ?? "",
+            repository: ofRun.repository,
             readings: storedReadings(readingsOf.all(experiment, from, to)),
           }
         : {
             experiment: recordExperiment,
             state: "unknown",
-            ...named,
+            ...ofRun,
             reason: answered ?? status.reason ?? neverRead,
             failure: answered === null ? "read" : "answer",
           };
@@ -445,7 +461,7 @@ export function readExperimentRecord(
     if (pastRead) notCurrent.push(`${recordExperiment}'s record was last read at ${iso(readAt)}`);
     runs.push({
       experiment: recordExperiment,
-      ...named,
+      ...ofRun,
       readings: shown.readings.map((reading) => ({
         at: iso(reading.at),
         step: reading.step,
@@ -472,7 +488,11 @@ export function readExperimentRecord(
           ? null
           : runs.length === 1
             ? (runs[0]?.reason ?? null)
-            : [...new Set(runs.map((run) => `${run.experiment}: ${run.reason}`))].join("; "),
+            : [
+                ...new Set(
+                  runs.map((run) => selfNamed.get(run) ?? `${run.experiment}: ${run.reason}`)
+                ),
+              ].join("; "),
     },
     source: {
       observedAt: observedAt === null ? null : iso(observedAt),

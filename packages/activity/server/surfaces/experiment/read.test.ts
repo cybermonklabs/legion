@@ -2062,11 +2062,11 @@ describe("the experiment's own record", () => {
     });
     const { record, sources } = read(model);
     expect(record.runs[0]?.readings).toHaveLength(2);
-    // The notice names the ID the failed read tried: the launcher experiment's own.
+    // The notice names the ID the failed read asked for: the fixture's record ID.
     expect(sources.record).toEqual({
       observedAt: iso(day.to + hour),
       version: "2026-12-26T18:30:00.000Z",
-      reason: `forest-exp-a: ${refused}`,
+      reason: `a-run: ${refused}`,
     });
   });
 

@@ -67,10 +67,10 @@ export interface SurfaceStepContext {
     experimentHosts(): readonly string[];
     hasExperimentMembers(): boolean;
     /**
-     * A SELECT of the generation's experiment membership rows, with the read model's columns;
-     * absent where a caller gives no generation of its own, so the published rows serve.
+     * The generation's experiment membership rows; absent where a caller gives no generation of
+     * its own, so the published rows (`publishedExperimentMembers`) serve.
      */
-    experimentMemberships?(): string;
+    experimentMemberships?(): ExperimentMembers;
     /**
      * The projects whose Dispatch rows the store shows at this refresh, as the core's read found
      * them; null or absent when the core's source shows every project's rows. A step that keeps
@@ -91,6 +91,15 @@ export interface SurfaceStepContext {
 }
 
 /**
+ * A SELECT of experiment membership rows with every column of the read model's table. Only the
+ * core makes one, so a step cannot pass a query of its own.
+ */
+export type ExperimentMembers = string & { readonly experimentMembers: true };
+/** The published experiment membership rows. */
+export const publishedExperimentMembers =
+  "SELECT * FROM experiment_memberships" as ExperimentMembers;
+
+/**
  * Keeps the core table names out of surface steps. `visibility` names the table of the projects
  * the core's read found visible, or is null when the core's source shows every project's rows.
  */
@@ -106,7 +115,7 @@ export function surfaceGenerationRead(
         .all()
         .map(({ host }) => host),
     hasExperimentMembers: () => db.query(`SELECT 1 FROM ${memberships} LIMIT 1`).get() !== null,
-    experimentMemberships: () => `SELECT * FROM ${memberships}`,
+    experimentMemberships: () => `SELECT * FROM ${memberships}` as ExperimentMembers,
     visibleProjects: () =>
       visibility === null
         ? null
