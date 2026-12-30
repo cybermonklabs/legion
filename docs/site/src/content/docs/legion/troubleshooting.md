@@ -662,7 +662,11 @@ In either case, the daemon acknowledges the message, applies nothing and writes 
 It logs the warning `intake: a Dispatch event that Dispatch does not store was dropped`.
 The fields are `event_id` (the envelope's id), `issue` and `project` (the subject's owner; the other is empty),
 `seq` (the sequence the delivered payload claims), `subject`, `stream_seq` and `delivery_seq`.
+The issue worker's line has no `project`.
 The line's `dispatch_answer` is `[]` for an issue-feed miss, or says the global log's first id is higher.
+On the issue worker's line it is `[]`, or `<type> at revision <seq>` where Dispatch stores that id
+at another sequence or of another type than the notification names; such an event is not stored for
+that notification either.
 An `event_id` that is not `dispatch-<n>` names no event, so the daemon drops it without a read.
 That warning has `reason` instead of `dispatch_answer`.
 
@@ -2452,9 +2456,15 @@ of the message's deliveries (`delivered`), and the message's `subject` and `stre
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
 the step that failed.
 
-An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
-`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
-`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+An event of an issue goes to the daemon's issue worker. When the worker cannot settle the event, the
+warning is `intake: the issue worker could not settle the notification`, with `event_id` and the same
+`error`, `retry_in`, `delivered`, `subject` and `stream_seq`. The event comes again after the same
+delays, and the intake gives it up at the same bound. A hand-off that the worker refuses because it
+is full comes again after one second, with no such warning.
+While Dispatch's workflow of the issue is behind the event, the worker reads the event by id only
+once the event has waited two seconds of these delays, from its third delivery. An event that
+Dispatch does not store under the issue, or stores at another sequence or of another type, is
+dropped ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)).
 
 A Dispatch event that the issue worker does not take, such as one of a project, takes these four
 steps before every other step, for its read-back
@@ -2580,6 +2590,10 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
    the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
+   A replay of an issue event goes to the issue worker, as its delivery did, and reads the event by
+   id once. It returns `applied` once the worker settles the event, and `no fact` where Dispatch does
+   not store the event. While Dispatch's workflow of the issue is still behind the event, it returns
+   `failed`, and the record stays open.
    `failed` leaves the record open with its error. A replay from the retired GitHub consumer
    fails with an unsupported durable subject.
    One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts
