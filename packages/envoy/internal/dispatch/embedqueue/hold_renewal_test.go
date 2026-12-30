@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -279,13 +278,14 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 }
 
 // A queue write whose rows hold a window that another transaction holds, by its document's owner
-// lock and its upkeep slot as a block-index pass does, or by the slot alone, leaves that window
-// queued and commits the other rows at once. So it never holds one item while it waits for another.
+// lock alone or by its upkeep slot alone, leaves that window queued and commits the other rows at
+// once. So it never holds one item while it waits for another.
 func TestAQueueWriteLeavesAHeldWindow(t *testing.T) {
-	for _, owner := range []bool{true, false} {
-		t.Run(fmt.Sprintf("owner held=%t", owner), func(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
 			t.Parallel()
-			queueWriteBesideAHeldWindow(t, owner)
+			queueWriteBesideAHeldWindow(t, held == "owner")
 		})
 	}
 }
@@ -328,8 +328,9 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 		if err := store.LockOwners(ctx, pass, store.IssueOwner("WOWN-1")); err != nil {
 			t.Fatalf("hold WOWN-1's owner lock: %v", err)
 		}
+	} else {
+		storetest.HoldUpkeepSlot(t, pass, "document_block", document)
 	}
-	storetest.HoldUpkeepSlot(t, pass, "document_block", document)
 
 	writing := storetest.SingleConnection(t, database)
 	connection, err := writing.Pool.Acquire(ctx)
@@ -457,10 +458,11 @@ func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 // never holds one window while it waits for another behind a write. It repairs the windows it took
 // and leaves a held one to a later recount.
 func TestTheRecountLeavesAHeldWindow(t *testing.T) {
-	for _, owner := range []bool{true, false} {
-		t.Run(fmt.Sprintf("owner held=%t", owner), func(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
 			t.Parallel()
-			recountBesideAHeldWindow(t, owner)
+			recountBesideAHeldWindow(t, held == "owner")
 		})
 	}
 }
@@ -502,8 +504,9 @@ func recountBesideAHeldWindow(t *testing.T, owner bool) {
 		if err := store.LockOwners(ctx, pass, store.IssueOwner("RWIN-2")); err != nil {
 			t.Fatalf("hold RWIN-2's owner lock: %v", err)
 		}
+	} else {
+		storetest.HoldUpkeepSlot(t, pass, "document_block", heldDocument)
 	}
-	storetest.HoldUpkeepSlot(t, pass, "document_block", heldDocument)
 
 	writing := storetest.SingleConnection(t, database)
 	connection, err := writing.Pool.Acquire(ctx)

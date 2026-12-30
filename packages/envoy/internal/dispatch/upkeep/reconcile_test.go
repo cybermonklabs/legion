@@ -269,6 +269,7 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 // whose slot the write holds, so the write never waits for a worker that waits for it. A title write
 // takes its slot only while the upkeep marks, so the reconcile starts where an activation was cut.
 func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"reconcile", "batch"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()

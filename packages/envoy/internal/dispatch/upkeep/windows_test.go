@@ -456,10 +456,11 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 // one window while it waits for another behind a write. It fills the ages of the windows it took and
 // leaves a held one to the recount, which repairs every window whose age is missing.
 func TestTheAgeFillLeavesAHeldWindow(t *testing.T) {
-	for _, owner := range []bool{true, false} {
-		t.Run(fmt.Sprintf("owner held=%t", owner), func(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{"owner", "slot"} {
+		t.Run(held+" held", func(t *testing.T) {
 			t.Parallel()
-			ageFillBesideAHeldWindow(t, owner)
+			ageFillBesideAHeldWindow(t, held == "owner")
 		})
 	}
 }
@@ -483,8 +484,9 @@ func ageFillBesideAHeldWindow(t *testing.T, owner bool) {
 	pass := begin(t, f, pgx.ReadCommitted)
 	if owner {
 		must(t, store.LockOwners(ctx, pass, store.IssueOwner(held.Key)))
+	} else {
+		storetest.HoldUpkeepSlot(t, pass, "document_block", held.PrimaryArtifactID)
 	}
-	storetest.HoldUpkeepSlot(t, pass, "document_block", held.PrimaryArtifactID)
 	w, _ := f.worker(t)
 	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, pass)))

@@ -26,3 +26,5 @@ begin
   on conflict (mark_id) do nothing;
   return null;
 end $$;
+
+delete from public.schema_migrations where version = 20261230073259;
