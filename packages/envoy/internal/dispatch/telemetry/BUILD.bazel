@@ -248,6 +248,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_2_two_runners_test": [
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+    ],
+    "telemetry_containers_2_lost_key_test": [
         "TestARunnerThatLostItsKeySendsNoFurtherStatement",
     ],
     "telemetry_containers_github_use_unclosed_process_test": [
@@ -420,6 +422,7 @@ CONTAINER_PARTS = {
 _PART_BUDGETS = {
     "telemetry_containers_1_test": ("small", 60),
     "telemetry_containers_2_test": ("small", 60),
+    "telemetry_containers_2_lost_key_test": ("small", 60),
     "telemetry_containers_2_two_runners_test": ("small", 60),
     "telemetry_containers_4_test": ("small", 60),
     "telemetry_containers_50_test": ("medium", 150),
@@ -538,6 +541,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_14_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_2_test": ("clickhouse_before_stage_visits_check_steps_bounded", 1500),
+    "telemetry_containers_2_lost_key_test": ("clickhouse_before_stage_visits_check_steps_bounded", 1500),
     "telemetry_containers_2_two_runners_test": ("clickhouse_before_stage_visits_check_steps_bounded", 1500),
     "telemetry_containers_3_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_4_test": _MIGRATED_CLICKHOUSE,

@@ -274,17 +274,22 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 }
 
 // A runner asks its key's session before each statement and sends none once it finds that the
-// session ended after its first version: the two insert each version once between them.
+// session ended after its first version: the two insert each version once between them. The
+// target's store holds the versions older than its cutoff, so the session ends at the first row
+// the run adds to events.legion_schema_versions (on an empty store, its first row), and the later
+// runner applies the rest: the losing runner applies exactly one version while at least one remains.
 //
 //nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
 func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	client := store.Client(telemetrytest.Schema)
 	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	const versionRows = "SELECT sum(total_rows) FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'"
+	start := store.Query(t, telemetrytest.Admin, versionRows)
 	var later []int
 	losing := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
 		return fn(ctx, func(ctx context.Context) error {
-			if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions' AND total_rows > 0") == "0" {
+			if store.Query(t, telemetrytest.Admin, versionRows) == start {
 				return nil
 			}
 			if later == nil {
