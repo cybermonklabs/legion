@@ -66,7 +66,7 @@ func TestATaskTheBuildCannotDoIsNotOnThisBuild(t *testing.T) {
 			break
 		}
 	}
-	none, all := capabilities{}, capabilities{Filing: true, AutoReview: true}
+	none, all := capabilities{}, capabilities{Filing: true, AutoReview: true, Messages: true, Comments: true}
 	if notOnBuild(filing, none) == "" || notOnBuild(auto, none) == "" {
 		t.Fatal("a filing task or an Auto-review task runs on a build that cannot do it")
 	}
@@ -75,6 +75,73 @@ func TestATaskTheBuildCannotDoIsNotOnThisBuild(t *testing.T) {
 	}
 	if notOnBuild(filing, capabilities{AutoReview: true}) == "" || notOnBuild(auto, capabilities{Filing: true}) == "" {
 		t.Fatal("one capability stands in for the other")
+	}
+	message, comment, both := taskOf(t, tasks, "handoff-02"), taskOf(t, tasks, "document-07"), taskOf(t, tasks, "handoff-03")
+	for name, task := range map[string]eval.Task{"a message task": message, "a comment task": comment, "a message and suggestion task": both} {
+		if notOnBuild(task, capabilities{Filing: true, AutoReview: true}) == "" {
+			t.Errorf("%s runs on a build that plans no message and no comment", name)
+		}
+		if reason := notOnBuild(task, all); reason != "" {
+			t.Errorf("%s is not on a build that plans both: %s", name, reason)
+		}
+	}
+	if notOnBuild(message, capabilities{Comments: true}) == "" || notOnBuild(comment, capabilities{Messages: true}) == "" {
+		t.Fatal("a build that plans comments stands in for messages, or the other way")
+	}
+	if notOnBuild(message, capabilities{Messages: true}) != "" || notOnBuild(comment, capabilities{Comments: true}) != "" {
+		t.Fatal("a build that plans the one write a task needs is called not on this build")
+	}
+}
+
+func planDocument(classes ...any) map[string]any {
+	return map[string]any{
+		"paths": map[string]any{"/api/v2/going-runs/{id}/plan": map[string]any{"get": map[string]any{"responses": map[string]any{
+			"200": map[string]any{"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/GoingPlan"}}}},
+		}}}},
+		"components": map[string]any{"schemas": map[string]any{
+			"GoingPlan": map[string]any{"type": "object", "properties": map[string]any{
+				"rows": map[string]any{"type": []any{"array", "null"}, "items": map[string]any{"$ref": "#/components/schemas/GoingPlanRow"}},
+			}},
+			"GoingPlanRow": map[string]any{"type": "object", "properties": map[string]any{
+				"class": map[string]any{"type": "string", "enum": classes},
+			}},
+		}},
+	}
+}
+
+func TestTheBuildSaysWhichWritesItsPlansCanHold(t *testing.T) {
+	for name, row := range map[string]struct {
+		document           map[string]any
+		messages, comments bool
+	}{
+		"rows that hold fields only":          {planDocument("field", "link", "claim", "create_plain", "document"), false, false},
+		"rows that send messages":             {planDocument("field", "send"), true, false},
+		"rows that post comments":             {planDocument("field", "text"), false, true},
+		"rows that send and post":             {planDocument("field", "text", "send"), true, true},
+		"a class named like a message itself": {planDocument("field", "message", "comment"), false, false},
+	} {
+		got, err := planCapabilities(row.document)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got.Messages != row.messages || got.Comments != row.comments {
+			t.Errorf("%s: messages %v comments %v, want %v %v", name, got.Messages, got.Comments, row.messages, row.comments)
+		}
+	}
+	noRoute := planDocument("field", "send", "text")
+	delete(noRoute["paths"].(map[string]any), "/api/v2/going-runs/{id}/plan")
+	noRow := planDocument("field", "send", "text")
+	delete(noRow["components"].(map[string]any)["schemas"].(map[string]any), "GoingPlanRow")
+	for name, document := range map[string]map[string]any{
+		"a document without the plan route": noRoute,
+		"a document without the row schema": noRow,
+		"a row class with no classes":       planDocument(),
+		"an empty document":                 {},
+	} {
+		if got, err := planCapabilities(document); err == nil {
+			t.Errorf("%s gives messages %v comments %v and no error", name, got.Messages, got.Comments)
+		}
 	}
 }
 

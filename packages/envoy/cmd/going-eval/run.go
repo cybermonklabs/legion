@@ -46,6 +46,44 @@ type runOptions struct {
 type capabilities struct {
 	Filing     bool `json:"filing"`
 	AutoReview bool `json:"auto_review"`
+	Messages   bool `json:"messages"`
+	Comments   bool `json:"comments"`
+}
+
+const planRoute, openAPIPath = "/api/v2/going-runs/{id}/plan", "/api/v2/openapi"
+
+func planCapabilities(document map[string]any) (capabilities, error) {
+	schemas, _ := walk(document, "components", "schemas").(map[string]any)
+	resolve := func(node any) map[string]any {
+		for range 8 {
+			object, _ := node.(map[string]any)
+			ref, _ := object["$ref"].(string)
+			if ref == "" {
+				return object
+			}
+			node = schemas[strings.TrimPrefix(ref, "#/components/schemas/")]
+		}
+		return nil
+	}
+	schema := walk(document, "paths", planRoute, "get", "responses", "200", "content", "application/json", "schema")
+	row := resolve(walk(resolve(schema), "properties", "rows", "items"))
+	classes, _ := walk(resolve(walk(row, "properties", "class")), "enum").([]any)
+	if len(classes) == 0 {
+		return capabilities{}, fmt.Errorf("GET %s names no class of the rows of %s, so the runner cannot tell which writes this build plans", openAPIPath, planRoute)
+	}
+	return capabilities{Messages: slices.Contains(classes, any("send")), Comments: slices.Contains(classes, any("text"))}, nil
+}
+
+func walk(node any, keys ...string) any {
+	for _, key := range keys {
+		object, _ := node.(map[string]any)
+		node = object[key]
+	}
+	return node
+}
+
+func needs(task eval.Task, field eval.Field) bool {
+	return slices.ContainsFunc(task.Grade.EndState, func(want eval.Want) bool { return want.Field == field })
 }
 
 type evalRun struct {
@@ -310,7 +348,8 @@ func (e *evalRun) runTries(ctx context.Context) error {
 		if e.caps, err = e.probe(ctx); err != nil {
 			return err
 		}
-		e.say("this build: files new issues %v, has Auto-review %v", e.caps.Filing, e.caps.AutoReview)
+		e.say("this build: files new issues %v, has Auto-review %v, plans messages %v, plans comments %v",
+			e.caps.Filing, e.caps.AutoReview, e.caps.Messages, e.caps.Comments)
 	}
 	next := make(chan tryJob)
 	var group sync.WaitGroup
@@ -388,6 +427,19 @@ func (e *evalRun) probe(ctx context.Context) (capabilities, error) {
 	if caps.AutoReview, err = p.can(ctx, "/api/v2/me/approval-mode"); err != nil {
 		return caps, err
 	}
+	var document map[string]any
+	status, err := p.call(ctx, http.MethodGet, openAPIPath, nil, &document)
+	if err != nil {
+		return caps, err
+	}
+	if status != http.StatusOK {
+		return caps, fmt.Errorf("GET %s answered HTTP %d", openAPIPath, status)
+	}
+	planned, err := planCapabilities(document)
+	if err != nil {
+		return caps, err
+	}
+	caps.Messages, caps.Comments = planned.Messages, planned.Comments
 	return caps, nil
 }
 
@@ -397,6 +449,10 @@ func notOnBuild(task eval.Task, caps capabilities) string {
 		return "this build files no new issue (GET /api/v2/settings/new-issue answers 404)"
 	case task.Mode == eval.ModeAutoReview && !caps.AutoReview:
 		return "this build has no Auto-review (GET /api/v2/me/approval-mode answers 404)"
+	case needs(task, eval.FieldMessage) && !caps.Messages:
+		return "this build plans no message (GET " + openAPIPath + " names no row class send)"
+	case needs(task, eval.FieldComment) && !caps.Comments:
+		return "this build plans no comment (GET " + openAPIPath + " names no row class text)"
 	}
 	return ""
 }
