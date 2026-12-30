@@ -46,6 +46,9 @@ type MailConfig struct {
 	// Refused tells the agent that sent a message why it never goes in. It answers false when the
 	// program ends before that.
 	Refused func(e listenerwire.Envelope, reason string) bool
+	// Reported tells Dispatch that a person's message is in the conversation, or why it never goes in. It
+	// answers false when the program ends before that.
+	Reported func(message string, attempt int, refused string) bool
 	// Reply answers a frame of the listener with one of the bus.RelayReply words.
 	Reply func(subject, word string)
 	// Stored reads a message from Dispatch, and answers nil where Dispatch has none for this agent.
@@ -137,6 +140,8 @@ type delivery struct {
 	replies  []string
 	envelope listenerwire.Envelope
 	event    dispatchEvent
+	// attempt is Dispatch's attempt to send this person's message, or 0.
+	attempt int
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -234,6 +239,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
+			d.attempt = d.event.Delivery.Attempt
 			m.persons = append(m.persons, d)
 			select {
 			case m.wake <- struct{}{}:
@@ -258,20 +264,27 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
+		done := func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.close(d)
+		}
+		var told func() bool
 		// A message that a person took back was in the conversation.
-		if e := d.envelope; refused != "" && refused != "taken_back" && fromAgent(e) {
-			go func() {
-				if m.cfg.Refused(e, refused) {
-					m.mu.Lock()
-					defer m.mu.Unlock()
-					m.close(d)
-				}
-			}()
+		switch e := d.envelope; {
+		case d.attempt > 0:
+			told = func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) }
+		case refused != "" && refused != "taken_back" && fromAgent(e):
+			told = func() bool { return m.cfg.Refused(e, refused) }
+		default:
+			done()
 			return
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.close(d)
+		go func() {
+			if told() {
+				done()
+			}
+		}()
 	})
 }
 

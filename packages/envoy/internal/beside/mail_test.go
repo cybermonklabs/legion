@@ -54,6 +54,7 @@ func startMailWith(t *testing.T, names string) *inbox {
 	}}
 	i.Mail = NewMail(MailConfig{
 		Session: ownSession, Names: names,
+		Reported: func(string, int, string) bool { return true },
 		Refused: func(e listenerwire.Envelope, reason string) bool {
 			i.mu.Lock()
 			defer i.mu.Unlock()

@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/acpclient",
+        "//packages/envoy/acprelay",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -35,6 +36,7 @@ go_test(
         "local_test.go",
         "mail_test.go",
         "program_test.go",
+        "viewers_test.go",
     ],
     data = ["//packages/envoy/cmd/listener"],  # keep
     embed = [":beside"],
@@ -49,6 +51,7 @@ go_test(
     },  # keep
     race = "on",  # keep: the launcher's and the listener's goroutines share one list of messages
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

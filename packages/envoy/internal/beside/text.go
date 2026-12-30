@@ -84,10 +84,12 @@ type dispatchEvent struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"actor"`
-	Notify   *bool            `json:"notify"`
-	Quiet    *bool            `json:"quiet"`
-	Delivery *json.RawMessage `json:"delivery"`
-	Payload  struct {
+	Notify   *bool `json:"notify"`
+	Quiet    *bool `json:"quiet"`
+	Delivery *struct {
+		Attempt int `json:"attempt"`
+	} `json:"delivery"`
+	Payload struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
 		Topics      []string `json:"topics"`
