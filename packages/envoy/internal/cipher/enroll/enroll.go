@@ -1423,6 +1423,9 @@ func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id, token string
 		return until, err
 	}
 	claims, err := s.verifyPodToken(ctx, token)
+	if errors.Is(err, ErrPodTokenExpired) && podperson.EstablishedConnection(ctx) {
+		return s.legacyOwnerDeadline(issuer, service, subject, existed)
+	}
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return time.Time{}, err
 	}
