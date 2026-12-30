@@ -77,7 +77,6 @@ interface WriteName {
 
 interface WatchedRow {
   turnId?: string
-  missesRequest?: boolean
   awaitsAnswer?: boolean
   isRequested?: boolean
   isLeft?: boolean
@@ -223,7 +222,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let sessionsEnded = 0
   let interrupted = false
   let responded = false
-  let requested = false
   let isAnswered = false
   let readStep: (() => void) | undefined
   let arrivals = 0
@@ -675,7 +673,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
               isStored: during === undefined,
               awaitsAnswer: turn !== undefined && !isAnswered,
               isRequested: false,
-              missesRequest: turn !== undefined && !requested,
               ...(turn === undefined ? {} : { turnId: turn }),
             })
             return answer
@@ -1135,13 +1132,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       turn = turnId
       interrupted = false
       responded = false
-      requested = false
       isAnswered = false
       prompting = false
       promptEpoch += 1
       for (const row of watched.values()) {
         row.turnId ??= turnId
-        row.missesRequest = false
         row.awaitsAnswer = false
       }
       for (const prompt of storedPrompts.values()) {
@@ -1164,7 +1159,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const rows = [...watched].filter(([, row]) => {
         if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
         row.isRequested = true
-        return row.missesRequest !== true && isDue(row)
+        return isDue(row)
       })
       const left = rows.filter(([, row]) => row.isLeft === true)
       const asked = standingLeft(options.engine())
@@ -1175,8 +1170,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const read = (): void => {
         if (readStep !== read) return
         readStep = undefined
-        requested = true
-        for (const row of watched.values()) row.missesRequest = false
         settlePrompts(prompts)
         readRows(rows.filter((entry) => !left.includes(entry)))
         void asked.then((standing) => readRows(left.filter(([, row]) => standing.includes(row))))

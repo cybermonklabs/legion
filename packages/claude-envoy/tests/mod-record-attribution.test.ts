@@ -169,6 +169,8 @@ test.each(["idle", "in a turn"] as const)(
     await settled()
     expect(f.appends()).toBe(1)
     expect(await write()).toEqual({ as: "row", uuid: "row-1", waits: true })
+    writer.stepBegins()()
+    writer.modelAnswered()
     expect(read).toEqual([])
     writer.stepBegins()()
     expect(read).toEqual(["row-1"])
