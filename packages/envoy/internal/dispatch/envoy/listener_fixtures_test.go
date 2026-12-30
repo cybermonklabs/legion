@@ -224,7 +224,7 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	target := "session:" + frameSession
 	mention := map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": target}
 	targeted := map[string]any{"attempt": 1, "mode": "steer"}
-	mentionKey := contracts.AgentSendDedupeKey(frameSession, model.CommentMentionIdempotencyKey(frameComment, target, "steer"))
+	mentionKey := contracts.AgentSendDedupeKey(frameSession, model.CommentMentionIdempotencyKey(frameComment, target, "steer", 1))
 	frames := map[string]string{}
 	for _, p := range []string{"PUB", "PRIV"} {
 		issue := p + "-1"
