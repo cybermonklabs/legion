@@ -192,7 +192,6 @@ type CIResultsRepair struct {
 	now                      func() time.Time
 	runsPerWindow            int
 	passClock                clock.Clock
-	appCheckedAt             time.Time
 	ciRuns                   map[ciRunsKey]ciRunsListing
 	queuedJobs               map[specresults.RunKey]jobsAnswer
 	recentSince, recentUntil time.Time

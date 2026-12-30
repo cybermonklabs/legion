@@ -275,13 +275,10 @@ type Reconciler struct {
 	servedAt     time.Time
 	servingSince time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). startRead says
-	// this process's start read has run (readStart), at its first pass that read the heads it
-	// takes up. Only Pass touches them.
-	githubNames  map[string]string
-	appCheckedAt time.Time
-	startRead    bool
+	// (learnGitHubName), keyed by the row's name. startRead says this process's start read has
+	// run (readStart), at its first pass that read the heads it takes up. Only Pass touches them.
+	githubNames map[string]string
+	startRead   bool
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read

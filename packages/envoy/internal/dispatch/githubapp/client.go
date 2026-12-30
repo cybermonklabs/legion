@@ -1616,6 +1616,14 @@ func (c *Client) AppID() int64 {
 	return c.app.ID
 }
 
+// AppClientID identifies the configured App without a GitHub request.
+func (c *Client) AppClientID() string {
+	if c == nil {
+		return ""
+	}
+	return c.app.ClientID
+}
+
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.
