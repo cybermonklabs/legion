@@ -332,12 +332,9 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		ID: frame.id, DirectSessionID: &frame.writer, Author: core.ReviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
 		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
-	encoded, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	encoded, err := json.Marshal(model.DeliveryFrame{
 		Event:    model.Event{Type: "comment.created", Actor: core.ReviewerActor, Payload: directPostPayloadOf(question)},
-		Delivery: map[string]any{"attempt": 1, "mode": frame.mode, "comment_id": frame.id, "target": target},
+		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)

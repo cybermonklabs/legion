@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -109,44 +108,70 @@ func TakeItemOwners(ctx context.Context, q store.OwnerLocker, kinds, ids []strin
 	return kept, nil
 }
 
-type slotWriter interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
+const trySlots = `with asked as materialized (
+	select n, public.search_upkeep_slot(kind, owner) as slot
+	from unnest($1::text[], $2::text[]) with ordinality as k(kind, owner, n)
+), taken as materialized (
+	select public.search_upkeep_try_slots(array(select slot from asked)) as slots
+)
+select asked.n - 1 from asked, taken where asked.slot = any(taken.slots) order by asked.n`
 
-func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
-	if len(slots) == 0 {
-		return nil
+// TrySlots takes the search upkeep slot of each item of kinds and ids that no other transaction
+// holds, without waiting, and answers the indices of the items whose slot it took. A writer takes a
+// slot for each of its statements, in no order among them, and waits for each. So a worker that
+// held one slot and waited for another could deadlock with that writer and make a save fail.
+func TrySlots(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
+	if len(kinds) == 0 {
+		return nil, nil
 	}
-	args := make([]string, 2*len(slots))
-	kinds, owners := args[:len(slots)], args[len(slots):]
-	for i, slot := range slots {
-		kinds[i], owners[i] = slot.Kind, slot.Owner
+	slotKinds, owners := make([]string, len(kinds)), make([]string, len(kinds))
+	for i, kind := range kinds {
+		slot := ItemSlot(kind, ids[i])
+		slotKinds[i], owners[i] = slot.Kind, slot.Owner
 	}
-	_, err := tx.Exec(ctx, `select public.search_upkeep_touch_slots(array(
-		select public.search_upkeep_slot(kind, owner) from unnest($1::text[], $2::text[]) as k(kind, owner)))`, kinds, owners)
+	rows, err := tx.Query(ctx, trySlots, slotKinds, owners)
 	if err != nil {
-		return fmt.Errorf("lock search upkeep slots: %w", err)
+		return nil, fmt.Errorf("try search upkeep slots: %w", err)
 	}
-	return nil
+	taken, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("try search upkeep slots: %w", err)
+	}
+	return taken, nil
 }
 
-// LockIssues takes the owner lock of each issue in keys that no other transaction holds, without
-// waiting, then the search upkeep slots of the issues it took, and returns their keys in order.
-// A caller applies only those issues and leaves the others for a later pass: waiting for one
-// owner lock while it holds others would queue every write to those issues behind it.
-func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	owners := make([]store.Owner, len(keys))
-	for i, key := range keys {
-		owners[i] = store.IssueOwner(key)
-	}
-	held, err := store.TryLockOwners(ctx, tx, owners...)
+// TakeItems takes, without waiting, the owner lock (see TakeItemOwners) and then the search upkeep
+// slot (see TrySlots) of each item of kinds and ids, and answers the indices of the items it may
+// write. A caller leaves the others for a later pass: waiting for one item's lock while it holds
+// others would queue every write to those items behind it.
+func TakeItems(ctx context.Context, tx pgx.Tx, kinds, ids []string) ([]int, error) {
+	kept, err := TakeItemOwners(ctx, tx, kinds, ids)
 	if err != nil {
 		return nil, err
 	}
-	taken, slots := make([]string, len(held)), make([]Slot, len(held))
-	for i, owner := range held {
-		taken[i], slots[i] = owner.Key, ItemSlot("issue", owner.Key)
+	taken, err := TrySlots(ctx, tx, pick(kinds, kept), pick(ids, kept))
+	if err != nil {
+		return nil, err
 	}
+	return pick(kept, taken), nil
+}
+
+func pick[T any](values []T, indices []int) []T {
+	picked := make([]T, len(indices))
+	for i, k := range indices {
+		picked[i] = values[k]
+	}
+	return picked
+}
+
+// LockIssues takes the issues in keys that no other transaction holds (see TakeItems), and returns
+// their keys in order.
+func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	kept, err := TakeItems(ctx, tx, slices.Repeat([]string{"issue"}, len(keys)), keys)
+	if err != nil {
+		return nil, err
+	}
+	taken := pick(keys, kept)
 	slices.Sort(taken)
-	return taken, LockSlots(ctx, tx, slots...)
+	return taken, nil
 }

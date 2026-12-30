@@ -4,9 +4,7 @@ package going_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -57,6 +55,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		return apitest.WantStatus(t, "read a completed card", apitest.DispatchRequest(t, f.Handler, http.MethodGet,
 			"/api/v2/going-requests/"+id+"/stream", nil, "bob"), http.StatusOK).Body.String()
 	}
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/references")
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
 		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})
@@ -78,14 +77,10 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					if response.Code != http.StatusOK {
 						t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
 					}
-					var answer struct {
-						Node model.GraphNode `json:"node"`
+					if version == "v2" {
+						contract.Hold(t, route, response)
 					}
-					decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
-					decoder.UseNumber()
-					if err := decoder.Decode(&answer); err != nil {
-						t.Fatal(err)
-					}
+					answer := apitest.DecodeBody[model.GraphReferences](t, response)
 					if last := len(answer.Node.Frames) - 1; trees && last >= 0 {
 						ending := answer.Node.Frames[last]
 						ended := ending.Name == contracts.GoingEventEnd
@@ -118,7 +113,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	if got := graph(private, "bob"); !reflect.DeepEqual(got, want) {
 		t.Errorf("before stream replay, the revoked interaction answers %+v, want only %+v", got, want)
 	}
-	if got := graph(public, "bob"); len(got) != 3 || got[0].Data["text"] != "public answer marker" {
+	if got := graph(public, "bob"); len(got) != 3 || string(got[0].Data["text"]) != `"public answer marker"` {
 		t.Errorf("readable interaction answers %+v, want its stored public answer", got)
 	}
 	for _, version := range []string{"v1", "v2"} {

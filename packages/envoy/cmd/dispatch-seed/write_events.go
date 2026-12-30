@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -148,8 +147,8 @@ func (r *seedRun) askEventIDEnd() int64 {
 	return r.askEventIDBase() + int64(len(r.plan.asks))
 }
 
-func askOpenedPayload(ask asks.Ask, scope string) (string, error) {
-	encoded, err := json.Marshal(model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scope))
+func askOpenedPayload(ask model.Ask, scope string) (string, error) {
+	encoded, err := json.Marshal(model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope))
 	if err != nil {
 		return "", fmt.Errorf("encode the opening event of ask %s: %w", ask.ID, err)
 	}

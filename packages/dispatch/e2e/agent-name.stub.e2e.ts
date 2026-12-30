@@ -15,6 +15,7 @@ import { createComment, createIssue, createProject } from "./api";
 import { openedTurnThread } from "./editor";
 import { askCard } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
@@ -73,6 +74,7 @@ const longNameTest = stubbed(async () => {
     { body: "Reply turn", reply_to: root.id },
     writer(runId, title)
   );
+  await markIssuesRead([issue.key]);
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 

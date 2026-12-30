@@ -91,7 +91,10 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   expect(blockId).toBeTruthy();
   await createArtifactComment(
     document.artifact.id,
-    { body: "One hour, then it gives up.", reply_to: root.id },
+    {
+      body: "One hour, then `replay` gives up.\n\nIt tries:\n\n- once a minute\n- three times",
+      reply_to: root.id,
+    },
     asSession()
   );
 
@@ -114,6 +117,21 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
         return slot !== null && block !== null && slot.previousElementSibling === block;
       }, blockId)
     ).toBe(true);
+
+    const reply = anchored.locator("[data-inbox-thread-turn]").last();
+    for (const [part, space] of [
+      [reply.locator("p").first(), "12px"],
+      [reply.getByText("It tries:", { exact: true }), "14px"],
+      [reply.getByRole("list"), "14px"],
+      [reply.getByRole("listitem").first(), "3.5px"],
+      [anchored.getByText("Type a comment first.", { exact: true }), "12px"],
+    ] as const) {
+      await expect(part).toBeVisible();
+      await expect(part).toHaveCSS("margin-bottom", space);
+    }
+    const code = reply.getByText("replay", { exact: true });
+    await expect(code).toHaveCSS("font-size", "12.6px");
+    await expect(code).toHaveCSS("line-height", "20.16px");
 
     const placement = () =>
       pane.evaluate(

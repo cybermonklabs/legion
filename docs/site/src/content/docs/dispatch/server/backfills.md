@@ -93,6 +93,7 @@ The pass works from owed marks, one row of `artifact_version_pass_owed` for each
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
 A change is one version turned into a delta, or the repoint of one run, which counts as one change and updates every member of the run; each document the call reaches gets its first change even where that change passes what is left of either budget.
 It writes each document in one transaction under the document's room lock, reads the changed versions back in that transaction, and deletes the mark once the document has no change left; a document whose room another transaction holds, or that a save reached after the call read it, keeps its mark for a later call.
+Where it turns a version into a delta, it takes the search upkeep's slot of the document's issue before that lock.
 A document whose work an error rolls back is logged by its id and keeps its mark, and its claim lapses after its 5 minutes.
 
 The pass takes no lease and no connection of the lease pool: the claims keep two processes off the same document, so each such process makes its own calls and two of them share the work.

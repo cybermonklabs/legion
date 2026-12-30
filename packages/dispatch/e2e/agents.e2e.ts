@@ -38,9 +38,11 @@ import {
   replyToDirectPost,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { coveredPresses } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
+import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
@@ -626,7 +628,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
+test("on a phone the top bar keeps Peek and the Inbox count, which holds the new replies, on one line @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -640,12 +642,12 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     const page = await alice.newPage();
     await page.goto("/settings");
     const bar = page.locator("header").first();
-    const replies = bar.getByRole("link", { exact: true, name: "New replies 2" });
-    await expect(replies).toBeVisible();
+    const inbox = compactInboxLink(page);
+    await expect(inbox).toHaveText("Inbox 2");
+    await expect(bar.getByText(/^New repl/)).toHaveCount(0);
     const counts = [
       bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
-      bar.getByRole("link", { name: /^Inbox/ }),
-      replies,
+      inbox,
     ];
     const tops: number[] = [];
     for (const count of counts) {
@@ -655,10 +657,6 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     }
     expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
     await assertPageFits(page);
-
-    await replies.click();
-    await expect(page).toHaveURL(/\/agents$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -1794,6 +1792,48 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
         clipped.client
       );
     }
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+// SLOW(>=2s): two questions written, and one load of the Agents page on a wide touch screen.
+test("on a wide touch screen the press areas of an agent row's copy buttons cover no control on the line under them", async ({
+  browser,
+}) => {
+  await setLiveSessions([{ ...planner, roles: ["release-coordinator-for-the-nightly-pipeline"] }]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Agent row by touch" });
+  const asPlanner = {
+    actor: { id: planner.session_id, kind: "session" as const },
+    as: "agent" as const,
+  };
+  await createAsk(issue.key, { question: "First" }, asPlanner);
+  const answered = await createAsk(issue.key, { question: "Second" }, asPlanner);
+  await createComment(issue.key, { ask_id: answered.id, body: "Which release?" });
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto("/agents");
+    const row = agentRow(page, planner.session_id);
+    const under = row.getByRole("link", { name: "Waiting on agent 1" });
+    await expect(under).toBeVisible();
+    const [copy, pill] = await Promise.all([
+      row.getByRole("button", { name: `Copy session ID ${planner.session_id}` }).boundingBox(),
+      under.boundingBox(),
+    ]);
+    if (copy === null || pill === null) throw new Error("the row draws no copy button or no pill");
+    expect(
+      pill.y,
+      "Waiting on agent is not on a line under the copy button"
+    ).toBeGreaterThanOrEqual(copy.y + copy.height);
+    expect(
+      Math.min(copy.x + copy.width, pill.x + pill.width) - Math.max(copy.x, pill.x),
+      "Waiting on agent is not under the copy button"
+    ).toBeGreaterThan(0);
+    expect(await coveredPresses(page, `[data-agent-row="${planner.session_id}"]`)).toEqual([]);
   } finally {
     await context.close();
     await setLiveSessions([]);

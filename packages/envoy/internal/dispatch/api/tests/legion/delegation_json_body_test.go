@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
@@ -57,7 +58,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 		return rig.Serve(request)
 	}
 	walked := 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Version != core.ApiV2ForTest || route.Delegation == "" {
 			continue
 		}

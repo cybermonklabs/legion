@@ -132,7 +132,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // (ReconcileMovedPosts) under MovedPostsLease in the same way, each at the wait its own last tick
 // asked for.
 //
-// The ticks are duty.RunLeasedPassesAfterEach's, each one the wait the tick of its lease before it
+// The ticks are duty.RunLeasedPassesAfterEachTo's, each one the wait the tick of its lease before it
 // asked for after that tick returned, and so is the period each runs under: a tick inside it is one
 // some process already made. With a zero interval, a tick that could not run waits
 // BlockIndexReconcileInterval. With a nonzero interval, it waits that interval instead. Under

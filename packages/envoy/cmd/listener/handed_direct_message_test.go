@@ -71,6 +71,7 @@ func throughTheEdgeSocket(t *testing.T, sessionID string) handedRoute {
 	rig := newRelayScopeRig(t, func(relays *sessionRelays) { relays.repositories.withheld = newEdgeWithheldCounter(met) })
 	client, _ := rig.open(t, sessionID, []string{holds}, []string{holds})
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1", handedIssueSubject(holds)))
+	rig.owner.storeProjects(t, sessionID, holds)
 	return handedRoute{client: rig.owner.harness.client, cfg: rig.cfg, holds: holds, lacks: lacks, notHeld: withheldProjectNotHeld,
 		withheld: withheldByReason(met, "envoy_edge_github_withheld_total"),
 		mark: func(t *testing.T) string {

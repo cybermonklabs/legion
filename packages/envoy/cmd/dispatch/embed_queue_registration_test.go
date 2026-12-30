@@ -143,6 +143,8 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 	if recorded != active {
 		t.Errorf("%s's coverage pass found %s active, and embedder_active records %s; want one identity", holder, active, recorded)
 	}
+	named[other].waitHealthy(t)
+	named[other].awaitLinesQueuedSoFar(t)
 	if named[other].loggedLine(coveragePassLine) || named[other].loggedLine(queueHoldLine) {
 		t.Errorf("%s, whose identity is not the active %s, ran a coverage pass or took the queue's hold:\n%s",
 			other, active, named[other].Output.String())

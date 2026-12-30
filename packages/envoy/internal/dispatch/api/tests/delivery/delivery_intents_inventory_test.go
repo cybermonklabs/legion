@@ -118,18 +118,14 @@ func deliveryWriteRoutes() map[string]string {
 }
 
 func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
-	var requests []any
+	var types []reflect.Type
 	switch route.Body.Kind {
 	case core.BodyStateUnionForTest, core.BodyKindUnionForTest:
 		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-			requests = append(requests, route.Body.Arms[arm])
+			types = append(types, route.Body.Arms[arm])
 		}
 	default:
-		requests = append(requests, core.ApiRouteShapeForTest(route).Request)
-	}
-	var types []reflect.Type
-	for _, request := range requests {
-		if request != nil {
+		if request := core.ApiRouteShapeForTest(route).Request; request != nil {
 			types = append(types, reflect.TypeOf(request))
 		}
 	}

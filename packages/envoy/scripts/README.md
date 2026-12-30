@@ -3377,7 +3377,7 @@ Proves, on a booted server, that the real `envoy-dispatch` binary answers a ques
 streams it. It builds `./cmd/dispatch`, starts the fake Anthropic Messages model it serves itself,
 boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
-refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
+refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}`,
 seeds a project and an issue whose own text is worth citing through the API as the identity
 header's person, asks a question of that issue over `POST /api/v2/going-requests` and prints the
 run's id and `ends_at`, then prints every frame of `GET /api/v2/going-requests/{id}/stream` as

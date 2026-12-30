@@ -678,6 +678,7 @@ test.each([
   (_label, content, summary) => {
     expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
       content: summary,
+      eventKind: "notice",
       id: "task",
       origin: "Claude Code task notification",
       role: "event",
@@ -688,6 +689,7 @@ test.each([
 )
 
 const wordlessTask = {
+  eventKind: "notice",
   id: "task",
   origin: "Claude Code task notification",
   role: "event",
@@ -895,6 +897,12 @@ test("Claude renders native context and one compaction summary in live and repla
         ["The next answer."],
       ].map((parts) => parts.map((text) => ({ text, type: "text" }))),
     )
+    expect(replay.map((message): string | null => message.eventKind ?? null)).toEqual([
+      ...Array.from({ length: 13 }, () => "notice"),
+      "compaction",
+      "notice",
+      null,
+    ])
     const wire = JSON.stringify(live.frames(SESSION))
     for (const text of Object.values(excluded)) expect(wire).not.toContain(text)
   } finally {
