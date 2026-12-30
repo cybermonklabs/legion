@@ -17,6 +17,7 @@ depends_on:
   dispatch-refs: build
   dispatch-store: build
   dispatch-text: build
+  dispatch-textversions: build
   dispatch-versions: build
   envoy: build
   envoy-listener: build
