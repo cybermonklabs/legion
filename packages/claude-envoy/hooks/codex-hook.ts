@@ -17,6 +17,7 @@ import {
   codexHome,
   codexProcessId,
   codexSessionRecordFile,
+  loadedSharedCodexGeneration,
   markSessionEnded,
   markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
@@ -175,12 +176,17 @@ async function sessionStart(raw: unknown): Promise<void> {
             `envoy: this session was not recorded, because the arguments of codex process ${pid} cannot be read (${argsFailure}); it gets no Envoy messages\n`,
           )
         } else if (shared) {
+          const file = sharedCodexRecordFile(pluginData, pid, input.session_id)
+          const loaded =
+            input.source === "compact"
+              ? await loadedSharedCodexGeneration(file, started)
+              : undefined
           const signal = AbortSignal.timeout(SHARED_RECORD_TIMEOUT_MS)
           let recorded = false
           try {
             await writeSharedCodexRecord(
-              sharedCodexRecordFile(pluginData, pid, input.session_id),
-              { ...record, generation: crypto.randomUUID() },
+              file,
+              { ...record, generation: loaded ?? crypto.randomUUID() },
               signal,
             )
             recorded = true

@@ -511,6 +511,7 @@ its log names the file.
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
   It leaves when Codex unloads it and registers again under the same id when resumed.
+  A compaction is no new load: the server of the thread goes on, and a message that a hook is about to show does not come again.
   A pod's watch registers one session for the pod, so `AGENT_SESSION_OMP_ID` names the one session the listener, the hub and Dispatch can authenticate through Cipher.
   The pod's launcher puts the process ID of the Codex it starts in `CODEX_ENVOY_POD_REGISTRATION_PID`, and only that Codex's app server can register the session; where `AGENT_SESSION_OMP_ID` is set and that variable names no Codex, none registers.
   Only one loaded thread at a time receives the session's messages.

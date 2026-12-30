@@ -94,6 +94,15 @@ export async function sharedCodexRecordActive(file: string, generation: string):
   )
 }
 
+export async function loadedSharedCodexGeneration(
+  file: string,
+  started: string,
+): Promise<string | undefined> {
+  const record = await readCodexSessionRecord(file, () => undefined)
+  if (record?.codex_started !== started || record.generation === undefined) return undefined
+  return (await sharedCodexThreadEnded(file, record.generation)) ? undefined : record.generation
+}
+
 export async function recordSharedCodexRegistration(
   threadFile: string,
   generation: string,
