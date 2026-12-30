@@ -101,9 +101,10 @@ func TestDispatchConstructIsolatesTheSchedulerPod(t *testing.T) {
 			"poolSizes": prodRenderObject(map[string]property.Value{"codegraphBases": prodRenderInt(1)}),
 		}),
 	}))
+	const serverBudget = 2_000
 	inputs["connectionBudget"] = prodRenderObject(map[string]property.Value{
-		"maxConnections": prodRenderInt(6*139 + 4 + 3), "otherDatabases": prodRenderInt(0),
-		"roles": prodRenderObject(map[string]property.Value{"server": prodRenderInt(6 * 139), dispatchSchedulerName: prodRenderInt(4)}),
+		"maxConnections": prodRenderInt(serverBudget + 4 + 3), "otherDatabases": prodRenderInt(0),
+		"roles": prodRenderObject(map[string]property.Value{"server": prodRenderInt(serverBudget), dispatchSchedulerName: prodRenderInt(4)}),
 	})
 	m, _, err := constructDispatch(t, inputs, true)
 	require.NoError(t, err)
