@@ -15,6 +15,13 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 	switch at {
 	case phase.Done:
 		if issue.DispatchStatus != record.DoneStatus {
+			queued, err := e.store.CloseRequestQueued(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			if queued && reason == "" {
+				return e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow)
+			}
 			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err
 			}
@@ -25,11 +32,21 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err
 			}
-			return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", issue.DispatchStatus, reason))
+			return e.queueOrdinaryStatus(ctx, tx, issue.Key, "in_progress", issue.DispatchStatus, reason)
 		}
 	}
 	if reason != "" {
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
+	}
+	return nil
+}
+
+func (e *Engine) queueOrdinaryStatus(ctx context.Context, tx pgx.Tx, issue, status, observed, reason string) error {
+	if err := e.enqueue(ctx, tx, issue, record.OrdinaryStatusWrite(status, observed, "")); err != nil {
+		return err
+	}
+	if reason != "" {
+		return e.enqueue(ctx, tx, issue, record.MessagePost{Body: reason})
 	}
 	return nil
 }

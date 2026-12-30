@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -648,9 +650,50 @@ func (r *pacingLive) message(w *pacingWake) {
 	r.checkpoint("after the committed listener mark of " + w.name)
 }
 
-func (r *pacingLive) laterCatchUp(issue string) *pacingWake {
+func (r *pacingLive) catchUpFamily(parentN, childN int, priority liveDispatchPriority) string {
 	r.t.Helper()
-	enqueueOutbox(r.t, r.st.Pool(), r.records, startRow(r.t, issue, r.clock.Now()))
+	parent, child := r.key(parentN), r.key(childN)
+	r.root(parentN, priority, r.idleRole(parentN, parent, parent, claim.RoleArchitect, api.DaemonAPIVersion()),
+		r.idleRole(parentN+2, parent, parent, claim.RoleImplementer, api.DaemonAPIVersion()))
+	approved := 1
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent, ArtifactID: "spec-" + parent,
+			LatestVersion: 1, ApprovedVersion: &approved})
+	}); err != nil {
+		r.t.Fatalf("approve the live parent's design gate: %v", err)
+	}
+	level, _ := record.DispatchPriority(priority.own)
+	putOutboxIssue(r.t, r.st.Pool(), r.records, record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+		Project: r.cfg.Project, Tree: parent, Parent: &parent, Title: child, Phase: phase.Planning, Generation: 1,
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1,
+		Priority: level, Resolved: record.Resolved{Known: true, Priority: level}})
+	holdSlot(r.t, r.st.Pool(), child)
+	r.board.place(child, "in_progress", parent, false)
+	r.board.prioritize(child, priority)
+	for i, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
+		c := r.idleRole(childN+2*i, child, parent, role, api.DaemonAPIVersion())
+		if _, err := r.st.AdmitClaim(context.Background(), c); err != nil {
+			r.t.Fatalf("seed the running child's %s: %v", role, err)
+		}
+		writePrompt(r.t, r.cfg, c.Token)
+	}
+	return child
+}
+
+func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
+	r.t.Helper()
+	const seq = 2
+	r.board.feed(issue, seq-1)
+	r.board.place(issue, "todo", parent, true)
+	r.board.mu.Lock()
+	payload := r.board.issueBody(issue)
+	r.board.mu.Unlock()
+	payload["rank"] = "V"
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	stored, eventID := r.board.storeNext(issueUpdatedEvent(r.cfg.Project, issue, seq,
+		priorityBody(payload, seq, at, "status", "labels"), at))
+	r.board.sequence(issue, "V", seq)
+	r.publishEnvelope(dispatchSubject(issue, "issue.updated"), "dispatch", eventID, string(stored))
 	key := r.architectKey(issue)
 	testwait.Eventually(r.t, "the running architect's new catch-up to join after the boot", func() bool {
 		_, waits := r.waitingNow()[key]
@@ -661,8 +704,8 @@ func (r *pacingLive) laterCatchUp(issue string) *pacingWake {
 		where issue = $1 and kind = 'notice' and payload->>'kind' = 'catch-up'`, issue).Scan(&row); err != nil {
 		r.t.Fatalf("locate the new catch-up for its wall-clock publication: %v", err)
 	}
-	w := r.expect("catch-up raised by the running architect's start", key, issue, pacingSecond, row)
-	r.checkpoint("the new catch-up joined behind the old launch places")
+	w := r.expect("catch-up raised by the running child's next start", key, issue, pacingSecond, row)
+	r.checkpoint("the child's new catch-up joined behind the old launch places")
 	return w
 }
 

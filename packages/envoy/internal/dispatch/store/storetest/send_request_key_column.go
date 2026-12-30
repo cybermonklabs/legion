@@ -8,7 +8,6 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // sendRequestKeyColumnKey is the key of the template OpenAtSendRequestKeyColumn clones.
@@ -66,10 +65,7 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 	}
 	set := fstest.MapFS{}
 	replaced, leftOut, readRoleLeftOut := false, 0, false
-	covers := []string{
-		"-- pgmigrate:covers " + sendRequestKeyColumnFile + " ",
-		"-- pgmigrate:covers " + sendRequestKeysCarryPrefix + "up.sql ",
-	}
+	covers := []string{sendRequestKeyColumnFile, sendRequestKeysCarryPrefix + "up.sql"}
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
@@ -86,7 +82,7 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 			if err != nil {
 				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
 			}
-			if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+			if baselineCovers(string(data), covers) {
 				continue
 			}
 			set["migrations/"+name] = &fstest.MapFile{Data: data}

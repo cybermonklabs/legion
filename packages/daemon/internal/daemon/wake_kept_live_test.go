@@ -183,8 +183,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		r.root(n, levels[i%len(levels)], c)
 		live[n] = c
 	}
-	architectIssue := r.key(601)
-	r.root(601, ordinary, r.idleRole(601, architectIssue, architectIssue, claim.RoleArchitect, api.DaemonAPIVersion()))
+	catchChild := r.catchUpFamily(601, 602, ordinary)
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)
@@ -225,7 +224,7 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	h2 := r.deathWake("First join after charged relaunch H2", live[404], false)
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
 
-	laterCatch := r.laterCatchUp(architectIssue)
+	laterCatch := r.laterCatchUp(catchChild, r.key(601))
 	laterRefresh := r.laterPluginRefresh(heldRefresh, refreshTurn)
 	var afterStopped, afterFresh, afterOperator []*pacingWake
 	for _, w := range append(append(slices.Clone(second), operatorStopped), refreshes...) {
