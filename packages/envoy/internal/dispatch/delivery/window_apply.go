@@ -145,8 +145,8 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
 					p[contracts.GithubPushForcedField] = forced
 				}
-				if pushedAt := payload["pushed_at"]; pushedAt != "" {
-					p["pushed_at"] = pushedAt
+				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
+					p["pushed_at"] = payload["pushed_at"]
 				}
 			}
 			return windowSource{repo: repo, p: p}, nil
@@ -204,14 +204,16 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
 }
 
-// windowPushMarkerFields reports whether payload holds the listener's fields of the push that marker
-// stands for: the same repository, branch, and old and new tips. The marker keeps no zero new tip,
-// so a branch deletion matches fields whose new tip is the zero commit ID.
 func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
 	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
+	if !ok || fieldsRepo != repo || payload["kind"] != "push" || payload["ref"] != ref || marker.Before == "" || payload["before"] != marker.Before {
+		return false
+	}
 	after := payload["after"]
-	return ok && fieldsRepo == repo && payload["kind"] == "push" && payload["ref"] == ref && payload["before"] == marker.Before &&
-		(after == marker.HeadSha || marker.HeadSha == "" && commitid.Zero(after))
+	if marker.HeadSha == "" {
+		return len(after) == 40 && commitid.Zero(after)
+	}
+	return after == marker.HeadSha
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
