@@ -1,0 +1,11 @@
+name = "beside_system"
+defaultTargets = ["D", "X"]
+
+# `native/sys` is a link to a directory beside the project.
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-isystem", "native/sys", "-include", "shim.h"]
+
+[[lean_lib]]
+name = "X"
