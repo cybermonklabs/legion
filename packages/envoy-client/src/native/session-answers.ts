@@ -319,7 +319,7 @@ function listAnswered(
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
     const { list } = turn.state.lanes;
-    lane(turn, "list", overtaken(list, changedTries, call, turn.now, turn.random));
+    lane(turn, "list", overtaken(list, changedTries, turn.now, turn.random));
   }
   if (result.status === "stored" && !turn.state.ready) {
     update(turn, { ready: true });

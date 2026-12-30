@@ -14,6 +14,7 @@ import {
   saveAll,
   serve,
   withOptions,
+  under,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
@@ -233,16 +234,38 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     expect(changed(rig)).toBe(sent + 1);
   });
 
-  test("a sign-in is spaced out as well, and a new connection lets it go at once, one time", () => {
+  test("a sign-in is spaced out as well, and a new connection does not shorten its pause", () => {
     const rig = new Rig().event({ kind: "up" }).run();
     expect(changed(rig)).toBe(2);
     changed(rig);
     waits(rig, 5_000);
     changed(rig);
-    const sent = rig.calls("list").length;
-    expect(reconnect(rig).calls("list")).toHaveLength(sent + 1);
-    changed(rig);
-    waits(rig, 20_000);
+    reconnect(rig.advance(rig.now + 4_000));
+    waits(rig, 6_000);
+  });
+
+  test("the pauses go on where each such answer is followed by a new connection, or by a token with its rights", () => {
+    for (const hasToken of [false, true]) {
+      const rig = followed();
+      const sent: number[] = [];
+      for (let n = 0; n < 6; n += 1) {
+        const lists = rig.calls("list").length;
+        const context_id = hasToken ? `c${n}` : under.context_id;
+        rig.answer("list", { ...newer(), context_id });
+        saveAll(rig);
+        if (!hasToken) reconnect(rig);
+        while (rig.calls("list").length === lists) {
+          if (rig.state.follows.under.signingIn !== undefined) {
+            const own = { ...under, context_id };
+            rig.event({ kind: "signed-in-again" }).event({ kind: "rights", under: own });
+            rig.event({ kind: "up", under: own }).run();
+            saveAll(rig);
+          } else rig.advance(rig.at ?? Infinity);
+        }
+        sent.push(rig.now);
+      }
+      expect(sent).toEqual([0, 5_000, 15_000, 35_000, 65_000, 95_000]);
+    }
   });
 
   test("a retry that has no answer goes again after five seconds", () => {
