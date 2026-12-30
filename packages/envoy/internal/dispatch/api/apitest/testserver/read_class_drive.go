@@ -337,6 +337,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	},
 	"GET /api/v1/issues/_test/task-progress-worker": {Target: "/api/v1/issues/_test/task-progress-worker",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
+	"GET /api/v1/_test/read-check/{kind}/{id}": {Target: "/api/v1/_test/read-check/message/$message",
+		Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+where\s+m\.id\s*=\s*\$1\b`)},
 }
 
 var GetRows = sync.OnceValue(func() *http.ServeMux { return GetRowsOf(ReadOnlyTable()) })
