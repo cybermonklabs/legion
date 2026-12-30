@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,7 +94,7 @@ func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
 		return roundTripInboxGroup
 	}
 	switch read.row.pattern {
-	case apitest.SingleAskRoute, apitest.V2AskRoute, apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute:
+	case apitest.SingleAskRoute, v2AskRoute, apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute:
 		return roundTripAskGroup
 	default:
 		return roundTripThreadGroup
@@ -141,7 +142,7 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, 1)
-	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
 	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
@@ -164,7 +165,7 @@ func TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, len(roundTripCorpusParts))
-	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), 1000)
 }
 
