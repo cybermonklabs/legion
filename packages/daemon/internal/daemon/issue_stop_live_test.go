@@ -133,8 +133,13 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 			return releases > 0
 		})
 	}
-	r.waitPhaseOf(child, phase.Done)
-	r.waitPhaseOf(grandchild, phase.Done)
+	stopped := testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+		return r.d.state().Issues[child].Phase == phase.Done && r.d.state().Issues[grandchild].Phase == phase.Done
+	})
+	if !stopped {
+		r.diag("S child stop", child, false, childArchitect.token)
+		t.Fatalf("DIAG: %s or %s did not reach done within 30s of the root's backlog", child, grandchild)
+	}
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
 		api.GrantRequest{SessionID: implementer.session, Secret: implementer.secret, Tree: implementer.tree, Issue: implementer.issue}, false); status != http.StatusForbidden {
 		t.Fatalf("the stopped implementer's late report asked for a grant and got %d %s, want 403: an ended launch reports nothing", status, body)
@@ -199,7 +204,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
-	relaunched := testwait.Holds(testwait.Remaining(t), 100*time.Millisecond, func() bool { return implementerLaunches(r.rt, root) > 0 })
+	relaunched := testwait.Holds(25*time.Second, 100*time.Millisecond, func() bool { return implementerLaunches(r.rt, root) > 0 })
 	r.diag("C implementer relaunch", root, relaunched, implementer.token, architectToken)
 	if !relaunched {
 		t.Fatalf("DIAG: %s's implementer task was not launched again after the close refusal", root)
