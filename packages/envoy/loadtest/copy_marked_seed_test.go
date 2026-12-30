@@ -115,9 +115,10 @@ func relayCopyIntents(t *testing.T, ctx context.Context, pool *store.Pool, relay
 	const tries = 8
 	for range tries {
 		rows, err := pool.Query(ctx, `select id::text, post_kind, post_id::text, target, attempt, event_id,
-				coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
+				coalesce(event_owner, ''), coalesce(event_seq, 0),
+				(select e.created_at from events e where e.id = d.event_id) as event_created_at, addressee, reason, delivery, connected_only,
 				dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error, created_at, settled_at, false
-			from delivery_intents where state = 'pending' order by created_at, id`)
+			from delivery_intents d where state = 'pending' order by created_at, id`)
 		if err != nil {
 			t.Fatalf("read the pending delivery intents: %v", err)
 		}
