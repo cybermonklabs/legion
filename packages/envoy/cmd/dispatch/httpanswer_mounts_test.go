@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-type wholeAnswerIdentity struct{ login string }
+type signedInAnswerIdentity struct{}
 
-func (i wholeAnswerIdentity) Login(*http.Request) (string, error) { return i.login, nil }
+func (signedInAnswerIdentity) Login(*http.Request) (string, error) { return "alice@example.com", nil }
 
 func checkMountStall(t *testing.T, handler http.Handler, path string, bound time.Duration, logged *logtest.Buffer, loggedRoute bool) {
 	t.Helper()
@@ -104,21 +104,22 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := built.APIDeps()
-	deps.Identity = wholeAnswerIdentity{login: strings.Repeat("x", 8<<20)}
+	deps.Identity = signedInAnswerIdentity{}
+	deps.WhoamiOrigins = []string{strings.Repeat("x", 512<<10)}
 	logged := &logtest.Buffer{}
 	deps.Logger = slog.New(slog.NewTextHandler(logged, nil))
 	deps.Store = nil
 	mux := http.NewServeMux()
 	background := api.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
+	for _, path := range []string{"/api/v1/whoami", api.OpenAPIV2Path} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			checkMountStall(t, mux, path, bound, logged, true)
 		})
 	}
 	dist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dist, "large.bin"), bytes.Repeat([]byte("x"), 8<<20), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dist, "large.bin"), bytes.Repeat([]byte("x"), 512<<10), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<html><head></head><body>dashboard</body></html>"), 0o600); err != nil {

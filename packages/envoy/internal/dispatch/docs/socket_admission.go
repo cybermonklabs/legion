@@ -230,7 +230,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.afterSocketIssueRead(room)
 	}
 	switches := s.schemaSwitches.Load()
-	withdraw, documentSince, err := s.admitDocument(ctx, room)
+	withdraw, liveSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
 		s.refuseNewerContent(w, r, room, err)
 		return
@@ -244,7 +244,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer withdraw()
-	connection.admission.documentSince = documentSince
+	connection.admission.liveSince = liveSince
 	ctx = context.WithValue(ctx, connectionContextKey{}, connection)
 	if s.afterSocketAdmitted != nil {
 		s.afterSocketAdmitted(room)
@@ -417,7 +417,7 @@ func UpgradeLineConn(conn net.Conn, line []byte) net.Conn {
 	return &upgradeHeaderConn{Conn: conn, line: line}
 }
 
-func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
+func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), liveSince int, err error) {
 	verdict, err := s.residentVerdict(ctx, room)
 	if err != nil {
 		return nil, 0, err
@@ -440,14 +440,14 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if err != nil {
 		return nil, 0, err
 	}
-	documentSince = pmdoc.DocumentSince(tree)
+	liveSince = pmdoc.LiveDocumentSince(tree)
 	if loaded == nil {
-		return func() {}, documentSince, nil
+		return func() {}, liveSince, nil
 	}
 	if len(loaded.guarded) > 0 {
 		rendered = admissionRendering{}
 	}
-	return s.offerPreload(room, loaded, rendered), documentSince, nil
+	return s.offerPreload(room, loaded, rendered), liveSince, nil
 }
 
 func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered admissionRendering) (withdraw func()) {
@@ -510,7 +510,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := !state.closed
 	admission := connection.admission
-	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.documentSince)
+	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.liveSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true

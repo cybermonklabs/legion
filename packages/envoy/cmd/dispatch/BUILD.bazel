@@ -27,7 +27,6 @@ workspace_sources(name = "tree")
 # gazelle:exclude proof_failover_test.go
 # gazelle:exclude version_size_test.go
 # gazelle:exclude versions_repack_check_test.go
-# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
@@ -226,6 +225,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/projectowners",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
@@ -715,18 +715,6 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    dict(
-        cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
-        rule = dict(
-            name = "dispatch_ci_repair_wiring_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = ["//packages/envoy:go_tree"],
-            deadline = 60,
-            shared = True,
-        ),
-    ),
 ] + [
     dict(
         cases = _LIVE_TESTS["deploys_test"],
@@ -951,6 +939,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -1013,6 +1002,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
