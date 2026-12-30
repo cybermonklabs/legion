@@ -1,10 +1,7 @@
 import type { AskOption } from "../../api/types";
-import {
-  type DraftPartyReader,
-  partyReferenceCandidates,
-  readDraftParties,
-} from "../refs/party-references";
+import { type DraftPartyReader, readDraftParties } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
+import { partyReferenceCandidates } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
 
 export interface Draft {
@@ -49,7 +46,11 @@ function writtenInFront(mentions: readonly string[], body: string): string {
   return `${mentions.join(" ")}${separator}${body}`;
 }
 
-function writeSeeds(seedMentions: readonly SeedMention[], body: string, targets: readonly string[]) {
+function writeSeeds(
+  seedMentions: readonly SeedMention[],
+  body: string,
+  targets: readonly string[]
+) {
   const named = new Set(targets);
   const owed = seedMentions.flatMap((mention) =>
     named.has(mention.target) ? [] : (partyMention(mention.target, mention.title) ?? [])
@@ -143,7 +144,10 @@ export function seedHostedDraft(
   return freshHostedDraft(mention, body);
 }
 
-export function freshHostedDraft(mention: SeedMention | undefined, body = ""): {
+export function freshHostedDraft(
+  mention: SeedMention | undefined,
+  body = ""
+): {
   body: string;
   seeds: readonly SeededMention[];
 } {

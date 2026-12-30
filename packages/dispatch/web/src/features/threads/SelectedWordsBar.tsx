@@ -1,3 +1,4 @@
+import { activateQuoteTouch } from "@legion/proof-editor/display";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -96,6 +97,7 @@ function BarButton({
       className={`flex items-center gap-1.5 rounded-full ${touch ? "min-h-11 px-3.5 text-sm" : "px-1.5 py-0.5"} ${selectionBarButtonHoverBg}`}
       data-selection-action={label}
       onClick={onPress}
+      onTouchEnd={(event) => activateQuoteTouch(event.nativeEvent, event.currentTarget, onPress)}
       type="button"
     >
       {label}

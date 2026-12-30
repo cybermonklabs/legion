@@ -70,7 +70,7 @@ func (s *Server) judgeComment(ctx context.Context, q Queryer, caller RuleCaller,
 		return nil, err
 	}
 	if input.Anchor != nil {
-		return s.anchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
+		return s.anchorAtCall(ctx, q, owner, input.Anchor, commentMarkKind(input))
 	}
 	people, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, parties.People, parties.Explicit)
 	if err != nil {
@@ -102,6 +102,13 @@ func (s *Server) judgeComment(ctx context.Context, q Queryer, caller RuleCaller,
 	return nil, personMentionRefusal(unknown)
 }
 
+func commentMarkKind(input CommentInput) docs.MarkKind {
+	if input.Suggestion != nil {
+		return docs.MarkSuggestion
+	}
+	return docs.MarkComment
+}
+
 func ProjectMarkAtCall() *RuleAtCall {
 	return RuleAtCallOf(apicode.CapExceededTooLarge,
 		"the thread's margin record is projected into the live document, which only the call itself writes")
@@ -112,15 +119,10 @@ func AnchorDocumentAtCall() *RuleAtCall {
 		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands")
 }
 
-func (s *Server) anchorAtCall(ctx context.Context, q Queryer, owner Owner, anchor *model.AnchorInput, suggestion bool) (*RuleAtCall, error) {
-	kind := docs.MarkComment
-	if suggestion {
-		kind = docs.MarkSuggestion
-	}
+func (s *Server) anchorAtCall(ctx context.Context, q Queryer, owner Owner, anchor *model.AnchorInput, kind docs.MarkKind) (*RuleAtCall, error) {
 	if _, err := s.anchorDocument(ctx, q, owner, anchor, kind); err != nil {
 		return nil, err
 	}
-	const markFound = "the anchor's mark is found in the live document, which only the call itself reads"
 	switch {
 	case anchor.SourceSnapshot != nil:
 		if _, err := quoteSnapshotBytes(*anchor.SourceSnapshot); err != nil {
@@ -134,8 +136,7 @@ func (s *Server) anchorAtCall(ctx context.Context, q Queryer, owner Owner, ancho
 	case anchor.Quote != nil:
 		return RuleAtCallOf(apicode.TargetNotFound,
 			"the anchor's quote is marked in the live document, which only the call itself writes"), nil
-	case suggestion:
-		return RuleAtCallOf(apicode.AnchorMissing, markFound), nil
 	}
-	return RuleAtCallOf(apicode.AnchorMissing, markFound), nil
+	return RuleAtCallOf(apicode.AnchorMissing,
+		"the anchor's mark is found in the live document, which only the call itself reads"), nil
 }

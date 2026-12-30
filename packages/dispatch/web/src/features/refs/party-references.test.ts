@@ -131,10 +131,15 @@ test("removing the current session's address leaves the same address in a quote 
   const body = `${quoted}\n\n[@Planner](${AGENT}) here is the answer.`;
 
   expect(
-    seededDraft([], body, { kind: "session", sessionId: SESSION }, {
-      draftParties,
-      partyMentionSpan,
-    })
+    seededDraft(
+      [],
+      body,
+      { kind: "session", sessionId: SESSION },
+      {
+        draftParties,
+        partyMentionSpan,
+      }
+    )
   ).toBe(`${quoted}\n\nhere is the answer.`);
 });
 

@@ -173,7 +173,9 @@ test("a second opener supersedes an unresolved same-tab link before either read 
     await finishRead(client, "CORE-1", () => first.resolve(summary));
     expect(view.getByTestId("location").textContent).toBe("/");
     await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
-    expect(view.getByTestId("location").textContent).toBe("/issues/CORE-2/artifacts/design?v=2#b-x");
+    expect(view.getByTestId("location").textContent).toBe(
+      "/issues/CORE-2/artifacts/design?v=2#b-x"
+    );
   } finally {
     first.resolve(summary);
     second.resolve(summary);

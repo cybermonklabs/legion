@@ -35,10 +35,10 @@ import {
 } from "../../theme/shell-classes";
 import {
   NO_DRAFT_PARTIES,
-  partyReferenceCandidates,
   readDraftParties,
   useDraftPartyReader,
-} from "../refs/party-references";
+} from "../refs/draft-party-reader";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
   applyInsertion,

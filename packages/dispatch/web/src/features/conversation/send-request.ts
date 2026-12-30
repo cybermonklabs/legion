@@ -19,7 +19,8 @@ import type {
   DeliveryCapability,
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
-import { loadDraftParties, partyReferenceCandidates } from "../refs/party-references";
+import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { ownWords } from "../threads/quote-reply";
 import {
   keyExpired,
@@ -303,6 +304,22 @@ export function requestFor(
   return { ...next, sendKey: newSendKey() };
 }
 
+function anchorInputOf(
+  anchor: SentRequest["anchor"],
+  statement: SentRequest["statement"]
+): AnchorInput | undefined {
+  if (anchor === undefined)
+    return statement === undefined
+      ? undefined
+      : { artifact: statement.artifact, quote: statement.quote };
+  if (anchor.block_range !== undefined)
+    return { artifact: anchor.artifact, block_range: anchor.block_range };
+  if (anchor.source_snapshot !== undefined)
+    return { artifact: anchor.artifact, source_snapshot: anchor.source_snapshot };
+  if (anchor.mark_id !== undefined) return { artifact: anchor.artifact, mark_id: anchor.mark_id };
+  return { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote };
+}
+
 async function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
@@ -310,18 +327,7 @@ async function attempt(
   const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
     sent;
   const { body, replacement } = draft;
-  const selection: AnchorInput | undefined =
-    anchor === undefined
-      ? statement === undefined
-        ? undefined
-        : { artifact: statement.artifact, quote: statement.quote }
-      : anchor.block_range !== undefined
-        ? { artifact: anchor.artifact, block_range: anchor.block_range }
-        : anchor.source_snapshot !== undefined
-          ? { artifact: anchor.artifact, source_snapshot: anchor.source_snapshot }
-          : anchor.mark_id === undefined
-            ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
-            : { artifact: anchor.artifact, mark_id: anchor.mark_id };
+  const selection = anchorInputOf(anchor, statement);
   if (kind === "ask") {
     const input = {
       anchor: selection,
@@ -351,9 +357,7 @@ async function attempt(
   const candidates = partyReferenceCandidates(body);
   let named = false;
   if (candidates.length > 0) {
-    bounds.signal?.throwIfAborted();
-    const { draftParties } = await loadDraftParties();
-    bounds.signal?.throwIfAborted();
+    const { draftParties } = loadedDraftPartyReader() ?? (await loadDraftParties());
     named = draftParties(body, candidates).named;
   }
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;

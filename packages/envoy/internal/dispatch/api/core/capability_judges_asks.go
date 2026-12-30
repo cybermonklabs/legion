@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 )
 
@@ -44,7 +45,7 @@ func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCalle
 		return nil, err
 	}
 	if input.Anchor != nil {
-		return s.anchorAtCall(ctx, q, own, input.Anchor, false)
+		return s.anchorAtCall(ctx, q, own, input.Anchor, docs.MarkAsk)
 	}
 	_, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
 		threads.PeopleIn(lineending.ToLF(input.Question), s.Deps.Origins), nil)

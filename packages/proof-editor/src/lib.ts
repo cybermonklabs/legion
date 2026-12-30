@@ -910,7 +910,8 @@ async function theConstruction(
     quoteSourceSnapshot() {
       const sync: { doc: Y.Doc; snapshot?: unknown; prevSnapshot?: unknown } | undefined =
         ySyncPluginKey.getState(view.state);
-      if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return undefined;
+      if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null)
+        return undefined;
       let bytes = "";
       for (const byte of Y.encodeSnapshot(Y.snapshot(sync.doc))) bytes += String.fromCharCode(byte);
       return btoa(bytes);

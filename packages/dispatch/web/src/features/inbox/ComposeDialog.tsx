@@ -69,13 +69,13 @@ import {
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import type { DraftParties } from "../refs/draft-party-markdown";
-import { partyMention } from "../refs/party-mention";
 import {
   type DraftPartyReader,
-  loadedDraftPartyReader,
   loadDraftParties,
+  loadedDraftPartyReader,
   useDraftPartyReader,
-} from "../refs/party-references";
+} from "../refs/draft-party-reader";
+import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

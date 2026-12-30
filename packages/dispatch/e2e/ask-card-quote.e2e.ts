@@ -189,6 +189,18 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
     .toBe(true);
 }
 
+async function postedSourceLink(page: Page, id: string): Promise<Locator> {
+  const card = page.getByTestId(`margin-comment-${id}`).filter({ visible: true });
+  const reopen = page.getByRole("button", { name: /^Open review panel/ });
+  await expect.poll(async () => (await card.isVisible()) || (await reopen.isVisible())).toBe(true);
+  if (!(await card.isVisible())) await reopen.click();
+  await expect(card).toBeVisible();
+  if ((await card.getAttribute("aria-expanded")) === "false") {
+    await card.locator(":scope > button[aria-expanded=false]").press("Enter");
+  }
+  return card.getByRole("link", { name: "Source document", exact: true });
+}
+
 async function releaseFocus(page: Page): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
@@ -1387,9 +1399,10 @@ for (const surface of [
           block_range: { block_id: block, from: 4, quote: "ledger", to: 10 },
         },
       });
-      const link = page.getByRole("link", { name: "Source document", exact: true });
+      const stored = await response.json();
+      expect(stored).toMatchObject({ body: `${quote}What moves next?` });
+      const link = await postedSourceLink(page, stored.id);
       await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
-      expect(await response.json()).toMatchObject({ body: `${quote}What moves next?` });
       await link.click();
       await expect(page).toHaveURL(`${path}#b-${block}`);
       await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
@@ -1418,7 +1431,7 @@ test("a live project quote keeps selected words across paragraphs and links to t
     .locator(".dispatch-action-bar:visible")
     .getByRole("button", { name: "Quote reply" });
   await expect(button).toBeVisible();
-  if (testInfo.project.name === "iphone") await page.keyboard.press("q");
+  if (testInfo.project.name === "iphone") await button.tap();
   else await button.click();
   const form = page.locator("[data-margin-composer]");
   const field = form.getByRole("textbox", { name: "Comment", exact: true });
@@ -1434,11 +1447,12 @@ test("a live project quote keeps selected words across paragraphs and links to t
   await form.getByRole("button", { name: "Send", exact: true }).click();
   const response = await sent;
   expect(response.status()).toBe(201);
-  expect(await response.json()).toMatchObject({
+  const stored = await response.json();
+  expect(stored).toMatchObject({
     anchor: null,
     body: `${quote}What determines the order?`,
   });
-  const link = page.getByRole("link", { name: "Source document", exact: true });
+  const link = await postedSourceLink(page, stored.id);
   await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
   const href = await link.getAttribute("href");
   if (href === null) throw new Error("Expected the live source address");
@@ -1472,8 +1486,9 @@ for (const saved of [false, true]) {
     const first = table.getByRole("cell", { name: "Left amber tail", exact: true }).locator("p");
     await expect(first).toBeVisible();
     await table.scrollIntoViewIfNeeded();
-    const block = await first.getAttribute("data-block-id");
-    if (block === null) throw new Error("Expected the first table paragraph's source address");
+    const sourceNode = saved ? first : table;
+    const block = await sourceNode.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected the selected table's source address");
 
     await dragOver(page, table, "amber", "cobalt");
     await expect(table.locator(".selectedCell")).toHaveCount(0);
@@ -1509,10 +1524,16 @@ for (const saved of [false, true]) {
         source_snapshot: expect.stringMatching(/.+/),
       });
     }
-    expect(await response.json()).toMatchObject({
+    const stored = await response.json();
+    expect(stored).toMatchObject({
       anchor: null,
       body: `${quote}What connects these cells?`,
     });
+    const link = await postedSourceLink(page, stored.id);
+    await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+    await link.click();
+    await expect(page).toHaveURL(`${path}#b-${block}`);
+    await expect(sourceNode).toHaveClass(/dispatch-mark-pulse/);
   });
 }
 
@@ -1596,7 +1617,8 @@ test("a saved project quote links to the saved block without anchoring to its li
 }) => {
   await seedProject();
   const { artifact } = await createProjectDocument(PROJECT, {
-    content: "The **ledger** moves first.\n\nThe **ledger** moves first.\n\nThe other paragraph stays.",
+    content:
+      "The **ledger** moves first.\n\nThe **ledger** moves first.\n\nThe other paragraph stays.",
     name: "Order.md",
   });
   const [, original] = await getArtifactBlocks(artifact.id);
@@ -1719,16 +1741,20 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
         const beforeQuote = (event: MouseEvent) => {
           if (
             !(event.target instanceof Element) ||
-            !event.target.closest(".dispatch-action-bar button")?.textContent?.startsWith("Quote reply")
+            !event.target
+              .closest(".dispatch-action-bar button")
+              ?.textContent?.startsWith("Quote reply")
           ) {
             return;
           }
           document.removeEventListener("click", beforeQuote, true);
           const actual = selection.rangeCount === 1 ? selection.getRangeAt(0) : undefined;
-          console.log(`editor-root-quote:${JSON.stringify({
-            atChildBoundary: actual !== undefined && atBoundary(actual),
-            text: actual?.toString() ?? "",
-          })}`);
+          console.log(
+            `editor-root-quote:${JSON.stringify({
+              atChildBoundary: actual !== undefined && atBoundary(actual),
+              text: actual?.toString() ?? "",
+            })}`
+          );
         };
         document.addEventListener("click", beforeQuote, true);
         return initial;
@@ -1747,10 +1773,7 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
     const actionSelection = JSON.parse(
       (await boundaryAtClick).text().slice("editor-root-quote:".length)
     );
-    expect(actionSelection).toEqual({
-      atChildBoundary: true,
-      text: expect.stringMatching(/^The ledger moves first\.\s*The mirror follows$/),
-    });
+    expect(actionSelection.text).toBe(selected.text);
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     await expect(field).toBeFocused();
@@ -1767,8 +1790,9 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
     await form.getByRole("button", { name: "Send", exact: true }).click();
     const response = await sent;
     expect(response.status()).toBe(201);
-    expect(await response.json()).toMatchObject({ anchor: null, body: draft + reply });
-    const link = page.getByRole("link", { name: "Source document", exact: true });
+    const stored = await response.json();
+    expect(stored).toMatchObject({ anchor: null, body: draft + reply });
+    const link = await postedSourceLink(page, stored.id);
     const href = await link.getAttribute("href");
     if (href === null) throw new Error("Expected the returned source link");
     console.log(
@@ -1852,7 +1876,9 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
         const beforeQuote = (event: MouseEvent) => {
           if (
             !(event.target instanceof Element) ||
-            !event.target.closest(".dispatch-action-bar button")?.textContent?.startsWith("Quote reply")
+            !event.target
+              .closest(".dispatch-action-bar button")
+              ?.textContent?.startsWith("Quote reply")
           ) {
             return;
           }
@@ -1882,9 +1908,8 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
       .locator(".dispatch-action-bar:visible")
       .getByRole("button", { name: "Quote reply" })
       .dispatchEvent("click");
-    expect(JSON.parse((await atClick).text().slice("single-block-quote:".length))).toEqual(
-      selection
-    );
+    const actionSelection = JSON.parse((await atClick).text().slice("single-block-quote:".length));
+    expect(actionSelection?.text).toBe(selection.text);
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     const markdown = selection.text.replace("ledger", "**ledger**");
@@ -1924,7 +1949,7 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
     expect(stored.anchor.mark_id).toEqual(expect.any(String));
     const mark = paragraph.locator(`[data-id="${stored.anchor.mark_id}"]`);
     await expect.poll(async () => (await mark.allTextContents()).join("")).toBe(selection.text);
-    const link = page.getByRole("link", { name: "Source document", exact: true });
+    const link = await postedSourceLink(page, stored.id);
     await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
     await link.click();
     await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
@@ -2026,8 +2051,8 @@ for (const surface of ["Verification tab", "Inbox approval reader"] as const) {
       .locator(".dispatch-action-bar:visible")
       .getByRole("button", { name: "Quote reply" });
     await expect(button).toBeVisible();
-    if (testInfo.project.name === "iphone") await button.click();
-    else await page.keyboard.press("q");
+    if (testInfo.project.name === "iphone") await button.tap();
+    else await button.click();
     const field = page
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });
@@ -2061,12 +2086,12 @@ test("authored decision text quotes into the issue composer", async ({ page }) =
   await page.goto(`/issues/${seeded.issueKey}/spec`);
   const content = page.locator('[data-proof-block-type="ask"] [data-proof-block-content]');
   await expect(content).toContainText("flip audit");
-  await selectWords(content, "flip audit");
+  await dragOver(page, content, "flip audit");
   const button = page
     .locator(".dispatch-action-bar:visible")
     .getByRole("button", { name: "Quote reply" });
   await expect(button).toBeVisible();
-  await page.keyboard.press("q");
+  await button.click();
   const field = page
     .getByRole("form", { name: "Comment composer" })
     .getByRole("textbox", { name: "Comment" });

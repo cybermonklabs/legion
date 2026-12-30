@@ -9,7 +9,7 @@ import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
-import { documentQuoteRange } from "./quote-selection";
+import { activateQuoteTouch, documentQuoteRange } from "./quote-selection";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
@@ -491,18 +491,10 @@ class ActionBarController {
       const button = makeButton("Quote reply", quoteSelection);
       button.addEventListener(
         "touchend",
-        (event) => {
-          if (!event.cancelable || event.touches.length !== 0 || event.changedTouches.length !== 1) {
-            return;
-          }
-          const touch = event.changedTouches.item(0);
-          if (touch === null) return;
-          const hit = button.ownerDocument.elementFromPoint(touch.clientX, touch.clientY);
-          if (!button.contains(hit)) return;
-          event.preventDefault();
-          quoteSelection();
-        },
-        { passive: false }
+        (event) => activateQuoteTouch(event, button, quoteSelection),
+        {
+          passive: false,
+        }
       );
       this.quoteButton = button;
       const shortcut = document.createElement("kbd");

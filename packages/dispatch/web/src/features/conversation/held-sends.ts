@@ -52,7 +52,7 @@ import {
 } from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import type { CarriedBlock } from "./block-spans";
-import { commentListKey, type ComposerAnchor, type ReplyTarget } from "./composer-model";
+import { type ComposerAnchor, commentListKey, type ReplyTarget } from "./composer-model";
 import {
   type Address,
   type CarriedAddress,

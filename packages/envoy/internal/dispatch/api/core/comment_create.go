@@ -629,10 +629,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	markKind := docs.MarkComment
-	if input.Suggestion != nil {
-		markKind = docs.MarkSuggestion
-	}
+	markKind := commentMarkKind(input)
 	var advice *displaymodel.WriteAdvice
 	if owner.IssueKey != nil && status != nil {
 		appending := "comment.created"

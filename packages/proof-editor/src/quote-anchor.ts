@@ -100,11 +100,11 @@ export function blockQuoteRange(
 ): BlockQuoteRange | undefined {
   let start = doc.resolve(from);
   let end = doc.resolve(to);
-  if ((!start.sameParent(end) || !start.parent.isTextblock) && selectedContent !== undefined) {
+  const inTextblock = start.sameParent(end) && start.parent.isTextblock;
+  if (!inTextblock && selectedContent !== undefined) {
     const first = doc.resolve(selectedContent.from);
     const last = doc.resolve(selectedContent.to);
     if (!first.sameParent(last) || !first.parent.isTextblock) return undefined;
-    // A DOM selection can start or end between blocks even when its quoted content is in one.
     start = doc.resolve(Math.max(from, first.start()));
     end = doc.resolve(Math.min(to, last.end()));
   }

@@ -12,9 +12,9 @@ import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import {
   type ComposerAnchor,
-  composerAnchorKey,
   type ComposerKind,
   type ComposerOwner,
+  composerAnchorKey,
 } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";

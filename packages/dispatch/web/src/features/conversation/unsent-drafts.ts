@@ -33,7 +33,12 @@ import {
   keptStatement,
   restoredDraft,
 } from "./held-sends";
-import { type SentDraft, type SentRequest, type StatementAnchor, sameStatement } from "./send-request";
+import {
+  type SentDraft,
+  type SentRequest,
+  type StatementAnchor,
+  sameStatement,
+} from "./send-request";
 
 export interface AwayDraft {
   readonly anchor?: ComposerAnchor;

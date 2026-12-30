@@ -13,8 +13,8 @@ import {
 import {
   __fixTable,
   __normalizeSelection,
-  cellAround,
   CellSelection,
+  cellAround,
   inSameTable,
   TableMap,
   tableEditing,
@@ -256,7 +256,10 @@ function cellAtPointer(view: EditorView, event: MouseEvent): ResolvedPos | null 
   const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (hit === null) return null;
   const doc = view.state.doc;
-  return (hit.inside >= 0 ? cellAround(doc.resolve(hit.inside)) : null) ?? cellAround(doc.resolve(hit.pos));
+  return (
+    (hit.inside >= 0 ? cellAround(doc.resolve(hit.inside)) : null) ??
+    cellAround(doc.resolve(hit.pos))
+  );
 }
 
 function pointerOnCellText(event: MouseEvent): boolean {

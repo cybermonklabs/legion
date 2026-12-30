@@ -350,8 +350,7 @@ export function useKeptDrafts({
     heldRefusal !== undefined &&
     !sameAddress(heldRefusal.request, { anchor, edit, kind, owner, replyTo, statement });
   const freshBody =
-    edit?.body ??
-    (replyTo === null ? freshSeededDraft(seedMentions) : replyPrefill(replyTo).body);
+    edit?.body ?? (replyTo === null ? freshSeededDraft(seedMentions) : replyPrefill(replyTo).body);
   const wroteOver = (fresh: string): boolean =>
     hasUnsavedInput(body === fresh ? "" : body, replacement, askOptions) &&
     (heldRefusal === undefined ||

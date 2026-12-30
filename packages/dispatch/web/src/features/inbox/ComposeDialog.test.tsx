@@ -30,8 +30,8 @@ import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { loadDraftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -1290,8 +1290,8 @@ test("Send's hold ends at the write deadline", async () => {
   const createBroadcast = spyOn(api, "createBroadcast").mockRejectedValue(unavailable);
   const createComment = spyOn(api, "createComment").mockRejectedValue(unavailable);
   const listIssues = mockIssueList();
-  const dialog = renderDialog();
   await loadDraftParties();
+  const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   try {
@@ -1797,9 +1797,9 @@ test.each([
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  await loadDraftParties();
   const dialog = renderDialog();
   const recovery = renderRecovery(dialog.queryClient);
-  await loadDraftParties();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2012,10 +2012,10 @@ test.each([
   });
   const listIssues = mockIssueList();
   const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  await loadDraftParties();
   const dialog = renderDialog();
   const view = renderRecovery(dialog.queryClient);
   let resumed: RenderResult | undefined;
-  await loadDraftParties();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2154,9 +2154,9 @@ test("a returning recipient can send to another issue and still retry the origin
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  await loadDraftParties();
   const dialog = renderDialog();
   const view = renderRecovery(dialog.queryClient);
-  await loadDraftParties();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2335,8 +2335,8 @@ test("two stopped issue comments at one address show their own text beside the c
     throw down;
   });
   const listIssues = mockIssueList();
-  const dialog = renderDialog();
   await loadDraftParties();
+  const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pane = within(screen.getByRole("dialog", { name: "New message" }));

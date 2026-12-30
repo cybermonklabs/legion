@@ -80,14 +80,14 @@ import {
 import type { DraftParties } from "../refs/draft-party-markdown";
 import {
   type DraftPartyReader,
-  loadedDraftPartyReader,
   loadDraftParties,
+  loadedDraftPartyReader,
   NO_DRAFT_PARTIES,
-  partyReferenceCandidates,
   readDraftParties,
   useDraftPartyReader,
-} from "../refs/party-references";
+} from "../refs/draft-party-reader";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
@@ -654,34 +654,36 @@ export function MentionComposer({
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
-  const [initial] = useState((): MountDraft & {
-    readonly seeds: readonly SeededMention[];
-    readonly seedPending?: true;
-  } => {
-    const mounted = mountDraft({
-      anchor,
-      composerName: keptName,
-      edit,
-      held: outgoing.held,
-      inline,
-      kind,
-      owner,
-      replyTo,
-      seedMentions,
-      standing,
-      statement,
-      unsent,
-    });
-    if (hostDraft === undefined) return { ...mounted, seeds: [] };
-    const seeded = seedHostedDraft(hostDraft.starting, seedMentions[0], loadedDraftPartyReader());
-    return {
-      ...mounted,
-      ...(seeded ?? { body: hostDraft.starting, seedPending: true, seeds: [] }),
-      ask: undefined,
-      replacement: "",
-      taken: false,
-    };
-  });
+  const [initial] = useState(
+    (): MountDraft & {
+      readonly seeds: readonly SeededMention[];
+      readonly seedPending?: true;
+    } => {
+      const mounted = mountDraft({
+        anchor,
+        composerName: keptName,
+        edit,
+        held: outgoing.held,
+        inline,
+        kind,
+        owner,
+        replyTo,
+        seedMentions,
+        standing,
+        statement,
+        unsent,
+      });
+      if (hostDraft === undefined) return { ...mounted, seeds: [] };
+      const seeded = seedHostedDraft(hostDraft.starting, seedMentions[0], loadedDraftPartyReader());
+      return {
+        ...mounted,
+        ...(seeded ?? { body: hostDraft.starting, seedPending: true, seeds: [] }),
+        ask: undefined,
+        replacement: "",
+        taken: false,
+      };
+    }
+  );
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
@@ -760,7 +762,7 @@ export function MentionComposer({
     followedBlocksRef: followedBlocks,
     hostSeedsRef: hostSeeds,
     hosted,
-  previousBodyRef: previousBody,
+    previousBodyRef: previousBody,
     replaceDraft,
     replacement,
     replacementField,
@@ -997,12 +999,12 @@ export function MentionComposer({
     }
     return hostDraft.prepareComment(draft, withReader);
   };
-  const fieldParties = useMemo(
-    () => readDraftParties(body, reader, candidates),
-    [body, reader, candidates]
-  );
   const preparedComment = prepareComment(body, reader, hostSeeds.current);
-  const sendParties = preparedComment?.parties ?? fieldParties ?? NO_DRAFT_PARTIES;
+  const sendParties = useMemo(
+    () =>
+      preparedComment?.parties ?? readDraftParties(body, reader, candidates) ?? NO_DRAFT_PARTIES,
+    [body, reader, candidates, preparedComment?.parties]
+  );
   const preparedBody = preparedComment?.body ?? body;
   const readsAgents = composerReadsAgents(suppliedAgents, owner);
   useAgentRows(readsAgents && pickerOpen);

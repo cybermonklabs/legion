@@ -53,11 +53,15 @@ export function useDocumentQuoteReply(
         : undefined;
     const start = firstContentNode ?? selection.startContainer;
     const element = start instanceof Element ? start : start.parentElement;
+    const liveTable = version === undefined ? element?.closest(`table${BLOCK_ID_SELECTOR}`) : null;
     const host =
       (version === undefined
         ? element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`)
         : undefined) ?? element?.closest(BLOCK_ID_SELECTOR);
-    const id = range?.block_id ?? host?.getAttribute(BLOCK_ID_ATTRIBUTE);
+    const id =
+      liveTable?.getAttribute(BLOCK_ID_ATTRIBUTE) ??
+      range?.block_id ??
+      host?.getAttribute(BLOCK_ID_ATTRIBUTE);
     const block =
       id == null || (version !== undefined && !/^saved-quote-[0-9a-f]{64}$/u.test(id))
         ? undefined

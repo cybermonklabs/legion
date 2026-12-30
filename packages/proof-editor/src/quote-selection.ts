@@ -25,3 +25,23 @@ export function documentQuoteRange(editor: HTMLElement): Range | undefined {
   }
   return range;
 }
+
+export function activateQuoteTouch(
+  event: TouchEvent,
+  button: HTMLButtonElement,
+  activate: () => void
+): void {
+  if (
+    event.defaultPrevented ||
+    !event.cancelable ||
+    event.touches.length !== 0 ||
+    event.changedTouches.length !== 1
+  )
+    return;
+  const touch = event.changedTouches.item(0);
+  if (touch === null) return;
+  const hit = button.ownerDocument.elementFromPoint(touch.clientX, touch.clientY);
+  if (!button.contains(hit)) return;
+  event.preventDefault();
+  activate();
+}

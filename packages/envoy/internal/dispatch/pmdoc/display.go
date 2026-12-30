@@ -71,9 +71,7 @@ func nameSavedQuoteBlocks(doc *Node, target string) (found *Node) {
 	})
 	ordinal := 0
 	Walk(doc, func(node *Node) bool {
-		switch node.Type {
-		case "paragraph", "heading", "code_block":
-		default:
+		if !isTextblock(node.Type) {
 			return true
 		}
 		ordinal++
@@ -82,7 +80,7 @@ func nameSavedQuoteBlocks(doc *Node, target string) (found *Node) {
 			digest := TextSum(strconv.Itoa(ordinal) + "\x00" + node.Type + "\x00" + words)
 			id := savedQuoteBlockPrefix + hex.EncodeToString(digest[:])
 			if !used[id] {
-				node.Attrs = node.Attrs.withID(id)
+				node.SetID(id)
 				if id == target {
 					found = node
 				}
