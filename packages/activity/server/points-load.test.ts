@@ -119,8 +119,10 @@ const points = {
     ];
   },
 };
-const entry = await serviceEntry();
-await runService({ path: import.meta.path, surfaces: [...entry.surfaces, points] });
+await runService(async () => {
+  const entry = await serviceEntry();
+  return { path: import.meta.path, surfaces: [...entry.surfaces, points] };
+});
 `
   );
   const service = await start(settings, { ...(await serviceEntry()), path: entryPath });

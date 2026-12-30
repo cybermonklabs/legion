@@ -35,6 +35,7 @@ import {
   legacyRoot,
   legacySession,
   other,
+  type ReadSql,
   recordSql,
   runSqlWorkload,
   s,
@@ -587,7 +588,7 @@ export async function verifyRecoveryResets(
 }
 
 async function withLoopbackSources<T>(
-  read: (sql: string, params: BoundParameters) => string | Promise<string>,
+  read: ReadSql,
   use: (sources: Sources) => Promise<T>,
   options: Parameters<typeof createSources>[2] = {}
 ): Promise<T> {
@@ -604,9 +605,9 @@ async function withLoopbackSources<T>(
           key.slice("param_".length),
           String(value),
         ]);
-        return storeAnswer(await read(sql, params));
+        return storeAnswer(await read(sql, params, request.signal));
       } catch (error) {
-        failure ??= error;
+        if (!request.signal.aborted) failure ??= error;
         return new Response(null, { status: 422 });
       }
     },
@@ -1153,25 +1154,90 @@ export async function verifyCutGuard(
   );
 }
 
-function readClickHouse(tq: string, sql: string) {
-  for (let attempt = 1; ; attempt++) {
-    const output = Bun.spawnSync(
-      [
-        tq,
-        "sql",
-        "--format",
-        "JSONEachRow",
-        `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
-      ],
-      { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
-    );
-    if (output.success) return output.stdout.toString();
-    const stopped =
-      output.signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(output.stderr.toString());
+const nativeReadTimeoutMs = 25_000;
+
+async function readClickHouseAttempt(tq: string, sql: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const child = Bun.spawn(
+    [
+      tq,
+      "sql",
+      "--format",
+      "JSONEachRow",
+      `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
+    ],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  let escalation: NodeJS.Timeout | undefined;
+  const terminate = () => {
+    if (escalation !== undefined || child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGTERM");
+    escalation = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }, 250);
+  };
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    terminate();
+  }, nativeReadTimeoutMs);
+  signal.addEventListener("abort", terminate, { once: true });
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
     assert(
-      stopped && attempt < 3,
-      `Synthetic ClickHouse read failed (${output.exitCode ?? output.signalCode}): ${output.stderr.toString()}\n${sql.slice(0, 300)}`
+      !timedOut,
+      `Synthetic ClickHouse read timed out after ${nativeReadTimeoutMs} ms (${code}): ${stderr}`
     );
+    return { stdout, stderr, code, signalCode: child.signalCode };
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", terminate);
+    terminate();
+    await Promise.allSettled([child.exited]);
+    clearTimeout(escalation);
+  }
+}
+
+async function readClickHouse(tq: string, sql: string, signal: AbortSignal) {
+  for (let attempt = 1; ; attempt++) {
+    const { stdout, stderr, code, signalCode } = await readClickHouseAttempt(tq, sql, signal);
+    signal.throwIfAborted();
+    if (code === 0) return stdout;
+    const transient = signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(stderr);
+    assert(
+      transient && attempt < 3,
+      `Synthetic ClickHouse read failed (${code ?? signalCode}): ${stderr}\n${sql.slice(0, 300)}`
+    );
+  }
+}
+
+class NativeReads {
+  private readonly controller = new AbortController();
+  private readonly pending = new Set<Promise<string>>();
+
+  constructor(private readonly tq: string) {}
+
+  read(sql: string, signal?: AbortSignal) {
+    const read = readClickHouse(
+      this.tq,
+      sql,
+      signal ? AbortSignal.any([this.controller.signal, signal]) : this.controller.signal
+    );
+    this.pending.add(read);
+    return read.finally(() => this.pending.delete(read));
+  }
+
+  async close() {
+    this.controller.abort();
+    await Promise.allSettled(this.pending);
+  }
+
+  async [Symbol.asyncDispose]() {
+    await this.close();
   }
 }
 
@@ -1478,27 +1544,22 @@ export async function verifySkillTranscriptCoverage(
   console.log("skill transcript control: host, cutoff, retained reads, and child pages");
 }
 
-if (import.meta.main) {
-  const tq = Bun.which("tq");
-  assert(tq, "Install tq to run the synthetic SQL controls");
-  await verifySkillTranscriptCoverage((query) => readClickHouse(tq, query));
-  const names = new Set<string>([
-    ...Object.values(queries),
-    ...cutGuardStatements,
-    transcriptSubagentsQuery,
-    workflowSkillSessionsQuery,
-    ...[undefined, []].flatMap((sessions) =>
-      [undefined, { host: legacyHost, root: legacyRoot }].map(
-        (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
-      )
-    ),
-  ]);
-  const recording = recordSql((sql, params) => {
-    assert(names.has(sql), "The synthetic recorder accepts only emitted Activity source SQL");
-    return readClickHouse(tq, fixtureQuery(sql, params));
-  });
-  const versionRows = readClickHouse(
-    tq,
+const sourceQueries = new Set<string>([
+  ...Object.values(queries),
+  ...cutGuardStatements,
+  transcriptSubagentsQuery,
+  workflowSkillSessionsQuery,
+  ...[undefined, []].flatMap((sessions) =>
+    [undefined, { host: legacyHost, root: legacyRoot }].map(
+      (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
+    )
+  ),
+]);
+
+async function verifyStandaloneControls(tq: string) {
+  await using reads = new NativeReads(tq);
+  await verifySkillTranscriptCoverage((query) => reads.read(query));
+  const versions = await reads.read(
     fixtureQuery(
       `SELECT session_id, worker_role, is_deleted, found_by FROM events.issue_sessions
        WHERE (issue_key = 'DEMO-1' AND host = '${h}' AND session_id IN ('${s}', 'deleted'))
@@ -1507,7 +1568,8 @@ if (import.meta.main) {
        ORDER BY session_id, version`,
       []
     )
-  )
+  );
+  const versionRows = versions
     .trim()
     .split("\n")
     .map((row) => JSON.parse(row));
@@ -1537,8 +1599,7 @@ if (import.meta.main) {
       ('DEMO-1','${h}','${s}',0,${sqlCut.observedAt * 1000 - 1}),
       ('DEMO-1','${h}','${s}',1,${sqlCut.observedAt * 1000}))`,
   };
-  const visitMembers = readClickHouse(
-    tq,
+  const visits = await reads.read(
     fixtureQuery(
       workflowSkillSessionsQuery,
       [
@@ -1552,7 +1613,8 @@ if (import.meta.main) {
       ],
       visitRelations
     )
-  )
+  );
+  const visitMembers = visits
     .trim()
     .split("\n")
     .filter(Boolean)
@@ -1826,7 +1888,7 @@ if (import.meta.main) {
     ),
   ].join(",")})`;
   const evidenceSelection = { ...sqlCut, host: h, session: s, issue: "DEMO-1" };
-  const readSkillControlRows = (
+  const readSkillControlRows = async (
     query: string,
     params: BoundParameters,
     relations: Record<string, string>
@@ -1837,7 +1899,7 @@ if (import.meta.main) {
       candidates: [string, ...unknown[]][];
       payload: string | null;
       appended: number;
-    }[] = readClickHouse(tq, fixtureQuery(query, params, relations))
+    }[] = (await reads.read(fixtureQuery(query, params, relations)))
       .trim()
       .split("\n")
       .filter(Boolean)
@@ -1854,7 +1916,7 @@ if (import.meta.main) {
     assert(callRow);
     return { rows, callRow };
   };
-  const { rows: evidenceRows, callRow: evidenceRow } = readSkillControlRows(
+  const { rows: evidenceRows, callRow: evidenceRow } = await readSkillControlRows(
     skillCallsQuery,
     Object.entries(evidenceSelection).map(([key, value]) => [key, String(value)]),
     {
@@ -2058,7 +2120,7 @@ if (import.meta.main) {
     const calls = `values(${quote(evidenceFields)},${historicalCallRows}${includeLate ? `,${lateHistoricalCall}` : ""})`;
     const payloads: string[] = [];
     const read: StoreReader = async function* (query, params, decode) {
-      const { rows, callRow } = readSkillControlRows(
+      const { rows, callRow } = await readSkillControlRows(
         query,
         Object.entries(params).map(([key, value]) => [key, String(value)]),
         { ...historicalRelations, "transcripts.calls": calls, "transcripts.tool_calls": calls }
@@ -2150,13 +2212,15 @@ if (import.meta.main) {
     async fetch(request) {
       const form = await request.formData();
       const sql = String(form.get("query")).replaceAll("\r\n", "\n");
-      assert(names.has(sql), "The claim control accepts only emitted Activity source SQL");
+      assert(sourceQueries.has(sql), "The claim control accepts only emitted Activity source SQL");
       form.delete("query");
       const params = Array.from(form, ([key, value]): [string, string] => [
         key.slice("param_".length),
         String(value),
       ]);
-      return storeAnswer(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
+      return storeAnswer(
+        await reads.read(fixtureQuery(sql, params, claimRelations), request.signal)
+      );
     },
   });
   try {
@@ -2192,16 +2256,27 @@ if (import.meta.main) {
         { sessionId: "titled-5", evidence: ["title"], claimPeriods: [] },
       ]
     );
+  } catch (error) {
+    await reads.close();
+    throw error;
   } finally {
     await claimStore.stop(true);
   }
   console.log(
     "claim-period control: a root claim row's two claims, one still open, an unnamed kind, and a row with claims and no kind, from ClickHouse"
   );
-  const { modernOnly, configured, afterCut } = await runSqlWorkload(recording.read);
-  console.log(
-    `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
-  );
+}
+
+async function runNativeSqlWorkload(tq: string) {
+  await using reads = new NativeReads(tq);
+  const recording = recordSql((sql, params, signal) => {
+    assert(
+      sourceQueries.has(sql),
+      "The synthetic recorder accepts only emitted Activity source SQL"
+    );
+    return reads.read(fixtureQuery(sql, params), signal);
+  });
+  const counts = await runSqlWorkload(recording.read, nativeReadTimeoutMs + 5_000);
   await verifyRecoveryResets(recording.read);
   await verifyIssueChanges(recording.read);
   await verifyVisibleProjects(recording.read);
@@ -2210,7 +2285,18 @@ if (import.meta.main) {
   await verifyNamedMembers(recording.read);
   await verifySessionMetadataAtCut(recording.read);
   await verifyCutGuard(recording.read);
-  const rows = recording.recordings();
+  return { counts, rows: recording.recordings() };
+}
+
+if (import.meta.main) {
+  const tq = Bun.which("tq");
+  assert(tq, "Install tq to run the synthetic SQL controls");
+  const { counts, rows } = await runNativeSqlWorkload(tq);
+  await verifyStandaloneControls(tq);
+  const { modernOnly, configured, afterCut } = counts;
+  console.log(
+    `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
+  );
   console.log(
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`
   );

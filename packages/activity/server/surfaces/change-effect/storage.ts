@@ -1,6 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
-import { type Migration, type RefreshStep, surfacePreparation } from "../../model";
+import {
+  type Migration,
+  type RefreshStep,
+  surfacePreparation,
+  type WriteGeneration,
+} from "../../model";
 import { type StoreReader, visibleSince } from "../../sources/store";
 import { keepsVisibleRows, visibleRepositories } from "../../sources/visibility";
 import { type Git, type MirrorSnapshot, refreshMirror } from "./mirror";
@@ -238,7 +243,8 @@ export function mirrorStep({
   return {
     surface,
     async prepare(cut, signal, { db, resetCheckpoint }) {
-      if (repositories.length === 0) return () => undefined;
+      if (repositories.length === 0)
+        return { write: () => undefined, completeFrom: null, receiptOnly: true };
       const end = cut.observedAt ?? cut.to;
       const last = resetCheckpoint
         ? null
@@ -326,11 +332,12 @@ export function mirrorStep({
           results.push({ repository, error: message(cause) });
         }
       }
-      return (writer) => {
+      const write: WriteGeneration = (writer) => {
         if (slice) writeSlice(writer, scope, read, whole, visible, slice);
         for (const result of results) writeMirror(writer, result);
         return undefined;
       };
+      return slice ? write : { write, completeFrom: null, receiptOnly: true };
     },
   };
 }

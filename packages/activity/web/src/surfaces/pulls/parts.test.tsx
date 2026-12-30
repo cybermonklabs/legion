@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { PullEvent, PullRow } from "../../../../server/surfaces/pulls/contract";
+import {
+  type PullEvent,
+  type PullRow,
+  type PullsList,
+  pullsCoverageSources,
+} from "../../../../server/surfaces/pulls/contract";
+import type { Selection } from "../../../../shared/contract";
 import type { UnitSource } from "./coverage";
+import pullsSurface from "./index";
 import {
   Attention,
   BehindLine,
@@ -204,4 +212,64 @@ test("an opened behind pull request names the minute of its change", () => {
   expect(text(header)).toBe("Changed since 14:05 UTC, updated soon");
   expect(markup(header)).toMatch(/title="[^"]*14:05:33\.120/);
   expect(markup(header)).toContain('data-behind-since="2026-12-25T14:05:33.120Z"');
+});
+
+test("Pulls explains unknown credit coverage in an empty list", () => {
+  const window = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z" };
+  const selection: Selection = { scope: { kind: "all" }, window };
+  const authoritativeRows = [quiet];
+  const detail = "Credit coverage is unavailable for the saved source.";
+
+  function renderList(rows: PullRow[]) {
+    const client = new QueryClient();
+    const page: PullsList = {
+      receipt: {
+        scope: selection.scope,
+        window,
+        label: "All projects",
+        generation: "pulls-fixture",
+        publishedAt: window.to,
+        refreshError: null,
+        coverage: [
+          {
+            source: pullsCoverageSources.credit,
+            host: null,
+            through: null,
+            state: rows.length === 0 ? "unknown" : "partial",
+            detail,
+          },
+        ],
+      },
+      rows,
+      total: rows.length,
+      observedAt: window.to,
+      behind: null,
+      next: null,
+    };
+    client.setQueryData(["/api/pulls", selection, { sort: "reviews", order: "desc" }], {
+      pages: [page],
+      pageParams: [null],
+    });
+    return markup(
+      <QueryClientProvider client={client}>
+        <pullsSurface.Component
+          selection={selection}
+          setSelection={() => {}}
+          onWindowRead={() => {}}
+          queryParameters={new URLSearchParams()}
+          setQueryParameters={() => {}}
+          ask={() => {}}
+        />
+      </QueryClientProvider>
+    );
+  }
+
+  const full = renderList(authoritativeRows);
+  const omitted = renderList(authoritativeRows.filter(({ number }) => number !== 7));
+  expect(full).toContain('data-total="1"');
+  expect(full).toContain("<table");
+  const list = omitted.split('id="pulls-list-title"')[1] ?? expect.unreachable();
+  expect(list.replace(/<[^>]+>/g, "")).not.toMatch(/\b(?:0|no) pull requests\b/i);
+  const empty = /<section\b[^>]*data-empty="scope"[^>]*>(.*?)<\/section>/s.exec(list)?.[1];
+  expect(empty).toContain(detail);
 });

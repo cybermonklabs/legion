@@ -1,15 +1,17 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { openReadModel } from "./model";
-import { processRow } from "./process-row";
+import { processRow, processRowWithSetup } from "./process-row";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
 const temp = temporaryDirectories("activity-surface-child");
+const entries = temporaryDirectories("activity-surface-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
 function alive(pid: number) {
@@ -32,10 +34,24 @@ test("residentBytes reads a live process's resident memory and nothing for a gon
   expect(residentBytes(child.pid)).toBeUndefined();
 });
 
-processRow(
+processRowWithSetup(
   "a main route starts its surface's child process, which answers over IPC from its own read model and store",
   async () => {
-    const service = await startService(temp());
+    const path = join(entries(), "entry.ts");
+    await Bun.write(
+      path,
+      `import { isMainThread } from "node:worker_threads";
+import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
+import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
+await runService(async () => {
+  if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");
+  return { ...(await serviceEntry()), path: import.meta.path };
+});
+`
+    );
+    return startService(temp(), { ...(await serviceEntry()), path });
+  },
+  async (service) => {
     try {
       const response = await service.get("/api/probe/ask?question=where");
       expect(response.status).toBe(200);
@@ -53,7 +69,8 @@ processRow(
     } finally {
       await service.stop();
     }
-  }
+  },
+  (service) => service.stop()
 );
 
 processRow(
@@ -83,10 +100,10 @@ processRow(
   }
 );
 
-processRow(
+processRowWithSetup(
   "a main route that kills its child on cancel stops the child when the caller hangs up",
-  async () => {
-    const service = await startService(temp());
+  () => startService(temp()),
+  async (service) => {
     try {
       const caller = new AbortController();
       const asked = service.get("/api/probe/ask?question=hang", caller.signal);
@@ -108,7 +125,8 @@ processRow(
     } finally {
       await service.stop();
     }
-  }
+  },
+  (service) => service.stop()
 );
 
 // Fails if a main route can start a child after the service has begun to stop, because the stop
@@ -143,7 +161,7 @@ processRow(
     const entry = await serviceEntry();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],
-      env: { ...process.env, ...(await serviceSettings(temp(), store.url)) },
+      env: await serviceSettings(temp(), store.url),
       stdout: "pipe",
       stderr: "ignore",
     });

@@ -2,13 +2,14 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
 import { holdIssueTimelineVisibility } from "./model/issue-timeline";
-import { processRow } from "./process-row";
+import { processRow, processRowWithSetup } from "./process-row";
 import { restartDelayMs, startReadPool } from "./read-pool";
 import {
   type FixtureConfig,
@@ -18,6 +19,7 @@ import {
   recordedPool,
 } from "./read-pool.fixture";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
+import { queries } from "./sources/queries";
 import { createReader } from "./sources/store";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
@@ -28,7 +30,9 @@ import {
 } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 
-const temp = temporaryDirectories("activity-read-pool");
+const temp = temporaryDirectories("activity-read-pool", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const entries = temporaryDirectories("activity-read-pool-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const empty: Sources = {
@@ -164,7 +168,9 @@ test("main routes take no read model, sources or store in their dependency type"
   expect(deps.store).toBeUndefined();
 });
 
-processRow(
+const dispatchOrigin = "http://dispatch.example.test";
+
+processRowWithSetup(
   "the service gives main routes only their configured origin, visibility lookup and child launcher",
   async () => {
     const directory = temp();
@@ -189,27 +195,62 @@ processRow(
     } finally {
       writer.close();
     }
-    const service = await startService(directory);
+    return startService(
+      directory,
+      undefined,
+      { ACTIVITY_DISPATCH_URL: dispatchOrigin },
+      async (request) => {
+        const query = (await request.formData()).get("query");
+        return storeAnswer(
+          typeof query === "string" && query.replaceAll("\r\n", "\n") === queries.visibleProjects
+            ? JSON.stringify({ project: "OPEN", issueKey: "OPEN-1" })
+            : ""
+        );
+      }
+    );
+  },
+  async (service) => {
     try {
-      const expected = {
-        pid: process.pid,
-        originConfigured: true,
-        canLaunchChild: true,
-        extraDependencies: [],
-      };
+      const request = (path: string) =>
+        service.get(path).then(async (response) => ({
+          status: response.status,
+          body: await response.json(),
+        }));
+      const question = "which process";
+      const child = await settled(
+        "the probe child to answer",
+        request(`/api/probe/ask?question=${encodeURIComponent(question)}`)
+      );
+      expect(child.status).toBe(200);
+      expect(child.body).toMatchObject({
+        type: "answer",
+        question,
+        database: service.settings.ACTIVITY_DB_PATH,
+        store: "function",
+      });
+      expect(child.body.pid).not.toBe(process.pid);
       for (const project of ["DEMO", "OPEN"]) {
-        const main = await service.get(`/api/probe/main?project=${project}`);
-        expect(main.status).toBe(200);
-        expect(await main.json()).toEqual({
-          ...expected,
-          held: project === "DEMO",
-          witnessIssue: project === "OPEN" ? "OPEN-1" : null,
+        const main = await settled(
+          "the main route's response",
+          request(`/api/probe/main?project=${project}`)
+        );
+        expect(main).toEqual({
+          status: 200,
+          body: {
+            pid: process.pid,
+            hasDispatchOrigin: true,
+            dispatchOrigin,
+            otherDependencies: [],
+            held: project === "DEMO",
+            witnessIssue: project === "OPEN" ? "OPEN-1" : null,
+          },
         });
       }
     } finally {
       await service.stop();
     }
-  }
+  },
+  (service) => service.stop()
 );
 
 processRow(
@@ -220,6 +261,11 @@ processRow(
       const eager = await service.get("/api/eager");
       expect(eager.status).toBe(200);
       expect(await eager.json()).toBe(1);
+      const main = await service.get("/api/probe/main?project=DEMO");
+      expect(main.status).toBe(200);
+      const body = await main.json();
+      expect(body.hasDispatchOrigin).toBe(true);
+      expect(body.dispatchOrigin).toBeUndefined();
     } finally {
       await service.stop();
     }
@@ -553,17 +599,26 @@ processRow(
   }
 );
 
-processRow(
+processRowWithSetup(
   "health is unavailable with Retry-After while no worker has loaded the read model",
   async () => {
     const directory = temp();
     const release = join(directory, "release");
     // The restarted workers wait for `release`, so no worker is loaded however long the check takes.
-    const { pool, spawned, store } = await recordedPool(1, { directory }, release);
+    const fixture = await recordedPool(1, { directory }, release);
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    let closing: Promise<void> | undefined;
+    function close() {
+      errors.mockRestore();
+      return fixture.pool.close();
+    }
+    return { ...fixture, release, stop: () => (closing ??= close()) };
+  },
+  async ({ release, pool, spawned, store, stop }) => {
     try {
       const handle = createHandler(pool, { health: () => pool.health() });
-      for (const reader of [...spawned, ...store]) reader.kill("SIGKILL");
+      const before = [...spawned, ...store];
+      for (const reader of before) reader.kill("SIGKILL");
       await until(
         "every worker to stop and start again",
         () => spawned.length === 4 && store.length === 2
@@ -579,12 +634,18 @@ processRow(
         },
       ]);
       await Bun.write(release, "");
-      await until("a restarted worker to load", () => pool.health().state !== "unavailable");
+      const recovered = await until("the health check to recover after replacement", async () => {
+        const response = await handle(new Request("http://localhost/healthz"));
+        const body = await response.json();
+        return response.status === 200 && body.state === "ready" && { response, body };
+      });
+      expect(recovered.response.headers.get("Retry-After")).toBeNull();
+      expect(recovered.body).toEqual({ state: "ready" });
     } finally {
-      errors.mockRestore();
-      await pool.close();
+      await stop();
     }
-  }
+  },
+  ({ stop }) => stop()
 );
 
 processRow(
@@ -672,7 +733,7 @@ const exitAtStart = () =>
 
 test("a read worker refuses a lane other than model or store", async () => {
   await expect(
-    runService(await serviceEntry(), [process.execPath, "entry.ts", "--read", "modle"], {})
+    runService(serviceEntry, [process.execPath, "entry.ts", "--read", "modle"], {})
   ).rejects.toThrow('A read worker\'s lane is "model" or "store", not "modle".');
 });
 
@@ -909,7 +970,7 @@ processRow(
   }
 );
 
-processRow(
+processRowWithSetup(
   "a read worker that cannot open the read model leaves the service serving, and readiness says warming until it loads",
   async () => {
     const directory = temp();
@@ -921,25 +982,66 @@ processRow(
     // state however long the starts take on a busy machine. The store lane loads at once.
     await Bun.write(
       entryPath,
-      `import { existsSync, openSync } from "node:fs";
+      `import { closeSync, existsSync, openSync } from "node:fs";
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
 if (process.argv[2] === "--read" && process.argv[3] === "model") {
   let start = 1;
   for (;; start++) {
     try {
-      openSync(${JSON.stringify(join(directory, "start-model-"))} + start, "wx");
+      closeSync(openSync(${JSON.stringify(join(directory, "start-model-"))} + start, "wx"));
       break;
-    } catch {}
+    } catch (cause) {
+      if (cause?.code !== "EEXIST") throw cause;
+    }
   }
   if (start === 1) process.exit(3);
   if (start > 2) while (!existsSync(${JSON.stringify(release)})) await Bun.sleep(10);
 }
-await runService({ ...(await serviceEntry()), path: import.meta.path });
+await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
 `
     );
+    const refreshHours = 1;
+    const data = join(directory, "data");
+    mkdirSync(data);
+    const writer = openModel(join(data, "model.sqlite"));
+    const to = Date.now();
+    const controller = new AbortController();
+    const publishing = writer.refresh(
+      { ...empty, async *experiments() {} },
+      { from: to - refreshHours * 3_600_000, to },
+      controller.signal
+    );
+    try {
+      await settled("the fixture's saved generation", publishing);
+    } finally {
+      controller.abort();
+      await publishing.catch(() => undefined);
+      writer.close();
+    }
+    const entry = { ...(await serviceEntry()), path: entryPath };
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    const service = await startService(directory, { ...(await serviceEntry()), path: entryPath });
+    try {
+      const service = await startService(directory, entry, {
+        ACTIVITY_REFRESH_HOURS: String(refreshHours),
+      });
+      let closing: Promise<void> | undefined;
+      function close() {
+        errors.mockRestore();
+        return service.stop();
+      }
+      return {
+        directory,
+        service,
+        release,
+        stop: () => (closing ??= close()),
+      };
+    } catch (cause) {
+      errors.mockRestore();
+      throw cause;
+    }
+  },
+  async ({ directory, service, release, stop }) => {
     try {
       for (const _ of [1, 2]) {
         const answer = await service.get("/api/eager");
@@ -956,10 +1058,10 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
         3
       );
     } finally {
-      errors.mockRestore();
-      await service.stop();
+      await stop();
     }
-  }
+  },
+  ({ stop }) => stop()
 );
 
 processRow(
@@ -973,7 +1075,7 @@ processRow(
       `import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
 if (process.argv[2] === "--read") process.exit(3);
-await runService({ ...(await serviceEntry()), path: import.meta.path });
+await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
 `
     );
     const store = Bun.serve({
@@ -1029,7 +1131,6 @@ processRow("the service process exits on SIGTERM with its writer and read worker
   const service = Bun.spawn({
     cmd: [process.execPath, join(import.meta.dir, "index.ts")],
     env: {
-      ...process.env,
       ACTIVITY_WEB_DIST: web,
       ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
       ACTIVITY_PORT: "0",
