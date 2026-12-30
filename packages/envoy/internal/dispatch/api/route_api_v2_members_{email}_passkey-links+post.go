@@ -8,32 +8,33 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const passkeyLinkPattern = "/members/{email}/passkey-links"
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: passkeyLinkPattern, Caller: callerRule{Kind: callerAdminApprove}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: passkeyLinkPattern, Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Make an invited email's single-use passkey enrollment link as an administrator. " +
 			"A project must name the email directly, and a Workspace address signs in through Google alone. " +
 			"Enrollment links are not yet available in this release. The link uses the canonical address, " +
 			"lasts seven days and ends the email's unused links. Its token is stored only as a hash. " +
 			"The answer is shown once and an Idempotency-Key never keeps it: a repeat is 409 KEY_COMMITTED, " +
 			"with no link. Needs the person and approve scopes; a box sign-in cannot make a credential.",
-		Handler:  s.createPasskeyLink,
-		Resource: "passkey-links", Kind: kindCollection,
-		Scope:             scopeDeployment,
+		Handler:  (&server{Server: s}).createPasskeyLink,
+		Resource: "passkey-links", Kind: core.KindCollectionForAPI,
+		Scope:             core.ScopeDeploymentForAPI,
 		CreatesCredential: true, AnswerHoldsSecret: true,
 		// A held link creation writes nothing, so it keeps no request key either.
-		KeyedFor: func(*http.Request) (keyedRoute, bool) {
-			return keyedRoute{unkeyed: true}, !s.deps.PasskeyLinksAvailable
+		KeyedFor: func(*http.Request) (core.KeyedRoute, bool) {
+			return core.KeyedRoute{Unkeyed: true}, !s.Deps.PasskeyLinksAvailable
 		},
-		Shape: routeShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
 			{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput},
 			{Condition: apicode.PasskeyEmailNotInvited, Code: apicode.PasskeyLinkNotInvited},
 			{Condition: apicode.PasskeyEmailOnWorkspace, Code: apicode.PasskeyLinkWorkspaceEmail},
@@ -51,35 +52,35 @@ type passkeyLinkAnswer struct {
 func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 	email, err := access.PersonPrincipal(r.PathValue("email"))
 	if err != nil {
-		writeError(w, r, apicode.MemberInput, err.Error())
+		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
 	}
-	if s.deps.WorkspaceAddress != nil && s.deps.WorkspaceAddress(email) {
-		writeError(w, r, apicode.PasskeyLinkWorkspaceEmail, "a Workspace address signs in with Google alone")
+	if s.Deps.WorkspaceAddress != nil && s.Deps.WorkspaceAddress(email) {
+		core.WriteError(w, r, apicode.PasskeyLinkWorkspaceEmail, "a Workspace address signs in with Google alone")
 		return
 	}
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	madeBy, _ := actorPerson(actor)
-	pool, err := s.readyPool()
+	madeBy, _ := core.ActorPerson(actor)
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
 	listed, err := access.Listed(ctx, pool, email)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !listed {
-		writeError(w, r, apicode.PasskeyLinkNotInvited, identity.ErrNotInvited.Error())
+		core.WriteError(w, r, apicode.PasskeyLinkNotInvited, identity.ErrNotInvited.Error())
 		return
 	}
-	if !s.deps.PasskeyLinksAvailable {
-		writeError(w, r, apicode.RestrictedMemberUnavailable, "restricted member enrollment is not yet available in this release")
+	if !s.Deps.PasskeyLinksAvailable {
+		core.WriteError(w, r, apicode.RestrictedMemberUnavailable, "restricted member enrollment is not yet available in this release")
 		return
 	}
 	var answer passkeyLinkAnswer
@@ -97,14 +98,14 @@ func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !invited {
-			return errorf(apicode.PasskeyLinkNotInvited, "%s", identity.ErrNotInvited)
+			return core.Errorf(apicode.PasskeyLinkNotInvited, "%s", identity.ErrNotInvited)
 		}
-		answer = passkeyLinkAnswer{Link: s.deps.Origins.Canonical() + "/enroll#" + token, ExpiresAt: expiresAt}
+		answer = passkeyLinkAnswer{Link: s.Deps.Origins.Canonical() + "/enroll#" + token, ExpiresAt: expiresAt}
 		return nil
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, answer)
+	core.WriteJSON(w, http.StatusCreated, answer)
 }

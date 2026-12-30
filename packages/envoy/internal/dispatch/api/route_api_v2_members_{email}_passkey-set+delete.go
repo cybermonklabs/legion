@@ -7,22 +7,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Caller: callerRule{Kind: callerAdminApprove}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Caller: core.CallerRule{Kind: core.CallerAdminApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Delete an email's passkeys as an administrator and clear its passkey confirmation. " +
 			"When either existed, end every browser session of the person in the same transaction. " +
 			"This does not revoke an unused enrollment link. " +
 			"Answers 204 even when the email holds none. Needs the person and approve scopes.",
-		Handler:  s.deletePasskeys,
-		Resource: "passkey-set", Kind: kindSingleton,
-		Scope: scopeDeployment,
-		Shape: routeShape{Status: http.StatusNoContent},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
+		Handler:  (&server{Server: s}).deletePasskeys,
+		Resource: "passkey-set", Kind: core.KindSingletonForAPI,
+		Scope: core.ScopeDeploymentForAPI,
+		Shape: core.RouteShape{Status: http.StatusNoContent},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
 			{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput}},
 	}
 })
@@ -30,12 +31,12 @@ var _ = declareRow(func(s *server) routeRow {
 func (s *server) deletePasskeys(w http.ResponseWriter, r *http.Request) {
 	email, err := access.PersonPrincipal(r.PathValue("email"))
 	if err != nil {
-		writeError(w, r, apicode.MemberInput, err.Error())
+		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
@@ -44,9 +45,9 @@ func (s *server) deletePasskeys(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.deps.IdentityCache.ForgetLogin(email)
+	s.Deps.IdentityCache.ForgetLogin(email)
 	w.WriteHeader(http.StatusNoContent)
 }

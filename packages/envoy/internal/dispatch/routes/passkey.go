@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -98,7 +99,7 @@ func (r *router) passkeyRegisterBegin(w http.ResponseWriter, req *http.Request) 
 	if !r.setPasskeyCeremony(w, ceremony) {
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, options)
+	core.WriteJSON(w, http.StatusOK, options)
 }
 
 func (r *router) passkeyRegisterFinish(w http.ResponseWriter, req *http.Request) {
@@ -123,7 +124,7 @@ func (r *router) passkeyLoginBegin(w http.ResponseWriter, req *http.Request) {
 	if !r.setPasskeyCeremony(w, ceremony) {
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, assertion)
+	core.WriteJSON(w, http.StatusOK, assertion)
 }
 
 func (r *router) passkeyLoginFinish(w http.ResponseWriter, req *http.Request) {
@@ -153,7 +154,7 @@ func (r *router) passkeySignedIn(w http.ResponseWriter, req *http.Request, email
 	w.Header().Add("Set-Cookie", auth.IssuePasskeySessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	api.WriteJSON(w, http.StatusOK, map[string]string{"login": email})
+	core.WriteJSON(w, http.StatusOK, map[string]string{"login": email})
 }
 
 func (r *router) setPasskeyCeremony(w http.ResponseWriter, ceremony identity.PasskeyCeremony) bool {
