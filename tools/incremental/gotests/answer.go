@@ -60,7 +60,8 @@ func processors() string { return fmt.Sprint(runtime.GOMAXPROCS(0)) }
 // the number for no more than how it does its own work.
 func total() string {
 	var mask [128]uint64
-	size, _, _ := syscall.RawSyscall(syscall.SYS_SCHED_GETAFFINITY, 0, unsafe.Sizeof(mask), uintptr(unsafe.Pointer(&mask[0])))
+	// Not RawSyscall: with that the scheduler does not know of the call, and a collection waits until the recorder answered it.
+	size, _, _ := syscall.Syscall(syscall.SYS_SCHED_GETAFFINITY, 0, unsafe.Sizeof(mask), uintptr(unsafe.Pointer(&mask[0])))
 	return fmt.Sprintf("%d: %x", runtime.NumCPU(), mask[:size/8])
 }
 
