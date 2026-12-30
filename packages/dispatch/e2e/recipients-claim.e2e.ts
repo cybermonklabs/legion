@@ -330,8 +330,8 @@ test("a route change in a status write moves the open card's route row without a
     await expect(card).toContainText("Withdrawn when alice closed the issue");
     const frame = page.locator(`[data-ask-card="${ask.id}"]`);
     await expect(frame.first()).toContainText("Withdrawn when alice closed the issue");
-    await expect(frame.locator("[data-ask-reaches]")).toHaveCount(0);
-    await expect(frame.getByRole("region", { name: "Recipients" })).toHaveCount(0);
+    await expect(frame.getByRole("button", { exact: true, name: "Reply" })).toBeVisible();
+    await expect(frame.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
     await expect(card).toBeVisible();
     await expect(page.getByTestId("ask-unsent-answer")).toContainText(typed);
     await expect(inboxRow(page, ask.id)).toHaveCount(0);
