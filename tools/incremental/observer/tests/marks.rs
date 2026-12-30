@@ -1540,6 +1540,34 @@ fn a_file_that_somebody_maps_after_the_look_has_an_answer_only_where_its_time_wo
     }
 }
 
+/// The answer that one unit got for a file that somebody has mapped is the one of the next unit only while the file holds the same: its
+/// stamp says nothing of a change.
+#[test]
+fn an_answer_for_a_file_that_somebody_has_mapped_goes_to_the_next_unit_only_while_the_file_holds_that() {
+    for changes in [false, true] {
+        let (scratch, settings) = ready_in(Scratch::in_memory(&format!("answer-of-another-{changes}")));
+        let mut worker = start(&settings, &scratch.at);
+        let path = scratch.at.join("a.txt");
+        let map = Map::new(&path);
+        map.put(b'1');
+        let before = time(&path);
+        let mut answer_of = |unit: &str| {
+            for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
+                assert_eq!(worker.ask(&order), "ok", "{order}");
+            }
+            asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
+        };
+        let now = || Some(Got::Found(answer::digest_at(path.as_os_str().as_encoded_bytes()).unwrap()));
+        assert_eq!(answer_of("one"), now());
+        if changes {
+            map.put(b'2');
+        }
+        assert_eq!(answer_of("two"), now(), "it changes: {changes}");
+        assert_eq!(time(&path), before, "the time moved, so this shows nothing");
+        worker.end();
+    }
+}
+
 /// Two units at once look at a file that somebody has mapped. It changes before the second one looks and is as before when that one
 /// ends, and its time stays. So the look of the first one is none of the second one.
 #[test]
