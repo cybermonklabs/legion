@@ -97,6 +97,11 @@ func TestTheDumpCountsFindOnePlantedRow(t *testing.T) {
 		private = `insert into projects (key, name, default_assignee, visibility) values ('HID', 'Hidden', 'alice', 'private')`
 		alice   = `now(), '{"kind":"user","id":"alice"}', 0, `
 	)
+	switched := func(older, newest string) string {
+		return fmt.Sprintf(`insert into projects (key, name, default_assignee, visibility) values ('HID', 'Hidden', 'alice', 'public');
+			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('HID', 1, '%s', 'alice', now()), ('HID', 2, '%s', 'alice', now())`, older, newest)
+	}
 	for _, c := range []struct {
 		name, plant string
 		named       []string
@@ -111,6 +116,17 @@ func TestTheDumpCountsFindOnePlantedRow(t *testing.T) {
 			plant: private, named: []string{"OTHER", "HID"},
 			want:    func(c *dumpCounts) { c.PrivateProjects = 1 },
 			refused: []string{"private_projects"}},
+		{name: "a public project whose switch to private is being prepared",
+			plant:   switched("cancelled", "preparing"),
+			want:    func(c *dumpCounts) { c.PrivateProjects = 1 },
+			refused: []string{"private_projects"}},
+		{name: "a public project whose switch to private is committed",
+			plant:   switched("preparing", "committed"),
+			want:    func(c *dumpCounts) { c.PrivateProjects = 1 },
+			refused: []string{"private_projects"}},
+		{name: "a public project whose switch to private is cancelled",
+			plant: switched("preparing", "cancelled"),
+			want:  func(*dumpCounts) {}},
 		{name: "a public project that the start names",
 			plant: `update issues set assignee = 'keeper@dump.example' where key = 'DUMP-2'`, named: []string{"DUMP"},
 			want: func(c *dumpCounts) {
@@ -326,17 +342,17 @@ func TestTheDumpCountsSayWhetherTheVersionPassIsFinished(t *testing.T) {
 	}
 }
 
-// TestTheDumpCountsNameWhatAnOlderDumpLacks takes away a table and a column that hold logins, as a dump
-// from before their migrations has them not. The file names both as absent and counts the rest.
+// TestTheDumpCountsNameWhatAnOlderDumpLacks takes away two tables and a column that hold logins, as a dump
+// from before their migrations has them not. The file names each as absent and counts the rest.
 func TestTheDumpCountsNameWhatAnOlderDumpLacks(t *testing.T) {
 	t.Parallel()
 	database := openDumpBase(t)
 	whole := countTestDump(t, database).PrivateLogins.ColumnsRead
-	plantDump(t, database, `drop table item_person_mentions cascade; alter table going_requests drop column card_person cascade;
+	plantDump(t, database, `drop table item_person_mentions, project_privacy_preparations cascade; alter table going_requests drop column card_person cascade;
 		insert into going_requests (id, author, project, words, ends_at) values (gen_random_uuid(), '{"kind":"user","id":"asker@dump.example"}', 'DUMP', 'Words', now())`)
 	got := countTestDump(t, database).PrivateLogins
 	slices.Sort(got.Absent)
-	if absent := []string{"going_requests.card_person", "item_person_mentions.login", "item_person_mentions.writer"}; !slices.Equal(got.Absent, absent) ||
+	if absent := []string{"going_requests.card_person", "item_person_mentions.login", "item_person_mentions.writer", "project_privacy_preparations.asked_by"}; !slices.Equal(got.Absent, absent) ||
 		got.ColumnsRead != whole-len(absent) || !maps.Equal(got.Places, map[string]int64{"going_requests.author": 1}) {
 		t.Errorf("the counts read %d of %d columns, name %v as absent and find logins in %v, want %v absent and the one login of going_requests.author", got.ColumnsRead, whole, got.Absent, got.Places, absent)
 	}
@@ -628,7 +644,7 @@ insert into events (id, artifact_id, seq, type, notify, actor, payload) select 3
 insert into events (id, seq, type, notify, actor, payload) select source_event, 1, kind || '.made', false, jsonb_build_object('kind', 'user', 'id', 'events.actor.' || source_event || '@ways.example'), '{}' from graph_nodes where source_event > 1000;
 insert into project_access (project_key, principal_kind, principal, added_by) select project, 'person', pg_temp.login(way, 'project_access.principal'), pg_temp.person(way, 'project_access.added_by') from way;
 insert into project_access_changes (event_id, principal, owner) select 200 + n, pg_temp.login(way, 'project_access_changes.principal'), pg_temp.login(way, 'project_access_changes.owner') from way;
-insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) select project, n, 'committed', pg_temp.login(way, 'project_privacy_preparations.asked_by'), now() from way where n < 3;
+insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) select project, n, case project when 'WPUB' then 'cancelled' else 'committed' end, pg_temp.login(way, 'project_privacy_preparations.asked_by'), now() from way where n < 3;
 insert into repo_projects (repo, project, created_by) select 'repo' || n, project, pg_temp.person(way, 'repo_projects.created_by') from way;
 insert into spec_sources (project_key, repo, branch, created_by) select project, 'repo' || n, 'main', pg_temp.person(way, 'spec_sources.created_by') from way where n < 3;
 insert into architecture_sources (project_key, repo, branch, installation_id, created_by) select project, 'repo' || n, 'main', n, pg_temp.person(way, 'architecture_sources.created_by') from way where n < 3;
