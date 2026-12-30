@@ -245,19 +245,14 @@ Each pass first publishes the answers the outbox still holds, oldest first and 1
 A publish that fails ends that turn, and the answers left stay stored for the next pass.
 So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
-An answer GitHub gave with a server error (5xx) goes to the broker without the outbox, settles no receipt and keeps its lease, and the search below does not count it as the claim's answer, so its object is read again once the lease lapses.
+An answer GitHub gave with a server error (5xx) goes to the broker without the outbox, settles no receipt and keeps its lease, so its object is read again once the lease lapses.
 A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time and no `answer_after` at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
-Each pass, before its reads, looks for the answer of each claim whose lease is 30 minutes or more old and not yet answered, the longest lapsed first, on the notification stream: a receipt repair answer of the object's kind, repository, head, ID, context and attempt with the claim's boundary and epoch.
-Where the stream holds it, as for a claim that an older release took and answered, the claim's lease ends and the claim stays, so the object is not read again and the stored answer settles the receipt once the CI intake applies it.
-Where it holds none, as when the process stopped after the claim committed and before the answer was stored, or the answer was lost, the pass releases the claim under the object's lock, so its receipts are owed again and its object read once more.
-The search reads the repository's repair subject from the first message stored 5 minutes before the earliest `answer_after` of the claim's unanswered receipts, since the answer is stored after that time, or from the subject's first message where any of those receipts has none or holds no lease of the claim, to the last message the subject held when the search began.
-The claim lease migration leaves `answer_after` empty, so the claims it times search from the subject's first message.
-It reads at most 1,000 of those messages for a claim in a pass, for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a process that takes over the delivery reconcile's lease starts each search again.
-A search whose start a later pass finds earlier, or unknown, starts again from the new start, the subject's first message where it is unknown, to the same end.
-Before a search that found no answer releases the claim, the release reads the claim's start again under the object's lock, and releases nothing if the start moved earlier, so the next pass searches again.
-The pass starts no search after the first quarter of its time, so the searches leave the rest of the pass to its reads.
+Each pass, before its reads, gives back the claims whose lease is 30 minutes or more old, the longest lapsed first, 100 to a transaction, so their receipts are owed again and their objects read once more.
+It does not look for an answer in the stream: an answer is stored together with the end of its claim, before it is published, so a claim that still has a lease has none there that settles it.
+Releases before `ci_repair_outbox` published without that, so an object that they read and that GitHub answered with a 404 is read one more time.
+A pass gives claims back for a quarter of its time at most, and the rest waits for the next pass.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it: none, its read's own, or a later read's.
-A claim whose search is not over, or fails, or whose lock the pass does not take within 10 seconds, stays for the next pass.
+Where the pass does not get the locks of 100 claims within 10 seconds, those claims stay for the next pass.
 The release of a lapsed claim moves each range's cursor that has passed a released receipt back to just before the earliest of them, and gives that range the first turn, so the pass that releases the claim reads its object again.
 The release takes the object's lock.
 A receipt that inherits an object's claim takes the same lock and copies the claim again from the object's other receipts, so a receipt that arrives during the release does not keep the released claim.
@@ -344,13 +339,9 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: record the pass before its first request; it sends none` (ERROR): the write to `ci_repair_passes` failed, so the pass sends nothing and the next one tries again.
 
-- `dispatch ci loss recovery: released a lapsed claim`: a claim whose read did not end within 30 minutes was released, so its receipt is owed again.
+- `dispatch ci loss recovery: released lapsed claims`: the pass gave back `claims` claims whose reads did not end within 30 minutes, so their receipts are owed again, and `waiting` claims wait for the next pass.
 
-- `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass`: the search for a lapsed claim's answer reached its 1,000 messages or its 10 seconds in the pass before it found the answer or the end of the subject.
-
-- `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass, from an earlier start`: the release of a lapsed claim whose search found no answer found the claim's start earlier than the search's, so the claim stays and the next pass searches again from that start.
-
-- `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass reached the end of the first quarter of its time with `claims` lapsed claims not yet looked for.
+- `dispatch ci loss recovery: lapsed claims stay for the next pass` (WARN): the write that gives back `claims` claims failed.
 
 - `dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass`: the pass's reading of GitHub's count failed, or after it the installation (`account`, `installation`) had no count kept for the counter (`resource`), or its highest count was one no GitHub answer named in the last minute, so the pass sends nothing more for the installation.
   Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row that stopped the installation so.

@@ -654,6 +654,8 @@ The three share one module, which pins their dependency versions, and one image;
   An object that a list leaves out gives its claim back and goes alone in the same pass, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.
   The jobs of one run come 30 to a page, because GitHub answered 2 of 16 pages of 100 with a 502, and the suites too, because a page of 100 comes near the client's largest answer.
   A pass publishes the stored answers of earlier passes in portions until none is left: with one portion a pass would store more answers than the next one publishes.
+  A claim whose lease is over is given back with no look into the stream, because the answer and the end of its claim are stored in one transaction, before the answer is published.
+  A search there would read the answers of the whole outage for each claim that a deploy cut.
 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.

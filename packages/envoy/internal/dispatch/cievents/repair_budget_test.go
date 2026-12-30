@@ -174,6 +174,7 @@ type budgetGitHub struct {
 	noStatus       map[string]bool
 	statusError    map[string]bool
 	queried        [][]string
+	deleted        map[string]bool
 }
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +341,7 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.mismatched[id] {
 			answerID = "1" + id
 		}
-		failed := g.serverError[id]
+		failed, deleted := g.serverError[id], g.deleted[id]
 		g.mu.Unlock()
 		h := w.Header()
 		h.Set("X-RateLimit-Resource", githubrate.Core)
@@ -350,6 +351,10 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(a.reset.Unix(), 10))
 		if failed {
 			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+			return
+		}
+		if deleted {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
 		ended, head := time.Now().UTC().Format(time.RFC3339), needsSHA

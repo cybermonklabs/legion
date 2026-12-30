@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's recovery of lost CI events gives back a read that did not end after 30 minutes without a
+  search in the event stream, so a pass that a deploy cut is made up for by the next one, also behind
+  thousands of other answers. An object that the release before read, and that GitHub answered with a
+  404, is read one more time after the deploy.
+time: 2026-12-30T22:00:00Z
+custom:
+    Issue: ci-repair-lapsed-claims

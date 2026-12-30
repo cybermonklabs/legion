@@ -225,7 +225,7 @@ func (rig *needsRig) wantAnswersOfSingleReads(lost []listedObject) {
 //   - Every list fails: the objects go out alone, the pass sends its hundred, and the next pass reads the
 //     rest.
 //   - A deploy cuts the pass while a list is on its way, or the process stops there and gives no claim
-//     back: the next pass applies all.
+//     back: the next pass applies all, also with 10,000 other answers of the repository in the stream.
 //
 // The controls: a list goes out for one lost object; the newest attempt alone is listed; what is not owed
 // is applied; an object that the list left out counts as answered; a job of a run with two attempts comes
@@ -363,12 +363,18 @@ func TestOneListAnswersTheOwedObjectsOfAHead(t *testing.T) {
 			t.Errorf("%d receipts are not answered after the second pass, want none", rig.left())
 		}
 	})
-	for name, stops := range map[string]bool{"a deploy cuts the pass": false, "the process stops": true} {
-		t.Run(name+" while a list is on its way", func(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		stops  bool
+		others int
+	}{{"a deploy cuts the pass", false, 0}, {"the process stops", true, 0}, {"the process stops", true, 10000}} {
+		t.Run(fmt.Sprintf("%s while a list is on its way, with %d other answers in the stream", c.name, c.others), func(t *testing.T) {
 			t.Parallel()
 			rig := manyRig(t)
 			rig.set(checksPage(sha, 1), needAnswer{cut: true}, page(newest[:100]))
-			rig.cutPass(checksPage(sha, 1), stops)
+			rig.cutPass(checksPage(sha, 1), c.stops)
+			rig.applyWithReceipts()
+			rig.applied = storeOtherAnswers(t, rig.js, testRepo, c.others)
 			if got, want := rig.passAt(mins(34), time.Minute), []string{checksPage(sha, 1)}; !slices.Equal(got, want) {
 				t.Errorf("the repeated pass asked for %q, want %q\n%s", got, want, rig.logs)
 			}

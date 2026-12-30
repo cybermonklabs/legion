@@ -208,8 +208,7 @@ func TestTheOwnerGroupsOfOneInstallationShareItsHundred(t *testing.T) {
 // leaves the stored place. While the oldest pass is 64 minutes old the next one is refused too. Once
 // it is past 65, one pass goes on at the stored place, and the one after it is refused again. The
 // objects that were on their way at a cut are read a second time once their claims lapse, and no
-// other object is read twice. That takes two passes, because a pass looks through at most 1,000
-// messages for the answer of a lapsed claim, and more than 1,000 are there.
+// other object is read twice.
 func TestNoHourHoldsMoreThanSeventeenPasses(t *testing.T) {
 	t.Parallel()
 	const cutAt = 40
@@ -280,13 +279,10 @@ func TestNoHourHoldsMoreThanSeventeenPasses(t *testing.T) {
 	}
 	refused("right after it")
 	rig.ageClaims(CIRepairClaimLease)
-	var read []string
-	for range 2 {
-		rig.oldestPassBegan(CIRepairPassWindow)
-		read = rig.pass(t.Context())
-	}
+	rig.oldestPassBegan(CIRepairPassWindow)
+	read := rig.pass(t.Context())
 	if len(read) < len(cut) || !slices.Equal(read[:len(cut)], cut) {
-		t.Errorf("once the claims lapsed the second pass read %v, want first %v, which were on their way at a cut", read, cut)
+		t.Errorf("once the claims lapsed the next pass read %v, want first %v, which were on their way at a cut", read, cut)
 	}
 	for id, n := range rig.github.reads() {
 		want := 1

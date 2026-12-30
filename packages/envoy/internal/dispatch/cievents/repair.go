@@ -77,17 +77,16 @@ var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time
 // reconciliation runs it under its existing lease; the CI intake applies the answers. Now is the clock
 // that the needs are due by, the system's where nil.
 type RepairStep struct {
-	Pool            *store.Pool
-	Publisher       *lanerepair.Publisher
-	Waits           Waits
-	ReadsPerPass    int
-	ReadPace        time.Duration
-	CountRetryPace  time.Duration
-	CountRetryFor   time.Duration
-	ClaimLease      time.Duration
-	AnswerClockSkew time.Duration
-	Logger          *slog.Logger
-	Now             func() time.Time
+	Pool           *store.Pool
+	Publisher      *lanerepair.Publisher
+	Waits          Waits
+	ReadsPerPass   int
+	ReadPace       time.Duration
+	CountRetryPace time.Duration
+	CountRetryFor  time.Duration
+	ClaimLease     time.Duration
+	Logger         *slog.Logger
+	Now            func() time.Time
 
 	answers *metrics.Counter
 
@@ -99,7 +98,6 @@ type RepairStep struct {
 	streamStops       streamStops
 	lastPass          time.Time
 	staleHolds        staleHolds
-	searches          map[answerSearchKey]answerSearch
 	stopAfterStore    func() bool
 	turnTaken         func()
 	stopBeforePublish func() bool

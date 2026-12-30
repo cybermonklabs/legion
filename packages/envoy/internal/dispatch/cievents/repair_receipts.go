@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -240,15 +238,6 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, stream *streamStop,
 	return true, err
 }
 
-func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epoch, through int64) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := s.lockReceiptObjects(ctx, tx, epoch, []lanerepair.Object{o}); err != nil {
-			return err
-		}
-		return s.leaseClaimsIn(ctx, tx, epoch, through, []lanerepair.Object{o}, nil)
-	})
-}
-
 const claimedObjects = `unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[]) with ordinality
 	as a(repo, head_sha, kind, object_id, context, attempt, n)
 	where d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind and d.object_id = a.object_id and d.context = a.context
@@ -294,10 +283,7 @@ const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestam
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 		and (claimed_at is null or lease_through is distinct from claimed_through)`
 
-const answerStart = `case when bool_or(answer_after is null or lease_through is distinct from claimed_through) then null
-		else min(answer_after) end`
-
-const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through, ` + answerStart + `
+const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through
 	from ci_receipt_debts
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 	group by repo, head_sha, kind, object_id, context, attempt, stream_epoch, claimed_through
@@ -305,24 +291,19 @@ const lapsedClaims = `select repo, head_sha, kind, object_id, context, attempt, 
 	order by min(claimed_at) filter (where lease_through = claimed_through), repo, head_sha, kind, object_id, context, attempt,
 		stream_epoch, claimed_through`
 
-const claimAnswerStart = `select ` + answerStart + ` from ci_receipt_debts
-	where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-		and stream_epoch = $7 and raw_stream = $8 and claimed_through = $9 and claimed_through > answered_through`
+const freeLapsedClaims = `update ci_receipt_debts d set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
+	from unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[], $7::bigint[])
+		as a(repo, head_sha, kind, object_id, context, attempt, through)
+	where d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind and d.object_id = a.object_id and d.context = a.context
+		and d.attempt = a.attempt and d.stream_epoch = $8 and d.raw_stream = $9 and d.claimed_through = a.through
+		and d.claimed_through > d.answered_through
+		and (d.lease_through is distinct from d.claimed_through or d.claimed_at is null
+			or d.claimed_at < clock_timestamp() - $10::bigint * interval '1 microsecond')
+	returning d.raw_seq, coalesce(d.receipt_seq, 0), d.delivery_guid`
 
-const releaseLapsedClaim = `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
-	where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-		and stream_epoch = $7 and raw_stream = $8 and claimed_through = $9 and claimed_through > answered_through
-		and (lease_through is distinct from claimed_through or claimed_at is null
-			or claimed_at < clock_timestamp() - $10::bigint * interval '1 microsecond')
-	returning raw_seq, coalesce(receipt_seq, 0), delivery_guid`
-
-const receiptAnswerSearchReads = 1000
-
-const receiptAnswerSearchWait = 10 * time.Second
+const claimsPerRelease = 100
 
 const partsOfAPass = 4
-
-const receiptAnswerClockSkew = 5 * time.Minute
 
 func (s *RepairStep) claimLease() time.Duration {
 	if s.ClaimLease > 0 {
@@ -331,211 +312,64 @@ func (s *RepairStep) claimLease() time.Duration {
 	return CIRepairClaimLease
 }
 
-func (s *RepairStep) answerClockSkew() time.Duration {
-	if s.AnswerClockSkew > 0 {
-		return s.AnswerClockSkew
-	}
-	return receiptAnswerClockSkew
-}
-
-type answerSearch struct {
-	next, end uint64
-	start     time.Time
-}
-
-type answerSearchKey struct {
+type lapsedClaim struct {
 	object  lanerepair.Object
 	epoch   int64
 	through int64
 }
 
 func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
-	stream, lease := s.Publisher.CopyStream(), s.claimLease().Microseconds()
+	stream := s.Publisher.CopyStream()
 	if _, err := s.Pool.Exec(ctx, timeOlderClaims, stream); err != nil {
 		return err
 	}
-	type lapsed struct {
-		object  lanerepair.Object
-		epoch   int64
-		through int64
-		start   *time.Time
-	}
-	claims, err := collect(ctx, s.Pool, lapsedClaims, func(c *lapsed) []any {
+	claims, err := collect(ctx, s.Pool, lapsedClaims, func(c *lapsedClaim) []any {
 		return []any{&c.object.Repo, &c.object.HeadSHA, &c.object.Kind, &c.object.ID, &c.object.Name, &c.object.Attempt,
-			&c.epoch, &c.through, &c.start}
-	}, stream, lease)
-	if err != nil {
+			&c.epoch, &c.through}
+	}, stream, s.claimLease().Microseconds())
+	if err != nil || len(claims) == 0 {
 		return err
 	}
-	lapsedNow := make(map[answerSearchKey]bool, len(claims))
-	for _, c := range claims {
-		lapsedNow[answerSearchKey{c.object, c.epoch, c.through}] = true
-	}
-	s.mu.Lock()
-	maps.DeleteFunc(s.searches, func(key answerSearchKey, _ answerSearch) bool { return !lapsedNow[key] })
-	s.mu.Unlock()
 	var until time.Time
 	if deadline, ok := ctx.Deadline(); ok {
 		now := time.Now()
 		until = now.Add(deadline.Sub(now) / partsOfAPass)
 	}
-	for i, c := range claims {
-		o, start := c.object, answerStartOf(c.start)
-		bound := time.Now().Add(receiptAnswerSearchWait)
-		if !until.IsZero() {
-			if !time.Now().Before(until) {
-				s.log().Info("dispatch ci loss recovery: lapsed claims wait for the next pass", "claims", len(claims)-i)
-				break
-			}
-			bound = earliest(bound, until)
+	released := 0
+	for len(claims) != 0 && (until.IsZero() || time.Now().Before(until)) {
+		n := 1
+		for n < min(len(claims), claimsPerRelease) && claims[n].epoch == claims[0].epoch {
+			n++
 		}
-		search, cancel := context.WithDeadline(ctx, bound)
-		stored, over, err := s.searchStoredAnswer(search, o, c.epoch, c.through, start)
-		bounded := search.Err() != nil
-		cancel()
-		switch {
-		case err != nil && !bounded:
-			s.log().Warn("dispatch ci loss recovery: a lapsed claim stays until its answer can be looked for",
-				"kind", o.Kind, "repo", o.Repo, "object_id", o.ID, "error", err)
-			continue
-		case !over:
-			s.log().Info("dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass",
-				"kind", o.Kind, "repo", o.Repo, "object_id", o.ID)
-			continue
-		}
-		write, cancel := context.WithTimeout(ctx, receiptReleaseTimeout)
-		var moved bool
-		if stored {
-			err = s.endClaimLease(write, o, c.epoch, c.through)
+		if err := s.freeClaims(ctx, claims[:n]); err != nil {
+			s.log().Warn("dispatch ci loss recovery: lapsed claims stay for the next pass", "claims", n, "error", err)
 		} else {
-			err = pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
-				if err := lockReceiptObject(write, tx, receiptLockKey(stream, c.epoch, o)); err != nil {
-					return err
-				}
-				var now *time.Time
-				if err := tx.QueryRow(write, claimAnswerStart, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, c.epoch,
-					stream, c.through).Scan(&now); err != nil {
-					return err
-				}
-				if moved = earlierStart(answerStartOf(now), start); moved {
-					return nil
-				}
-				released, err := collect(write, tx, releaseLapsedClaim, func(p *lossPosition) []any {
-					return []any{&p.raw, &p.receipt, &p.guid}
-				}, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, c.epoch, stream, c.through, lease)
-				if err != nil {
-					return err
-				}
-				return rewindLossCursors(write, tx, c.epoch, released)
-			})
+			released += n
 		}
-		cancel()
-		switch {
-		case err != nil:
-			s.log().Warn("dispatch ci loss recovery: a lapsed claim stays for the next pass", "kind", o.Kind,
-				"repo", o.Repo, "object_id", o.ID, "error", err)
-		case stored:
-			s.log().Info("dispatch ci loss recovery: a lapsed claim's answer is stored, so the claim stays", "kind", o.Kind,
-				"repo", o.Repo, "sha", o.HeadSHA, "object_id", o.ID, "attempt", o.Attempt, "context", o.Name)
-		case moved:
-			s.log().Info("dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass, from an earlier start",
-				"kind", o.Kind, "repo", o.Repo, "object_id", o.ID)
-		default:
-			s.log().Info("dispatch ci loss recovery: released a lapsed claim", "kind", o.Kind, "repo", o.Repo,
-				"sha", o.HeadSHA, "object_id", o.ID, "attempt", o.Attempt, "context", o.Name)
-		}
+		claims = claims[n:]
 	}
+	s.log().Info("dispatch ci loss recovery: released lapsed claims", "claims", released, "waiting", len(claims))
 	return nil
 }
 
-func earliest(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
+func (s *RepairStep) freeClaims(ctx context.Context, claims []lapsedClaim) error {
+	epoch, objects, through := claims[0].epoch, make([]lanerepair.Object, len(claims)), make([]int64, len(claims))
+	for i, c := range claims {
+		objects[i], through[i] = c.object, c.through
 	}
-	return a
-}
-
-func answerStartOf(at *time.Time) time.Time {
-	if at == nil {
-		return time.Time{}
-	}
-	return *at
-}
-
-func earlierStart(a, b time.Time) bool {
-	if a.IsZero() || b.IsZero() {
-		return a.IsZero() && !b.IsZero()
-	}
-	return a.Before(b)
-}
-
-func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object, epoch, boundary int64,
-	start time.Time) (found, over bool, err error) {
-	owner, repo, _ := strings.Cut(o.Repo, "/")
-	subject := contracts.GithubCIRepairSubject(owner, repo)
-	key := answerSearchKey{o, epoch, boundary}
-	s.mu.Lock()
-	search, started := s.searches[key]
-	s.mu.Unlock()
-	if started && earlierStart(start, search.start) {
-		search.next, search.start = 0, start
-	}
-	if !started {
-		end, err := s.Publisher.Bus.LastStoredSequence(ctx, subject)
-		if err != nil || end == 0 {
-			return false, err == nil, err
+	write, cancel := context.WithTimeout(ctx, receiptReleaseTimeout)
+	defer cancel()
+	return pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
+		if err := s.lockReceiptObjects(write, tx, epoch, objects); err != nil {
+			return err
 		}
-		search = answerSearch{end: end, start: start}
-	}
-	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if over {
-			delete(s.searches, key)
-			return
-		}
-		if s.searches == nil {
-			s.searches = map[answerSearchKey]answerSearch{}
-		}
-		s.searches[key] = search
-	}()
-	for reads := 0; search.next <= search.end; reads++ {
-		if reads == receiptAnswerSearchReads {
-			return false, false, nil
-		}
-		var m bus.StoredMessage
-		switch {
-		case search.next != 0:
-			m, err = s.Publisher.Bus.NextStoredMessage(ctx, subject, search.next)
-		case search.start.IsZero():
-			m, err = s.Publisher.Bus.NextStoredMessage(ctx, subject, 1)
-		default:
-			m, err = s.Publisher.Bus.FirstStoredMessageSince(ctx, subject, search.start.Add(-s.answerClockSkew()))
-		}
-		if errors.Is(err, nats.ErrMsgNotFound) || err == nil && m.Sequence > search.end {
-			return false, true, nil
-		}
+		released, err := collect(write, tx, freeLapsedClaims, func(p *lossPosition) []any { return []any{&p.raw, &p.receipt, &p.guid} },
+			append(objectColumns(objects), through, epoch, s.Publisher.CopyStream(), s.claimLease().Microseconds())...)
 		if err != nil {
-			return false, false, err
+			return err
 		}
-		search.next = m.Sequence + 1
-		if storedAnswerOf(m, o, epoch, boundary) {
-			return true, true, nil
-		}
-	}
-	return false, true, nil
-}
-
-func storedAnswerOf(m bus.StoredMessage, o lanerepair.Object, epoch, boundary int64) bool {
-	var envelope contracts.Envelope
-	if json.Unmarshal(m.Data, &envelope) != nil {
-		return false
-	}
-	r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
-	return err == nil && r.IsRead() && r.Need == receiptNeed && r.BoundaryEpoch == epoch && r.Boundary == uint64(boundary) &&
-		r.Kind == o.Kind && strings.EqualFold(r.Repo, o.Repo) && r.HeadSHA == o.HeadSHA && r.ObjectName == o.Name &&
-		r.Attempt == o.Attempt && (o.Kind == contracts.GithubStatusKind || r.ObjectID == o.ID) &&
-		r.Status < http.StatusInternalServerError
+		return rewindLossCursors(write, tx, epoch, released)
+	})
 }
 
 func unreadReceiptResult(status int, err error) string {

@@ -238,7 +238,10 @@ func newBatchRig(t *testing.T, objects int, isStatus func(n int) bool, cuts []in
 //     others, and asks for none of the 100. A status that GitHub answers with an error waits like them,
 //     and is asked again once its claim lapsed.
 //   - A deploy cuts the pass while a query is on its way, or the process stops there and gives no claim
-//     back. The next pass applies all hundred, with no wait for a claim.
+//     back. The next pass applies all hundred, with no wait for a claim, also with 10,000 other answers of
+//     the repository in the stream.
+//   - The release before read an object, and GitHub answered with a 404. Once the lease of that claim is
+//     over, the object is read one more time and then never again.
 //   - Every query fails. 65 minutes hold at most 621 points, also over a new process. Four passes send
 //     single reads. The fifth sends one query, and leaves the rest owed with no claim on it.
 //
@@ -343,13 +346,19 @@ func TestStatusesOfAPassGoInBatches(t *testing.T) {
 			t.Errorf("%d objects are applied after %d queries, want 151 after 6", applied, rig.github.taken()[acme.name].queries)
 		}
 	})
-	for name, stops := range map[string]bool{"a deploy cuts the pass": false, "the process stops": true} {
-		t.Run(name+" while a query is on its way", func(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		stops  bool
+		others int
+	}{{"a deploy cuts the pass", false, 0}, {"the process stops", true, 0}, {"the process stops", true, 10000}} {
+		t.Run(fmt.Sprintf("%s while a query is on its way, with %d other answers in the stream", c.name, c.others), func(t *testing.T) {
 			t.Parallel()
 			rig, acme := newBatchRig(t, 100, everyStatus, nil, nil)
-			if read := rig.cutPassAt("70040", stops); !slices.Equal(read, budgetIDs(0, 60)) {
+			if read := rig.cutPassAt("70040", c.stops); !slices.Equal(read, budgetIDs(0, 60)) {
 				t.Fatalf("the cut pass asked for %v, want the first 60 statuses", read)
 			}
+			rig.applied()
+			rig.appliedThrough = storeOtherAnswers(t, rig.jetStream(), "acme/app", c.others)
 			rig.newProcess(acme)
 			if read := rig.pass(t.Context()); !slices.Equal(read, budgetIDs(40, 60)) {
 				t.Errorf("the repeated pass asked for %v, want the 20 that were on their way and the 40 behind them", read)
@@ -359,6 +368,13 @@ func TestStatusesOfAPassGoInBatches(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a claim of the release before with its 404 in the stream", func(t *testing.T) {
+		t.Parallel()
+		rig, _ := newLeaseRig(t, 1)
+		rig.setGitHub(func(g *budgetGitHub) { g.deleted = map[string]bool{"70000": true} })
+		rig.readAsThePreviousRelease()
+		rig.wantOneMoreRead()
+	})
 	t.Run("every query fails", func(t *testing.T) {
 		t.Parallel()
 		const mostInAnHour, objects = 621, 500
