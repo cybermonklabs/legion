@@ -62,21 +62,27 @@ func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRout
 		(!strings.Contains(words, "/api/v1/whoami") || strings.Contains(words, apitest.BrokerTestSession)) {
 		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", words, apitest.BrokerTestSession)
 	}
-	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
-	operation := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method)
-	listed, _ := operation["x-refusal-codes"].(map[string]any)
+	status := strconv.Itoa(response.Code)
+	listed, _ := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, strings.ToLower(route.Method))["x-refusal-codes"].(map[string]any)
 	if at, held := listed[code]; !held || fmt.Sprint(at) != status {
 		t.Errorf("%s %s answered %s %s, and its x-refusal-codes lists it at %v (absent: %v)",
 			route.Method, route.Pattern, status, code, at, !held)
 	}
+	contract.HoldStatusOrDefault(t, route, response)
+}
+
+func (contract *TourContract) HoldStatusOrDefault(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
+	t.Helper()
+	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
+	operation := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method)
 	if apitest.OpenAPIAt(operation, "responses", status) != nil {
 		contract.Hold(t, route, response)
 		return
 	}
 	mediaType := core.ApiRouteRefusalFormForTest(route).ContentType()
 	if apitest.OpenAPIAt(operation, "responses", "default", "content", mediaType) == nil {
-		t.Fatalf("%s %s answered the refusal %s %s, and declares neither a response at %s nor a default %s one",
-			route.Method, route.Pattern, status, code, status, mediaType)
+		t.Fatalf("%s %s answered %s %s, and declares neither a response at %s nor a default %s one",
+			route.Method, route.Pattern, status, response.Body, status, mediaType)
 	}
 	schema, err := contract.CompileAt("paths", route.Pattern, method, "responses", "default", "content", mediaType, "schema")
 	if err != nil {
@@ -87,8 +93,8 @@ func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRout
 		t.Fatalf("answered %s %s, which is no JSON: %v", status, response.Body.String(), err)
 	}
 	if err := schema.Validate(value); err != nil {
-		t.Errorf("the refusal %s %s of %s %s holds to no default response the document declares:\n%v",
-			status, code, route.Method, route.Pattern, err)
+		t.Errorf("the answer %s %s of %s %s holds to no default response the document declares:\n%v",
+			status, response.Body, route.Method, route.Pattern, err)
 	}
 }
 

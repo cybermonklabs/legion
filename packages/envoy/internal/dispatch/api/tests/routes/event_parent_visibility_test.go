@@ -162,7 +162,7 @@ func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, err := rig.Deps.Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child), "issue.updated",
-		model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, map[string]any{"key": child, "parent": parent}))
+		model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, model.IssueEventPayload{Issue: model.Issue{Key: child, Parent: &parent}}))
 	if err != nil {
 		t.Fatal(err)
 	}

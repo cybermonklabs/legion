@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -421,8 +420,8 @@ func (s *server) claimCommentDeliveryAttempt(
 func commentDeliveryReceipt(
 	comment model.Comment, actor model.Actor, attempt model.CommentDelivery,
 ) model.Event {
-	return core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(
-		"comment.delivery",
+	return model.CommentDeliveryEvent.New(
+		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event("", actor, nil),
 		actor,
 		model.CommentDeliveryEventPayload{
 			CommentID: comment.ID, AskID: comment.AskID, Target: attempt.Target,
@@ -530,22 +529,24 @@ func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDeliver
 	}
 }
 
-func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
+func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, error) {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
 		created.Payload = payload
-	case map[string]any:
-		copied := maps.Clone(payload)
-		copied["body"], copied["edited_at"] = body, stored.EditedAt
-		delete(copied, "body_truncated")
-		if truncated {
-			copied["body_truncated"] = true
+	default:
+		members := model.StoredPayloadMembers(payload)
+		if err := errors.Join(model.SetStoredMember(members, "body", body), model.SetStoredMember(members, "edited_at", stored.EditedAt)); err != nil {
+			return model.Event{}, fmt.Errorf("put the text of comment %s in its mention: %w", stored.ID, err)
 		}
-		created.Payload = copied
+		delete(members, "body_truncated")
+		if truncated {
+			members["body_truncated"] = json.RawMessage("true")
+		}
+		created.Payload = members
 	}
-	return created
+	return created, nil
 }
 
 func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {
@@ -565,9 +566,11 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, co
 	if err := json.Unmarshal(actor, &event.Actor); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event actor: %w", err)
 	}
-	if err := json.Unmarshal(payload, &event.Payload); err != nil {
+	sorted, err := model.SortedMembers(payload)
+	if err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
 	}
+	event.Payload = sorted
 	return event, nil
 }
 
@@ -607,7 +610,7 @@ func (s *server) commentFrameEvent(ctx context.Context, q core.Queryer, comment 
 		return model.Event{}, err
 	}
 	payload.AskSessions = sessions
-	event := owner.Event("comment.created", comment.Author, payload)
+	event := model.CommentCreated.New(owner.Event("", comment.Author, nil), comment.Author, payload)
 	event.CreatedAt = comment.CreatedAt
 	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
 		return model.Event{}, err
@@ -1160,8 +1163,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event(
-		"comment.answered", actor, payload,
+	event, err := s.AppendEvent(r.Context(), tx, model.CommentAnswered.New(
+		core.OwnerOf(reply.IssueKey, reply.ArtifactID).Event("", actor, nil), actor, payload,
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

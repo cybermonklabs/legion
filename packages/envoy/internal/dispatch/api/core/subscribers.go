@@ -290,14 +290,6 @@ func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (
 	return s.SubscriptionRemover(w, r, input.Actor)
 }
 
-type SubscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id"`
-	By             model.Actor `json:"by"`
-	Topics         []string    `json:"topics"`
-	RequestEventID int64       `json:"request_event_id,omitempty"`
-	Reported       bool        `json:"reported,omitempty"`
-}
-
 type UnsubscribeAnswer struct{}
 
 func SubscriptionOwnerColumn(own Owner) (column string, value any, err error) {
@@ -379,8 +371,8 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, own.Event("subscription.remove_requested", actor,
-		SubscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: topics}))
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
 	}
