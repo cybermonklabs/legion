@@ -3436,8 +3436,13 @@ impl<'a> Engine<'a> {
             is_its.then(|| (name.clone(), path.clone(), content.clone()))
         };
         let waiting = self.store.waiting(unit);
-        let own = self.store.records(unit).iter().map(|record| &record.outputs);
-        own.chain(&waiting).flatten().filter_map(of).collect()
+        self.outputs_of(unit).chain(&waiting).flatten().filter_map(of).collect()
+    }
+
+    /// The outputs of all results of this unit, however many there are: another project with this store can have made more of
+    /// them than a decision looks at since a file came to its place here.
+    fn outputs_of(&self, unit: &str) -> impl Iterator<Item = &BTreeMap<String, Kept>> {
+        self.store.records(unit).iter().chain(self.store.older(unit)).map(|record| &record.outputs)
     }
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
@@ -3447,8 +3452,7 @@ impl<'a> Engine<'a> {
         let mut left: Vec<(Below, String)> = Vec::new();
         for unit in units {
             let waiting = self.store.waiting(unit);
-            let own = self.store.records(unit).iter().map(|record| &record.outputs);
-            for kept in own.chain(&waiting).flat_map(BTreeMap::values) {
+            for kept in self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values) {
                 if let Kept::Path(path, content) = kept
                     && matches!(self.world.has(path, content), Ok(true))
                 {
