@@ -53,6 +53,7 @@ go_test(
         "reads_as_agent_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
+        "session_owner_legacy_lock_test.go",
         "session_projects_filled_test.go",
         "slack_channels_test.go",
         "store_test.go",
