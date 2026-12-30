@@ -155,6 +155,51 @@ func TestAStoredOriginDecidesWhetherATokenIsLive(t *testing.T) {
 	}
 }
 
+// olderSession is a token's session as a release that knows no origin declares it.
+type olderSession struct {
+	*oauth2.DefaultSession
+
+	SubjectToken map[string]any `json:"subject_token,omitempty"`
+	ActorToken   map[string]any `json:"actor_token,omitempty"`
+}
+
+func TestAnOlderReleaseReadsATokenOfThisOne(t *testing.T) {
+	t.Parallel()
+	s, pool := newStore(t)
+	ctx := pinIssuer(t, s, t.Context())
+	for table, request := range map[string]*oauth2.Request{
+		accessTokens: exchangeRequest(t, s, accessTokens), narrowedTokens: readRequest(t, s, narrowedTokens),
+	} {
+		session := request.Session.(*oauthstore.ExchangeSession)
+		session.Origin = oauthstore.Origin{Account: endedAccount, Issued: time.Now().Unix()}
+		session.SubjectToken = map[string]any{"email": endedAccount, "iat": time.Now().Unix()}
+		session.SetActorToken(map[string]any{"email": "other@example.com"})
+		if err := s.CreateAccessTokenSession(ctx, table, request); err != nil {
+			t.Fatalf("%s: store the token: %v", table, err)
+		}
+		var raw []byte
+		var named bool
+		if err := pool.QueryRow(ctx, `select request, jsonb_path_exists(request, '$.**.origin') from `+table+` where signature = $1`, table).Scan(&raw, &named); err != nil || !named {
+			t.Fatalf("%s: the stored token names an origin: %t, %v", table, named, err)
+		}
+		read := oauth2.Request{Session: &olderSession{}}
+		if err := json.Unmarshal(raw, &read); err != nil {
+			t.Fatalf("%s: an older release reads the token: %v", table, err)
+		}
+		got, err := json.Marshal(read.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(olderSession{session.DefaultSession, session.SubjectToken, session.ActorToken})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("%s: an older release reads the session %s, want %s", table, got, want)
+		}
+	}
+}
+
 func TestAReadTokenEndsWithTheTokenThatItWasTradedFrom(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
