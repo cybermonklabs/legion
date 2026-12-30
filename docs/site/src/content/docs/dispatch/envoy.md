@@ -484,7 +484,7 @@ A message, a mention or a role's copy for that session goes on the session's own
 The outbox retries an event whose project it does not know or whose visibility it cannot read.
 An event already sent stays where it is.
 
-The payload of each issue, project and document event carries `sent_visibility`, `public` or `private`, and `sent_revision`, the revision of the project's newest change of visibility, or 0 where it never had one.
+On the subjects above, and on their private forms, each event's payload carries `sent_visibility`, `public` or `private`, and `sent_revision`, the revision of the project's newest change of visibility, or 0 where it never had one.
 Both say what the project was when the event was sent, so an event written in private can say `public` on its private subject.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
