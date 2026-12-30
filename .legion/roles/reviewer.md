@@ -35,6 +35,8 @@
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
 - **Edits of merged migrations.** Before you accept a change to a statement or a `-- pgmigrate:` line of a merged Dispatch migration, check that the migration has not run on a deployed database, or that it failed there.
+  Where it has run on others but not in production, check that the edit keeps its first identity, that a later migration restores each such database, and that a test reaches the same end from every history.
+  One that has run in production is not edited, whatever ran elsewhere.
   A file that a baseline covers has run on every deployed database.
   "Migration guardrails" in the [store's README](../../packages/envoy/internal/dispatch/store/README.md#migration-guardrails) says how to see that.
 

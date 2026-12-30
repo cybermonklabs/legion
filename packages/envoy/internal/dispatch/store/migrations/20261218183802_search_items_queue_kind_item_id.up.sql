@@ -1,0 +1,18 @@
+-- pgmigrate:non-transactional
+-- 20261218183802_search_items_queue_kind_item_id.up.sql
+--
+-- The index of search_items_queue by the item each row names, for the near-copy gate (api's
+-- duplicates.go, duplicateQueuedSQL): each of its statements asks, of each issue and each primary
+-- document it reads, whether a queue row names the item, and reads the item's own row where one
+-- does, since search_items does not hold that item's last write yet. The worker drains the queue
+-- every second, so the table is small while the worker keeps up; it grows while the worker lags
+-- or is stopped, which is when the gate must still read every committed issue within its bound.
+-- Without this index each of those tests reads the whole queue. The worker takes the oldest rows
+-- by the primary key, which this index does not serve.
+--
+-- It is built `concurrently`, outside the runner's transaction, because every write of a
+-- searchable item inserts into search_items_queue inside the person's transaction
+-- (20261201082432), and a plain build would hold those writes for as long as it ran. A failed
+-- build leaves an INVALID index of this name on search_items_queue, which the runner drops with
+-- DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists search_items_queue_kind_item_id on search_items_queue (kind, item_id);
