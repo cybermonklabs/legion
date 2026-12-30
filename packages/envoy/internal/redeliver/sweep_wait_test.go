@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
@@ -47,11 +47,11 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 				var mu sync.Mutex
 				var starts []time.Time
 				sweeper := &redeliver.Sweeper{
-					Open: func(context.Context) (bus.KeyValue, error) {
+					Open: func(context.Context) (envoybustest.KeyValue, error) {
 						mu.Lock()
 						defer mu.Unlock()
 						starts = append(starts, time.Now())
-						return bus.KeyValue{}, errNoStateInABubble
+						return envoybustest.KeyValue{}, errNoStateInABubble
 					},
 					Logger: slog.New(slog.DiscardHandler),
 				}
@@ -103,7 +103,7 @@ type timedSweeps struct {
 	ended []time.Time
 }
 
-func (s *timedSweeps) open(wait func()) (bus.KeyValue, error) {
+func (s *timedSweeps) open(wait func()) (envoybustest.KeyValue, error) {
 	s.mu.Lock()
 	s.began = append(s.began, time.Now())
 	s.mu.Unlock()
@@ -111,7 +111,7 @@ func (s *timedSweeps) open(wait func()) (bus.KeyValue, error) {
 	s.mu.Lock()
 	s.ended = append(s.ended, time.Now())
 	s.mu.Unlock()
-	return bus.KeyValue{}, errNoStateInABubble
+	return envoybustest.KeyValue{}, errNoStateInABubble
 }
 
 func (s *timedSweeps) times() (began, ended []time.Time) {
@@ -177,7 +177,7 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 				logs := &lockedBuffer{}
 				timed := &timedSweeps{}
 				sweeper := &redeliver.Sweeper{
-					Open: func(context.Context) (bus.KeyValue, error) {
+					Open: func(context.Context) (envoybustest.KeyValue, error) {
 						return timed.open(func() { time.Sleep(sweepTime) })
 					},
 					Logger: slog.New(slog.NewTextHandler(logs, nil)),

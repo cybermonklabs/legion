@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -30,13 +32,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words. " +
 		"A token the secrets broker minted for a person's pod acts for its person but does not decline for " +
 		"them: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).declineAsk(arg0, arg1)
-	},
+	Handler:     askRoute((*askroutes.Routes).Decline),
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  core.ScopeProjectForAPI,
 	ID:          &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:    core.MissingRowV1,
-	Shape:       core.RouteShape{Status: http.StatusOK, Response: core.ShapedAsk{}, Request: declineAskInput{}},
+	Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.DeclineAskInput{}},
 })

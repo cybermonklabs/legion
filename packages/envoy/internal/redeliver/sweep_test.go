@@ -21,11 +21,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redeliver"
@@ -63,7 +62,7 @@ type harness struct {
 	webhook  *githubtest.Webhook
 	pemText  string
 	client   *githubapp.Client
-	state    bus.KeyValue
+	state    envoybustest.KeyValue
 	logs     *lockedBuffer
 	clock    *clocktest.Fake
 	registry *metrics.Registry
@@ -98,13 +97,13 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	}
 }
 
-func openState(tb testing.TB) bus.KeyValue {
+func openState(tb testing.TB) envoybustest.KeyValue {
 	tb.Helper()
 	state, _ := openStateOn(tb)
 	return state
 }
 
-func openStateOn(tb testing.TB) (bus.KeyValue, *natsgo.Conn) {
+func openStateOn(tb testing.TB) (envoybustest.KeyValue, *natsgo.Conn) {
 	tb.Helper()
 	natsURL := testnats.URL(tb)
 	nc := testnats.Connect(tb, natsURL)
@@ -123,7 +122,7 @@ func openStateOn(tb testing.TB) (bus.KeyValue, *natsgo.Conn) {
 func (h *harness) sweeper() *redeliver.Sweeper {
 	return &redeliver.Sweeper{
 		GitHub:   h.client,
-		Open:     func(context.Context) (bus.KeyValue, error) { return h.state, nil },
+		Open:     func(context.Context) (envoybustest.KeyValue, error) { return h.state, nil },
 		Logger:   slog.New(slog.NewTextHandler(h.logs, nil)),
 		Requests: h.counted,
 		Sweeps:   h.swept,
@@ -171,10 +170,10 @@ func (h *harness) toTheLongestBackoff() {
 func (h *harness) keys() []string {
 	h.t.Helper()
 	var held []string
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+	if _, err := envoybustest.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", envoybustest.ScanIdleTimeout, slog.Default(), func(entry envoybustest.Entry) error {
 		held = append(held, entry.Key)
 		return nil
-	}, kvwatch.ScanMetaOnly()); err != nil {
+	}, envoybustest.ScanMetaOnly()); err != nil {
 		h.t.Fatalf("read the state bucket: %v", err)
 	}
 	return held
@@ -937,8 +936,8 @@ func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 	release := sync.OnceFunc(func() { close(paused.release) })
 	defer release()
 	second := h.sweeper()
-	pausedState := bus.NewKeyValue(paused, h.state.WatchHandle(), h.state.Streams())
-	second.Open = func(context.Context) (bus.KeyValue, error) { return pausedState, nil }
+	pausedState := envoybustest.NewKeyValue(paused, h.state.WatchHandle(), h.state.Streams())
+	second.Open = func(context.Context) (envoybustest.KeyValue, error) { return pausedState, nil }
 	reports := make(chan redeliver.Report, 1)
 	go func() {
 		report, err := second.Sweep(context.Background())
@@ -1335,9 +1334,9 @@ func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingIndex{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background())
 	if err != nil {
@@ -1406,9 +1405,9 @@ func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background())
 	if err != nil {
@@ -1579,8 +1578,8 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 
 	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background())
 	if err != nil {
@@ -1641,9 +1640,9 @@ func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) 
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background())
 	if err != nil {
@@ -1686,8 +1685,8 @@ func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 	}
 
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background())
 	if err != nil {
@@ -1851,9 +1850,9 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 	}
 
 	refusing := h.sweeper()
-	refusing.Open = func(context.Context) (bus.KeyValue, error) {
+	refusing.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	refused, err := refusing.Sweep(context.Background())
 	if err != nil {
@@ -1934,8 +1933,8 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 
 	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background())
 	if err != nil {
@@ -2170,7 +2169,7 @@ func BenchmarkSweepWithLongPendingRecords(b *testing.B) {
 					b.Fatalf("write index entry %d: %v", i, err)
 				}
 			}
-			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
+			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (envoybustest.KeyValue, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
 			if _, err := sweeper.Sweep(context.Background()); err != nil {
 				b.Fatalf("the warm-up sweep: %v", err)
 			}
@@ -2212,10 +2211,10 @@ func TestASweepOpensItsStateAtEverySweep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	first, firstConn := openStateOn(t)
-	buckets := []bus.KeyValue{first, openState(t)}
+	buckets := []envoybustest.KeyValue{first, openState(t)}
 	sweeper := h.sweeper()
 	opens := 0
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		state := buckets[min(opens, len(buckets)-1)]
 		opens++
 		return state, nil
@@ -2254,7 +2253,7 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 	h.fail("guid-a", http.StatusServiceUnavailable, time.Minute)
 	sweeper := h.sweeper()
 	refused := errors.New("NATS is not connected")
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, refused }
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return envoybustest.KeyValue{}, refused }
 
 	if _, err := sweeper.Sweep(context.Background()); !errors.Is(err, refused) {
 		t.Fatalf("sweep error %v, want %v", err, refused)

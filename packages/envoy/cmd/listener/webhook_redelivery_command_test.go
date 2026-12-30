@@ -278,8 +278,9 @@ func TestRedeliverWebhooksRequiresAnAppBeforeOpeningConnections(t *testing.T) {
 				delete(env, name)
 			}
 			code, output := tryRedeliveryDryRun(t, env)
-			if code != 1 || !strings.Contains(output, webhookRedeliveryClientIDEnv) ||
-				!strings.Contains(output, webhookRedeliveryKeyEnv) || !strings.Contains(output, webhookRedeliveryKeyFileEnv) ||
+			settings := strings.Fields(output)
+			if code != 1 || !slices.Contains(settings, webhookRedeliveryClientIDEnv) ||
+				!slices.Contains(settings, webhookRedeliveryKeyEnv) || !slices.Contains(settings, webhookRedeliveryKeyFileEnv) ||
 				webhook.Listings() != 0 {
 				t.Fatalf("redelivery without an App: exit %d, output %q, GitHub listings %d; want the client ID and both key settings", code, output, webhook.Listings())
 			}
@@ -347,6 +348,7 @@ func TestRedeliverWebhooksReadsItsNATSSeedFileOnce(t *testing.T) {
 		}
 	})
 	env["NATS_NKEY_SEED_FILE"] = fifo
+	delete(env, "NATS_NKEY_SEED")
 	writes := make(chan error, 1)
 	go func() { writes <- os.WriteFile(fifo, []byte(seed+"\n"), 0600) }()
 	type result struct {

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
@@ -613,7 +613,7 @@ func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	listing := &generatedListing{newest: now, gap: time.Second / 28, n: 1_000_000, sampleEvery: 500}
 	sweeper := &redeliver.Sweeper{
 		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
-		Open:            func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:            func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		MaxListingPages: 10_000,
 	}
 	listing.sample()
@@ -649,7 +649,7 @@ func TestASweepStopsAtItsListingPageCapAndTheNextFinishes(t *testing.T) {
 	listing := &generatedListing{newest: now, gap: time.Second, n: 1_000, sampleEvery: 1_000_000}
 	capped := &redeliver.Sweeper{
 		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
-		Open:            func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:            func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		MaxListingPages: 3,
 	}
 	report, err := capped.Sweep(t.Context())
@@ -666,7 +666,7 @@ func TestASweepStopsAtItsListingPageCapAndTheNextFinishes(t *testing.T) {
 
 	next := &redeliver.Sweeper{
 		GitHub: listing, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now),
-		Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open: func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 	}
 	rest, err := next.Sweep(t.Context())
 	if err != nil {
