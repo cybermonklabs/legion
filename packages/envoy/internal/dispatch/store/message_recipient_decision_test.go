@@ -22,11 +22,17 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('RECPUB', 'recipient public', 'alice', 'public', null),
 		('RECPRIV', 'recipient private', 'alice', 'private', 'alice')`)
+	changeRow(t, database, `update session_use_state set broker_configured = false`)
+	for _, session := range []string{"recipient-hidden", "recipient-visible", "recipient-unplaced", "recipient-writer", "recipient-free-writer"} {
+		recordEvidenceOwn(t, database, personalEvidence(session))
+	}
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
 		('recipient-hidden', 'RECPRIV', true, 'bob'),
 		('recipient-visible', 'RECPUB', true, 'bob'),
 		('recipient-unplaced', null, null, 'bob'),
-		('recipient-writer', 'RECPUB', true, null)`)
+		('recipient-writer', 'RECPUB', true, null),
+		('recipient-free-writer', null, null, null)
+		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker, person = excluded.person`)
 	if *messageRecipientControl != "" {
 		edit, known := messageRecipientControls[*messageRecipientControl]
 		if !known {

@@ -223,23 +223,27 @@ func settleWaitSessions(t *testing.T, database *store.Store) {
 	}
 }
 
-func waitUse(t *testing.T, database *store.Store, session, project string) {
+func waitBrokerRow(t *testing.T, database *store.Store, row oauthwire.NumberedUse) int64 {
 	t.Helper()
 	state, err := store.ReadSessionUseState(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	use := oauthwire.NumberedUse{Number: state.Broker + 1, Kind: oauthwire.UseRecord, Session: session, Principals: []string{}, CoveredBy: []int64{},
-		TokenUse: oauthwire.TokenUse{Person: new(carol), ProjectScope: new("person"), Projects: &[]string{project}}}
-	issued := oauthwire.NumberedUse{Number: use.Number + 1, Kind: oauthwire.IssuedWithYes, Session: session, UseNumber: new(use.Number), Principals: []string{}, CoveredBy: []int64{}}
-	for _, row := range []oauthwire.NumberedUse{use, issued} {
-		waitInTx(t, database, func(tx pgx.Tx) error {
-			_, err := store.IngestBrokerUses(t.Context(), tx, oauthwire.NumberedUses{After: row.Number - 1, BrokerNewest: row.Number, Uses: []oauthwire.NumberedUse{row},
-				KnewRowRulesSince: state.RowRulesSince, KnewEffectiveOn: new(true), HeldOwn: []int64{}, NotHeldOwn: []int64{},
-				OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}})
-			return err
-		})
-	}
+	row.Number, row.Principals, row.CoveredBy = state.Broker+1, []string{}, []int64{}
+	waitInTx(t, database, func(tx pgx.Tx) error {
+		_, err := store.IngestBrokerUses(t.Context(), tx, oauthwire.NumberedUses{After: state.Broker, BrokerNewest: row.Number, Uses: []oauthwire.NumberedUse{row},
+			KnewRowRulesSince: state.RowRulesSince, KnewEffectiveOn: new(true), HeldOwn: []int64{}, NotHeldOwn: []int64{},
+			OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}})
+		return err
+	})
+	return row.Number
+}
+
+func waitUse(t *testing.T, database *store.Store, session, project string) {
+	t.Helper()
+	use := waitBrokerRow(t, database, oauthwire.NumberedUse{Kind: oauthwire.UseRecord, Session: session,
+		TokenUse: oauthwire.TokenUse{Person: new(carol), ProjectScope: new("person"), Projects: &[]string{project}}})
+	waitBrokerRow(t, database, oauthwire.NumberedUse{Kind: oauthwire.IssuedWithYes, Session: session, UseNumber: &use})
 }
 
 func openUseGap(t *testing.T, database *store.Store) {
@@ -493,16 +497,28 @@ func TestARestoreThatClosesASessionEndsTheItemsThatStillWaitForIt(t *testing.T) 
 	requireListed(t, database, cookie(carol), "messages", messages[0], false)
 	requireListed(t, database, cookie(olga), "messages", messages[0], true)
 
-	later := waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+waitReader)
-	requireRecipientReads(t, database, reader, "messages", later, "", waitRefused)
 	for session, want := range map[string]string{waitUnknownWriter: waitRefused, waitUnsealedPeer: waitReads} {
 		received := waitMessage(t, database, waitPerson(carol), "session:"+session)
 		requireWaitCause(t, database, "messages", received, "origin")
 		requireRecipientReads(t, database, waitReaderOf(session, alice), "messages", received, "", want)
 	}
+}
+
+func TestAProjectOfAWritersClosureHoldsForItsReceiverAlsoInAGap(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	settleWaitSessions(t, database)
+	waitBrokerRow(t, database, oauthwire.NumberedUse{Kind: oauthwire.RestoreClosedRecord, Session: waitUnknownWriter, TokenUse: oauthwire.TokenUse{Projects: &[]string{"PRIV"}}})
+	message := waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+waitReader)
+	require := func() {
+		t.Helper()
+		requireWaitCause(t, database, "messages", message, "origin")
+		requireRecipientReads(t, database, waitReaderOf(waitReader, alice), "messages", message, "", waitRefused)
+		requireRecipientReads(t, database, waitReaderOf(waitReader, carol, "PRIV"), "messages", message, "", waitReads)
+	}
+	require()
 	openUseGap(t, database)
-	requireWaitCause(t, database, "messages", later, "origin")
-	requireRecipientReads(t, database, reader, "messages", later, "", waitRefused)
+	require()
 }
 
 func TestARestoreLeavesTheItemsOfASessionThatItDidNotClose(t *testing.T) {

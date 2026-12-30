@@ -44,6 +44,7 @@ go_library(
         "sent.go",
         "server_template.go",
         "session_history.go",
+        "session_use.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",
@@ -59,6 +60,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",

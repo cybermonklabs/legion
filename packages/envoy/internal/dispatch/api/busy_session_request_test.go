@@ -133,10 +133,8 @@ func usedBusySessionFilled(t *testing.T) storetest.Filled {
 		Key:  unused.Key + ", used once with no project (usedBusySessionFilled)",
 		From: &unused,
 		Fill: func(ctx context.Context, database *store.Store) error {
-			if settled, err := store.RecordSessionUse(ctx, database.Pool, store.SessionUse{
-				Session: busySession, Person: brokerTestPerson, Broker: true,
-			}); err != nil || !settled {
-				return fmt.Errorf("record the busy session's first use: settled=%t error=%v", settled, err)
+			if err := storetest.UseSession(ctx, database, busySession, brokerTestPerson); err != nil {
+				return fmt.Errorf("record the busy session's first use: %w", err)
 			}
 			drainBusySession(t, database, goOnStepping)
 			if keys := busyTupleKeys(t, database); !maps.Equal(keys, map[string]int{busyOpenKeys: busySessionTuples}) {

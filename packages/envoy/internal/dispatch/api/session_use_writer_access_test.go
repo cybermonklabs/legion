@@ -32,6 +32,7 @@ func TestPersonalNamedSessionCannotReadAnUnsealedAgentsOwnRows(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `insert into messages(author,body,target) values($1,$2,'session:unsealed-message-receiver') returning id::text`, author, messageWords).Scan(&message); err != nil {
 		t.Fatal(err)
 	}
+	seedExec(t, rig.database, "an answer of the writer, which puts it into the conversation", `insert into messages(author,body,target,in_reply_to) values($1,'An answer.','session:unsealed-message-receiver',$2::uuid)`, author, message)
 	if err := rig.database.Pool.QueryRow(t.Context(), `insert into artifacts(session_id,slug,name,kind,created_by) values($1,'unsealed-proof','unsealed.txt','file',$2) returning id::text`, session, author).Scan(&file); err != nil {
 		t.Fatal(err)
 	}
@@ -55,11 +56,11 @@ func TestPersonalNamedSessionCannotReadAnUnsealedAgentsOwnRows(t *testing.T) {
 		}
 	}
 	for _, row := range []struct{ name, path, words string }{
-		{"message", "/api/v1/messages/" + message, messageWords},
-		{"file", "/api/v1/artifacts/" + file + "/versions/1", fileWords},
+		{"message", "/api/v1/messages/" + message + "?session=" + session, messageWords},
+		{"file", "/api/v1/artifacts/" + file + "/versions/1?session=" + session, fileWords},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outside := agentRequest(t, rig.handler, http.MethodGet, row.path+"?session="+session, nil, personal)
+			outside := agentRequest(t, rig.handler, http.MethodGet, row.path, nil, personal)
 			if outside.Code != http.StatusNotFound || strings.Contains(outside.Body.String(), row.words) {
 				t.Fatalf("a full outsider's arbitrary session name read %s: %d %s", row.name, outside.Code, outside.Body.String())
 			}

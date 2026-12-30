@@ -6,9 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
@@ -19,10 +22,14 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 	)
 	broker := newCanonicalUseBroker(t)
 	rig := newMessageRecipientRig(t, messageRecipientOptions{broker: broker, relay: true})
+	seedExec(t, rig.database, "a session with no use from before the records", `update agent_sessions set session_use_times = '{}' where id = $1`, recipientInOpen)
+	if err := storetest.UseSession(t.Context(), rig.database, recipientInOpen, "", "OPEN"); err != nil {
+		t.Fatalf("record a use of the session: %v", err)
+	}
 	caller := newBrokerCaller(t)
 	worker := liveNamedToken(caller.jkt)
-	worker.Session, worker.Person, worker.Projects = recipientInOpen, recipientInsider, []string{"VAULT"}
-	broker.Says("a-worker-of-the-vault", worker)
+	worker.Session, worker.Person, worker.Projects = recipientInOpen, recipientInsider, []string{"OPEN"}
+	broker.Says("the-worker", worker)
 	before := eventHead(t, rig.database)
 	live := map[string]*socketClient{}
 	for _, login := range []string{recipientOutside, recipientInsider} {
@@ -33,10 +40,19 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 	asked := requireCreatedMessage(t, rig.person(recipientElsewhere).send(t, http.MethodPost, path, map[string]any{"body": "Did the build pass?", "delivery": "btw"})).ID
 	awaitRelayAndOutboxIdle(t, rig.database)
 	answered := httptest.NewRecorder()
-	rig.handler.ServeHTTP(answered, caller.presenting(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply", "a-worker-of-the-vault", map[string]any{
+	rig.handler.ServeHTTP(answered, caller.presenting(t, http.MethodPost, "/api/v1/messages/"+asked+"/reply", "the-worker", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": recipientInOpen}, "attempt": 1, "body": parentText,
 	}))
 	parent := requireCreatedMessage(t, answered).ID
+	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `update messages set target_project_keys = array['VAULT'] where id = $1::uuid`, parent)
+		return err
+	}); err != nil {
+		t.Fatalf("give the worker's message the project VAULT: %v", err)
+	}
 	reply := requireCreatedMessage(t, rig.person(recipientInsider).send(t, http.MethodPost, path, map[string]any{
 		"body": "Then close dispatch://" + rig.issue + ".", "delivery": "btw", "in_reply_to": parent,
 	})).ID

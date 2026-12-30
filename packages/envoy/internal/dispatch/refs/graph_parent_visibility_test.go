@@ -101,8 +101,8 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	storetest.CompleteSessionHistory(t, database)
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values
-		('SPOPEN', 'Visible sessions', 'alice', 'public'), ('SPHIDDEN', 'Hidden sessions', 'bob', 'private')`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values
+		('SPOPEN', 'Visible sessions', 'alice'), ('SPHIDDEN', 'Hidden sessions', 'bob')`); err != nil {
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, database)
@@ -113,7 +113,8 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 	}
 	type projection struct{ project string }
 	type sight struct{ full, limited bool }
-	for _, tc := range []struct {
+	type file struct{ id, refKey string }
+	cases := []struct {
 		session         string
 		source          *source
 		projection      *projection
@@ -131,37 +132,47 @@ func TestConversationFileSessionParentVisibility(t *testing.T) {
 		{"unplaced-other", &source{person: "bob"}, nil, sight{true, false}, sight{true, false}},
 		{"unplaced-shared", &source{}, nil, sight{true, false}, sight{true, false}},
 		{"unplaced-earlier-use", &source{person: "alice", seenBefore: true}, nil, sight{true, false}, sight{true, false}},
-	} {
-		t.Run(tc.session, func(t *testing.T) {
-			if tc.source != nil {
-				if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, seen_before)
-					values ($1, nullif($2::text, ''), case when $2::text <> '' then true end, nullif($3::text, ''), $4)`,
-					tc.session, tc.source.project, tc.source.person, tc.source.seenBefore); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.projection != nil {
-				if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-						return err
-					}
-					_, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
-							subject_project, target_project_keys, target_owner_required, target_parties,
-							copied_project_keys, copied_owner_required, copied_parties)
-						values ('session', $1, 'session', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
-							$2, '{}', false, '{}', '{}', false, '{}')`,
-						tc.session, tc.projection.project)
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var id, refKey string
-			if err := database.Pool.QueryRow(ctx, `insert into artifacts (session_id, slug, name, kind, created_by)
-				values ($1, 'photo-png', 'photo.png', 'image', '{"kind":"user","id":"alice","project":"SPOPEN"}')
-				returning id::text, ref_key`, tc.session).Scan(&id, &refKey); err != nil {
+	}
+	// A file that is stored while a project is private waits for its session, and these cases are about its parent alone.
+	files := map[string]file{}
+	for _, tc := range cases {
+		if tc.source != nil {
+			if _, err := database.Pool.Exec(ctx, `insert into agent_sessions (id, project_key, placed_by_broker, person, seen_before)
+				values ($1, nullif($2::text, ''), case when $2::text <> '' then true end, nullif($3::text, ''), $4)`,
+				tc.session, tc.source.project, tc.source.person, tc.source.seenBefore); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if tc.projection != nil {
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
+						subject_project, target_project_keys, target_owner_required, target_parties,
+						copied_project_keys, copied_owner_required, copied_parties)
+					values ('session', $1, 'session', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0,
+						$2, '{}', false, '{}', '{}', false, '{}')`,
+					tc.session, tc.projection.project)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var stored file
+		if err := database.Pool.QueryRow(ctx, `insert into artifacts (session_id, slug, name, kind, created_by)
+			values ($1, 'photo-png', 'photo.png', 'image', '{"kind":"user","id":"alice","project":"SPOPEN"}')
+			returning id::text, ref_key`, tc.session).Scan(&stored.id, &stored.refKey); err != nil {
+			t.Fatal(err)
+		}
+		files[tc.session] = stored
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'SPHIDDEN'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.session, func(t *testing.T) {
+			id, refKey := files[tc.session].id, files[tc.session].refKey
 			before, found, err := Node(ctx, database.Pool, owner, "artifact", refKey, true)
 			if err != nil || !found || before.ID != id || before.Ref != "dispatch://agent/"+tc.session+"/artifact/photo-png" ||
 				before.MadeAt == nil || before.ChangedAt == nil {

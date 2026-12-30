@@ -73,13 +73,15 @@ Leave the mark on a session that the list lacks or that nobody knows, since the 
 Then run this one statement as the login that owns the tables, with the session's id in place of `<session id>`:
 
 ```sql
-update public.agent_sessions set project_key = null, placed_by_edge = false
+update public.agent_sessions set project_key = null, placed_by_edge = false,
+  session_use_times = case when seen_before then session_use_times else coalesce(session_use_times, '{}') end
 where id = '<session id>' and placed_by_edge;
 ```
 
 `UPDATE 1` says that the mark and the project are gone.
 `UPDATE 0` says that the session has no mark, and nothing changed.
 The rows that copy the session's project follow in the same transaction, or within seconds for a session that more than 200 graph facts name.
+The edge listener's reports are the whole history of a session without `seen_before`, so the statement also says that its uses are known, and what it writes or gets waits no longer for them.
 
 The session then belongs to no project, so every full member sees its name and can write to it.
 `target_project_keys` keeps the projects that the edge listener reported, so only a full member who sees each of them reads the title and the conversation.

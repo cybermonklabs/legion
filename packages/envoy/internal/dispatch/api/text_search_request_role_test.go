@@ -371,9 +371,12 @@ func TestARelatedCheckFindsRowsWithNoKeysYetAndNoHiddenRow(t *testing.T) {
 	awaitTermStatsRefresh(t, served, "HOME")
 	seedExec(t, database, "no kept counts, so that the pick looks each word up", `delete from search_term_stats where project_key = 'HOME'; delete from search_term_totals where project_key = 'HOME'`)
 	for _, table := range []string{"asks", "comments", "document_search", "messages"} {
-		keys := strings.Join(store.RowSecurityClasses.KeyColumns(table), " = null, ") + " = null"
+		columns := store.RowSecurityClasses.KeyColumns(table)
+		if store.RowSecurityClasses[table].NeverUnfilled {
+			columns = slices.DeleteFunc(columns, func(column string) bool { return strings.HasPrefix(column, "target_") })
+		}
 		seedExec(t, database, "rows of "+table+" with no keys yet", "alter table "+table+" disable trigger user; update "+table+
-			" set "+keys+" where project_key = 'HOME'; alter table "+table+" enable trigger user")
+			" set "+strings.Join(columns, " = null, ")+" = null where project_key = 'HOME'; alter table "+table+" enable trigger user")
 	}
 	require("no row of HOME has its keys")
 	awaitTermStatsRefresh(t, served, "HOME")

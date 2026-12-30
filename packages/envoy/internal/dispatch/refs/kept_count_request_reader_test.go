@@ -442,6 +442,9 @@ func TestKeptCountRequestReaderSurvivesLiveActivation(t *testing.T) {
 	if !invalidated || !unchanged {
 		t.Fatalf("live activation: invalidated=%t prefix row retained=%t", invalidated, unchanged)
 	}
+	if err := database.MigrateThrough(f.ctx, 20261229113000); err != nil {
+		t.Fatal(err)
+	}
 	read("the activation marker before a worker", 2, 2, 0, `update backlink_counts set storage = `+keptCountStorage)
 	read("another storage without the activation marker", 2, 2, 0, `delete from backlink_marks`, `delete from backlink_pending`,
 		`update backlink_counts set storage = 'another'`)

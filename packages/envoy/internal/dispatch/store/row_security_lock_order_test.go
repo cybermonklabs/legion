@@ -339,6 +339,9 @@ func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {
 		if classes[lookup.source].LockOrder == 0 {
 			t.Errorf("%s passes keys on and has no place in the lock order", lookup.source)
 		}
+		if lookup.counted {
+			continue
+		}
 		at := branch{lookup.source, lookup.row, lookup.insert}
 		before, updating := last[at]
 		if lookup.upper != "" {

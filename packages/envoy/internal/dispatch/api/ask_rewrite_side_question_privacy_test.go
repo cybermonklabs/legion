@@ -1,12 +1,15 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
 func TestARewriteAsksTheWriterWhileAProjectIsPrivate(t *testing.T) {
@@ -23,7 +26,8 @@ func TestARewriteAsksTheWriterWhileAProjectIsPrivate(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newRewriteRig(t, []string{"btw", "aside", "steer"}, refineRule(t))
+			broker := newCanonicalUseBroker(t)
+			rig := newRewriteRigWith(t, []string{"btw", "aside", "steer"}, rewriteRigOptions{rules: []modeltest.Rule{refineRule(t)}, broker: broker})
 			seedPeople(t, rig.database, "bob", "carol")
 			seedExec(t, rig.database, "a project beside the ask's", `insert into projects (key, name, default_assignee)
 				values ('ELSEWHERE', 'Elsewhere', 'alice')`)
@@ -46,7 +50,15 @@ func TestARewriteAsksTheWriterWhileAProjectIsPrivate(t *testing.T) {
 				return
 			}
 			question := rig.sideQuestionOf(id)
-			rig.answerSideQuestion(question, agentAnswer)
+			caller := newBrokerCaller(t)
+			writer := liveNamedToken(caller.jkt)
+			writer.Session, writer.Person, writer.Projects = askWriter, row.person, []string{"RWD"}
+			broker.Says("the-writers-token", writer)
+			answered := httptest.NewRecorder()
+			rig.handler.ServeHTTP(answered, caller.presenting(t, http.MethodPost, "/api/v1/messages/"+question+"/reply", "the-writers-token", map[string]any{
+				"actor": map[string]any{"kind": "session", "id": askWriter}, "attempt": 1, "body": agentAnswer,
+			}))
+			requireTaken(t, "the writer's answer", answered, http.StatusCreated)
 			pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
 			if requests := rig.rewriteRequests(); len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>\n"+agentAnswer) {
 				t.Fatalf("the stand-in got %d rewrite requests, want a second that read the writer's answer", len(requests))

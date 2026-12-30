@@ -628,7 +628,7 @@ func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 	if !slices.Contains(marked["events"], EveryProjectTarget) {
 		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
 	}
-	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": nil, "outbox_role_undelivered_notes": {"artifacts"}}
+	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": {"definitions"}, "outbox_role_undelivered_notes": {"artifacts"}}
 	for name, table := range RowSecurityClasses {
 		if name == "events" || !slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return edge.Table == "events" && edge.Second }) {
 			continue

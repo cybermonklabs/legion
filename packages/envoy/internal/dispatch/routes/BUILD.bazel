@@ -102,6 +102,7 @@ go_test(
         "//packages/envoy/attributiontext",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",

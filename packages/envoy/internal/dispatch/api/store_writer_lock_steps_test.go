@@ -1406,7 +1406,7 @@ func (r *storeWriterRig) fresh(prefix string) string {
 func (r *storeWriterRig) usedSession(t *testing.T, ctx context.Context, prefix string) string {
 	t.Helper()
 	session := r.fresh(prefix)
-	if _, err := store.RecordSessionUse(ctx, r.database.Pool, store.SessionUse{Session: session}); err != nil {
+	if err := storetest.UseSession(ctx, r.database, session, ""); err != nil {
 		t.Fatalf("record the first use of %s: %v", session, err)
 	}
 	return session

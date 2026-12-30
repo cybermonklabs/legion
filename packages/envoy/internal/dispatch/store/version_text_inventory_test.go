@@ -108,10 +108,13 @@ func rowSecurityFunction(name string) bool {
 
 func versionTextColumnOf(t *testing.T, store *Store) *regexp.Regexp {
 	t.Helper()
-	var columns []string
+	var keys, columns []string
+	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, versionFormsTable) {
+		keys = append(keys, column.Name)
+	}
 	if err := store.Pool.QueryRow(t.Context(), `select array_agg(attname::text) from pg_attribute
 		where attrelid = 'public.`+versionFormsTable+`'::regclass and attnum > 0 and not attisdropped
-		  and attname <> 'version_id' and attname::text <> all($1::text[])`, RowSecurityClasses.KeyColumns(versionFormsTable)).Scan(&columns); err != nil {
+		  and attname <> 'version_id' and attname::text <> all($1::text[])`, keys).Scan(&columns); err != nil {
 		t.Fatalf("read the columns of %s: %v", versionFormsTable, err)
 	}
 	if !slices.Contains(columns, "delta") {

@@ -281,8 +281,11 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightRestricted, after, before)
 	}
 	storetest.CompleteSessionHistory(t, fixture.rig.database)
-	seedExec(t, fixture.rig.database, "place an unplaced session for control", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-control", sightControl)
-	seedExec(t, fixture.rig.database, "place an unplaced session for restricted", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-restricted", sightRestricted)
+	for session, person := range map[string]string{"session-unplaced-control": sightControl, "session-unplaced-restricted": sightRestricted} {
+		if err := storetest.UseSession(t.Context(), fixture.rig.database, session, person); err != nil {
+			t.Fatalf("record a use of %s by %s: %v", session, person, err)
+		}
+	}
 	if other, absent := upload("session-unplaced-control", sightRestricted), upload("session-nobody-has-used-0002", sightRestricted); other.Code != http.StatusNotFound ||
 		strings.ReplaceAll(other.Body.String(), "session-unplaced-control", "session-nobody-has-used-0002") != absent.Body.String() {
 		t.Errorf("an upload by %s into another person's unplaced session: %d %s, and into a session nobody has used %d %s; want one 404",
@@ -309,8 +312,11 @@ func TestAnUploadUnderAHiddenFilesNameTakesAFreeSlug(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			session := "session-of-SEEN-with-a-hidden-file-" + version
-			seedExec(t, f.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`,
-				session, sightSeen, sightControl)
+			if err := storetest.UseSession(t.Context(), f.rig.database, session, sightControl); err != nil {
+				t.Fatalf("record a use of %s: %v", session, err)
+			}
+			seedExec(t, f.rig.database, "place "+session+" in SEEN", `update agent_sessions set project_key = $2, placed_by_broker = true where id = $1`,
+				session, sightSeen)
 			var hidden string
 			if err := f.rig.database.Pool.QueryRow(t.Context(), `
 				insert into artifacts (session_id, slug, name, kind, created_by)

@@ -530,7 +530,8 @@ func TestAnEdgesReportBlocksNoWriteToAProvenSession(t *testing.T) {
 }
 
 // endReportedSession is the statement of unprovenSessionProcedure.
-const endReportedSession = `update public.agent_sessions set project_key = null, placed_by_edge = false
+const endReportedSession = `update public.agent_sessions set project_key = null, placed_by_edge = false,
+  session_use_times = case when seen_before then session_use_times else coalesce(session_use_times, '{}') end
 where id = '<session id>' and placed_by_edge;`
 
 func TestAnOperatorEndsTheMarkOfAReportedSession(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -279,7 +280,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			{"an approve-only token", contracts.DispatchApproveOnlyToken, approveOnly},
 			{"a token that reads as of a cut", contracts.DispatchAsOfTokenNotServed, cut},
 		} {
-			rig.broker.Says(limited.name, limited.answer)
+			rig.brokerSays(limited.name, limited.answer)
 			signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+"/auth/whoami", limited.name)
 			request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+"/auth/whoami", nil)
 			request.Header.Set("Authorization", signed.Header.Get("Authorization"))
@@ -1006,8 +1007,13 @@ func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, toke
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 		ValidFor: new(int64(5)),
 	}
-	rig.broker.Says(token, answer)
+	rig.brokerSays(token, answer)
 	return answer
+}
+
+func (rig *agentBearerRig) brokerSays(token string, answer ciphertoken.Introspection) {
+	answer.SessionUse = &oauthwire.SessionUse{Session: answer.Session, Principal: new("person:" + answer.Person), Person: new(answer.Person), ProjectScope: new(answer.ProjectScope)}
+	rig.broker.Says(token, answer)
 }
 
 func brokerSocketHeader(t *testing.T, caller *ciphertokentest.Caller, token, document string) http.Header {

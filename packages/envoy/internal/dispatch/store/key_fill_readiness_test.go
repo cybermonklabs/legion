@@ -28,8 +28,8 @@ func TestADocumentAndItsNewestVersionBothTakeKeys(t *testing.T) {
 			plant(t, database, "artifact_versions", map[string]any{"artifact_id": file, "number": 1})
 			keyRows(t, database, RowSecurityClasses, order...)
 			wantBelongings(t, database, RowSecurityClasses, map[string]string{
-				"artifacts where id = '" + file + "'":                  "SEEDA - -",
-				"artifact_versions where artifact_id = '" + file + "'": "SEEDA - -",
+				"artifacts where id = '" + file + "'":                  "SEEDA - - {} false {}",
+				"artifact_versions where artifact_id = '" + file + "'": "SEEDA - - {} false {}",
 			})
 		})
 	}

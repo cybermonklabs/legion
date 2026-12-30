@@ -1044,7 +1044,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 
 	readTables := map[string]bool{}
 	for _, stmt := range sent.Statements() {
-		if stmt.SQL == storetest.PoolPing || strings.TrimSpace(stmt.SQL) == "" {
+		if stmt.ConnectionFirst || stmt.SQL == storetest.PoolPing || strings.TrimSpace(stmt.SQL) == "" {
 			continue
 		}
 		for _, tbl := range sqlTables(t, stmt.SQL) {

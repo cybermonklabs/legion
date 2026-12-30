@@ -71,10 +71,13 @@ type propagationLookup struct {
 	source, child, alias, row, sql string
 	upper                          string
 	insert, update                 bool
+	// counted is set for a lookup that only counts the rows, before the propagation takes any.
+	counted bool
 }
 
 var (
 	propagationLookupText  = regexp.MustCompile(`(?s)\b(?:update|perform)\b[^;]*\(select \((?:new|old)\)\.\*\)[^;]*;`)
+	propagationCount       = regexp.MustCompile(`(?s)\(select count\(\*\) from \((.*?) limit [0-9]+\) reached\)`)
 	propagationLookupChild = regexp.MustCompile(`\bpublic\.([a-z_]+) ([a-z_]+)\b`)
 	propagationRow         = regexp.MustCompile(`\((new|old)\)\.\*`)
 	propagationUpper       = regexp.MustCompile(`\) t, public\.([a-z_]+) p where [^;]* for no key update of p;`)
@@ -97,7 +100,14 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 		}
 	}
 	for index, branch := range branches {
-		for _, found := range propagationLookupText.FindAllString(branch, -1) {
+		texts := propagationLookupText.FindAllString(branch, -1)
+		taking := len(texts)
+		for _, counted := range propagationCount.FindAllStringSubmatch(branch, -1) {
+			for _, arm := range strings.Split(counted[1], "\n    union all ") {
+				texts = append(texts, "perform"+strings.TrimPrefix(arm, "select"))
+			}
+		}
+		for place, found := range texts {
 			child := propagationLookupChild.FindStringSubmatch(found)
 			if child == nil {
 				return nil, fmt.Errorf("the propagation of %s holds a lookup of no table: %s", source, found)
@@ -106,7 +116,7 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 				row: propagationRow.FindStringSubmatch(found)[1],
 				// The function's list of the tables whose fill has begun is null for a row that already had its keys.
 				sql:    strings.ReplaceAll(strings.TrimSuffix(found, ";"), "any(started)", "any(null::text[])"),
-				insert: index == 0, update: strings.HasPrefix(found, "update")}
+				insert: index == 0, update: strings.HasPrefix(found, "update"), counted: place >= taking}
 			if upper := propagationUpper.FindStringSubmatch(found); upper != nil {
 				lookup.upper = upper[1]
 			}

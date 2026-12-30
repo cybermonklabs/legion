@@ -197,7 +197,7 @@ func (w *linkedCountWorld) conversationMessage(project string, answers, block *s
 	w.t.Helper()
 	id := uuid.NewString()
 	w.exec("write a message of a conversation", `insert into messages (id, target, author, body, in_reply_to, replies_to_block)
-		values ($1::uuid, 'session:linked-session', jsonb_build_object('kind', 'user', 'id', 'carol@example.com', 'project', $2::text), 'A message', $3::uuid, $4)`,
+		values ($1::uuid, 'session:answering-session', jsonb_build_object('kind', 'user', 'id', 'carol@example.com', 'project', $2::text), 'A message', $3::uuid, $4)`,
 		id, project, answers, block)
 	return id
 }
@@ -277,6 +277,9 @@ func newLinkedCountWorld(t *testing.T) *linkedCountWorld {
 			linkedCountCase{arm: "the link of a reserved block", targetKind: targetKind, target: reservedBlock, reserved: 1})
 	}
 
+	if err := storetest.UseSession(t.Context(), w.database, "answering-session", ""); err != nil {
+		t.Fatalf("record a use of the conversation's session: %v", err)
+	}
 	parent, blocker := w.issue(storedCountOpen, nil), w.issue(storedCountOpen, nil)
 	answered, blockAnswered := w.conversationMessage(storedCountOpen, nil, nil), w.conversationMessage(storedCountOpen, nil, nil)
 	answeredBlock := w.block(ItemMessage, blockAnswered)

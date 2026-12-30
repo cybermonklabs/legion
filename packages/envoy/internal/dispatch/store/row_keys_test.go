@@ -414,8 +414,8 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 	plant(t, database, "graph_nodes", map[string]any{"kind": "block", "id": "agent/ses/note#b1"})
 	keyRows(t, database, classes, "artifact_versions", "artifacts", "document_blocks", "document_block_texts", "comments", "refs", "graph_nodes")
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":    "- session:ses {}",
-		"document_blocks where block_id = 'b1'": "- session:ses {}",
+		"artifacts where session_id = 'ses'":    "- session:ses {} {} false {}",
+		"document_blocks where block_id = 'b1'": "- session:ses {} {} false {}",
 		"refs where from_kind = 'comment'":      "BETA - - {} true {}",
 		"graph_nodes where kind = 'block'":      "- session:ses {} {} false {}",
 	})
@@ -428,13 +428,13 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		t.Fatalf("give the file's derived rows its newest key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":     "ALPHA - -",
-		"document_blocks where block_id = 'b1'":  "ALPHA - -",
+		"artifacts where session_id = 'ses'":     "ALPHA - - {} false {}",
+		"document_blocks where block_id = 'b1'":  "ALPHA - - {} false {}",
 		"graph_nodes where kind = 'block'":       "ALPHA - - {} false {}",
 		"refs where from_kind = 'artifact'":      "ALPHA - - {BETA} false {}",
 		"refs where from_kind = 'comment'":       "BETA - - {ALPHA} false {}",
-		"artifact_versions where number = 1":     "- session:ses {}",
-		"document_block_texts where version = 1": "- session:ses {}",
+		"artifact_versions where number = 1":     "- session:ses {} {} false {}",
+		"document_block_texts where version = 1": "- session:ses {} {} false {}",
 	})
 
 	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 2, "text": "the private version", "project_key": "ALPHA"})
@@ -445,14 +445,14 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		t.Fatalf("give the file's rows the next writer's key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":     "- session:ses {}",
-		"document_blocks where block_id = 'b1'":  "- session:ses {}",
+		"artifacts where session_id = 'ses'":     "- session:ses {} {} false {}",
+		"document_blocks where block_id = 'b1'":  "- session:ses {} {} false {}",
 		"graph_nodes where kind = 'block'":       "- session:ses {} {} false {}",
 		"refs where from_kind = 'artifact'":      "- session:ses {} {BETA} false {}",
 		"refs where from_kind = 'comment'":       "BETA - - {} true {}",
-		"artifact_versions where number = 2":     "ALPHA - -",
-		"document_block_texts where version = 2": "ALPHA - -",
-		"doc_snapshots where name = 'private'":   "ALPHA - -",
+		"artifact_versions where number = 2":     "ALPHA - - {} false {}",
+		"document_block_texts where version = 2": "ALPHA - - {} false {}",
+		"doc_snapshots where name = 'private'":   "ALPHA - - {} false {}",
 	})
 }
 
