@@ -153,8 +153,40 @@ class MainGroupsTest(unittest.TestCase):
         self.assertEqual(MODULE['part_of'](inventory + '_extra'), 'clients')
         self.assertEqual(MODULE['part_of']('@external' + inventory), 'rest')
 
+    def test_only_the_controls_of_the_listener_leave_its_part(self):
+        for label, part in (
+            ('//packages/envoy/cmd/listener:control_double_refusal_count', 'controls'),
+            ('//packages/envoy/cmd/listener:control_first_seen_tomorrow', 'controls'),
+            ('//packages/envoy/cmd/listener:listener_observation_control_test', 'listener'),
+            ('//packages/envoy/cmd/listener/internal/x:control_double_refusal_count', 'listener'),
+            ('//packages/envoy/cmd/listener-extra:control_double_refusal_count', 'programs'),
+            ('//packages/daemon/internal/agentsession/auditcontrols:control_audit_wake', 'sessions'),
+            ('//bazel/controltest:control_run_test', 'rest'),
+        ):
+            for prefix in ('', '@', '@@'):
+                self.assertEqual(MODULE['part_of'](prefix + label), part, prefix + label)
+        self.assertEqual(MODULE['part_of']('@external//packages/envoy/cmd/listener:control_double_refusal_count'), 'rest')
+
+    def test_each_target_of_the_listener_is_in_one_part(self):
+        listener = '//packages/envoy/cmd/listener:'
+        rows = [json.dumps({'rule': {'name': listener + name, 'attribute': [{'name': 'tags', 'stringListValue': tags}]}})
+                for name, tags in [('listener', []), ('control_one', []), ('listener_test', ['cpu:4']),
+                                   ('control_first_seen_tomorrow', []), ('fanout_faults_test', ['manual'])]]
+        with tempfile.TemporaryDirectory() as directory:
+            selection, parts = Path(directory, 'selection'), Path(directory, 'parts')
+            selection.write_text(f'{listener}all\n//packages/envoy/cmd/listener-extra:all\n')
+            with patch.object(subprocess, 'check_output', return_value='\n'.join(rows)):
+                MODULE['divide'](selection, parts)
+            held = {file.stem: file.read_text().split() for file in parts.iterdir()}
+            self.assertEqual(held, {
+                'controls': [listener + 'control_first_seen_tomorrow', listener + 'control_one'],
+                'listener': [listener + 'listener', listener + 'listener_test'],
+                'programs': ['//packages/envoy/cmd/listener-extra:all'],
+            })
+
     def test_each_local_wildcard_expands_once_without_repeating_explicit_labels(self):
-        for package, target in [('//scripts:', 'e2e_control_runs'), ('//packages/dispatch:', 'e2e_layout')]:
+        for package, target in [('//scripts:', 'e2e_control_runs'), ('//packages/dispatch:', 'e2e_layout'),
+                                ('//packages/envoy/cmd/listener:', 'control_one')]:
             with self.subTest(package=package), tempfile.TemporaryDirectory() as directory:
                 selection = Path(directory, 'selection')
                 selection.write_text(f'@@{package}all\n@{package}{target}\n{package}all\n@external{package}all\n')
@@ -168,7 +200,7 @@ class MainGroupsTest(unittest.TestCase):
                     self.assertEqual(query.call_args.args[0][-1], package + 'all')
 
     def test_broken_query_cannot_produce_a_smaller_selection(self):
-        for package in ('//scripts:', '//packages/dispatch:'):
+        for package in ('//scripts:', '//packages/dispatch:', '//packages/envoy/cmd/listener:'):
             for output in ('', '{"rule":{"name":"//elsewhere:test"}}', json.dumps({'rule': {'name': package + 'all'}})):
                 with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
                     with self.assertRaises(SystemExit):

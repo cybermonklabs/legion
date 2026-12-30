@@ -700,12 +700,15 @@ html[data-issue-page-drawn]
   border-bottom: 2px dashed var(--color-mark-compose-line);
 }
 
-.dispatch-doc .mark-insert {
+.dispatch-doc .mark-insert,
+:is(.dispatch-doc, .dispatch-markdown) span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
   border-bottom: 2px solid var(--color-mark-insert);
 }
 
-.dispatch-doc .mark-delete {
+.dispatch-doc .mark-delete,
+:is(.dispatch-doc, .dispatch-markdown)
+  span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
   color: var(--color-mark-delete-ink);
   text-decoration: line-through;
