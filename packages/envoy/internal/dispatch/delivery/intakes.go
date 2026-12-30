@@ -107,7 +107,7 @@ func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption)
 func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (stop func(), err error) {
 	if deps.GitHub == nil {
 		if deps.Connect == nil || deps.Pool == nil {
-			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
+			tuning.log.Info("dispatch delivery: no GitHub App key — the intake is idle")
 			return func() {}, nil
 		}
 		if missing := deps.missing(false); missing != nil {
@@ -143,7 +143,7 @@ func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect fun
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI record watch: %w", err)
 	}
-	tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone")
+	tuning.log.Info("dispatch delivery: no GitHub App key — the intake is idle; the CI record watch runs alone")
 	watch := &watchOnlyRecords{
 		watch:  &recordWatch{nats: client, pool: pool, markAll: true, tuning: tuning},
 		leases: leases.events, holder: uuid.New(), throttle: &bindThrottle{},

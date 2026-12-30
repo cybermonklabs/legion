@@ -9,15 +9,18 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -77,7 +80,8 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			exists (select from delivery_pull_requests where number = 42))`},
 		{"push", `select format('importer told %s', exists (select from pushed_branches_test))`},
 		{"checks", `select format('CI kept %s', exists (select from ci_merged_head_runs where head_sha <> 'cafef00d'))`},
-		{"workflow", `select format('run stored %s', exists (select from delivery_runs where run_id = 900))`},
+		{"workflow", `select format('run stored %s, deploy recorded %s', exists (select from delivery_runs where run_id = 900),
+			exists (select from deploys where source = 'delivery_run' and run_id = 900))`},
 	}
 	var listed []string
 	for _, row := range kinds {
@@ -91,19 +95,19 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 		"pr":       "head merged, CI kept t, timeline row t; event kept f",
 		"push":     "importer told t; event kept f",
 		"checks":   "CI kept t; event kept f",
-		"workflow": "run stored t; event kept f",
+		"workflow": "run stored t, deploy recorded t; event kept f",
 	}
 	withoutSettings := map[string]string{
 		"pr":       "head merged, CI kept t, timeline row f; event kept f",
 		"push":     "importer told t; event kept f",
 		"checks":   "CI kept t; event kept f",
-		"workflow": "run stored f; event kept t",
+		"workflow": "run stored f, deploy recorded f; event kept t",
 	}
 	whileTheTimelineWaits := map[string]string{
 		"pr":       "head merged, CI kept t, timeline row f; event kept t",
 		"push":     "importer told t; event kept f",
 		"checks":   "CI kept t; event kept f",
-		"workflow": "run stored f; event kept t",
+		"workflow": "run stored f, deploy recorded f; event kept t",
 	}
 	noSettings := func(*testing.T, context.Context, *store.Pool, *fakeGitHub) {}
 	for _, state := range []struct {
@@ -135,13 +139,27 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			oweEventCase(t, pool, "settlement of a merged pull request", settled)
 			oweEnvelope(t, ctx, pool, "a deploy run", deployRun900Subject, deployRun900Payload, "the database was away")
 
-			app, reader := fake.newTestClient(), (*githubapp.Client)(nil)
+			var calls sync.Mutex
+			callers, counter := map[string]int{}, githubrate.NewCounter()
+			counter.SetRecorder(func(call githubrate.Call) {
+				calls.Lock()
+				defer calls.Unlock()
+				callers[call.Caller]++
+			})
+			app, reader := fake.newTestClient(githubapp.WithRateCounter(counter)), (*githubapp.Client)(nil)
 			if state.noApp {
 				app, reader = nil, app
 			}
 			NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).
 				ReadMergedHeadCI(recordsOfOneSuccess()).ImportPushes(branchPushes{pool}).runOnce(ctx)
 
+			calls.Lock()
+			defer calls.Unlock()
+			for caller, sent := range callers {
+				if caller != string(githubreads.DeliveryReconcile) {
+					t.Errorf("the pass sent GitHub %d requests as %q, want each as %q", sent, caller, githubreads.DeliveryReconcile)
+				}
+			}
 			for _, row := range kinds {
 				t.Run(row.kind, func(t *testing.T) {
 					var stored string

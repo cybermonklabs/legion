@@ -283,6 +283,27 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	}
 }
 
+func TestAPassWithoutAnAppRecordsTheDeployAndItsEvent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedDeployedIssues(t, ctx, pool)
+	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC), deployedIssue)
+	seedDeployRun(t, ctx, pool, 900, time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC), DeliveryJobConclusionSuccess)
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReadWithoutApp(newFakeGitHub(t).newTestClient())
+
+	reconcile.runOnce(ctx)
+	attributed, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		select 'acme/widgets', 501, $1, id from deploys where source = 'delivery_run' and run_id = 900`, fmt.Sprintf("%040x", 501))
+	if err != nil || attributed.RowsAffected() != 1 {
+		t.Fatalf("the first pass recorded %d deploys of run 900, %v; want one", attributed.RowsAffected(), err)
+	}
+	reconcile.runOnce(ctx)
+
+	requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
+}
+
 func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

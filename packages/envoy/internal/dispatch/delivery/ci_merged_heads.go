@@ -48,7 +48,7 @@ func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, nu
 	record, held, err := w.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
 	var overflow *cistore.OverflowError
 	switch {
-	case errors.As(err, &overflow), bus.BucketMissing(err):
+	case errors.As(err, &overflow) && !overflow.MultiKey, bus.BucketMissing(err):
 		return fmt.Errorf("%w: read the CI record of %s#%d at %s: %w", errMergedHeadCILost, repo, number, sha, err)
 	case err != nil:
 		return fmt.Errorf("read the CI record of %s#%d at %s: %w", repo, number, sha, err)

@@ -741,6 +741,8 @@ A failed write of the record logs at ERROR and leaves the preceding attempt in `
 The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
 at `delivery_reconcile`, which checks the same App's access and does the work of the events that
 [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
+failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub

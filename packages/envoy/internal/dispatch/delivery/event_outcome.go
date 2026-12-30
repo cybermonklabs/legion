@@ -174,6 +174,7 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 			in.outcomes.count(f.part, outcomeKept)
 		case fates[i] == giveUp || err != nil:
 			givenUp = append(givenUp, f)
+			arrived = arrived && !malformed
 		}
 	}
 	if len(givenUp) == 0 {

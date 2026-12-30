@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -36,8 +35,7 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a merge group event with no dedupe key", partMergeGroup, errMalformedPayload, giveUp, giveUp},
 		{"an authority event that names no delivery", partAuthority, errMalformedPayload, giveUp, giveUp},
 		{"a settlement whose CI record is gone", partChecks, errMergedHeadCILost, giveUp, giveUp},
-		{"a merge whose CI record overflowed", partPullRequest, fmt.Errorf("%w: %w", errMergedHeadCILost, &cirecord.OverflowError{}), giveUp, giveUp},
-		{"a merge where NATS holds no CI bucket", partPullRequest, fmt.Errorf("%w: %w", errMergedHeadCILost, natsgo.ErrBucketNotFound), giveUp, giveUp},
+		{"a merge whose CI record is lost", partPullRequest, errMergedHeadCILost, giveUp, giveUp},
 		{"a value that PostgreSQL cannot store", partPush, refusal("22021"), giveUp, giveUp},
 		{"a value of a head row that PostgreSQL cannot store", partPullRequest, refusal("22P05"), giveUp, giveUp},
 		{"a repository without the App", partPullRequest, githubapp.ErrNoInstallation, giveUp, giveUp},

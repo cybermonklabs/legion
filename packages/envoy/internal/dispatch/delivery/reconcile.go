@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -165,7 +166,8 @@ func (r *Reconcile) tickInterval() time.Duration {
 	return ReconcileInterval
 }
 
-// HasApp reports whether the GitHub App credentials needed to do any work are configured.
+// HasApp reports whether a GitHub App key is configured. Without one, a pass only does the work of
+// the kept events, and needs the reader of ReadWithoutApp for it.
 func (r *Reconcile) HasApp() bool {
 	return r != nil && r.github != nil
 }
@@ -327,6 +329,7 @@ func (r *Reconcile) pruneReceipts(ctx context.Context, now time.Time) {
 }
 
 func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
+	ctx = githubrate.WithCaller(ctx, string(githubreads.DeliveryReconcile))
 	r.pruneDeliveries(ctx, now)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
@@ -335,6 +338,9 @@ func (r *Reconcile) passWithoutApp(ctx context.Context, now time.Time) {
 	switch {
 	case err == nil:
 		_, err = r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, nil)
+		_, deploysErr := RecordProductionDeploys(ctx, r.pool, r.events, settings)
+		_, deployedErr := RecordDeployedEvents(ctx, r.pool, settings, r.events)
+		err = errors.Join(err, deploysErr, deployedErr)
 	case errors.Is(err, ErrNoSettings):
 		_, err = r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, false, nil)
 	default:
