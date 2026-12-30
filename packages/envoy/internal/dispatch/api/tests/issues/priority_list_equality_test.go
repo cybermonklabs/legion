@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,12 +32,13 @@ import (
 // TestAPriorityListAnswersEachFiltersTotalOrderAndPages holds the server's answers over the listing
 // graph to what the graph itself says, so no other text of the listing stands as the measure: each
 // filter's total, whole and in pages of one, each page's place in the complete listing, the
-// components and advances at the graph's boundaries, the order by rank, a page past the end, and
-// the issues whose status left the lifecycle, which stand last. It then holds a chain of parents
-// one link deeper than the walks go: own=true still names the deepest issue's own priority, the
-// deepest issue takes no value of the root, and a repository its walk cannot reach answers 500
-// after one listing statement. Four requests are held to the statement each must send, so a list
-// that fell back to another text would not pass here on that text's right answer.
+// components and advances at the graph's boundaries, the order by rank, a page past the end, who
+// moved an issue and when on a page that asks for it, and the issues whose status left the
+// lifecycle, which stand last. It then holds a chain of parents one link deeper than the walks go:
+// own=true still names the deepest issue's own priority, the deepest issue takes no value of the
+// root, and a repository its walk cannot reach answers 500 after one listing statement. Four
+// requests are held to the statement each must send, so a list that fell back to another text would
+// not pass here on that text's right answer.
 //
 // If this test fails because it is brittle, delete it.
 func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
@@ -77,7 +79,7 @@ func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
 					if paging == "" {
 						whole = got
 						if filter.query == "advances=none&advances=any" {
-							holdListGraphBoundaries(t, whole.body)
+							holdListGraphBoundaries(t, whole.issues)
 						}
 						if filter.query == listGraphRankFilter && !slices.Equal(whole.keys, []string{"PRD01-5", "PRD01-10"}) {
 							t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, whole.keys)
@@ -101,6 +103,24 @@ func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
 				t.Errorf("a page past the end answers %d issues of %d, want none of %d", len(got.keys), got.total, listGraphLargestTotal)
 			}
 		})
+	})
+	t.Run("who moved an issue", func(t *testing.T) {
+		const target = "/api/v1/issues?advances=any&own=true&status=backlog&status=icebox&limit=50"
+		find := func(target string) displaymodel.IssueSummary {
+			got := read(t, target)
+			at := slices.Index(got.keys, "PRD01-12")
+			if at < 0 {
+				t.Fatalf("%s answers %v, want PRD01-12 among them", target, got.keys)
+			}
+			return got.issues[at]
+		}
+		movedAt := listGraphStart.Add(time.Minute)
+		if got := find(target + "&moved=true"); got.MovedAt == nil || !got.MovedAt.Equal(movedAt) || got.MovedBy == nil || got.MovedBy.ID != "alice" {
+			t.Errorf("%s&moved=true says %s was moved at %v by %v, want its event's %v by alice", target, got.Key, got.MovedAt, got.MovedBy, movedAt)
+		}
+		if got := find(target); got.MovedAt != nil || got.MovedBy != nil {
+			t.Errorf("%s says %s was moved at %v by %v, want neither unless the request asks", target, got.Key, got.MovedAt, got.MovedBy)
+		}
 	})
 
 	archivePriorityMembers(t, database, listGraphThird, true)
@@ -132,19 +152,7 @@ func TestAPriorityListAnswersEachFiltersTotalOrderAndPages(t *testing.T) {
 		if len(got.keys) != len(chain) {
 			t.Fatalf("%s answers %d issues, want the chain's %d", target, len(got.keys), len(chain))
 		}
-		var issues []displaymodel.IssueSummary
-		if paging == "" {
-			if err := json.Unmarshal(got.body, &issues); err != nil {
-				t.Fatalf("decode %s: %v", target, err)
-			}
-		} else {
-			var page displaymodel.IssueSummaryPage
-			if err := json.Unmarshal(got.body, &page); err != nil {
-				t.Fatalf("decode %s: %v", target, err)
-			}
-			issues = page.Issues
-		}
-		holdValuesPastTheCap(t, target, chain, issues)
+		holdValuesPastTheCap(t, target, chain, got.issues)
 	}
 	refuseRepoPastTheCap(t, database, handler, trace, chain)
 }
@@ -434,9 +442,10 @@ func attachListingComponents(t *testing.T, database *store.Store, attachments, m
 }
 
 type listAnswer struct {
-	body  []byte
-	keys  []string
-	total int
+	body   []byte
+	issues []displaymodel.IssueSummary
+	keys   []string
+	total  int
 }
 
 func compareWithMergeBase(t *testing.T, handler http.Handler, trace *testserver.SpeedTrace, mergeBase, generic *api.ServerForTest, target string) (listAnswer, apitest.SpeedStatement) {
@@ -527,7 +536,7 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 	} else {
 		core.WriteJSON(response, http.StatusOK, issues)
 	}
-	answer := listAnswer{body: response.Body.Bytes(), total: total}
+	answer := listAnswer{body: response.Body.Bytes(), issues: issues, total: total}
 	for _, issue := range issues {
 		answer.keys = append(answer.keys, issue.Key)
 	}
@@ -554,7 +563,7 @@ func answerOf(t *testing.T, body []byte, paged bool) listAnswer {
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
 	}
-	return listAnswer{body: body, keys: keys, total: total}
+	return listAnswer{body: body, issues: issues, keys: keys, total: total}
 }
 
 func holdToAnswer(t *testing.T, target, what, base string, got, want listAnswer) {

@@ -43,9 +43,14 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 			len(opening.Issues), opening.Total, opening.NextAfter, priorityPageRows, listCorpusLargestOpen)
 	}
 	after := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&after=%s", largest, priorityPageRows, url.QueryEscape(opening.NextAfter))
-	for _, page := range []struct{ name, target string }{
-		{"the first page", first},
-		{"the page after the first page's last row", after},
+	inTheMiddle := fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=100", largest)
+	for _, page := range []struct {
+		name, target, reads string
+		maxRows             int
+	}{
+		{"the first page", first, fmt.Sprintf("open issues, %d a page", priorityPageRows), priorityPageRows + 1},
+		{"the page after the first page's last row", after, fmt.Sprintf("open issues, %d a page", priorityPageRows), priorityPageRows + 1},
+		{"a page of the open and the closed past an offset", inTheMiddle, "issues, 50 a page past the first 100", 100 + 50 + 1},
 	} {
 		t.Run(strings.ReplaceAll(page.name, " ", "_"), func(t *testing.T) {
 			forced := newForcedPlan(t, corpus.database, "force_custom_plan")
@@ -53,8 +58,8 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 			_, statement := listingRequest(t, forced.handler, forced.trace, page.target)
 			_, count := requestStatement(t, forced.handler, forced.trace, page.target, []string{api.PriorityListingTextsCountForTest(&api.PriorityListingsForTest)})
 			runs := forced.warm(t, page.target, began, planStableWarmBudget)
-			where := fmt.Sprintf("%s's open issues, %d a page, %s", largest, priorityPageRows, page.name)
-			requirePriorityPageRowsFromTheIndex(t, forced.explain(t, statement, runs), where, priorityPageRows+1)
+			where := fmt.Sprintf("%s's %s, %s", largest, page.reads, page.name)
+			requirePriorityPageRowsFromTheIndex(t, forced.explain(t, statement, runs), where, page.maxRows)
 			requirePriorityCountFromTheIndex(t, forced.explain(t, count, runs), where)
 			requirePlannedForItsValues(t, corpus.database, page.target, listingReadStatements)
 		})
@@ -117,7 +122,8 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) d
 // TestAPriorityPageAnswersAsTheGeneralListing holds each page of one priority's issues, by offset
 // and by cursor, to the general listing's page of the same filter, byte for byte, over the
 // listing graph. A page holds one row or three, so each pair of neighbours in the order is parted
-// by some cursor, the tie of two members on rank and created_at with it.
+// by some cursor. The five writes give two members one rank and one created_at, so the pages read
+// after them part a tie as well.
 //
 // If this test fails because it is brittle, delete it.
 func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {

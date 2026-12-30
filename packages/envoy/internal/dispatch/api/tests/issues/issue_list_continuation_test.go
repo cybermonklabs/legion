@@ -730,12 +730,14 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation reads one first page with
 // continuation=true for each way a request can take through the read: the index form on both
 // routes, with status= and in a reversed order, the open list, each time window, the routes form,
-// both sides of the stored priority, the pins, ref=, and the ancestor= and key= sets. It has no
-// row for each key statement of the builder, since
+// both sides of the stored priority, the pins, ref=, and the ancestor= set, alone and with key=. It
+// has no row for each key statement of the builder, since
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead reads every one of them and holds its
-// keys, its order, its total and the reads of its plan. That test reads the ancestor= and key=
-// sets with no project, so here they stand on the project route: a tree's list that lost its
-// project would answer the tree's issues of other projects.
+// keys, its order, its total and the reads of its plan. That test reads the ancestor= sets with no
+// project, so here they stand on the project route: a tree's list that lost its project would
+// answer the tree's issues of other projects. It also reads them with advances=any alone, so one
+// row here names the priority: with own=true, a list that took any priority for the one asked for
+// would answer every issue that states one.
 //
 // Each row reads the list without continuation=true whole by offset pages, then a first page with
 // continuation=true over continuationCorpus, and holds: the list read whole, the Go oracle's keys
@@ -877,6 +879,11 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			listRoute: oneProject, name: "ancestor_routes_continued",
 			query: url.Values{"ancestor": {corpus.Root}, "route_status": {model.RouteLive}}, limit: limit, crossesChunk: true,
 			keep: func(m apitest.StoredIssueMeta) bool { return corpus.subtree[m.Key] && corpus.live(m) },
+		},
+		{
+			listRoute: oneProject, name: "ancestor_advances_continued", label: " own",
+			query: url.Values{"ancestor": {corpus.Root}, "advances": {corpus.advanced}, "own": {"true"}}, limit: 1,
+			keep: func(m apitest.StoredIssueMeta) bool { return corpus.subtree[m.Key] && advances(m, true) },
 		},
 		{
 			listRoute: oneProject, name: "ancestor_key_pinned_priority_advances_continued",
