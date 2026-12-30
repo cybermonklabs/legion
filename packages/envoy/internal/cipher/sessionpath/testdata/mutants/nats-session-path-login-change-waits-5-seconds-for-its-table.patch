@@ -1,7 +1,7 @@
 # nats-session-path-login-change-waits-5-seconds-for-its-table: a change of the login's tables waits 5 seconds for a transaction that has read them, and each sign-in waits behind it.
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-read-the-table
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-written-to-the-lists
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-read-the-table
+# must fail: TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase/4-another-transaction-has-written-to-the-lists
 --- a/packages/envoy/internal/pgmigrate/onequery.go
 +++ b/packages/envoy/internal/pgmigrate/onequery.go
 @@ -91,7 +91,7 @@
