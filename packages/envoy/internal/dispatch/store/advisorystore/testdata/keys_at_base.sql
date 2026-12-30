@@ -700,4 +700,23 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, which
+-- a write of the wait graph takes shared beside the locks of its issue trees
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
+\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
+select 'deployment-issue-dependencies', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 4a975a39f108, the lock of one issue tree, named by its root, which that commit's code does not take
+begin;
+select pg_catalog.pg_advisory_xact_lock(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+\echo '# captured at 4a975a39f108 (standalone SQL capture on an isolated database)'
+select 'dependency-tree', 'exclusive', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
+rollback;
 \endif

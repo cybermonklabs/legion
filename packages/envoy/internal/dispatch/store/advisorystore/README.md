@@ -60,6 +60,10 @@ A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the c
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
 
+`dependency-tree` comes right after `deployment-issue-dependencies`, and before the rank and owner locks.
+A write of the wait graph takes the deployment's lock once and keeps it to its commit, and takes the locks of its issue trees in rounds, each round in the ascending order of the keys.
+A round that finds a tree it does not hold gives its tree locks back at its savepoint, so no write waits for a tree of a later round while it holds one of an earlier round.
+
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
@@ -84,6 +88,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
+- `dependency-tree`
 - `person-marks`
 - `machine-login-approvals`
 - `access-group-name`
