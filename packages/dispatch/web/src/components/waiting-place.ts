@@ -9,6 +9,7 @@ export function placeWaiting(
   const { innerHeight, innerWidth } = window;
   const { style } = box;
   const { scrollTop } = box;
+  style.setProperty("--available-width", `${innerWidth - 2 * EDGE}px`);
   style.setProperty("--available-height", `${innerHeight}px`);
   const { offsetHeight: wanted, offsetWidth: width } = box;
   const room = (from: number) => innerHeight - EDGE - from;

@@ -1,14 +1,16 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { EarlyList, type EarlyListProps } from "./EarlyList";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelParts } from "./panel-parts-store";
-import { WaitingList } from "./WaitingList";
 import { WaitingPanel } from "./WaitingPanel";
 
-export function PanelPopover({
-  childrenAtOnce = false,
-  ...props
-}: Omit<PanelPopoverProps, "heldFocus"> & { readonly childrenAtOnce?: boolean }): ReactNode {
+type Panel =
+  | (Omit<PanelPopoverProps, "heldFocus"> & { readonly childrenAtOnce?: false })
+  | (EarlyListProps & Pick<PanelPopoverProps, "open"> & { readonly childrenAtOnce: true });
+
+export function PanelPopover(panel: Panel): ReactNode {
+  const { childrenAtOnce = false, ...props } = panel;
   const parts = usePanelParts();
   const [waited, setWaited] = useState(false);
   const heldFocus = useRef(false);
@@ -18,8 +20,8 @@ export function PanelPopover({
     if (!props.open) heldFocus.current = false;
   }, [props.open]);
   if (waits)
-    return childrenAtOnce ? (
-      <WaitingList {...props} />
+    return panel.childrenAtOnce ? (
+      <EarlyList {...panel} />
     ) : (
       <WaitingPanel {...props} heldFocus={heldFocus} />
     );

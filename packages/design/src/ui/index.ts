@@ -87,6 +87,7 @@ export {
   type ListboxSearchProps,
 } from "./Listbox";
 export { isPopupStop, usePopupLayer } from "./layers";
+export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
   MenuCheckboxItem,
@@ -133,6 +134,7 @@ export {
   stuckSide,
   uncoveredSpan,
 } from "./panel-scroll";
+export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
 export {

@@ -1,8 +1,16 @@
-import { hearPresses, usePaletteMark, usePopupLayer } from "@legion/design/ui";
+import {
+  hearPresses,
+  POPUP_SURFACE,
+  useAnchorWatch,
+  useFocusShown,
+  usePaletteMark,
+  usePopupLayer,
+} from "@legion/design/ui";
 import {
   type ComponentPropsWithRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type PointerEvent as ReactPointerEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -31,7 +39,7 @@ export function WaitingBox({
     <div
       {...props}
       {...palette}
-      className={`fixed max-h-(--available-height) overflow-y-auto rounded-lg shadow-lg ${layer ?? own.layer} ${className}`}
+      className={`fixed max-h-(--available-height) overflow-y-auto ${POPUP_SURFACE} ${layer ?? own.layer} ${className}`}
     />,
     parent ?? document.body
   );
@@ -47,28 +55,27 @@ function leavesByTab({ key, shiftKey }: ReactKeyboardEvent, box: HTMLElement): b
 export type WaitingPlace = Pick<PanelPopoverProps, "anchorRef" | "onOpenChange"> &
   Partial<Pick<PanelPopoverProps, "align" | "returnFocusRef" | "staysPut">>;
 
-export interface WaitingRules {
-  readonly escapes: (fromOwn: boolean) => boolean;
-  readonly makesRoom: boolean;
-  readonly movesOn: (event: Event, box: HTMLElement) => boolean;
-}
-
 export function useWaitingPanel(
   { align, anchorRef, onOpenChange, returnFocusRef = anchorRef, staysPut = false }: WaitingPlace,
-  rules: WaitingRules
+  { loading }: { readonly loading: boolean }
 ) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const close = useRef((how: PanelDismissal) => onOpenChange(false, how));
-  close.current = (how) => onOpenChange(false, how);
+  const close = useRef<(how: PanelDismissal) => void>(() => {});
+  close.current = (how) => {
+    if (box?.contains(document.activeElement)) returnFocusRef.current?.focus();
+    onOpenChange(false, how);
+  };
   const putAt = useRef<DOMRect | null>(null);
   usePanelNesting(box, anchorRef, () => close.current("dialog"));
-  useRoomToOpen(rules.makesRoom ? box : null, anchorRef, putAt);
+  useRoomToOpen(loading ? null : box, anchorRef, putAt);
+  useAnchorWatch(box, true, anchorRef, () => close.current("gone"));
+  useFocusShown(box);
 
   const place = useRef(() => {});
   place.current = () => {
     const anchor = anchorRef.current;
     if (box === null || anchor === null) return;
-    if (!anchor.isConnected) {
+    if (anchor.getClientRects().length === 0) {
       close.current("gone");
       return;
     }
@@ -93,57 +100,70 @@ export function useWaitingPanel(
 
   useLayoutEffect(() => {
     if (box === null) return;
+    const held = (target: EventTarget | null, ...parts: (HTMLElement | null)[]) =>
+      target instanceof Node && parts.some((part) => part?.contains(target));
     const own = (target: EventTarget | null) =>
-      target instanceof Node &&
-      [box, anchorRef.current, returnFocusRef.current].some((part) => part?.contains(target));
+      held(target, box, anchorRef.current, returnFocusRef.current);
     let pressing = false;
-    let beganInOwn: boolean | undefined;
+    let began: "box" | "button" | "outside" | undefined;
     const stopPresses = hearPresses(
       document,
       ({ target }) => {
         pressing = true;
-        beganInOwn = own(target);
+        began = held(target, box) ? "box" : held(target, anchorRef.current) ? "button" : "outside";
       },
       () => {
         pressing = false;
       }
     );
     const hearClick = ({ detail, target }: MouseEvent) => {
-      const inOwn = detail === 0 ? undefined : beganInOwn;
-      beganInOwn = undefined;
-      if (!(inOwn ?? own(target))) close.current("press");
+      const from = began;
+      began = undefined;
+      if (detail !== 0 && (from === undefined || from === "box")) return;
+      if (!held(target, box, anchorRef.current)) close.current("press");
     };
-    const hearMove = (event: Event) => {
-      if (own(event.target) || (pressing && event.type === "focusin")) return;
-      if (rules.movesOn(event, box)) close.current("tab");
+    const hearScroll = ({ pointerType }: PointerEvent) => {
+      if (pointerType === "touch" && began === "outside") close.current("press");
+      began = undefined;
+    };
+    const hearMove = ({ target }: Event) => {
+      if (own(target) || (pressing && began === "box")) return;
+      close.current(pressing ? "press" : "tab");
     };
     const hearEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event) || !rules.escapes(own(event.target)))
-        return;
+      if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (!loading && !own(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       returnFocusRef.current?.focus();
       close.current("escape");
     };
     document.addEventListener("click", hearClick, true);
-    document.addEventListener("focusin", hearMove, true);
-    document.addEventListener("input", hearMove, true);
+    document.addEventListener("pointercancel", hearScroll, true);
+    if (loading) {
+      document.addEventListener("focusin", hearMove, true);
+      document.addEventListener("input", hearMove, true);
+    }
     window.addEventListener("keydown", hearEscape, true);
     return () => {
       stopPresses();
       document.removeEventListener("click", hearClick, true);
+      document.removeEventListener("pointercancel", hearScroll, true);
       document.removeEventListener("focusin", hearMove, true);
       document.removeEventListener("input", hearMove, true);
       window.removeEventListener("keydown", hearEscape, true);
     };
-  }, [anchorRef, box, returnFocusRef, rules]);
+  }, [anchorRef, box, loading, returnFocusRef]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || inputMethodKey(event)) return;
     if (!leavesByTab(event, event.currentTarget)) return;
     event.preventDefault();
-    returnFocusRef.current?.focus();
-    onOpenChange(false, "tab");
+    close.current("tab");
   };
-  return { box, props: { onKeyDown, ref: setBox, tabIndex: -1 } };
+  const onPointerDown = ({ target }: ReactPointerEvent<HTMLDivElement>) => {
+    if (box === null || box.contains(document.activeElement)) return;
+    if (target instanceof Node && box.contains(target)) box.focus({ preventScroll: true });
+  };
+  return { box, props: { onKeyDown, onPointerDown, ref: setBox, tabIndex: -1 } };
 }

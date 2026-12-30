@@ -1,22 +1,18 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
-import { card } from "../theme/shell-classes";
 import { firstFocusableIn } from "./focus-place";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
-import { useWaitingPanel, WaitingBox, type WaitingPlace, type WaitingRules } from "./waiting-box";
+import { useWaitingPanel, WaitingBox, type WaitingPlace } from "./waiting-box";
 
-const RULES: WaitingRules = {
-  escapes: (fromOwn) => fromOwn,
-  makesRoom: true,
-  movesOn: (event, box) =>
-    event instanceof FocusEvent &&
-    event.relatedTarget instanceof Node &&
-    box.contains(event.relatedTarget),
-};
+export type EarlyListProps = WaitingPlace &
+  Pick<
+    PanelPopoverProps,
+    "children" | "className" | "dialog" | "focusOnOpen" | "id" | "label" | "onScroll"
+  > & { readonly "data-testid"?: never };
 
-export function WaitingList({
+export function EarlyList({
   children,
   className,
   dialog = true,
@@ -25,20 +21,16 @@ export function WaitingList({
   label,
   onScroll,
   ...place
-}: WaitingPlace &
-  Pick<
-    PanelPopoverProps,
-    "children" | "className" | "dialog" | "focusOnOpen" | "id" | "label" | "onScroll"
-  >): ReactNode {
-  const { box, props } = useWaitingPanel(place, RULES);
+}: EarlyListProps): ReactNode {
+  const { box, props } = useWaitingPanel(place, { loading: false });
   const { anchorRef, returnFocusRef = anchorRef } = place;
   useEffect(() => {
     loadPanelParts().catch(() => {});
   }, []);
   const takesFocus = useRef(focusOnOpen);
   useLayoutEffect(() => {
-    if (box !== null && takesFocus.current)
-      firstFocusableIn(box, () => true)?.focus({ preventScroll: true });
+    if (box === null || !takesFocus.current || box.contains(document.activeElement)) return;
+    firstFocusableIn(box, () => true)?.focus({ preventScroll: true });
   }, [box]);
   useLayoutEffect(() => {
     const goIn = (event: KeyboardEvent) => {
@@ -55,7 +47,7 @@ export function WaitingList({
       {...props}
       {...{ [PANEL_ATTRIBUTE]: "" }}
       aria-label={label}
-      className={`max-w-[calc(100vw-1rem)] border p-1 text-sm text-text ${card} ${className}`}
+      className={className}
       id={id}
       onScroll={onScroll}
       role={dialog ? "dialog" : undefined}

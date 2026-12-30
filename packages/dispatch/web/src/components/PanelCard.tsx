@@ -8,7 +8,6 @@ import {
   useState,
 } from "react";
 
-import { card } from "../theme/shell-classes";
 import { loadPanelParts, usePanelParts } from "./panel-parts-store";
 import { WaitingBox } from "./waiting-box";
 import { placeWaiting } from "./waiting-place";
@@ -28,7 +27,7 @@ export function PanelCard(props: PanelCardProps): ReactNode {
   return <OpenedAs {...props} />;
 }
 
-function WaitingCard({ anchor, className, ref, sideOffset, ...props }: PanelCardProps): ReactNode {
+function WaitingCard({ anchor, ref, sideOffset, ...props }: PanelCardProps): ReactNode {
   useEffect(() => {
     loadPanelParts().catch(() => {});
   }, []);
@@ -39,7 +38,5 @@ function WaitingCard({ anchor, className, ref, sideOffset, ...props }: PanelCard
   useLayoutEffect(() => {
     if (ref.current !== null) placeWaiting(ref.current, at, { gap: sideOffset });
   });
-  return (
-    <WaitingBox {...props} className={`border ${card} ${className}`} ref={ref} style={style} />
-  );
+  return <WaitingBox {...props} ref={ref} style={style} />;
 }

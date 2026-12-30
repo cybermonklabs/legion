@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap } from "../features/shell/keymap";
 import { ContextRing } from "./ContextRing";
@@ -44,6 +45,8 @@ const arrives = () =>
     come(parts);
     await code;
   });
+
+const hears = (target: Element, event: Event) => act(() => void target.dispatchEvent(event));
 
 const pageKeys: string[] = [];
 const pageHears = ({ key }: KeyboardEvent) => pageKeys.push(key);
@@ -138,6 +141,24 @@ for (const [how, moveOn] of Object.entries({
   });
 }
 
+test("a press in another control ends the wait as it begins, and one that begins in the box does not", async () => {
+  const { elsewhere, trigger, user } = openPage();
+  await user.click(trigger);
+  const box = screen.getByRole("status").parentElement as HTMLElement;
+  await user.pointer({ keys: "[MouseLeft>]", target: box });
+  act(() => elsewhere.focus());
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  hears(box, new Event("dragend", { bubbles: true }));
+  act(() => trigger.focus());
+  act(() => elsewhere.focus());
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+  await user.click(trigger);
+  await user.pointer({ keys: "[MouseLeft>]", target: elsewhere });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(elsewhere).toHaveFocus();
+});
+
 test("a second press of the button before the code has come closes the panel", async () => {
   const { trigger, user } = openPage();
   await user.click(trigger);
@@ -150,8 +171,11 @@ test("a second press of the button before the code has come closes the panel", a
 test("a wait says so only once it is long, and its words go as the panel comes", async () => {
   const { trigger, user } = openPage();
   await user.click(trigger);
-  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  const words = screen.getByRole("status");
+  expect(words).toBeEmptyDOMElement();
+  expect(words.parentElement).toHaveClass("pointer-events-none");
   expect(await screen.findByText("Loading…")).toBeVisible();
+  expect(words.parentElement).not.toHaveClass("pointer-events-none");
   await arrives();
   expect(screen.queryByText("Loading…")).toBeNull();
   expect(screen.getByRole("dialog", { name: "Columns" })).toBeVisible();
@@ -238,7 +262,17 @@ function Picker({
           Row
         </button>
       </div>
-      <button type="button">Elsewhere</button>
+      <button
+        onKeyDown={({ key }) => {
+          if (key === "a") setOpen(true);
+        }}
+        type="button"
+      >
+        Elsewhere
+      </button>
+      <button onMouseDown={(event) => event.preventDefault()} type="button">
+        Keeps the focus where it is
+      </button>
       <MultiSelect
         {...(fromRow ? { anchorRef: row } : {})}
         emptyMessage="No one"
@@ -357,15 +391,24 @@ test("a list stays open when its owner puts the focus into it as it opens", asyn
 });
 
 for (const when of ["before", "after"] as const) {
-  const openList = async (closings: ListClosing[]) => {
+  const openList = async (
+    closings: ListClosing[],
+    { by, focusOnOpen = false }: { by?: "a key elsewhere"; focusOnOpen?: boolean } = {}
+  ) => {
     const user = userEvent.setup();
-    render(<Picker closings={closings} focusOnOpen={false} />, { wrapper: MemoryRouter });
+    render(<Picker closings={closings} focusOnOpen={focusOnOpen} fromRow={by !== undefined} />, {
+      wrapper: MemoryRouter,
+    });
     if (when === "after") {
       const asked = loadPanelParts();
       await arrives();
       await act(() => asked);
     }
-    await user.click(screen.getByRole("button", { name: "Assignee" }));
+    if (by === undefined) await user.click(screen.getByRole("button", { name: "Assignee" }));
+    else {
+      act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+      await user.keyboard("a");
+    }
     const panel = searchPeople().closest("[data-anchored-panel]");
     expect(panel?.hasAttribute("data-open"), "drawn by the shared popover").toBe(when === "after");
     return user;
@@ -414,20 +457,79 @@ for (const when of ["before", "after"] as const) {
     await user.keyboard("{Escape}");
     expect(closings).toEqual(["escape"]);
   });
+
+  test(`a list opened ${when} the code has come closes as its button is no longer drawn`, async () => {
+    const resizes = installResizeObserver();
+    try {
+      const closings: ListClosing[] = [];
+      await openList(closings);
+      const trigger = screen.getByRole("button", { name: "Assignee" });
+      resizes.resize(trigger);
+      expect(closings).toEqual([]);
+      trigger.getClientRects = () => [] as unknown as DOMRectList;
+      resizes.resize(trigger);
+      expect(closings).toEqual(["gone"]);
+      expect(screen.queryByRole("combobox")).toBeNull();
+    } finally {
+      cleanup();
+      resizes.restore();
+    }
+  });
+
+  test(`a list opened ${when} the code has come closes on a press in the control elsewhere that gets the focus back`, async () => {
+    const closings: ListClosing[] = [];
+    const user = await openList(closings, { by: "a key elsewhere" });
+    await user.click(screen.getByText("Row").parentElement as HTMLElement);
+    expect(closings).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(closings).toEqual(["press"]);
+  });
+
+  test(`a list opened ${when} the code has come closes on a press that began on its button and ends outside, and not on a click whose press it did not hear`, async () => {
+    const closings: ListClosing[] = [];
+    const user = await openList(closings);
+    hears(document.body, new MouseEvent("click", { bubbles: true, detail: 1 }));
+    expect(closings).toEqual([]);
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: screen.getByRole("button", { name: "Assignee" }) },
+      { target: document.body },
+      { keys: "[/MouseLeft]", target: document.body },
+    ]);
+    expect(closings).toEqual(["press"]);
+  });
+
+  test(`a list opened ${when} the code has come stays open as a script moves the focus out of it`, async () => {
+    const closings: ListClosing[] = [];
+    await openList(closings, { focusOnOpen: true });
+    expect(searchPeople()).toHaveFocus();
+    act(() => screen.getByRole("button", { name: "Row" }).focus());
+    expect(closings).toEqual([]);
+  });
+
+  test(`a list opened ${when} the code has come gives the focus back when the press that closes it leaves the focus in it`, async () => {
+    const closings: ListClosing[] = [];
+    const user = await openList(closings, { by: "a key elsewhere", focusOnOpen: true });
+    expect(searchPeople()).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Keeps the focus where it is" }));
+    expect(closings).toEqual(["press"]);
+    expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+  });
 }
 
-test("Tab out of a list closes it after a drag that began in it", async () => {
+test("a list that waits for its code closes as a finger outside it scrolls the page, and not as one scrolls the list", async () => {
   const user = userEvent.setup();
   const closings: ListClosing[] = [];
   render(<Picker closings={closings} />, { wrapper: MemoryRouter });
   await user.click(screen.getByRole("button", { name: "Assignee" }));
-  const search = searchPeople();
-  await user.pointer({ keys: "[MouseLeft>]", target: search });
-  act(() => {
-    search.dispatchEvent(new Event("dragend", { bubbles: true }));
-  });
-  act(() => screen.getByRole("button", { name: "Row" }).focus());
-  expect(closings).toEqual(["tab"]);
+  const scrolls = (target: Element) => {
+    for (const type of ["pointerdown", "pointercancel"])
+      hears(target, new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
+  };
+  scrolls(searchPeople());
+  scrolls(screen.getByRole("button", { name: "Assignee" }));
+  expect(closings).toEqual([]);
+  scrolls(document.body);
+  expect(closings).toEqual(["press"]);
 });
 
 for (const [how, leave] of Object.entries({

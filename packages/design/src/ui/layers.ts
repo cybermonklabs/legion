@@ -37,8 +37,8 @@ function focused() {
   return active instanceof HTMLElement ? active : null;
 }
 
-export function panelWithin(positioner: Element) {
-  return positioner.querySelector<HTMLElement>(PANEL);
+export function panelWithin(positioner: HTMLElement) {
+  return positioner.matches(PANEL) ? positioner : positioner.querySelector<HTMLElement>(PANEL);
 }
 
 const FOCUS_GUARD = "[data-base-ui-focus-guard]";

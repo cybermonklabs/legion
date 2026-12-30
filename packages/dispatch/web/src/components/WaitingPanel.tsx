@@ -2,17 +2,14 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
-import { card } from "../theme/shell-classes";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { loadPanelParts } from "./panel-parts-store";
-import { useWaitingPanel, WaitingBox, type WaitingPlace, type WaitingRules } from "./waiting-box";
+import { useWaitingPanel, WaitingBox, type WaitingPlace } from "./waiting-box";
 
 const WORDS_AFTER_MS = 300;
 
 const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
 const WAITING_MARK = { [WAITING_PANEL_ATTRIBUTE]: "" };
-
-const RULES: WaitingRules = { escapes: () => true, makesRoom: false, movesOn: () => true };
 
 interface Failure {
   readonly error: unknown;
@@ -31,7 +28,7 @@ export function WaitingPanel({
   ...place
 }: WaitingPlace &
   Pick<PanelPopoverProps, "focusOnOpen" | "heldFocus" | "id" | "label">): ReactNode {
-  const { box, props } = useWaitingPanel(place, RULES);
+  const { box, props } = useWaitingPanel(place, { loading: true });
   const { anchorRef } = place;
   const [late, setLate] = useState(false);
   const [failure, setFailure] = useState<Failure>();
@@ -66,7 +63,7 @@ export function WaitingPanel({
       {...props}
       {...PANEL_MARK}
       {...(focusOnOpen ? WAITING_MARK : undefined)}
-      className={`w-[294px] max-w-[calc(100vw-1rem)] ${seen ? card : "opacity-0"} ${failure === undefined ? "border p-3 text-sm" : ""}`}
+      className={`w-[294px] ${seen ? "" : "pointer-events-none opacity-0"} ${failure === undefined ? "p-3" : "border-0 p-0!"}`}
       id={id}
     >
       <ErrorBoundary region={label === undefined ? "this panel" : `the ${label} panel`}>
