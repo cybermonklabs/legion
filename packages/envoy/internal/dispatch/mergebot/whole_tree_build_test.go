@@ -21,6 +21,12 @@ func testWholeTreeBuildBase(t *testing.T) {
 	dropRecords := func(group, _ *mergebot.FailedTargetsFile) {
 		group.Targets[0].NamedPaths, group.Targets[0].Records = nil, nil
 	}
+	sameNeighbour := func(group, base *mergebot.FailedTargetsFile) {
+		for _, f := range []*mergebot.FailedTargetsFile{group, base} {
+			f.Targets = append(f.Targets, mergebot.FailedTarget{Label: "//packages/envoy/testwait:envoy_gofmt_test", Status: "FAILED",
+				Inputs: []string{"packages/envoy/testwait/BUILD.bazel"}, Records: []string{"gofmt: changed.go"}})
+		}
+	}
 	for _, tc := range []struct {
 		name        string
 		via         string
@@ -63,17 +69,22 @@ func testWholeTreeBuildBase(t *testing.T) {
 			base.Targets[0].Records = append(base.Targets[0].Records, wholeTreeLauncher+"\n@@ first\n+other line")
 			group.Targets[0].Records[0] = wholeTreeLauncher + "\n@@ first\n+same line"
 		}},
-		{name: "empty_records_not_same", via: viaPredecessor, baseOutcome: "failed", edit: dropRecords},
-		{name: "unplaced_line_not_same", via: viaPredecessor, baseOutcome: "failed", edit: func(group, base *mergebot.FailedTargetsFile) {
+		{name: "empty_records_not_same", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, base *mergebot.FailedTargetsFile) {
+			dropRecords(group, base)
+			sameNeighbour(group, base)
+		}},
+		{name: "unplaced_line_not_same", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, base *mergebot.FailedTargetsFile) {
 			dropRecords(group, base)
 			group.Reason = "Gazelle output contains a line before its first diff"
+			sameNeighbour(group, base)
 		}},
-		{name: "build_failure_not_left_out", via: viaPredecessor, baseOutcome: "failed", edit: func(group, base *mergebot.FailedTargetsFile) {
+		{name: "build_failure_not_left_out", via: viaPredecessor, baseOutcome: "failed", compared: true, edit: func(group, base *mergebot.FailedTargetsFile) {
 			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
 				target := &f.Targets[0]
 				target.Status, target.Class, target.Exit, target.Log = "FAILED_TO_BUILD", "spawn.NON_ZERO_EXIT", 1, "compiler exited with an error"
 				target.NamedPaths = nil
 			}
+			sameNeighbour(group, base)
 		}},
 		{name: "base_same_failure_drops_defect", via: viaPredecessor, baseOutcome: "failed", change: wholeTreeMarkdown, lands: true},
 		{name: "leg_defect_still_incomplete", via: viaPredecessor, baseOutcome: "failed", change: wholeTreeMarkdown, compared: true, incomplete: true,

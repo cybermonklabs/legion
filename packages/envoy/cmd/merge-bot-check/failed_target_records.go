@@ -60,7 +60,7 @@ func indexFailedTargetOutputs(dir string) map[string][]string {
 	return byLabel
 }
 
-func readTargetFailureRecords(stems []string, workspace, label, class string) (records, paths []string) {
+func readTargetFailureRecords(stems []string, workspace, label string, rule failedRule) (records, paths []string) {
 	remaining := int64(failedTargetLogLimit)
 	for _, stem := range stems {
 		info, err := os.Lstat(stem + ".log")
@@ -68,7 +68,7 @@ func readTargetFailureRecords(stems []string, workspace, label, class string) (r
 			return nil, nil
 		}
 		remaining -= info.Size()
-		fromLog, named := readFailureRecords(stem, workspace, label, class)
+		fromLog, named := readFailureRecords(stem, workspace, label, rule)
 		if len(fromLog) == 0 {
 			return nil, nil
 		}
@@ -86,7 +86,7 @@ var (
 	runnerRoot    = regexp.MustCompile(`/home/runner` + runnerPathChar + `*/work/(?:_temp/|` + runnerPathChar + `+/` + runnerPathChar + `+/)`)
 )
 
-func readFailureRecords(stem, workspace, label, class string) (records, paths []string) {
+func readFailureRecords(stem, workspace, label string, rule failedRule) (records, paths []string) {
 	if stem == "" {
 		return nil, nil
 	}
@@ -116,10 +116,10 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 	switch {
 	case label == "//:gazelle_test":
 		records, paths = gazelleFailureRecords(lines)
-	case class == "go_test" || marked:
-		records = goFailureRecords(lines, marked)
-	case slices.ContainsFunc(lines, biomeChecked.MatchString):
+	case slices.Contains(rule.tags, biomeOutputTag):
 		records, paths = biomeFailureRecords(lines)
+	case rule.class == "go_test" || marked:
+		records = goFailureRecords(lines, marked)
 	default:
 		if body := strings.Join(lines, "\n"); strings.TrimSpace(body) != "" {
 			records = []string{body}
@@ -259,9 +259,12 @@ func gazelleHunkEnd(lines []string, start int) (int, bool) {
 	return i, i > start+1
 }
 
+const biomeOutputTag = "biome-output"
+
 var (
 	biomeDiagnostic = regexp.MustCompile(`^(.+?) [[:alpha:]][-_/[:alnum:]]*(?:  [A-Z]+)*$`)
-	biomeBody       = regexp.MustCompile(`^(?:|  |  [i×!] .*| +(?:> +)?[0-9]+(?: +[0-9]+)? +│(?: .*)?| +│(?: .*)?| +·+ │(?: .*)?)$`)
+	biomeBody       = regexp.MustCompile(`^(?:|  |  [i×!] .*|  - .*|  [0-9]+ more lines? truncated|    .*| +(?:> +)?[0-9]+(?: +[0-9]+)? +│(?: .*)?| +│(?: .*)?| +·+ │(?: .*)?)$`)
+	biomeClosing    = regexp.MustCompile(`^(?:|  |  × Some (?:errors|warnings|infos) were emitted while running checks\.)$`)
 	biomeLocation   = regexp.MustCompile(`:[0-9]+:[0-9]+$`)
 	biomeChecked    = regexp.MustCompile(`^Checked [0-9]+ files? in [0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s|m)\. (?:No fixes applied|Fixed [0-9]+ files?)\.$`)
 	biomeFound      = regexp.MustCompile(`^Found ([0-9]+) (?:errors?|warnings?|infos?)\.$`)
@@ -286,10 +289,30 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 		}
 		record = nil
 	}
-	i := 0
-	for ; i < len(lines) && !biomeChecked.MatchString(lines[i]); i++ {
-		line := lines[i]
-		if head, ok := biomeHeader(line); ok {
+	checked, closing, found := false, false, 0
+	for _, line := range lines {
+		if biomeChecked.MatchString(line) {
+			checked = true
+			continue
+		}
+		if groups := biomeFound.FindStringSubmatch(line); groups != nil {
+			n, err := strconv.Atoi(groups[1])
+			if err != nil {
+				return nil, nil
+			}
+			found += n
+			continue
+		}
+		if closing {
+			if !biomeClosing.MatchString(line) {
+				return nil, nil
+			}
+			continue
+		}
+		if head, ok := biomeHeader(line); ok && head == "check" {
+			end()
+			closing = true
+		} else if ok {
 			groups := biomeDiagnostic.FindStringSubmatch(head)
 			if groups == nil {
 				return nil, nil
@@ -308,29 +331,8 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 		}
 	}
 	end()
-	if i == len(lines) || len(records) == 0 {
+	if !checked || len(records) == 0 || found != len(records) {
 		return nil, nil
-	}
-	found := 0
-	for i++; i < len(lines) && biomeFound.MatchString(lines[i]); i++ {
-		n, err := strconv.Atoi(biomeFound.FindStringSubmatch(lines[i])[1])
-		if err != nil {
-			return nil, nil
-		}
-		found += n
-	}
-	if found != len(records) {
-		return nil, nil
-	}
-	if i < len(lines) {
-		if head, ok := biomeHeader(lines[i]); !ok || head != "check" {
-			return nil, nil
-		}
-		for _, line := range lines[i+1:] {
-			if !biomeBody.MatchString(line) {
-				return nil, nil
-			}
-		}
 	}
 	return records, paths
 }

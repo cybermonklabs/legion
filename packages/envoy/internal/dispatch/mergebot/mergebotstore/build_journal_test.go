@@ -939,6 +939,6 @@ func TestPredecessorBuildRunAtFindsNoneUnderTheProductionSchema(t *testing.T) {
 		t.Fatalf("a second in-flight staging inserted directly: %v; want the merge_bot_stagings_in_flight index to refuse it", err)
 	}
 	if got, err := s.PredecessorBuildRunAt(ctx, follower); err != nil || got != (mergebot.BuildPredecessor{}) {
-		t.Fatalf("PredecessorBuildRunAt(follower) = %+v, %v; want none", got, err)
+		t.Fatalf("PredecessorBuildRunAt(refused follower) = %+v, %v; want none, as the store holds no follower row", got, err)
 	}
 }
