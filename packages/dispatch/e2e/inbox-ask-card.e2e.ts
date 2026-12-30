@@ -694,8 +694,10 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
   });
 }
 
+const QUESTION_PARTS = { ...CARD_PARTS, "an option": "[data-ask-option]" } as const;
+
 // SLOW(>=2s): one question seeded, its card read while its own reads are held, then once they land.
-test("the question and its first option stay where they are first drawn while the ask's and the issue's reads are held and once they land", async ({
+test("the question and its options stay where they are first drawn while the card's own reads are held and once they land", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
@@ -711,28 +713,20 @@ test("the question and its first option stay where they are first drawn while th
       return route.fallback();
     }
   );
-  const card = await openCard(page, 1440, id);
-  const question = card.locator("[data-ask-question]");
-  const firstOption = card.locator("[data-ask-option]").first();
+  await watchParts(page, QUESTION_PARTS);
+  await openCard(page, 1440, id);
   await expect
     .poll(() => held.length, { message: "a read of the ask or its issue is held" })
     .toBeGreaterThan(0);
-  const drawn = [
-    await boxOf(question, "the question"),
-    await boxOf(firstOption, "the first option"),
-  ];
-  const heldThen = [...held];
-  gate.resolve();
-  await page.waitForLoadState("networkidle");
+  await expect
+    .poll(async () => Object.keys(await drawnParts(page)), {
+      message: "the parts drawn while the reads are held",
+    })
+    .toEqual(expect.arrayContaining(["question", "an option", "an option 2"]));
+  const at = `1440 px, a question once ${held.join(", ")} landed`;
   await twoFrames(page);
-  const landed = [
-    await boxOf(question, "the question"),
-    await boxOf(firstOption, "the first option"),
-  ];
-  expect(
-    landed.map((box) => box.top),
-    `the question and its first option once ${heldThen.join(", ")} landed`
-  ).toEqual(drawn.map((box) => box.top));
+  gate.resolve();
+  expectOnePlaceEach(await settledParts(page, at), at);
 });
 
 const APPROVAL_PARTS = {
@@ -805,6 +799,13 @@ for (const { covers, width } of [
   });
 }
 
+const RECORD_PARTS = {
+  ...CARD_PARTS,
+  "a line of the record": "[data-ask-record] [data-ask-body] p",
+  "the priority": "[data-ask-card-head] [data-ask-head-priority]",
+  "the status": "[data-ask-card-head] [data-status-glyph]",
+} as const;
+
 for (const width of [1440, 390]) {
   // SLOW(>=2s): one answered question seeded, its Done card read while its issue read is held, then once it lands.
   test(`at ${width} px an answered item in Done draws its question only once its issue read lands, with the issue's priority and status in its head, and the question stays there${width < 1024 ? " @phone" : ""}`, async ({
@@ -820,6 +821,7 @@ for (const width of [1440, 390]) {
         await route.continue();
       }
     );
+    await watchParts(page, RECORD_PARTS);
     await page.setViewportSize({ height: 900, width });
     const askRead = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v1/asks/${id}`
@@ -835,16 +837,24 @@ for (const width of [1440, 390]) {
       "the skeleton while the issue read is out"
     ).toBeVisible();
     await expect(question, "the question while the issue read is out").toHaveCount(0);
+    expect(
+      Object.keys(await drawnParts(page)),
+      "the parts drawn while the issue read is out"
+    ).not.toContain("a line of the record");
     release();
+    await expect(
+      reading.locator(RECORD_PARTS["a line of the record"]).first(),
+      "the record's first line"
+    ).toHaveText(QUESTION);
     const head = reading.locator(`[data-answer-card="${id}"] [data-ask-card-head]`).first();
-    const drawn = await boxOf(question, "the question as it is first drawn");
     await expect(head.locator("[data-ask-head-priority]"), "the head's priority").toBeVisible();
     await expect(head.locator("[data-status-glyph]"), "the head's issue status").toBeVisible();
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(1000);
-    const landed = await boxOf(question, "the question once the page is idle");
-    expect(landed.top, "the question stays where it was first drawn").toBe(drawn.top);
-    expect(landed.left, "the question stays where it was first drawn").toBe(drawn.left);
+    const at = `${width} px, an answered item in Done`;
+    const drawn = await settledParts(page, at);
+    expect(Object.keys(drawn), `${at}: the parts drawn`).toEqual(
+      expect.arrayContaining(["a line of the record", "head", "the priority", "the status"])
+    );
+    expectOnePlaceEach(drawn, at);
   });
 }
 
