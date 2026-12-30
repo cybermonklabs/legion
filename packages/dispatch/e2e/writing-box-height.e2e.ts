@@ -51,21 +51,24 @@ test.describe("in a window 900 px high", () => {
   }
 });
 
-test.describe("in a window 900 px high, the thread's message box", () => {
+test.describe("in a window 900 px high, a box whose line has the frame", () => {
   test.use({ viewport: { height: 900, width: 1440 } });
-  const BOX_FRAME = 2;
-  // SLOW(>=2s): Seeds a world and opens the message box of a thread on the issue page.
-  test("message: the box starts 22 px high, grows a line at a time and scrolls from 150 px", async ({
-    page,
-  }) => {
-    const { field } = await openBox(page, await seedWritingBoxes(), "message");
-    await field.fill("");
-    expect(await drawn(field)).toEqual({ height: BOX_FRAME + LINE, scrolls: false });
-    await field.fill(SIX_LINES);
-    expect(await drawn(field)).toEqual({ height: BOX_FRAME + 6 * LINE, scrolls: false });
-    await field.fill(FORTY_LINES);
-    expect(await drawn(field)).toEqual({ height: 150, scrolls: true });
-  });
+  const PROSE_LINE = 22;
+  const PADDING = 2;
+  for (const box of ["message", "issue page composer"] as const) {
+    // SLOW(>=2s): Seeds a world and opens the box on the issue page.
+    test(`${box}: the box starts 24 px high, grows a line at a time and scrolls from 150 px`, async ({
+      page,
+    }) => {
+      const { field } = await openBox(page, await seedWritingBoxes(), box);
+      await field.fill("");
+      expect(await drawn(field)).toEqual({ height: PADDING + PROSE_LINE, scrolls: false });
+      await field.fill(SIX_LINES);
+      expect(await drawn(field)).toEqual({ height: PADDING + 6 * PROSE_LINE, scrolls: false });
+      await field.fill(FORTY_LINES);
+      expect(await drawn(field)).toEqual({ height: 150, scrolls: true });
+    });
+  }
 });
 
 test.describe("with a mouse in a window 390 px high", () => {

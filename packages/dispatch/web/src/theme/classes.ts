@@ -757,7 +757,7 @@ export const pageComposer = {
   },
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
   field:
-    "min-w-0 flex-1 text-[15px] leading-6 text-page-ink [--growing-limit:150px] max-[761px]:group-focus-within:basis-full",
+    "min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink [--growing-limit:150px] max-[761px]:group-focus-within:basis-full",
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:
