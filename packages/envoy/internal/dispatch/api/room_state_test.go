@@ -32,10 +32,15 @@ type roomStateRow struct {
 	head       int64
 	removed    bool
 	removedAt  *time.Time
+	owner      string
+	ownerFence int64
 }
 
 func (r roomStateRow) same(other roomStateRow) bool {
 	if r.exists != other.exists || r.generation != other.generation || r.head != other.head || r.removed != other.removed {
+		return false
+	}
+	if r.owner != other.owner || r.ownerFence != other.ownerFence {
 		return false
 	}
 	if r.removedAt == nil || other.removedAt == nil {
@@ -110,10 +115,10 @@ func readRoomState(t *testing.T, database *store.Store, artifactID string) roomS
 	t.Helper()
 	var row roomStateRow
 	err := database.Pool.QueryRow(testwait.Context(t), `
-		select generation, head, removed, removed_at
+		select generation, head, removed, removed_at, coalesce(owner::text, ''), owner_fence
 		from doc_room_state
 		where artifact_id = $1
-	`, artifactID).Scan(&row.generation, &row.head, &row.removed, &row.removedAt)
+	`, artifactID).Scan(&row.generation, &row.head, &row.removed, &row.removedAt, &row.owner, &row.ownerFence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return roomStateRow{}
 	}
