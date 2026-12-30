@@ -113,7 +113,7 @@ func ScanAskRow(row pgx.Row, extra ...any) (model.Ask, error) {
 
 func ApplyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	for _, ask := range asks {
-		count := counts[ask.ID]
+		count := counts[ask.ID] + 1
 		ask.ReferencedByCount = &count
 	}
 }
