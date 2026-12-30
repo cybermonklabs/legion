@@ -203,6 +203,7 @@ function AgentExchangeReply({
             <PostBody
               taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
+              localizeAgentTimestamps={reply.author.kind === "session"}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="agents-row-reply"
@@ -290,6 +291,7 @@ function AgentTargetedMessage({
               <PostBody
                 taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read.message)}
+                localizeAgentTimestamps={read.message.author.kind === "session"}
                 markdown={read.message.body}
                 source={textSourceOf(
                   "message",

@@ -8,11 +8,11 @@ import type {
   ReferencePickerCaret,
 } from "@legion/proof-editor";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-
-import { dateInsertion, savedDateMention } from "../refs/date-mention";
 import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
+import { dateInsertion, savedDateMention } from "../refs/date-mention";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
+import { isTimeAddress } from "../refs/time-link";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { EditorHandle } from "./editor";
 
@@ -29,6 +29,11 @@ function documentInsertion(insertion: RefPickerInsertion): ReferenceInsertion {
 
 function opensDoor(caret: ReferencePickerCaret | undefined): boolean {
   return caret !== undefined && readTrigger(caret.text, caret.text.length, "marks") !== undefined;
+}
+
+function focusEditor(editor: EditorHandle | undefined): void {
+  const view = editor?.view;
+  if (view !== undefined && !view.isDestroyed) view.focus();
 }
 
 export function DocumentRefPicker({
@@ -61,9 +66,7 @@ export function DocumentRefPicker({
       setDateRequest({
         anchor: { getBoundingClientRect: () => bounds },
         focus: focused instanceof HTMLElement ? focused : null,
-        restoreFocus: () => {
-          if (!editor.view.isDestroyed) editor.view.focus();
-        },
+        restoreFocus: () => focusEditor(editor),
         onPick: (date) => editor.insertReference(documentInsertion(dateInsertion(date, range))),
       });
       return true;
@@ -79,24 +82,28 @@ export function DocumentRefPicker({
 
   const bridge = useMemo<EditorReferencePicker>(
     () => ({
+      clearLinkAfterDeletion: isTimeAddress,
       onCaret: (reported) => {
         if (dateIsOpen.current && reported === undefined) return;
         if (!opensDoor(drawn.current) && !opensDoor(reported)) return;
         drawn.current = reported;
         setCaret(reported);
       },
-      onLinkHover: (link) => {
-        if (dateIsOpen.current) return;
+      openLink: (link, method) => {
+        if (dateIsOpen.current) return false;
         const saved = savedDateMention(link.href, link.words);
-        if (saved === undefined) return;
+        if (saved === undefined) return false;
         dateIsOpen.current = true;
         const focused = document.activeElement;
         setDateRequest({
           anchor: link.anchor,
           focus: focused instanceof HTMLElement ? focused : null,
+          keepFocus: method === "hover",
+          ...(method === "keyboard" ? { restoreFocus: () => focusEditor(editorNow.current) } : {}),
           saved,
           onPick: (date) => link.replace(date.href, date.words),
         });
+        return true;
       },
       pressKey: (key) => {
         const result = pickerNow.current.pressKey(key);

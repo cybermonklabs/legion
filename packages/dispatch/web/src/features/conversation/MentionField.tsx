@@ -33,8 +33,8 @@ import {
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { dateInsertion } from "../refs/date-mention";
 import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
+import { dateInsertion } from "../refs/date-mention";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {

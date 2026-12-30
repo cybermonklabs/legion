@@ -27,8 +27,8 @@ import {
   replaceInTextareaOrNote,
   type TextareaEditor,
 } from "../conversation/textarea-edit";
-import { dateInsertion } from "../refs/date-mention";
 import { DateMentionPicker, type OpenDateMention } from "../refs/DateMentionPicker";
+import { dateInsertion } from "../refs/date-mention";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
@@ -248,7 +248,14 @@ export function ReferenceTriggers({
         onPick: (date) => {
           if (!box.isConnected || box.value !== before || refusesTyping(box)) return false;
           const { start, text } = dateInsertion(date, range);
-          return writeTriggerPick(box, start, end, text, before.startsWith(" ", end), replaceInTextarea);
+          return writeTriggerPick(
+            box,
+            start,
+            end,
+            text,
+            before.startsWith(" ", end),
+            replaceInTextarea
+          );
         },
       });
       return true;

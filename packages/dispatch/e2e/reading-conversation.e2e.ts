@@ -133,7 +133,11 @@ test("reply-quote: the quote above a reply draws every form of its parent's refe
   page,
 }) => {
   const world = await seedReadingWorld();
-  const parent = await createMessage(world.host.key, { body: readingText(world) }, readingAgent);
+  const parent = await createMessage(
+    world.host.key,
+    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    readingAgent
+  );
   const reply = await createMessage(world.host.key, {
     body: "Reading it now.",
     in_reply_to: parent.id,
@@ -145,6 +149,7 @@ test("reply-quote: the quote above a reply draws every form of its parent's refe
   );
 
   await expectReadsReferences(quote, world, "inert");
+  await expect(quote.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's seeding and a handoff, then one cold load of the Conversation
@@ -257,14 +262,16 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
   const world = await seedReadingWorld();
   const turn = await createMessage(
     world.host.key,
-    { body: readingText(world) },
+    { body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     daemonOf(issueProject(world.host.key))
   );
 
   await withIssuePage(page.context(), READER);
   await page.goto(`/issues/${world.host.key}/activity`);
 
-  await expectReadsReferences(historyItem(page, turn.id).locator(RENDERED_BODY), world, "link");
+  const body = historyItem(page, turn.id).locator(RENDERED_BODY);
+  await expectReadsReferences(body, world, "link");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): seeds the reading world and a handoff, then loads the new issue page at `/activity`,

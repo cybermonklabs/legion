@@ -9,6 +9,7 @@ import { instantOf } from "./time-link";
 export interface OpenDateMention {
   readonly anchor: ComponentProps<typeof PopoverPopup>["anchor"];
   readonly focus: HTMLElement | null;
+  readonly keepFocus?: boolean;
   readonly restoreFocus?: () => void;
   readonly saved?: DateMention;
   readonly onPick: (date: DateMention) => boolean;
@@ -29,7 +30,7 @@ export function DateMentionPicker({
   const picked =
     saved !== undefined && saved.day === day && saved.time === time
       ? saved
-      : dateMention(day, time);
+      : dateMention(day, time, saved?.offset);
   const instant = picked === undefined || picked.time === "" ? undefined : instantOf(picked.href);
   const close = (restore: boolean): void => {
     onClose();
@@ -50,7 +51,7 @@ export function DateMentionPicker({
         aria-label="Pick a date"
         className="w-64 p-3"
         initialFocus={input}
-        keepFocus={saved !== undefined}
+        keepFocus={request.keepFocus ?? false}
         role="dialog"
         side="bottom"
         staysInWindow

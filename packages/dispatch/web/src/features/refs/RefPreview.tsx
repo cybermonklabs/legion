@@ -304,6 +304,7 @@ function HeadingEdited({
 }
 
 function Body({
+  localizeAgentTimestamps = false,
   deleted = null,
   markdown,
   source,
@@ -312,6 +313,7 @@ function Body({
   wholeText = false,
 }: {
   deleted?: PostDeletion | null;
+  localizeAgentTimestamps?: boolean;
   markdown: string;
   source?: TextSource;
   taskComments: TaskCommentScope;
@@ -324,6 +326,7 @@ function Body({
       className={`mt-1 ${textSecondaryOnSurface}`}
       deleted={deleted}
       lines={3}
+      localizeAgentTimestamps={localizeAgentTimestamps}
       markdown={markdown}
       source={source}
       surface="reference-hover-card"
@@ -627,6 +630,7 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
       <Body
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
+        localizeAgentTimestamps={message.message.author.kind === "session"}
         markdown={message.message.body}
         source={textSourceOf(
           "message",

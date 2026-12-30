@@ -27,6 +27,7 @@ export function MarkdownPreview({
   lead,
   lines,
   linkLook,
+  localizeAgentTimestamps = false,
   markdown,
   onTextPaint,
   source,
@@ -43,6 +44,7 @@ export function MarkdownPreview({
   lead?: string;
   lines: 1 | 2 | 3;
   linkLook?: "text";
+  localizeAgentTimestamps?: boolean;
   markdown: string;
   onTextPaint?: (hasWords: boolean) => void;
   source?: TextSource;
@@ -119,6 +121,7 @@ export function MarkdownPreview({
     {
       pictures: "inline",
       decorate,
+      localizeAgentTimestamps,
       onRendered: textPaint,
       rawHtml: "text",
       references,

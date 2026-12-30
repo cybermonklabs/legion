@@ -641,7 +641,10 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
         return { instants, text: await (await item.getType("text/plain")).text() };
       });
       expect(copied).toEqual({
-        instants: [[opensAt, opensAt], [closesAt, closesAt]],
+        instants: [
+          [opensAt, opensAt],
+          [closesAt, closesAt],
+        ],
         text: writtenSchedule,
       });
 

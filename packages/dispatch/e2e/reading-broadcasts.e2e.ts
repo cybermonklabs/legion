@@ -35,7 +35,7 @@ test("broadcast-recipient-reply: a recipient's reply on the broadcast's page dra
   if (recipient === undefined) throw new Error("setup: the broadcast reached no recipient");
   await replyToMessageDelivery(
     recipient.message.id,
-    { attempt: 1, body: readingText(world) },
+    { attempt: 1, body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     { id: READING_SESSION_ID, kind: "session" }
   );
 
@@ -43,7 +43,9 @@ test("broadcast-recipient-reply: a recipient's reply on the broadcast's page dra
   const row = page
     .getByRole("region", { name: "Broadcast" })
     .getByRole("article", { name: READING_SESSION_TITLE });
-  await expectReadsReferences(row.locator(RENDERED_BODY), world, "link");
+  const body = row.locator(RENDERED_BODY);
+  await expectReadsReferences(body, world, "link");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world, a broadcast sent, and the broadcast's page drawn with each
@@ -51,11 +53,18 @@ test("broadcast-sent-body: the broadcast's body under its page's heading draws e
   page,
 }) => {
   const world = await seedReadingWorld();
-  const sent = await broadcastToReadingSession(readingText(world));
+  const sent = await broadcastToReadingSession(
+    `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`
+  );
 
   await page.goto(`/agents/broadcasts/${sent.id}`);
-  const header = page.getByRole("region", { name: "Broadcast" }).locator("header");
-  await expectReadsReferences(header.locator(RENDERED_BODY), world, "link");
+  const body = page
+    .getByRole("region", { name: "Broadcast" })
+    .locator("header")
+    .locator(RENDERED_BODY);
+  await expectReadsReferences(body, world, "link");
+  await expect(body).toContainText("The window opens at 2026-03-08T06:30:00Z.");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
 
 // SLOW(>=2s): the reading world, the Agents page drawn, a recipient ticked, the text typed and

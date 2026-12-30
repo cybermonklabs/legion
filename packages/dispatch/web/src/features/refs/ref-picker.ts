@@ -82,7 +82,8 @@ export const REF_PICKER_TRIGGERS: readonly {
 
 export function matchesPickerDoor(kind: RefPickerRow["kind"], door: RefPickerDoor): boolean {
   return (
-    kind !== "date" && (door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind)))
+    kind !== "date" &&
+    (door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind)))
   );
 }
 

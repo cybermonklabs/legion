@@ -176,6 +176,7 @@ function BroadcastRecipientRow({
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
               taskComments={WHOLE_TEXT}
+              localizeAgentTimestamps={reply.author.kind === "session"}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="broadcast-recipient-reply"
@@ -228,6 +229,7 @@ export function BroadcastPage(): ReactNode {
         {}
         <div className={`mt-2 ${textPrimaryOnCanvas}`}>
           <MarkdownBody
+            localizeAgentTimestamps={sent.author.kind === "session"}
             markdown={sent.body}
             surface="broadcast-sent-body"
             taskComments={WHOLE_TEXT}

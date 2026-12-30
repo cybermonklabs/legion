@@ -81,6 +81,7 @@ export function ReplyQuote({
         className="min-w-0"
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
         lines={1}
+        localizeAgentTimestamps={source?.kind === "message" && author?.kind === "session"}
         markdown={quotedText}
         source={quotedSource}
         surface="reply-quote"

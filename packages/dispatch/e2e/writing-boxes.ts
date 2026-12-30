@@ -242,6 +242,10 @@ const DATE_MENTION = "@date";
 export const CALENDAR_DAY = "2026-03-08";
 export const CALENDAR_DAY_LINK = `[${CALENDAR_DAY}](dispatch-time:${CALENDAR_DAY})`;
 
+export function withoutAuthorship(markdown: string): string {
+  return markdown.replace(/<span data-proof="authored" data-by="[^"]+">([^<>]*)<\/span>/gu, "$1");
+}
+
 export async function openDateMention(field: Locator): Promise<Locator> {
   await expect(field).toBeVisible();
   await keyboardOnly(field);
@@ -325,7 +329,8 @@ export async function expectDateMention(field: Locator): Promise<void> {
     await expect.poll(async () => (await field.inputValue()).trimEnd()).toBe(CALENDAR_DAY_LINK);
   } else {
     await expect(field.getByText(CALENDAR_DAY, { exact: true })).toBeVisible();
-    expect((await editorDocument(field)).markdown).toContain(CALENDAR_DAY_LINK);
+    const { markdown } = await editorDocument(field);
+    expect(withoutAuthorship(markdown)).toContain(CALENDAR_DAY_LINK);
   }
   await clearDate(initial);
 }

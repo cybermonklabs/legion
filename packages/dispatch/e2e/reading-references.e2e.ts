@@ -110,6 +110,19 @@ test("reference-hover-card: the hover card over a reference to a comment draws e
   await expectReadsReferences(card, world, "inert");
 });
 
+test("reference-hover-card-message: the preview displays a session's timestamp in local time", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const message = await createMessage(
+    world.host.key,
+    { body: "The window opens at 2026-03-08T06:30:00Z." },
+    referenceAgent
+  );
+  const card = await hoverCard(page, world, `dispatch://${world.host.key}/message/${message.id}`);
+  await expect(card.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
+});
+
 // SLOW(>=2s): the reading world, an ask and a message, and the host's Conversation drawn before
 test("reference-hover-card-ask: the hover card over a reference to an ask draws every form of its stored references as names that link nothing", async ({
   page,

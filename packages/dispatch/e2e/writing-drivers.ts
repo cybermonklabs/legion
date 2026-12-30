@@ -51,8 +51,8 @@ import {
   CALENDAR_DAY_LINK,
   type CommentRecipients,
   coveredBoxes,
-  dateDialog,
   DOOR_ROWS,
+  dateDialog,
   expectDateMention,
   expectDeliveryClaim,
   expectOffIssuePerson,
@@ -75,6 +75,7 @@ import {
   seedWritingBoxes,
   startHolding,
   walkBox,
+  withoutAuthorship,
 } from "./writing-boxes";
 
 async function expectRow(
@@ -149,9 +150,7 @@ async function expectStoredAgentDate(page: Page, field: Locator): Promise<void> 
     .toEqual([`${prefix}${CALENDAR_DAY_LINK}${suffix}`]);
   await page.reload();
   await expect(
-    page
-      .getByTestId("agent-thread")
-      .getByText(`${prefix}${CALENDAR_DAY}${suffix}`, { exact: true })
+    page.getByTestId("agent-thread").getByText(`${prefix}${CALENDAR_DAY}${suffix}`, { exact: true })
   ).toBeVisible();
 }
 
@@ -172,7 +171,7 @@ async function expectStoredDocumentDates(
   await expect
     .poll(
       async () =>
-        (await getArtifactText(world.spec)).markdown
+        withoutAuthorship((await getArtifactText(world.spec)).markdown)
           .split("\n")
           .map((line) => line.trimEnd())
           .filter((line) => /^(Calendar day|Timed handoff):/.test(line)),
@@ -182,12 +181,14 @@ async function expectStoredDocumentDates(
       `Calendar day: ${CALENDAR_DAY_LINK}`,
       `Timed handoff: [${WRITTEN_INSTANT}](dispatch-time:${WRITTEN_INSTANT})`,
     ]);
+  await editor.page().close();
   const readers = [
     { local: "3/7/2026, 11:30:00 PM", timezoneId: "America/Los_Angeles" },
     { local: "3/8/2026, 4:30:00 PM", timezoneId: "Asia/Tokyo" },
   ];
   for (const { local, timezoneId } of readers) {
     const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    await reader.grantPermissions(["clipboard-read", "clipboard-write"]);
     try {
       const page = await reader.newPage();
       await openSpec(page, world.host, ANCHOR);
@@ -206,6 +207,30 @@ async function expectStoredDocumentDates(
       await expect(day).toHaveValue(CALENDAR_DAY);
       await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("03:30");
       await expect(picker.locator("output")).toHaveText(local);
+      await page.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+      await keyboardOnly(reopened);
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await reopened.press("Control+End");
+      await reopened.press("Shift+Home");
+      await page.keyboard.press("ControlOrMeta+C");
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toContain(WRITTEN_INSTANT);
+      if (timezoneId === "Asia/Tokyo") {
+        await reopened.press("Control+End");
+        await reopened.press("ArrowLeft");
+        await reopened.press("Alt+ArrowDown");
+        await expect(day).toBeFocused();
+        await picker.getByLabel("Time", { exact: true }).fill("03:45");
+        await picker.getByRole("button", { exact: true, name: "Update date" }).press("Enter");
+        await expect(picker).toBeHidden();
+        await expect(reopened).toBeFocused();
+        const updated = "2026-03-08T03:45:00-04:00";
+        await expect
+          .poll(async () => withoutAuthorship((await getArtifactText(world.spec)).markdown))
+          .toContain(`Timed handoff: [${updated}](dispatch-time:${updated})`);
+      }
     } finally {
       await reader.close();
     }

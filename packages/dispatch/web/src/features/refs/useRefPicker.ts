@@ -559,7 +559,8 @@ export function useRefPicker({
 
   const pick = (row: RefPickerRow | undefined): RefPickerKeyResult => {
     if (row === undefined || trigger === undefined) return { action: "ignored" };
-    if (row.kind !== "date") return { action: "took", insertion: insertionFor(row, trigger, caret) };
+    if (row.kind !== "date")
+      return { action: "took", insertion: insertionFor(row, trigger, caret) };
     const range = { end: caret, start: trigger.start, trigger: text.slice(trigger.start, caret) };
     if (onDatePick?.(range) !== true) return { action: "ignored" };
     setDismissed(trigger);
