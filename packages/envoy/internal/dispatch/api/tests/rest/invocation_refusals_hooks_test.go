@@ -3,6 +3,8 @@
 package rest_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +42,18 @@ func invocationSender(t *testing.T, handler http.Handler, invocation string) fun
 	}
 }
 
+type unansweredStops struct {
+	*agentstream.Memory
+	err error
+}
+
+func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.Memory.Interrupt(send, reply, session, turn)
+}
+
 func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {
 	t.Helper()
 	named := map[string]string{}
@@ -56,7 +70,7 @@ func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]st
 func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 	t.Parallel()
 	secrets := apitest.NewTourSecretsBroker(t)
-	stream := agentstream.NewMemory()
+	stream := &unansweredStops{Memory: agentstream.NewMemory()}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: secrets.Server.URL, AgentStream: stream})
 	send := invocationSender(t, handler, "outside-effects")
 	looksUp := func(id string) {
@@ -97,17 +111,23 @@ func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 	}
 	for _, stop := range []struct {
 		name, frame string
+		err         error
 		status      int
 	}{
-		{"stop", `{"v":1,"outcome":"stopped","withdrawn":[]}`, http.StatusOK},
-		{"stop-of-nothing", `{"v":1,"outcome":"nothing_to_stop"}`, http.StatusOK},
-		{"stop-unreadable", `{}`, http.StatusConflict},
+		{"stop", `{"v":1,"outcome":"stopped","withdrawn":[]}`, nil, http.StatusOK},
+		{"stop-of-nothing", `{"v":1,"outcome":"nothing_to_stop"}`, nil, http.StatusOK},
+		{"stop-unanswered", "", agentstream.ErrNoAnswer, http.StatusConflict},
+		{"stop-unreadable", `{}`, nil, http.StatusConflict},
+		{"stop-nobody-hears", "", agentstream.ErrNoResponder, http.StatusConflict},
 	} {
+		stream.err = stop.err
 		stream.SetInterrupt(apitest.InterruptTestSession, agentstream.Frame(stop.frame))
 		if response := send(http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, stop.name); response.Code != stop.status {
 			t.Fatalf("%s: %d %s, want %d", stop.name, response.Code, response.Body, stop.status)
 		}
-		taken = append(taken, stop.name)
+		if !errors.Is(stop.err, agentstream.ErrNoResponder) {
+			taken = append(taken, stop.name)
+		}
 	}
 
 	refused := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "refused")
@@ -199,6 +219,44 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	free()
 	apitest.AwaitResponse(t, first)
 	requireStep("the held revoke was repeated", "held", api.InvocationStateAnsweredForTest, http.StatusNoContent)
+}
+
+func TestAStopThatCommittedAndLostItsAnswerReadsAsCommitted(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
+		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
+	})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: listener.Url})
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+	send := invocationSender(t, handler, "committed-stop")
+	stop := func() *httptest.ResponseRecorder {
+		return send(http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, "stop")
+	}
+	apitest.SeedExec(t, database, "lose the stop's answer", `
+		create function lose_answer() returns trigger language plpgsql as 'begin return null; end';
+		create trigger lose_answers before update on request_keys for each row
+			when (new.status is not null) execute function lose_answer()`)
+	if response := stop(); response.Code != http.StatusOK {
+		t.Fatalf("the stop: %d %s, want 200", response.Code, response.Body)
+	}
+	apitest.SeedExec(t, database, "keep answers again and lapse the stop's lease", `
+		drop trigger lose_answers on request_keys;
+		update request_keys set leased_at = now() - interval '1 hour' where status is null`)
+
+	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
+	read := send(http.MethodGet, "/me/invocations/committed-stop", nil, "")
+	for where, response := range map[string]*httptest.ResponseRecorder{"a later refusal": later, "the invocation's read": read} {
+		if found, want := stepsNamed(t, response)["stop"], api.InvocationStateCommittedForTest+" 0"; found != want {
+			t.Errorf("%s shows the stop as %q, want %q: %s", where, found, want, response.Body)
+		}
+	}
+	if again := stop(); again.Code != http.StatusConflict || apitest.RefusalCode(again.Body.Bytes()) != apicode.KeyCommitted.Name() {
+		t.Errorf("the stop sent again: %d %s, want 409 %s", again.Code, again.Body, apicode.KeyCommitted.Name())
+	}
+	if asked := stream.Interrupts(apitest.InterruptTestSession); len(asked) != 1 {
+		t.Errorf("the session was asked to stop %q, want one request", asked)
+	}
 }
 
 func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {

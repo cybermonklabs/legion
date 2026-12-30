@@ -113,6 +113,8 @@ func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { re
 
 const InvocationStateAnsweredForTest = invocationStateAnswered
 
+const InvocationStateCommittedForTest = invocationStateCommitted
+
 const InvocationStateInFlightForTest = invocationStateInFlight
 
 const InvocationStateRecoveredForTest = invocationStateRecovered
