@@ -195,7 +195,7 @@ func TestAFactThatSeldomMovesAStepAsksNoAgentForItsCalls(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
-	seedPR(t, pool, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
+	seedPR(t, pool, record.PullRequest{Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 		HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
 	implementer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleImplementer, "")
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -209,20 +209,20 @@ func TestAFactThatSeldomMovesAStepAsksNoAgentForItsCalls(t *testing.T) {
 		return asked
 	}
 	for _, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "acme/widgets", Number: 42},
-		intake.PullRequestMerged{Repo: "acme/widgets", Number: 42},
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42},
+		intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42},
 	} {
 		if asked := asks(fact); !slices.Contains(asked, implementer) {
 			t.Errorf("%T of LEGION-208's pull request asks %v for their calls, want %s among them", fact, asked, implementer)
 		}
 	}
 	for _, fact := range []intake.Fact{
-		intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head"},
-		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, HeadSHA: "next"},
-		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, HeadSHA: "head", BaseOnly: true},
-		intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"},
-		intake.PullRequestDraft{Repo: "acme/widgets", Number: 42, HeadSHA: "head"},
-		intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-208", After: "next"},
+		intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head"},
+		intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, HeadSHA: "next"},
+		intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", BaseOnly: true},
+		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"},
+		intake.PullRequestDraft{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head"},
+		intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", After: "next"},
 	} {
 		if asked := asks(fact); len(asked) != 0 {
 			t.Errorf("%T of LEGION-208's pull request asks %v for their calls, want none", fact, asked)
