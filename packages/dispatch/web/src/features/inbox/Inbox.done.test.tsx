@@ -15,6 +15,8 @@ import {
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { dismissedThreadsQuery, myAnswersQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
   Ask,
@@ -40,7 +42,7 @@ import {
   SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
-import { installInboxApiMocks, selectWords } from "./inbox-fixture";
+import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
 import {
   address,
   inPhoneLayoutByDefault,
@@ -1047,6 +1049,131 @@ test("a refused read of the Agree marks offers Retry, which reads the marks agai
     unmount();
   }
 });
+
+function donePages(list: "answers" | "dismissed threads") {
+  const state: { first: "down" | "loads" | Promise<void> } = { first: "loads" };
+  const firstRead = async () => {
+    if (state.first === "down") throw new ApiError(503, { error: "Dispatch is down" });
+    if (state.first !== "loads") await state.first;
+  };
+  const minute = (index: number) => String(59 - index).padStart(2, "0");
+  const answers = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${minute(index)}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const lastAnswer = answerEntry({
+    ask_id: "ask-last",
+    at: "2026-10-07T00:00:00Z",
+    event_id: 2000,
+  });
+  const otherAnswer = answerEntry({ ask_id: "ask-other", at: "2026-10-09T00:00:00Z" });
+  const threads = Array.from({ length: 50 }, (_, index) =>
+    replyRow(`c${index}`, { dismissed_at: `2026-10-08T03:${minute(index)}:00Z` })
+  );
+  restores.push(mockCommentThreadReads([]));
+  const lastThread = replyRow("c-last", { dismissed_at: "2026-10-07T00:00:00Z" });
+  doneReads({ answers: () => answersPage([]) }).mockImplementation(async ({ offset }) => {
+    if (list !== "answers") return answersPage([otherAnswer]);
+    if (offset === 50) return answersPage([lastAnswer], 51, 50);
+    await firstRead();
+    return answersPage(answers, 51, 0);
+  });
+  spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+    if (list === "answers") {
+      return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
+    }
+    if (input?.cursor === "next") return dismissedPage([lastThread]);
+    await firstRead();
+    return { ...dismissedPage(threads), next_cursor: "next" };
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  return {
+    line: () =>
+      document.querySelector<HTMLElement>(
+        list === "answers" ? "[data-done-answers-failed]" : "[data-done-dismissed-failed]"
+      ),
+    listed: () =>
+      document.querySelector("[data-inbox-row][aria-setsize]")?.getAttribute("aria-setsize"),
+    otherRow: list === "answers" ? "reply:other" : "ask-other",
+    queryKey: (list === "answers" ? myAnswersQuery() : dismissedThreadsQuery()).queryKey,
+    state,
+  };
+}
+
+function appClient(): DispatchQueryClient {
+  return new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+}
+
+test.each(["answers", "dismissed threads"] as const)(
+  "a failed refresh of the %s in Done keeps its line and Retry when Show more brings the next page, until the list is read again",
+  async (list) => {
+    const user = userEvent.setup();
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    const client = appClient();
+    const { unmount } = renderInbox("/?show=done", { client });
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      expect(pages.line()).toBeNull();
+      pages.state.first = "down";
+      await act(() => client.invalidateQueries({ queryKey: pages.queryKey }));
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+
+      await user.click(screen.getByRole("button", { name: "Show more" }));
+      await waitFor(() => expect(pages.listed()).toBe("52"));
+      await afterFrameAndTasks();
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+
+      pages.state.first = "loads";
+      await user.click(within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(pages.line()).toBeNull());
+      expect(pages.listed()).toBe("52");
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(["answers", "dismissed threads"] as const)(
+  "Retry of the %s that Done could not load keeps the line and the other rows, and is held until the read answers",
+  async (list) => {
+    const user = userEvent.setup();
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    pages.state.first = "down";
+    const { unmount } = renderInbox("/?show=done", { client: appClient() });
+    try {
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      await waitFor(() => expect(rowIds()).toEqual([pages.otherRow]));
+      const out = Promise.withResolvers<void>();
+      pages.state.first = out.promise;
+      const retry = within(pages.line() as HTMLElement).getByRole("button", { name: "Retry" });
+      await user.click(retry);
+      await afterFrameAndTasks();
+      expect(pages.line()).toHaveTextContent("Dispatch is down");
+      expect(rowIds()).toEqual([pages.otherRow]);
+      expect(retry).toBeInTheDocument();
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+
+      await act(async () => out.resolve());
+      await waitFor(() => expect(pages.line()).toBeNull());
+      expect(pages.listed()).toBe("51");
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
 
 test("Done narrowed to another person waits for the answers read before it says that nothing matches", async () => {
   const answers = Promise.withResolvers<MyAnswersResponse>();
