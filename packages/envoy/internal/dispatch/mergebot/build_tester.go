@@ -626,6 +626,13 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	if read.Failures.hasFailureRecords() {
 		base = t.buildBaseFiles(ctx, s)
 	}
+	if len(base) == 0 && t.PredecessorRunAt != nil {
+		if p, _ := t.PredecessorRunAt(ctx, s); p.Run.valid() {
+			if ev, _ := t.Journal.BuildEvents(ctx, s.Repo, p.Run.Staging, p.Run.Push); !slices.ContainsFunc(ev, func(e BuildEvent) bool { return e.Kind == BuildResult }) {
+				return Cause{}, errors.New("waiting for the base run to end")
+			}
+		}
+	}
 	cause := read.Failures.StagingCause(changes, base)
 	cause.Complete = cause.Complete && read.MissingTestOutput == ""
 	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
