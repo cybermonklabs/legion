@@ -266,6 +266,26 @@ func TestSessionClientUsesTheRuntimeTokenFileForItsOwnSession(t *testing.T) {
 	}
 }
 
+func TestSessionClientRejectsAHolderKeyWithoutReadScope(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, acceptSessionTrade)
+	cfg := Config{
+		BrokerURL: broker.Address(), Key: testKey(t), HolderKey: testKey(t),
+		Subject: &scriptedSource{token: "fixture.subject", tokenType: oauthwire.SubjectTokenTypePerson}, HTTP: ownHTTPClient(t),
+		Scope: "read",
+	}
+	if _, err := New(cfg); err != nil {
+		t.Fatalf("a read trade with a holder key was refused: %v", err)
+	}
+	cfg.Scope = ""
+	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "scope read") {
+		t.Fatalf("an ordinary trade with a holder key gave %v, want a refusal naming the read scope", err)
+	}
+	if len(broker.Requests()) != 0 {
+		t.Fatal("a holder-key configuration reached the broker during validation")
+	}
+}
+
 func TestSessionClientRunsTheTradeInsideSpend(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

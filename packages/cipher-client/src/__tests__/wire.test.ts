@@ -305,6 +305,7 @@ function checkRequest(exchange: CorpusExchange, brokerUrl: string, request: Stub
   }
   checkProof(exchange, brokerUrl + TOKEN_PATH, request);
   if (exchange.holder_proof === true) {
+    expect(request.holderProof.split(".")).toHaveLength(3);
     const proofHeader = part(request.holderProof, 0);
     const proofClaims = part(request.holderProof, 1);
     checkProof(exchange, brokerUrl + TOKEN_PATH, { ...request, proofHeader, proofClaims });

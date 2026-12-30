@@ -84,7 +84,7 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 				return exchange.Answer.Status, exchange.Answer.Body
 			})
-			client, err := New(Config{
+			cfg := Config{
 				BrokerURL:            broker.Address(),
 				Key:                  testKey(t),
 				Subject:              corpusSource(t, exchange.Subject),
@@ -97,7 +97,11 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 				ApproveRequest:       exchange.Form[oauthwire.FormApprove] == "true",
 				Paths:                strings.Fields(exchange.Form["envoy_paths"]),
 				Replaces:             strings.Fields(exchange.Form["envoy_replaces"]),
-			})
+			}
+			if exchange.HolderProof {
+				cfg.HolderKey = testKey(t)
+			}
+			client, err := New(cfg)
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}

@@ -231,8 +231,18 @@ func TestSessionClientRequiresTheLauncherToFinishEnrolling(t *testing.T) {
 			t.Fatal(err)
 		}
 		env["AGENT_SECRETS_ENROLL_WAIT"] = "1s"
+		stop, done := make(chan struct{}), make(chan struct{})
+		defer func() {
+			close(stop)
+			<-done
+		}()
 		go func() {
-			time.Sleep(150 * time.Millisecond)
+			defer close(done)
+			select {
+			case <-stop:
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
 			if err := os.WriteFile(filepath.Join(dir, "enrollment"), []byte("fixture-enrollment\n"), 0o600); err != nil {
 				t.Error(err)
 			}

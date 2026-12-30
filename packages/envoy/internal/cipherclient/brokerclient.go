@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ctxlock"
+	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -202,6 +205,7 @@ type outageGate struct {
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
+	HolderKey            *ecdsa.PrivateKey
 	Subject              Source
 	Actor                Source
 	Session              string
@@ -222,6 +226,7 @@ type Config struct {
 type Client struct {
 	brokerURL            cipheraddr.Address
 	key                  *ecdsa.PrivateKey
+	holderKey            *ecdsa.PrivateKey
 	subject              Source
 	actor                Source
 	session              string
@@ -261,6 +266,8 @@ func New(cfg Config) (*Client, error) {
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
 		return nil, errors.New("brokerclient: no subject token source: nothing names the identity to trade")
+	case cfg.HolderKey != nil && !asksForRead(cfg.Scope):
+		return nil, errors.New("brokerclient: the DPoP-Holder proof binds a read token to its holder's key; ask for the scope read, or send no holder key")
 	}
 	if oauthwire.ValidProjects(cfg.Projects) != nil {
 		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
@@ -269,6 +276,7 @@ func New(cfg Config) (*Client, error) {
 		wake:                 make(chan struct{}, 1),
 		brokerURL:            brokerURL,
 		key:                  cfg.Key,
+		holderKey:            cfg.HolderKey,
 		subject:              cfg.Subject,
 		actor:                cfg.Actor,
 		session:              cfg.Session,
@@ -307,7 +315,13 @@ func NewWithTimeouts(cfg Config, timeouts clock.Timeouts) (*Client, error) {
 	return client, nil
 }
 
-func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
+// Key returns the key that proves possession of the exchanged token.
+func (c *Client) Key() *ecdsa.PrivateKey {
+	if c.holderKey != nil {
+		return c.holderKey
+	}
+	return c.key
+}
 
 func (c *Client) Now() time.Time { return c.now() }
 
@@ -653,10 +667,43 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 }
 
 func (c *Client) trade(ctx context.Context) (*Token, error) {
+	if login, ok := c.subject.(*DeviceLoginIdentity); ok {
+		want, err := login.Thumbprint()
+		if err != nil {
+			return nil, err
+		}
+		got, err := proof.Thumbprint(&c.key.PublicKey)
+		if err != nil || got != want {
+			return nil, errors.New("brokerclient: a device login trade must be proved with the device login's own DPoP key")
+		}
+	}
+	if subject, ok := c.subject.(Spender); ok {
+		var leastLife time.Duration
+		if asksForRead(c.scope) {
+			leastLife = readTradeSubjectLife
+		}
+		var token *Token
+		if err := subject.Spend(ctx, leastLife, func(raw, kind string) error {
+			var err error
+			token, err = c.exchange(ctx, raw, kind)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		return token, nil
+	}
 	subject, subjectType, err := c.subject.Token(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return c.exchange(ctx, subject, subjectType)
+}
+
+func asksForRead(scope string) bool {
+	return slices.Contains(strings.Fields(scope), oauthwire.ScopeRead)
+}
+
+func (c *Client) exchange(ctx context.Context, subject, subjectType string) (*Token, error) {
 	form := url.Values{
 		"grant_type":         {GrantTypeTokenExchange},
 		"client_id":          {oauthwire.ExchangeClientID},
@@ -769,7 +816,11 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	proofed := redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout})
+	tradeProof := &dpopTransport{key: c.key, base: base}
+	if c.holderKey != nil && asksForRead(form.Get("scope")) {
+		tradeProof.base = holderProofTransport{key: c.holderKey, trade: tradeProof, base: base}
+	}
+	proofed := redirects.Refused(&http.Client{Transport: tradeProof, Timeout: c.http.Timeout})
 	resp, err := proofed.Do(req)
 	if err != nil {
 		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
@@ -800,6 +851,30 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(redact.Code(said)), withCode(sentence, said)}
 	}
 	return body, shown, nil
+}
+
+type holderProofTransport struct {
+	key   *ecdsa.PrivateKey
+	trade *dpopTransport
+	base  http.RoundTripper
+}
+
+func (h holderProofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	h.trade.mu.Lock()
+	nonce := h.trade.nonce
+	h.trade.mu.Unlock()
+	target := *req.URL
+	target.User, target.RawQuery, target.Fragment = nil, "", ""
+	compact, err := dpopproof.Sign(h.key, req.Method, target.String(), nonce, "")
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("sign the DPoP-Holder proof: %w", err)
+	}
+	signed := req.Clone(req.Context())
+	signed.Header.Set(oauthwire.HeaderDPoPHolder, compact)
+	return h.base.RoundTrip(signed)
 }
 
 func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer, said string) *UnavailableError {
