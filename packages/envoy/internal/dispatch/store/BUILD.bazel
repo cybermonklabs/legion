@@ -37,6 +37,12 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
 
+# keep
+_FUNCTION_LIST = [
+    "TestTheFunctionListIsTheMigratedDatabases",
+    "TestTheMigrationsFunctionListIsTheMigrations",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -83,7 +89,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _FUNCTION_LIST + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -225,6 +231,22 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "store_function_list_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_FUNCTION_LIST),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
 [
     go_test_part(
         name = name,
@@ -275,7 +297,6 @@ filegroup(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
