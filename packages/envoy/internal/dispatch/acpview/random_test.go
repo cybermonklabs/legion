@@ -66,7 +66,11 @@ func anyConversation(seed uint64, turns, steps int) []string {
 				}
 			}
 		}
-		add(turnEnded(turn, []string{"end_turn", "cancelled"}[random.IntN(2)]))
+		last := id("p")
+		add(person(last, words(3000)), turnEnded(turn, []string{"end_turn", "cancelled"}[random.IntN(2)]))
+		if random.IntN(2) == 0 {
+			add(turnStarted(id("t")), person(id("p"), words(100)), fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":"dropped"}`, last))
+		}
 	}
 	return lines
 }
@@ -81,9 +85,10 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			source.rows = 3
 			viewer := watch(t, source)
 			live := newScreen(t).apply(viewer.replay().Frames)
-			view := source.view(dispatchSession)
+			view, loaded := source.view(dispatchSession), seed%2 == 1
 			for i, line := range append(anyConversation(seed, 3, 60), person("last", "Good.")) {
-				if seed%2 == 1 && i < 100 {
+				loaded = loaded && i < 100 && !strings.Contains(line, "_message_state")
+				if loaded {
 					l.load(line)
 				} else {
 					l.say(programSession, line)
@@ -113,7 +118,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	l.say(programSession, lines...)
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 10
-	c, err := source.join(t.Context(), dispatchSession, func(line) {})
+	c, err := source.join(t.Context(), dispatchSession, "", func(line) {})
 	if err != nil {
 		t.Fatal(err)
 	}
