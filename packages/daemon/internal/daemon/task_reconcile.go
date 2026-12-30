@@ -194,6 +194,12 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
+	if hint.Event > 0 && hint.Revision > 0 && hint.Kind != intake.StopReachedEventType && snapshot.Project == q.work.dispatchProject &&
+		q.work.dispatch != nil {
+		if err := q.requireStoredEvent(ctx, hint); err != nil {
+			return err
+		}
+	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
@@ -329,6 +335,29 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		return errors.Join(err, foldErr)
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
+}
+
+func (q *taskIssueQueue) requireStoredEvent(ctx context.Context, hint intake.IssueHint) error {
+	raw, found, err := q.work.dispatch.IssueEvent(ctx, hint.Issue, hint.Event)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: Dispatch answered [] for event %d of %s, whose revision %d it has reached", intake.ErrDispatchEventNotStored,
+			hint.Event, hint.Issue, hint.Revision)
+	}
+	var stored struct {
+		Seq  int64  `json:"seq"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return fmt.Errorf("decode Dispatch event %d of %s: %w", hint.Event, hint.Issue, err)
+	}
+	if stored.Seq != hint.Revision || stored.Type != hint.Kind {
+		return fmt.Errorf("%w: Dispatch stores event %d of %s as %s at revision %d, not %s at revision %d", intake.ErrDispatchEventNotStored,
+			hint.Event, hint.Issue, stored.Type, stored.Seq, hint.Kind, hint.Revision)
+	}
+	return nil
 }
 
 func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, ancestor string) error {

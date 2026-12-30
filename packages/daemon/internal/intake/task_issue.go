@@ -1042,10 +1042,13 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
+		if errors.Is(err, ErrDispatchEventNotStored) {
+			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
+				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", err.Error())
+		} else if err != nil {
 			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
-			c.returnDispatchMessage(message, metadata)
+			c.nakDispatchMessage(message, metadata, nakDelay(metadata.NumDelivered, c.spec))
 			return
 		}
 		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
@@ -1058,8 +1061,16 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	return true
 }
 
+// ErrDispatchEventNotStored marks a notification whose event Dispatch does not store at the revision the
+// notification names, although Dispatch has reached that revision: the issue worker drops it unapplied.
+var ErrDispatchEventNotStored = errors.New("the notification names an event that Dispatch does not store at its revision")
+
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {
+	c.nakDispatchMessage(message, metadata, c.spec.NakDelay)
+}
+
+func (c *Consumers) nakDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, delay time.Duration) {
+	if err := message.NakWithDelay(delay); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
