@@ -8,7 +8,9 @@ import (
 )
 
 // Transfer is a session's record of its last move between the two paths. A record in
-// TransferUnknown holds its session alone.
+// TransferUnknown holds its session alone. Delete permits the listener to delete the session's old
+// consumer. From then on the move goes only forward, so Delete stands at TransferStepDelete and at no
+// other step, and beside no request to SideLegacy.
 type Transfer struct {
 	State      TransferState
 	SessionID  string
@@ -228,6 +230,12 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 			t.Request = &TransferRequest{To: oneOf(request, "to", sides), After: request.matching("after", ValidLink, linkForm)}
 		}
 		t.PathLink = r.matching("path_link", ValidLink, linkForm)
+		if t.Delete != (t.Step == TransferStepDelete) {
+			r.fail("delete and the step delete come together")
+		}
+		if t.Delete && t.Request != nil && t.Request.To == SideLegacy {
+			r.fail("delete beside a request to the old side")
+		}
 	}
 	return t
 }
