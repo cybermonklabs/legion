@@ -160,7 +160,7 @@ type heldFate struct {
 
 func newTaskFront(r *busRig) *taskFront {
 	f := &taskFront{r: r, issues: map[string]*treeIssue{}, bindings: map[string][]report.Binding{},
-		answered: map[string]treeClose{}, reads: map[string]int{}, refusesOpenChildren: true, afterClose: map[string]func(){},
+		answered: map[string]treeClose{}, reads: map[string]int{}, refusesOpenChildren: false, afterClose: map[string]func(){},
 		staleRows: map[string]map[string]any{}, holding: map[string]bool{}, relays: map[int64]int64{}}
 	cutoverBoard(r, f.serve)
 	return f
