@@ -249,15 +249,20 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
 		return node, true, err
 	}
-	block, held, err := s.OwedVersionTexts.Block(ctx, pool, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
 	if !held {
 		return model.GraphNode{}, false, BlockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
-	err = refs.KeepUnchangedVersion(ctx, pool, &node, block)
+	node.Text = text
+	err = refs.KeepUnchangedVersion(ctx, pool, &node)
 	return node, true, err
+}
+
+func (s *Server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
+	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
 }
 
 func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {

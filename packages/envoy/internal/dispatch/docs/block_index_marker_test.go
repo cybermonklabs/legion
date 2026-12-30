@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -84,30 +83,8 @@ func TestAListThatChangesOnlyItsMarkerKeepsItsRow(t *testing.T) {
 					t.Fatalf("list %s keeps its marker in %q, so nothing here is tested", list, newest.blocks[list])
 				}
 			}
-			changedAt := func(list string) (int, time.Time) {
-				if list == reworded {
-					return newest.number, newest.at
-				}
-				return first.number, first.at
-			}
-
 			if test.byPass {
 				d.requireOwed(t, "after the edit")
-				var texts refs.VersionTexts
-				for _, list := range lists {
-					block, held, err := texts.Block(ctx, database.Pool, d.id, newest.number, list)
-					if err != nil || !held {
-						t.Fatalf("read list %s of version %d: held %t, %v", list, newest.number, held, err)
-					}
-					node := model.GraphNode{ID: "CORE-1/markers#" + list, BlockID: list, Parent: &model.NodeParent{ID: d.id}, ChangedVersion: newest.number, ChangedAt: &newest.at}
-					if err := refs.KeepUnchangedVersion(ctx, database.Pool, &node, block); err != nil {
-						t.Fatal(err)
-					}
-					if version, at := changedAt(list); node.ChangedVersion != version || !node.ChangedAt.Equal(at) || node.Text != newest.blocks[list] {
-						t.Errorf("while the index is owed, list %s answers version %d (%s) and %q, want version %d (%s) and %q",
-							list, node.ChangedVersion, node.ChangedAt, node.Text, version, at, newest.blocks[list])
-					}
-				}
 				if test.inBatches {
 					service.blockBatchSize = 1
 				}

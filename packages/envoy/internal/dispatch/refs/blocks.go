@@ -754,10 +754,10 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as
-// OwedBlockNode built it, its whole text at the owed version, which block is, and the
+// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
 // last change the block-index reconciliation records for it when it indexes that version, by
 // the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
-// block (document_blocks) whose text_sha256 is that text's (HoldsBlockText), the block answers
+// block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
 // the row's changed version, that change's time and that version's authors, and belongs to its
 // document at that version; a block the index holds no row of, or one whose text the owed version
 // moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
@@ -765,8 +765,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 // reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
 // read makes neither, so such a block answers the owed version while the index is owed.
 // Authors that do not decode (storedActors) fail.
-func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode, block VersionBlock) error {
-	node.Text = block.Text()
+func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
 	var sum string
 	var changed int
 	var changedAt time.Time
@@ -782,7 +781,7 @@ func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.Grap
 	if err != nil {
 		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
 	}
-	if !HoldsBlockText(sum, block.markdown, block.at) {
+	if sum != BlockTextSum(node.Text) {
 		return nil
 	}
 	changers, err := storedActors(authors)
