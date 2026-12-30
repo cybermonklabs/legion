@@ -509,6 +509,7 @@ func (s *server) agentMarkAnswerVisible(r *http.Request, held heldRequestKey) (h
 	}
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "messages", "m", store.RowSecurityViewer{
 		Projects: "(select public.dispatch_viewer_projects())", Open: "(select public.dispatch_viewer_open())", Parties: "(select public.dispatch_viewer_parties())",
+		Marks: "(select public.dispatch_viewer_marks())",
 	})
 	if err != nil {
 		return true, false, err

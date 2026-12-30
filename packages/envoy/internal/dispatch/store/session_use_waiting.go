@@ -153,12 +153,14 @@ var sessionUseKeyColumns = map[string][]string{
 	"going_request_posts":           nil,
 	"going_run_events":              {"run_id", "sequence"},
 	"graph_nodes":                   {"kind", "id"},
+	"graph_tuples":                  {"seq"},
 	"message_deliveries":            {"message_id", "attempt"},
 	"outbox_role_undelivered_notes": {"event_id", "role"},
 	"request_keys":                  {"login", "idempotency_key"},
 	"search_text_versions":          {"kind", "id", "event_seq"},
 	"session_titles":                {"session_id"},
 	"user_document_reads":           {"login", "artifact_id"},
+	"workflow_tuples":               {"seq"},
 }
 
 func sessionUseRowKeys(name string) []string {
@@ -168,7 +170,13 @@ func sessionUseRowKeys(name string) []string {
 	return []string{"id"}
 }
 
-func sessionUseRowKeySQL(name, alias string) string { return sessionUseKeySQL(sessionUseRowKeys(name), alias) }
+var sessionUseQueuedTables = sync.OnceValue(func() []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(RowSecurityClasses)), func(name string) bool { return !RowSecurityClasses.boundsPropagation(name) })
+})
+
+func sessionUseRowKeySQL(name, alias string) string {
+	return sessionUseKeySQL(sessionUseRowKeys(name), alias)
+}
 
 func sessionUseKeySQL(keys []string, alias string) string {
 	parts := make([]string, len(keys))
@@ -268,7 +276,7 @@ func (s *Store) passSessionUseWaiting(ctx context.Context, brokerConfigured bool
 			return rewritten, err
 		}
 		after = sessions[len(sessions)-1]
-		if _, err := s.stepSessionUse(ctx, func(tx pgx.Tx) (int, error) { return 0, enterWaitingSessions(ctx, tx, sessions) }); err != nil {
+		if _, err := s.stepSessionUse(ctx, func(tx pgx.Tx) (int, error) { return enterWaitingSessions(ctx, tx, sessions) }); err != nil {
 			return rewritten, err
 		}
 		for range sessionUseWaitingSteps {
@@ -318,24 +326,28 @@ func (s *Store) waitingSessions(ctx context.Context, after string) ([]string, er
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// enterWaitingSessions records each of sessions, and each session whose transcript one of them took, that the evidence
-// does not name yet. An entry can name a session before anything else does.
-func enterWaitingSessions(ctx context.Context, tx pgx.Tx, sessions []string) error {
+// An entry can name a session before anything else does, and public.session_use_facts decides nothing about a session while
+// one that it reaches has no record.
+func enterWaitingSessions(ctx context.Context, tx pgx.Tx, sessions []string) (int, error) {
 	var missing []string
-	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct named.session), '{}') from (
-			select unnest($1::text[]) as session
-			union all select unnest(held.source_sessions) from public.session_use_sessions held where held.session_id = any($1::text[])
-		) named where named.session <> '' and not exists (select from public.session_use_sessions held where held.session_id = named.session)`,
+	if err := tx.QueryRow(ctx, `with recursive reached(session) as (
+			select unnest($1::text[])
+			union
+			select source.session from reached join public.session_use_sessions held on held.session_id = reached.session
+				cross join lateral unnest(held.source_sessions) source(session)
+		)
+		select coalesce(array_agg(reached.session), '{}') from reached where reached.session <> ''
+			and not exists (select from public.session_use_sessions held where held.session_id = reached.session)`,
 		sessions).Scan(&missing); err != nil {
-		return fmt.Errorf("read the waiting sessions that no evidence names: %w", err)
+		return 0, fmt.Errorf("read the waiting sessions that no evidence names: %w", err)
 	}
 	if len(missing) == 0 {
-		return nil
+		return 0, nil
 	}
 	if err := lockSessionUseState(ctx, tx); err != nil {
-		return err
+		return 0, err
 	}
-	return enterEvidenceSessions(ctx, tx, canonicalEvidenceStrings(missing))
+	return len(missing), enterEvidenceSessions(ctx, tx, canonicalEvidenceStrings(missing))
 }
 
 type sessionUseLine struct {

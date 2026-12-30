@@ -589,7 +589,7 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 
 func (s *server) keyedCopyReadable(ctx context.Context, held heldRequestKey, viewer model.Viewer) (bool, error) {
 	predicate, err := store.RowSecuritySourcePredicate(store.RowSecurityClasses, "request_keys", "k", store.RowSecurityViewer{
-		Projects: access.ViewerProjects("$3"), Open: "$4", Parties: "$5",
+		Projects: access.ViewerProjects("$3"), Open: "$4", Parties: "$5", Marks: access.ViewerMarks("$3"),
 	})
 	if err != nil {
 		return false, err

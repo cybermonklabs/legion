@@ -465,6 +465,10 @@ revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert on public.%s for each row execute function public.%s_row_security_propagate();
 `, parent, planCache, inserted.String(), parent, parent, parent), nil
 	}
+	bound := ""
+	if l.boundsPropagation(parent) {
+		bound = leaveToQueueSQL(parent, slices.DeleteFunc(slices.Clone(steps), func(step propagationStep) bool { return !passesUpdates(step) }))
+	}
 	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 declare started text[];%s
@@ -479,7 +483,7 @@ end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, declarations, inserted.String(), changedColumns(passed), parent, marks, updated.String(), parent, parent, parent), nil
+`, parent, planCache, declarations, inserted.String(), changedColumns(passed), parent, bound+marks, updated.String(), parent, parent, parent), nil
 }
 
 func sessionTuplesPrepareSQL() string {

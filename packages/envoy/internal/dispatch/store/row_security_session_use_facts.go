@@ -246,7 +246,7 @@ begin
     from jsonb_to_recordset(origins) given(entry text, session text, written_at timestamptz, kind text, writer text)
     union all
     select entry_name, line.key, 'lost', null, null::timestamptz, true from jsonb_each(waiting) line
-    where not written and not exists(select from jsonb_array_elements(origins) given where given ->> 'session' = line.key)
+    where not rewritten and not exists(select from jsonb_array_elements(origins) given where given ->> 'session' = line.key)
   loop
     if origin.session is null or origin.session = '' or octet_length(origin.session) > {{longest}} then
       added := added || candidates;
@@ -256,7 +256,8 @@ begin
     if not written and walked is null and waited is null and waiting <> '{}'::jsonb then
       continue;
     end if;
-    if walked is not null and waited is not null and not written then
+    if waited is not null and not written and walked is not null
+      or waited = 'uses' and written and not rewritten and not repairing then
       cause := waited;
     else
       cause := public.session_use_waits(origin.session,
@@ -325,4 +326,4 @@ drop function public.session_use_writer(jsonb);
 drop function public.dispatch_viewer_marks();
 drop function public.session_use_unmarked(text[]);
 drop function public.session_use_undecided(text);
-`
+` + countReferencesAgainSQL

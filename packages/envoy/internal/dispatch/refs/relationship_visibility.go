@@ -10,6 +10,7 @@ func rowSecurity(table, alias string) string {
 		Projects: `(select public.dispatch_viewer_projects())`,
 		Open:     `(select public.dispatch_viewer_open())`,
 		Parties:  `(select public.dispatch_viewer_parties())`,
+		Marks:    `(select public.dispatch_viewer_marks())`,
 	})
 	if err != nil {
 		panic(err)

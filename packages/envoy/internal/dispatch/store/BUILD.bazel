@@ -93,6 +93,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/auth",
@@ -107,6 +108,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",

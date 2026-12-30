@@ -130,6 +130,13 @@ func (c *stampSourceCache) plainStampSQL() (string, error) {
 	if len(bySession) != 0 {
 		fmt.Fprintf(&sql, "  exit plain when %s;\n", anyOf(bySession))
 	}
+	if l.judgesSessionUse(name) {
+		origins, err := l.sessionOriginsOfRowSQL(name)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&sql, "  exit plain when public.session_use_judging() and exists (select from %s);\n", origins)
+	}
 	for _, source := range sources {
 		read, err := l.plainSourceSQL(source)
 		if err != nil {

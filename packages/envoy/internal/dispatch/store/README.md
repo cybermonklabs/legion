@@ -391,7 +391,8 @@ It refuses, and the server does not start, unless that role is `dispatch_app`, n
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
-Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+Each transaction carries the viewer in the six `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`dispatch.viewer_session_proven` says that the credential itself proves the session, which a personal token only names.
 `dispatch_viewer_projects()` answers the installed projects, and for an open viewer every project of the statement's snapshot while privacy is not active in it.
 That is the condition under which the server skips its own hidden-row checks (`access.SeesEveryRow`), so a project made after a request read its grants hides nothing from it.
 A policy or an owner-run function reads `dispatch_viewer_projects()` in a subquery, `project_key in (select unnest((select dispatch_viewer_projects())))`, which Postgres runs once for each place in a statement that reads the table, and keeps as a hash table.
@@ -456,7 +457,7 @@ A caller that holds a connection of either pool is refused one of the other.
 **Every repeatable-read request transaction resolves its viewer inside that snapshot.**
 `WithTransactionViewerSource` registers a callback that `BeginTx` invokes inside the opened repeatable-read transaction, before handing the transaction to the caller.
 The callback resolves authoritative grants on that transaction, restores `dispatch_app` and returns the transaction's fresh raw viewer and context (`TransactionContext`); any grant or setting error rolls back the transaction before `BeginTx` returns.
-`SetViewer` replaces all five `dispatch.viewer_*` settings on an already-open transaction without changing its role.
+`SetViewer` replaces all six `dispatch.viewer_*` settings on an already-open transaction without changing its role.
 Ordinary reads and repeatable-read content snapshots install raw viewer projects only.
 An existing project-listed write admitted by the project check retains its temporary listed-project hold inside its read-committed write transaction, not on standalone statements or content snapshots.
 So a check that such a write makes before that transaction reads `issues` inside a transaction of its own, which `readIssueWritePreflight` (`api/issue_patch_rank.go`) opens for most of them: a pooled statement would find no row in the held project, and the admitted write would answer as for a missing issue.
@@ -1188,6 +1189,35 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 Turning it on or off and a write that hides something wait for each other (`store.LockRestriction`), so none of them passes another that has not committed.
 That lock is the first one of its transaction, before the lock of any project.
+
+## Entries that wait for a session
+
+A row can hold words of a session: a message that it wrote, a file of its conversation, or a copy of either.
+Such a row takes the projects that the session had used by then as second projects, so a reader who misses one of them does not read it.
+Until every use of the session is known, the row holds a mark in place of those projects (`session_use_judged`, called by the row's stamp).
+Marks are elements of `target_project_keys` and `copied_project_keys`, and no project key can have their form:
+
+| Mark | The row waits for | Who reads it meanwhile |
+| --- | --- | --- |
+| `*session:<id>` | the uses of the session that wrote it, or whose conversation holds it | that session |
+| `*writer:session:<id>` | another session's uses, or only the origin of the one that wrote it | the session that wrote it |
+| `*writer:person:<login>` | a session's uses | the person who wrote it |
+| `*writer:system` | a session's uses | nobody by the mark |
+
+A reader of every project reads a marked row too.
+A session passes its marks only where the credential proves it (`dispatch.viewer_session_proven`): a personal token can name any session.
+`dispatch_viewer_marks()` builds them as elements of an array, since a session's name can hold the comma that joins `dispatch.viewer_sees`.
+A stamp writes marks only while row security is on and something is or can become private (`session_use_judging`).
+
+`session_use_waiting` holds a line for each row and session that it waits for, with the reason: `uses`, `old` or `origin`.
+Two writers stamp a row again without a request:
+
+- `StepSessionUseWork` walks the rows that a table held before a project's preparation. It gives each the project or a mark, and `ReadSessionUseMissing` says what the preparation still misses.
+- `Store.RunSessionUseWaitingInBackground` runs in each process whose roles include `worker`. Every five seconds it stamps the rows whose line the evidence now decides or gives another reason.
+
+Both leave the dependants of a row with more than 200 of them to `session_use_propagation`, which the job empties in batches, and no preparation is complete while a row stands there.
+A request never does: what it writes has its keys, and so have its dependants, when it commits.
+A line from before a restore closed its session (`session_use_closures`) is never decided, so its row stays hidden.
 
 ## Meaning vectors
 

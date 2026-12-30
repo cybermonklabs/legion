@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -345,8 +344,8 @@ func TestACrashedStepLeavesNeitherEntryNorCursor(t *testing.T) {
 
 func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
-	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('R', 'open work', 'alice')`)
+	database := openTestStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('P', 'work made private later', 'alice'), ('R', 'open work', 'alice')`)
 	plant(t, database, "issues", map[string]any{"key": "R-1", "project_key": "R"})
 	changeRow(t, database, `update row_security_switch set turned_on_at = $1::timestamptz, seen_at = null`, workActivation)
 
@@ -363,6 +362,8 @@ func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 	storeWorkMessage(t, database, 3, "never-used")
 	changeRow(t, database, `insert into messages (id, issue_key, author, body)
 		values ($1, 'R-1', '{"kind":"session","id":"timed"}', 'words')`, workMessage(4))
+	changeRow(t, database, `update projects set visibility = 'private', owner = 'alice' where key = 'P'`)
+	prepareWork(t, database, "P", 1)
 
 	outside := Viewer{Person: "dave", Open: true, Sees: []string{"R"}}
 	inside := Viewer{Person: "dave", Open: true, Sees: []string{"P", "R"}}
@@ -382,44 +383,42 @@ func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 	requireReads("after the sweep", inside, 1, 1, 1, 1)
 }
 
-func TestAnUnsealedSessionKeepsItsEntryWaiting(t *testing.T) {
-	t.Parallel()
-	database := openWorkStore(t, "P")
-	activateWorkRules(t, database)
-	endWorkTakeover(t, database, "20 minutes")
-	storeWorkMessage(t, database, 1, "unsealed")
-	work := openedWork("P")
-	work.brokerConfigured = true
-	if step := finishWork(t, database, work); step.Missing != SessionUseMissingDeciding || len(step.Unstorable) != 0 {
-		t.Fatalf("beside an unsealed session the work answers %+v, want %q", step, SessionUseMissingDeciding)
-	}
-	if marked := evidenceSQL(t, database, `select (done_at is not null)::text from session_use_work where source_table = 'messages'`); marked != "false" {
-		t.Errorf("messages is marked done = %s, want false", marked)
-	}
-	if sealed := evidenceSQL(t, database, `select broker_sealed::text from session_use_sessions where session_id = 'unsealed'`); sealed != "false" {
-		t.Errorf("the session is listed for the broker with sealed = %s, want false", sealed)
-	}
-
-	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{evidenceRow(10, oauthwire.SealedRecord, "unsealed")}, BrokerNewest: 10})
-	endWorkTakeover(t, database, "20 minutes")
-	if step := finishWork(t, database, work); step.Missing != SessionUseNothingMissing {
-		t.Errorf("once the broker sealed the session the work misses %q", step.Missing)
-	}
-	requireProtectedMessages(t, database, "P", "")
-}
-
 func TestAnEntryWithoutStorageIsNeverCountedAsDecided(t *testing.T) {
 	t.Parallel()
 	database := openWorkStore(t, "P")
 	changeRow(t, database, `insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'capture', 'capture', 'file', jsonb_build_object('kind', 'session', 'id', $1::text))`, workLateSession)
 	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P"))
-	work := openedWork("P")
-	if step := finishWork(t, database, work); step.Missing != SessionUseMissingDeciding || !slices.Contains(step.Unstorable, "artifacts") {
-		t.Errorf("the work answers %+v, want %q with artifacts unstorable", step, SessionUseMissingDeciding)
+	tables, err := sessionUseWorkTables()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if marked := evidenceSQL(t, database, `select (done_at is not null)::text from session_use_work where source_table = 'artifacts'`); marked != "false" {
-		t.Errorf("artifacts is marked done = %s, want false", marked)
+	table := tables["artifacts"]
+	for _, row := range []struct {
+		stores bool
+		want   sessionUseSwept
+		marked string
+	}{
+		{false, sessionUseSwept{unstorable: true}, "false"},
+		{true, sessionUseSwept{progressed: true}, "true"},
+	} {
+		table.stores = row.stores
+		work := openedWork("P")
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `insert into session_use_work (project_key, revision, source_table) values ('P', 1, 'artifacts') on conflict do nothing`); err != nil {
+				return err
+			}
+			swept, err := work.sweep(t.Context(), tx, table, sessionUseClaim{table: "artifacts", startedAt: time.Now()})
+			if swept != row.want {
+				t.Errorf("a pass over a table that stores=%t answers %+v, want %+v", row.stores, swept, row.want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if marked := evidenceSQL(t, database, `select (done_at is not null)::text from session_use_work where source_table = 'artifacts'`); marked != row.marked {
+			t.Errorf("after a pass over a table that stores=%t, artifacts is marked done = %s, want %s", row.stores, marked, row.marked)
+		}
 	}
 }
 

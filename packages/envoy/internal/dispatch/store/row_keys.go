@@ -579,14 +579,22 @@ func (l RowSecurityList) targetOfRow(name string, copying bool, markers []string
 		return "exists (select from " + targets + " and targets.project = '" + marker + "')"
 	}
 	if table.EachTarget {
-		if len(markers) != 0 {
-			marked := make([]string, len(markers))
-			for index, marker := range markers {
-				marked[index] = reaches(marker)
-			}
+		held := "array(select distinct targets.project from " + targets + " order by targets.project)"
+		if table.NeverUnfilled {
+			return held, nil
+		}
+		var marked []string
+		for _, marker := range markers {
+			marked = append(marked, reaches(marker))
+		}
+		if table.Undecided {
+			// Every full member reads a row whose targets are null.
+			marked = append(marked, "exists (select from "+targets+" and public.session_use_undecided(targets.project))")
+		}
+		if len(marked) != 0 {
 			pending = "(" + pending + ") and not (" + strings.Join(marked, " or ") + ")"
 		}
-		return "case when " + pending + " then null::text[] else array(select distinct targets.project from " + targets + " order by targets.project) end", nil
+		return "case when " + pending + " then null::text[] else " + held + " end", nil
 	}
 	first := ""
 	for _, marker := range markers {

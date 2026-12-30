@@ -334,7 +334,7 @@ func RecipientStoredHasProject(ctx context.Context, q store.Queryer, table, id s
 		return false, err
 	}
 	project := `item.` + class.KeyColumn() + ` is not null and item.` + class.KeyColumn() + ` <> ''`
-	if class.Class == store.RowSecurityLink {
+	if class.HasTargets() {
 		if class.EachTarget {
 			project += ` or exists(select from unnest(item.` + class.TargetColumn() + `) target where target is not null and target <> '')`
 		} else {

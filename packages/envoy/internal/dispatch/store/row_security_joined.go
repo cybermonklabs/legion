@@ -125,8 +125,12 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	if err != nil {
 		return nil, nil, err
 	}
+	origins, err := classes.sessionOriginFunctionsSQL()
+	if err != nil {
+		return nil, nil, err
+	}
 	var sql strings.Builder
-	sql.WriteString(keys + statements.Stamps)
+	sql.WriteString(keys + origins + statements.Stamps)
 	for _, render := range []func(RowSecurityList) (string, error){
 		rowSecurityGoingLocksSQL, RowSecurityTextSearchSQL, RowSecurityBlockAnchorSQL, RowSecurityStatusCommentsSQL, RowSecurityEventKeySQL,
 		RowSecurityKeyLookupSQL,

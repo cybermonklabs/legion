@@ -211,17 +211,19 @@ func TestASnapshotKeepsItsCoverageAndALaterSnapshotResolvesItAgain(t *testing.T)
 	laterCtx := withRequestViewer(t.Context(), caller)
 	later := beginEveryProjectSnapshot(t, laterCtx, rig.database.Pool)
 	if _, err := later.Exec(laterCtx, `select set_config('dispatch.viewer_sees', '*,STALE', true), set_config('dispatch.viewer_person', 'stale', true),
-		set_config('dispatch.viewer_session', 'stale', true), set_config('dispatch.viewer_project', 'STALE', true), set_config('dispatch.viewer_open', 'false', true)`); err != nil {
+		set_config('dispatch.viewer_session', 'stale', true), set_config('dispatch.viewer_project', 'STALE', true), set_config('dispatch.viewer_open', 'false', true),
+		set_config('dispatch.viewer_session_proven', 'true', true)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := snapshotViewerOf(laterCtx, later); err != nil {
 		t.Fatal(err)
 	}
 	if err := later.QueryRow(laterCtx, `select concat_ws('|', current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'),
-		current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'), current_setting('dispatch.viewer_open'))`).Scan(&settings); err != nil {
+		current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'), current_setting('dispatch.viewer_open'),
+		current_setting('dispatch.viewer_session_proven'))`).Scan(&settings); err != nil {
 		t.Fatal(err)
 	}
-	if want := uncovered + "|" + brokerTestPerson + "|||true"; settings != want {
+	if want := uncovered + "|" + brokerTestPerson + "|||true|false"; settings != want {
 		t.Errorf("refreshed settings = %q, want every stale one replaced: %q", settings, want)
 	}
 	requireEveryProjectRead(t, ctx, opened, "the first snapshot after the later ones", everyProjectSees, true)

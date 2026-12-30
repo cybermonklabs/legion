@@ -87,7 +87,9 @@ func (v RowSecurityViewer) seesDecidedProjects(keys string) string {
 		return v.whileAllPublic(keys) + keys + " <@ (" + projects + " || " + marks + ") or ('" + EveryProjectTarget + "' = any(" + projects +
 			") and public.session_use_unmarked(" + keys + ") <@ " + projects + ")"
 	}
-	held := func(keys string) string { return "(select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(" + keys + ") k)" }
+	held := func(keys string) string {
+		return "(select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(" + keys + ") k)"
+	}
 	return v.whileAllPublic(keys) + "(" + held(projects+" || "+marks) + " ?& " + keys + " and array_position(" + keys + ", null) is null) or ((select '" +
 		EveryProjectTarget + "' = any(" + projects + ")) and " + held(projects) + " ?& public.session_use_unmarked(" + keys + ") and array_position(" + keys + ", null) is null)"
 }
@@ -429,11 +431,11 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		fmt.Fprintf(&sql, "revoke select, insert, update, delete on %s from dispatch_app;\n", relation)
 	}
 	if name == "search_items" {
-		source, err := RowSecuritySourcePredicate(classes, name, "s", requestRowViewer)
+		policy, err := searchItemsPolicySQL(classes)
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&sql, "create or replace function public.dispatch_search_items_policy() returns text language sql immutable set search_path = pg_catalog, public, pg_temp as $policy$ select %s::text $policy$;\nrevoke all on function public.dispatch_search_items_policy() from public;\ngrant execute on function public.dispatch_search_items_policy() to dispatch_app;\n", "'"+strings.ReplaceAll(source, "'", "''")+"'")
+		sql.WriteString(policy)
 	}
 	if table.Retirable {
 		if table.PartitionOf == "" {
@@ -442,6 +444,14 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 		return fmt.Sprintf("do $retention$\nbegin\n  perform 'public.%s'::regclass;\n  if to_regclass('public.%s') is not null then\n    execute $policy$%s$policy$;\n  end if;\nend $retention$;\n", table.PartitionOf, name, sql.String()), nil
 	}
 	return sql.String(), nil
+}
+
+func searchItemsPolicySQL(classes RowSecurityList) (string, error) {
+	source, err := RowSecuritySourcePredicate(classes, "search_items", "s", requestRowViewer)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("create or replace function public.dispatch_search_items_policy() returns text language sql immutable set search_path = pg_catalog, public, pg_temp as $policy$ select %s::text $policy$;\nrevoke all on function public.dispatch_search_items_policy() from public;\ngrant execute on function public.dispatch_search_items_policy() to dispatch_app;\n", "'"+strings.ReplaceAll(source, "'", "''")+"'"), nil
 }
 
 // rowSecurityPartitionSQL protects a partition that a server makes. The policy's text takes its rights from RequestRole

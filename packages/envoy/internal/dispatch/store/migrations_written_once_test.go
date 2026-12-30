@@ -93,6 +93,13 @@ func writtenByMore(files map[string]string) map[string][]string {
 	return written
 }
 
+// decidesEveryRow says whether a migration writes the stamps that public.session_use_judged answers for. They need no
+// first form: while the walk over old entries (StepSessionUseWork) is not past a table, no preparation finishes, and the
+// walk stamps each entry again whatever form stamped it.
+func decidesEveryRow(name string) bool {
+	return strings.HasPrefix(name, sessionUseFunctions) || strings.HasPrefix(name, sessionUseStamps)
+}
+
 // TestNoMigrationWritesAgainWhatAnotherWrote: a server of the release before writes rows between two files of a release,
 // and the key fill passes over a row that got its keys by the first form of a stamp.
 func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
@@ -103,7 +110,7 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 	}
 	files := map[string]string{}
 	for _, at := range paths {
-		if name := path.Base(at); name >= firstOfRequestRoles {
+		if name := path.Base(at); name >= firstOfRequestRoles && !decidesEveryRow(name) {
 			files[name] = heldMigration(t, at)
 		}
 	}

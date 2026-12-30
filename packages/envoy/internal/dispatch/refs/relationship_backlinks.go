@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -53,8 +54,19 @@ func keptSourceCalled() []string {
 	}
 }
 
+// keptSourcePolicy is the rule of a source for a reader of every project, the only one whom a kept count answers. Such a
+// reader passes each mark of an undecided session. So the rule leaves out the second projects of a NeverUnfilled table,
+// which are projects and marks alone and whose changes fire no dispatch_kept_source trigger. In any other table a mark
+// leaves the count to the live statement.
 func keptSourcePolicy(table, alias string) string {
-	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
+	classes := maps.Clone(store.RowSecurityClasses)
+	class := classes[table]
+	class.Undecided = false
+	if class.NeverUnfilled {
+		class.Targets, class.EachTarget = nil, false
+	}
+	classes[table] = class
+	predicate, err := store.RowSecurityPredicate(classes, table, alias, store.RowSecurityViewer{
 		Projects: `array(select project.key from projects project)`,
 		Open:     "true",
 		Parties:  "'{}'::text[]",
@@ -62,7 +74,7 @@ func keptSourcePolicy(table, alias string) string {
 	if err != nil {
 		panic(err)
 	}
-	if store.RowSecurityClasses[table].HasTargets() {
+	if class.HasTargets() {
 		predicate = `(` + predicate + `) and not coalesce(` + alias + `.copied_owner_required, false)`
 	}
 	return `coalesce((` + predicate + `), false)`

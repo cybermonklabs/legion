@@ -189,6 +189,7 @@ var socketRoomPredicate, socketProjectAccessError = store.RowSecurityPredicate(s
 	Projects: `array(select jsonb_array_elements_text(current_viewer.arg->'sees'))`,
 	Open:     access.ViewerFlag("current_viewer.arg", "open"),
 	Parties:  `array_remove(array['person:' || (current_viewer.arg->>'person')], null)::text[]`,
+	Marks:    access.ViewerMarks("current_viewer.arg"),
 })
 
 var socketProjectAccessSQL = `with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)

@@ -86,6 +86,9 @@ type RowSecuritySessionOrigin struct {
 	// When is the SQL condition under which the origin holds. An empty one always holds.
 	When string
 	Kind RowSecuritySessionOriginKind
+	// Writer is the SQL of who wrote the words, in the form of public.session_use_writer. An empty one is the actor that the
+	// table records as the row's writer.
+	Writer string
 }
 
 // RowSecurityTable is one relation's entry in RowSecurityClasses.

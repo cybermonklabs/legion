@@ -107,12 +107,25 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		} else if name == "request_keys" {
 			replacement = "replacing"
 		}
-		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (%s)%s then\n  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all %s) copied where project is not null and project <> '' order by project);\n  if not (%s) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;\nend if;\n", replacement, capture, copied, l.copiedSourcesReadyFrom(name, cache))
+		recopied := fmt.Sprintf("tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (%s)%s", replacement, capture)
+		if l.judgesSessionUse(name) {
+			fmt.Fprintf(&body, "session_use_recopied := %s;\n", recopied)
+		}
+		fmt.Fprintf(&body, "if %s then\n  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all %s) copied where project is not null and project <> '' order by project);\n  if not (%s) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;\nend if;\n", recopied, copied, l.copiedSourcesReadyFrom(name, cache))
 		ownerRows := owners + " union all select new.copied_parties as parties where new.copied_owner_required"
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s)%s then\n  if exists (select from (%s) copied) then\n    new.copied_parties := %s;\n    new.copied_owner_required := true;\n  else\n    new.copied_parties := '{}'::text[];\n    new.copied_owner_required := false;\n  end if;\nend if;\nt := new;\n", replacement, capture, ownerRows, ownerIntersection(ownerRows))
 	}
 	if name == "message_deliveries" || name == "comment_deliveries" {
 		body.WriteString("if new.error is not null then\n  if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then\n    new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n    t := new;\n  end if;\nend if;\n")
+	}
+	if l.judgesSessionUse(name) {
+		judged, err := l.sessionUseStampSQL(name)
+		if err != nil {
+			return "", err
+		}
+		body.WriteString(judged)
+	} else if l.copiesFollowedMarks(name) {
+		body.WriteString("new.copied_project_keys := public.session_use_unmarked(new.copied_project_keys);\nt := new;\n")
 	}
 	var retained strings.Builder
 	if !table.TargetOnly && (table.Writer || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) {
@@ -158,7 +171,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
 	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
+	declared := ""
+	if l.judgesSessionUse(name) {
+		declared = sessionUseStampVariables
+	}
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n%s", name, planCache, name, opened, declared)
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
 	fullWay := renderedBody.Len()

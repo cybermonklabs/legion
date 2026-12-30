@@ -22,8 +22,9 @@ func setSearchReader(t testing.TB, ctx context.Context, tx pgx.Tx, viewer model.
 	if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', case when $1::boolean
 		then coalesce((select string_agg(key, ',') from public.projects), '') else $2 end, true),
 		set_config('dispatch.viewer_person', $3, true), set_config('dispatch.viewer_session', $4, true),
-		set_config('dispatch.viewer_open', case when $5::boolean then 'true' else 'false' end, true)`,
-		viewer.All, strings.Join(viewer.Sees, ","), viewer.Person, viewer.Session, viewer.Open || viewer.All); err != nil {
+		set_config('dispatch.viewer_open', case when $5::boolean then 'true' else 'false' end, true),
+		set_config('dispatch.viewer_session_proven', case when $6::boolean then 'true' else 'false' end, true)`,
+		viewer.All, strings.Join(viewer.Sees, ","), viewer.Person, viewer.Session, viewer.Open || viewer.All, viewer.SessionProven); err != nil {
 		t.Fatalf("set the search reader: %v", err)
 	}
 }

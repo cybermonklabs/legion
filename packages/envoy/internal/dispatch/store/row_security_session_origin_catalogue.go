@@ -4,8 +4,8 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 	actorSession := func(actor string) string {
 		return "case when (" + actor + ") ->> 'kind' = 'session' then (" + actor + ") ->> 'id' else (" + actor + ") -> 'act' ->> 'session' end"
 	}
-	writer := func(name, writtenAt, when string) RowSecuritySessionOrigin {
-		session := actorSession(RowSecurityClasses[name].writerActor())
+	writtenBy := func(actor, writtenAt, when string) RowSecuritySessionOrigin {
+		session := actorSession(actor)
 		if when == "" {
 			when = "(" + session + ") is not null"
 		} else {
@@ -16,7 +16,11 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			WrittenAt: writtenAt,
 			When:      when,
 			Kind:      RowSecuritySessionWriter,
+			Writer:    "public.session_use_writer(" + actor + ")",
 		}
+	}
+	writer := func(name, writtenAt, when string) RowSecuritySessionOrigin {
+		return writtenBy(RowSecurityClasses[name].writerActor(), writtenAt, when)
 	}
 	conversationSession := `(select file.session_id from public.artifacts file where file.id = t.artifact_id)`
 	conversationArtifact := `exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)`
@@ -52,16 +56,17 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 				Kind:      RowSecuritySessionConversation,
 			},
 		},
+		"asks": {
+			writtenBy("t.author", "t.created_at", "t.issue_key is null and "+conversationArtifact),
+		},
 		"broadcasts": {
 			writer("broadcasts", "t.created_at", ""),
 		},
 		"comment_deliveries": {
-			{
-				Session:   actorSession("t.error_author"),
-				WrittenAt: "null::timestamptz",
-				When:      "t.error is not null and (" + actorSession("t.error_author") + ") is not null",
-				Kind:      RowSecuritySessionWriter,
-			},
+			writtenBy("t.error_author", "null::timestamptz", "t.error is not null"),
+		},
+		"comments": {
+			writtenBy("t.author", "t.created_at", "t.issue_key is null and "+conversationArtifact),
 		},
 		"decision_keeps": {
 			conversation("null::timestamptz", "true"),
@@ -78,6 +83,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 				WrittenAt: "t.agent_answered_at",
 				When:      "t.writer is not null and t.agent_answer is not null and (" + definitionSubject + ")",
 				Kind:      RowSecuritySessionWriter,
+				Writer:    "'session:' || t.writer",
 			},
 			conversation("t.created_at", "true"),
 		},
@@ -86,7 +92,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			conversation("t.created_at", "t.issue_key is null and t.project_key is null"),
 		},
 		"going_requests": {
-			writer("going_requests", "t.created_at", "coalesce(t.writer_decides, (" + noneOf(RowSecurityClasses["going_requests"].Parents) + "))"),
+			writer("going_requests", "t.created_at", "coalesce(t.writer_decides, ("+noneOf(RowSecurityClasses["going_requests"].Parents)+"))"),
 		},
 		"going_runs": {
 			{
@@ -103,20 +109,10 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			},
 		},
 		"graph_nodes": {
-			{
-				Session:   actorSession("t.made_by"),
-				WrittenAt: "t.made_at",
-				When:      "t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests' and t.project_key is null and (" + actorSession("t.made_by") + ") is not null",
-				Kind:      RowSecuritySessionWriter,
-			},
+			writtenBy("t.made_by", "t.made_at", "t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests' and t.project_key is null"),
 		},
 		"message_deliveries": {
-			{
-				Session:   actorSession("t.error_author"),
-				WrittenAt: "null::timestamptz",
-				When:      "t.error is not null and (" + actorSession("t.error_author") + ") is not null",
-				Kind:      RowSecuritySessionWriter,
-			},
+			writtenBy("t.error_author", "null::timestamptz", "t.error is not null"),
 		},
 		"messages": {
 			writer("messages", "t.created_at", "t.issue_key is null"),

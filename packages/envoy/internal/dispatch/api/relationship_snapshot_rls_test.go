@@ -148,7 +148,8 @@ func establishRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.
 		set_config('dispatch.viewer_open', 'false', true),
 		set_config('dispatch.viewer_person', 'stale-person', true),
 		set_config('dispatch.viewer_session', 'stale-session', true),
-		set_config('dispatch.viewer_project', 'STALE', true)`)
+		set_config('dispatch.viewer_project', 'STALE', true),
+		set_config('dispatch.viewer_session_proven', 'stale', true)`)
 	if len(rows) != 1 || len(rows[0][0]) == 0 {
 		t.Fatal("first SQL failed to establish the repeatable-read snapshot")
 	}
@@ -159,11 +160,11 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 	rows := relationshipSnapshotSQL(t, ctx, conn, `select current_user::text,
 		current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_open'),
 		current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_session'),
-		current_setting('dispatch.viewer_project')`)
-	if len(rows) != 1 || len(rows[0]) != 6 {
+		current_setting('dispatch.viewer_project'), current_setting('dispatch.viewer_session_proven')`)
+	if len(rows) != 1 || len(rows[0]) != 7 {
 		t.Fatalf("viewer settings probe returned %v", rows)
 	}
-	settings := make([]string, 6)
+	settings := make([]string, 7)
 	for i, value := range rows[0] {
 		settings[i] = string(value)
 	}
@@ -172,9 +173,10 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 		projects = []string{"*", brokerTestProject, privateTestProject}
 	}
 	if settings[0] != "dispatch_app" || !slices.Equal(strings.Split(settings[1], ","), projects) ||
-		settings[2] != strconv.FormatBool(open) || settings[3] != person || settings[4] != session || settings[5] != heldTo {
-		t.Errorf("snapshot role and five GUCs = %q, want dispatch_app, %v, %t, %q, %q, %q",
-			settings, projects, open, person, session, heldTo)
+		settings[2] != strconv.FormatBool(open) || settings[3] != person || settings[4] != session || settings[5] != heldTo ||
+		settings[6] != strconv.FormatBool(session != "") {
+		t.Errorf("snapshot role and six GUCs = %q, want dispatch_app, %v, %t, %q, %q, %q, %t",
+			settings, projects, open, person, session, heldTo, session != "")
 	}
 	for _, relation := range relations {
 		class, assigned := store.RowSecurityClasses[relation.table]
@@ -431,7 +433,7 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 			t.Errorf("failed viewer = %v, want original refresh refusal", err)
 		}
 	})
-	t.Run("held session retains its own five settings", func(t *testing.T) {
+	t.Run("held session retains its own six settings", func(t *testing.T) {
 		t.Parallel()
 		rig := newPrivateProjectRig(t, testServerOptions{})
 		seedSnapshotReader(t, rig.database)

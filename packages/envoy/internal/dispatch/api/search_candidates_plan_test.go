@@ -208,7 +208,8 @@ func searchTestViewerFromArguments(t testing.TB, ctx context.Context, tx pgx.Tx,
 			else coalesce((select string_agg(value, ',') from jsonb_array_elements_text($1::jsonb->'sees')), '') end, true),
 			set_config('dispatch.viewer_open', case when coalesce(($1::jsonb->>'all')::boolean, false) then 'true' else coalesce($1::jsonb->>'open', 'false') end, true),
 			set_config('dispatch.viewer_person', coalesce($1::jsonb->>'person', ''), true),
-			set_config('dispatch.viewer_session', coalesce($1::jsonb->>'session', ''), true)`, raw); err != nil {
+			set_config('dispatch.viewer_session', coalesce($1::jsonb->>'session', ''), true),
+			set_config('dispatch.viewer_session_proven', coalesce($1::jsonb->>'session_proven', 'false'), true)`, raw); err != nil {
 			t.Fatal(err)
 		}
 		return

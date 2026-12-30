@@ -191,10 +191,15 @@ func ViewerProjects(viewerParam string) string {
 // viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
 // be null, so it stands only where a null keeps the row out. The rule of a table that copies rows about a repository, such as
 // events, reads what every project names, so there the statement runs as the owner of the tables; as a request's role it
-// keeps those rows out. An entry that waits for a session's private-project use passes its own writer: the viewer's person,
-// or its session where the credential proves it.
+// keeps those rows out. It passes the marks of ViewerMarks.
 func StoredRowReadable(table, alias, viewerParam string) string {
-	return storedRowReadable(table, alias, viewerParam, store.SessionUseViewerMarksSQL(ViewerPerson(viewerParam), provenSession(viewerParam)))
+	return storedRowReadable(table, alias, viewerParam, ViewerMarks(viewerParam))
+}
+
+// ViewerMarks is the text[] of the marks of undecided sessions that the viewer of the visibility argument viewerParam
+// binds passes: those of the person's own entries, and those of the session where the credential proves it.
+func ViewerMarks(viewerParam string) string {
+	return store.SessionUseViewerMarksSQL(ViewerPerson(viewerParam), provenSession(viewerParam))
 }
 
 func provenSession(viewerParam string) string {

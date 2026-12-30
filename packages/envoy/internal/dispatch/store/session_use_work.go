@@ -18,7 +18,8 @@ import (
 type SessionUseMissing string
 
 // SessionUseMissingBroker says that a configured broker has not finished its takeover for the current activation of the
-// row rules. SessionUseMissingDeciding says that a table's old entries still need a finished pass that began late enough.
+// row rules. SessionUseMissingDeciding says that a table's old entries still need a finished pass that began late enough,
+// or that rows which take keys from a decided entry do not have them yet.
 const (
 	SessionUseNothingMissing  SessionUseMissing = ""
 	SessionUseMissingBroker   SessionUseMissing = "broker"
@@ -26,8 +27,8 @@ const (
 )
 
 // SessionUseWorkStep is the answer of one step. Missing is what the preparation misses once the step commits. Progressed
-// says that the step decided entries or finished a table. Unstorable names the tables that the step could not pass,
-// because an entry there must take the project and its table keeps no second projects.
+// says that the step passed entries, finished a table or recorded a session. Unstorable names the tables that the step
+// could not pass, because an entry there must take a key and its table keeps no second projects.
 type SessionUseWorkStep struct {
 	Missing    SessionUseMissing
 	Progressed bool
@@ -37,7 +38,7 @@ type SessionUseWorkStep struct {
 const (
 	sessionUseWorkRows     = 500
 	sessionUseWorkSessions = 100
-	sessionUseWorkTaken    = 100
+	sessionUseWorkTaken    = 25
 )
 
 const sessionUseBoundSQL = `with ended as (
@@ -60,10 +61,10 @@ type sessionUseWork struct {
 }
 
 type sessionUseWorkTable struct {
-	name    string
-	origins string
-	held    string
-	stores  bool
+	name   string
+	given  string
+	held   string
+	stores bool
 }
 
 type sessionUseClaim struct {
@@ -77,21 +78,22 @@ type sessionUseOrigin struct {
 	WrittenAt *time.Time `json:"written_at"`
 }
 
+func (o sessionUseOrigin) named() bool { return o.Session != nil && validEvidenceSession(*o.Session) }
+
 type sessionUseEntry struct {
 	key     json.RawMessage
-	held    bool
 	origins []sessionUseOrigin
 }
 
 type sessionUseSwept struct {
 	progressed bool
 	unstorable bool
-	unsealed   []string
 }
 
-type sessionUseJudge struct {
-	work     sessionUseWork
-	sessions map[string]SessionUseSession
+type sessionUseFacts struct {
+	waits bool
+	used  bool
+	line  *time.Time
 }
 
 // ReadSessionUseMissing answers from the database alone what the preparation of project at revision still misses. A table
@@ -105,19 +107,21 @@ func ReadSessionUseMissing(ctx context.Context, q Queryer, project string, revis
 	}
 	var missing SessionUseMissing
 	if err := q.QueryRow(ctx, sessionUseBoundSQL+`
-		select case when broker_missing then 'broker' when exists (select from unnest($5::text[]) listed(name)
-			where not exists (select from public.session_use_work work where work.project_key = $1 and work.revision = $2
-				and work.source_table = listed.name and work.done_at is not null and work.started_at >= opens_at)) then 'deciding' else '' end
+		select case when broker_missing then 'broker' when exists (select from public.session_use_propagation)
+			or exists (select from unnest($5::text[]) listed(name)
+				where not exists (select from public.session_use_work work where work.project_key = $1 and work.revision = $2
+					and work.source_table = listed.name and work.done_at is not null and work.started_at >= opens_at)) then 'deciding' else '' end
 		from bound`, project, revision, since, brokerConfigured, slices.Sorted(maps.Keys(tables))).Scan(&missing); err != nil {
 		return SessionUseMissingDeciding, fmt.Errorf("read what the preparation %d of %s misses: %w", revision, project, err)
 	}
 	return missing, nil
 }
 
-// StepSessionUseWork decides at most one page of one table's old entries for the preparation of project at revision, in
-// the caller's transaction. An entry takes the project as a second project where a session that gave its words had used
-// the project by the time they were written, and an unknown time counts as after the use. An entry whose session has no
-// usable name takes it too. Every other entry stays.
+// StepSessionUseWork passes at most one page of one table's old entries for the preparation of project at revision, in the
+// caller's transaction. An entry takes the project as a second project where a session that gave its words had used the
+// project by the time they were written, and an unknown time counts as after the use. An entry whose session has no
+// usable name takes it too. An entry of a session whose uses are not all known takes a mark instead and waits, and the
+// walk goes on. Every other entry stays.
 //
 // The caller commits each step alone and takes the next one while a step progressed. A step that did not progress waits
 // for the broker, for a row that another transaction holds, or for storage (Unstorable), so the caller pauses before the
@@ -139,6 +143,9 @@ func (w sessionUseWork) step(ctx context.Context, tx pgx.Tx) (SessionUseWorkStep
 	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
 		return step, fmt.Errorf("limit the session-use work on %s: %w", w.project, err)
 	}
+	if err := storeSessionUseBroker(ctx, tx, w.brokerConfigured); err != nil {
+		return step, fmt.Errorf("record whether a broker is configured: %w", err)
+	}
 	untried := slices.Sorted(maps.Keys(tables))
 	if _, err := tx.Exec(ctx, `insert into public.session_use_work (project_key, revision, source_table)
 		select $1, $2, listed.name from unnest($3::text[]) listed(name)
@@ -149,8 +156,6 @@ func (w sessionUseWork) step(ctx context.Context, tx pgx.Tx) (SessionUseWorkStep
 	if _, err := tx.Exec(ctx, keyFillLockSetting); err != nil {
 		return step, err
 	}
-	judge := sessionUseJudge{work: w, sessions: map[string]SessionUseSession{}}
-	var unsealed []string
 	for !step.Progressed {
 		claim, err := w.claim(ctx, tx, untried)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -160,24 +165,13 @@ func (w sessionUseWork) step(ctx context.Context, tx pgx.Tx) (SessionUseWorkStep
 			return step, fmt.Errorf("claim session-use work on %s: %w", w.project, err)
 		}
 		untried = slices.DeleteFunc(untried, func(name string) bool { return name == claim.table })
-		swept, err := w.sweep(ctx, tx, tables[claim.table], claim, judge)
+		swept, err := w.sweep(ctx, tx, tables[claim.table], claim)
 		if err != nil {
 			return step, fmt.Errorf("decide the old entries of %s for %s: %w", claim.table, w.project, err)
 		}
 		step.Progressed = swept.progressed
 		if swept.unstorable {
 			step.Unstorable = append(step.Unstorable, claim.table)
-		}
-		unsealed = append(unsealed, swept.unsealed...)
-	}
-	if !step.Progressed && len(unsealed) != 0 {
-		if err := lockSessionUseState(ctx, tx); err != nil {
-			return step, err
-		}
-		for _, session := range canonicalEvidenceStrings(unsealed) {
-			if err := touchEvidenceSession(ctx, tx, session); err != nil {
-				return step, err
-			}
 		}
 	}
 	step.Missing, err = ReadSessionUseMissing(ctx, tx, w.project, w.revision, w.since, w.brokerConfigured)
@@ -196,44 +190,42 @@ func (w sessionUseWork) claim(ctx context.Context, tx pgx.Tx, untried []string) 
 	return claim, err
 }
 
-func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, claim sessionUseClaim, judge sessionUseJudge) (sessionUseSwept, error) {
+func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, claim sessionUseClaim) (sessionUseSwept, error) {
 	var swept sessionUseSwept
-	keys, err := sessionUseWorkKey(ctx, tx, table.name)
+	entries, err := w.page(ctx, tx, table, claim.after)
 	if err != nil {
 		return swept, err
 	}
-	entries, err := w.page(ctx, tx, table, keys, claim.after)
+	read := len(entries)
+	entries, sessions := boundSessionUseEntries(entries)
+	entered, err := enterWaitingSessions(ctx, tx, sessions)
 	if err != nil {
 		return swept, err
 	}
-	known := len(judge.sessions)
+	if entered != 0 {
+		// The record of a session locks the state that every use of a session writes, so it commits before the page is judged.
+		swept.progressed = true
+		return swept, nil
+	}
+	whole := read < w.rows && len(entries) == read
+	facts, err := w.facts(ctx, tx, sessions)
+	if err != nil {
+		return swept, err
+	}
 	var taken []json.RawMessage
 	var places []int
-	passed := 0
-	for _, entry := range entries {
-		if passed != 0 && (len(judge.sessions)-known >= sessionUseWorkSessions || len(taken) >= sessionUseWorkTaken) {
+	passed := len(entries)
+	for place, entry := range entries {
+		if !slices.ContainsFunc(entry.origins, func(origin sessionUseOrigin) bool { return origin.takes(facts) }) {
+			continue
+		}
+		if !table.stores || len(taken) == sessionUseWorkTaken {
+			swept.unstorable, passed = !table.stores, place
 			break
 		}
-		if !entry.held {
-			takes, unsealed, err := judge.decide(ctx, tx, entry.origins)
-			if err != nil {
-				return swept, err
-			}
-			if len(unsealed) != 0 {
-				swept.unsealed = unsealed
-				break
-			}
-			if takes && !table.stores {
-				swept.unstorable = true
-				break
-			}
-			if takes {
-				taken, places = append(taken, entry.key), append(places, passed)
-			}
-		}
-		passed++
+		taken, places = append(taken, entry.key), append(places, place)
 	}
-	written, err := w.protect(ctx, tx, table, keys, taken)
+	written, err := w.rewrite(ctx, tx, table.name, taken)
 	if err != nil {
 		return swept, err
 	}
@@ -243,7 +235,7 @@ func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWo
 			break
 		}
 	}
-	done := passed == len(entries) && len(entries) < w.rows
+	done := whole && passed == len(entries)
 	swept.progressed = passed != 0 || done || len(written) != 0
 	if passed == 0 && !done {
 		return swept, nil
@@ -257,185 +249,117 @@ func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWo
 	return swept, err
 }
 
-func (w sessionUseWork) page(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, keys []string, after json.RawMessage) ([]sessionUseEntry, error) {
-	columns, saved, object := make([]string, 0, len(keys)), make([]string, 0, len(keys)), make([]string, 0, len(keys))
-	for _, key := range keys {
-		column := pgx.Identifier{key}.Sanitize()
-		columns = append(columns, "t."+column)
-		saved = append(saved, "saved."+column)
-		object = append(object, QuoteLiteral(key)+", t."+column)
-	}
-	order := strings.Join(columns, ", ")
+// The waiting job decides an entry for each session that it already waits for, so the walk leaves those out.
+func (w sessionUseWork) page(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, after json.RawMessage) ([]sessionUseEntry, error) {
+	keys := sessionUseRowKeys(table.name)
+	order := sessionUseKeyList(keys, "t")
 	args := []any{w.project, w.rows}
 	where := ""
 	if len(after) != 0 {
-		where = " where (" + order + ") > (select " + strings.Join(saved, ", ") + " from jsonb_populate_record(null::public." + table.name + ", $3::jsonb) saved)"
+		where = " where (" + order + ") > (select " + sessionUseKeyList(keys, "saved") + " from jsonb_populate_record(null::public." + table.name + ", $3::jsonb) saved)"
 		args = append(args, after)
 	}
-	rows, err := tx.Query(ctx, `with page as materialized (select t.* from public.`+table.name+` t`+where+` order by `+order+` limit $2)
-		select jsonb_build_object(`+strings.Join(object, ", ")+`), `+table.held+`, case when `+table.held+` then '[]'::jsonb else (
-			select coalesce(jsonb_agg(jsonb_build_object('session', origin.session, 'written_at', origin.written_at)), '[]'::jsonb) from (`+table.origins+`) origin) end
-		from page t order by `+order, args...)
+	rows, err := tx.Query(ctx, `with page as materialized (
+			select `+sessionUseKeySQL(keys, "t")+` as row_key, `+table.given+` as given_row, `+table.held+` as held, row_number() over (order by `+order+`) as place
+			from public.`+table.name+` t`+where+` order by `+order+` limit $2
+		)
+		select page.row_key, case when page.held then '[]'::jsonb else (
+			select coalesce(jsonb_agg(jsonb_build_object('session', origin.session, 'written_at', origin.written_at)), '[]'::jsonb)
+			from public.`+table.name+`_session_origins(page.given_row, '{}'::text[]) origin
+			where not exists (select from public.session_use_waiting line
+				where line.source_table = '`+table.name+`' and line.row_key = page.row_key and line.session_id = origin.session)) end
+		from page order by page.place`, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var entries []sessionUseEntry
-	for rows.Next() {
-		var entry sessionUseEntry
-		if err := rows.Scan(&entry.key, &entry.held, &entry.origins); err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry)
-	}
-	return entries, rows.Err()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (entry sessionUseEntry, err error) {
+		return entry, row.Scan(&entry.key, &entry.origins)
+	})
 }
 
-func (w sessionUseWork) protect(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, keys []string, taken []json.RawMessage) ([]int, error) {
+func boundSessionUseEntries(entries []sessionUseEntry) ([]sessionUseEntry, []string) {
+	named := map[string]bool{}
+	for place, entry := range entries {
+		if place != 0 && len(named) >= sessionUseWorkSessions {
+			entries = entries[:place]
+			break
+		}
+		for _, origin := range entry.origins {
+			if origin.named() {
+				named[*origin.Session] = true
+			}
+		}
+	}
+	return entries, slices.Sorted(maps.Keys(named))
+}
+
+func (w sessionUseWork) facts(ctx context.Context, tx pgx.Tx, sessions []string) (map[string]sessionUseFacts, error) {
+	facts := make(map[string]sessionUseFacts, len(sessions))
+	if len(sessions) == 0 {
+		return facts, nil
+	}
+	rows, err := tx.Query(ctx, `select named.session, public.session_use_waits(named.session, 'old', clock_timestamp()) is not null,
+			facts.project_times ? $1::text, (facts.project_times ->> $1::text)::timestamptz
+		from unnest($2::text[]) named(session) cross join lateral public.session_use_facts(named.session) facts`, w.project, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the uses of the sessions of a page: %w", err)
+	}
+	var session string
+	var read sessionUseFacts
+	_, err = pgx.ForEachRow(rows, []any{&session, &read.waits, &read.used, &read.line}, func() error {
+		facts[session] = read
+		return nil
+	})
+	return facts, err
+}
+
+func (o sessionUseOrigin) takes(facts map[string]sessionUseFacts) bool {
+	if !o.named() {
+		return true
+	}
+	session := facts[*o.Session]
+	return session.waits || session.used && (session.line == nil || o.WrittenAt == nil || !o.WrittenAt.Before(*session.line))
+}
+
+func (w sessionUseWork) rewrite(ctx context.Context, tx pgx.Tx, table string, taken []json.RawMessage) ([]int, error) {
 	if len(taken) == 0 {
 		return nil, nil
 	}
-	body, err := json.Marshal(taken)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('dispatch.session_use_project', $1, true)`, w.project); err != nil {
 		return nil, err
 	}
-	columns, named, held := make([]string, 0, len(keys)), make([]string, 0, len(keys)), make([]string, 0, len(keys))
-	for _, key := range keys {
-		column := pgx.Identifier{key}.Sanitize()
-		columns = append(columns, "t."+column)
-		named = append(named, "t."+column+" = named."+column)
-		held = append(held, "t."+column+" = entry."+column)
-	}
-	rows, err := tx.Query(ctx, `with entry as materialized (
-			select `+strings.Join(columns, ", ")+`, given.place from jsonb_array_elements($2::jsonb) with ordinality given(key, place)
-			cross join lateral jsonb_populate_record(null::public.`+table.name+`, given.key) named
-			join public.`+table.name+` t on `+strings.Join(named, " and ")+`
-			for no key update of t skip locked
-		)
-		update public.`+table.name+` t set copied_project_keys = array(select distinct project
-			from unnest(coalesce(t.copied_project_keys, array[null]::text[]) || array[$1::text]) project order by project)
-		from entry where `+strings.Join(held, " and ")+` returning entry.place`, w.project, body)
-	if err != nil {
+	if _, err := tx.Exec(ctx, boundSessionUse); err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[int])
+	return rewriteSessionUseEntries(ctx, tx, table, taken)
 }
 
-func (j sessionUseJudge) decide(ctx context.Context, tx pgx.Tx, origins []sessionUseOrigin) (bool, []string, error) {
-	var unsealed []string
-	for _, origin := range origins {
-		if origin.Session == nil || !validEvidenceSession(*origin.Session) {
-			return true, nil, nil
-		}
-		session, read := j.sessions[*origin.Session]
-		if !read {
-			var err error
-			if session, err = ReadSessionUseSession(ctx, tx, *origin.Session, j.work.brokerConfigured); err != nil {
-				return false, nil, err
-			}
-			j.sessions[*origin.Session] = session
-		}
-		line, used := session.ProjectTimes[j.work.project]
-		if used && (line == nil || origin.WrittenAt == nil || !origin.WrittenAt.Before(*line)) {
-			return true, nil, nil
-		}
-		if !session.Sealed {
-			unsealed = append(unsealed, *origin.Session)
-		}
-	}
-	return false, unsealed, nil
-}
-
-func sessionUseWorkKey(ctx context.Context, q Queryer, table string) ([]string, error) {
+func sessionUsePrimaryKey(ctx context.Context, q Queryer, table string) ([]string, error) {
 	var keys []string
-	if err := q.QueryRow(ctx, `select array_agg(a.attname::text order by k.ordinality) from pg_catalog.pg_index i
+	err := q.QueryRow(ctx, `select coalesce(array_agg(a.attname::text order by k.ordinality), '{}') from pg_catalog.pg_index i
 		cross join lateral unnest(i.indkey) with ordinality k(attnum, ordinality)
 		join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-		where i.indrelid = $1::regclass and i.indisprimary and k.ordinality <= i.indnkeyatts`, "public."+table).Scan(&keys); err != nil {
-		return nil, err
-	}
-	if len(keys) == 0 {
-		return nil, fmt.Errorf("session-use work needs the primary key of %s", table)
-	}
-	return keys, nil
+		where i.indrelid = $1::regclass and i.indisprimary and k.ordinality <= i.indnkeyatts`, "public."+table).Scan(&keys)
+	return keys, err
 }
 
+// The walk and the waiting job write only the tables whose entries wait by lines of their own: every other row takes its
+// marks from the rows that it follows.
 var sessionUseWorkTables = sync.OnceValues(func() (map[string]sessionUseWorkTable, error) {
 	tables := map[string]sessionUseWorkTable{}
 	for name, class := range RowSecurityClasses {
-		if !class.installed() || len(class.CustomKeyColumns) != 0 || len(class.SessionOrigins) == 0 && len(sessionUseSources(class.Targets, true)) == 0 {
+		if !RowSecurityClasses.judgesSessionUse(name) {
 			continue
 		}
-		origins, err := sessionUseOrigins(name, nil)
+		given, err := RowSecurityClasses.sessionOriginRowSQL(name, "t")
 		if err != nil {
 			return nil, err
 		}
-		if origins == "" {
-			continue
-		}
-		var held []string
+		held := []string{"coalesce($1 = any(t.copied_project_keys), false)"}
 		if !class.TargetOnly {
 			held = append(held, "coalesce(t."+class.KeyColumn()+" = $1, false)")
 		}
-		if class.EachTarget {
-			held = append(held, "coalesce($1 = any(t."+class.TargetColumn()+"), false)")
-		}
-		tables[name] = sessionUseWorkTable{name: name, origins: origins, held: "(" + strings.Join(held, " or ") + ")", stores: class.EachTarget}
+		tables[name] = sessionUseWorkTable{name: name, given: given, held: "(" + strings.Join(held, " or ") + ")", stores: class.EachTarget}
 	}
 	return tables, nil
 })
-
-func sessionUseSources(targets []RowSecurityParent, copiedOnly bool) []RowSecurityParent {
-	same := func(edge RowSecurityParent) func(RowSecurityParent) bool {
-		return func(other RowSecurityParent) bool { return other.Table == edge.Table && other.On == edge.On }
-	}
-	seconds := slices.DeleteFunc(slices.Clone(targets), func(edge RowSecurityParent) bool { return !edge.Second })
-	live := slices.DeleteFunc(slices.Clone(seconds), func(edge RowSecurityParent) bool { return edge.Copy })
-	var sources []RowSecurityParent
-	for _, edge := range seconds {
-		if copiedOnly && slices.ContainsFunc(live, same(edge)) || slices.ContainsFunc(sources, same(edge)) {
-			continue
-		}
-		sources = append(sources, edge)
-	}
-	return sources
-}
-
-func sessionUseOrigins(name string, path []string) (string, error) {
-	own, err := RowSecurityClasses.SessionOriginsSQL(name)
-	if err != nil {
-		return "", err
-	}
-	var origins, again []string
-	if own != noSessionOrigins {
-		origins = append(origins, "select origin.session, origin.written_at from ("+own+") origin")
-	}
-	sources := sessionUseSources(RowSecurityClasses[name].Targets, len(path) == 0)
-	path = append(slices.Clone(path), name)
-	for _, edge := range sources {
-		if edge.Table == name {
-			again = append(again, "("+edge.On+")")
-			continue
-		}
-		if slices.Contains(path, edge.Table) {
-			continue
-		}
-		given, err := sessionUseOrigins(edge.Table, path)
-		if err != nil {
-			return "", err
-		}
-		if given != "" {
-			origins = append(origins, "select origin.session, origin.written_at from (select p.* from public."+edge.Table+" p where "+edge.On+
-				") t cross join lateral ("+given+") origin")
-		}
-	}
-	if len(origins) == 0 {
-		return "", nil
-	}
-	all := strings.Join(origins, " union all ")
-	if len(again) == 0 {
-		return all, nil
-	}
-	return "with recursive copied as (select t.* union all select p.* from copied t join public." + name + " p on " + strings.Join(again, " or ") +
-		") select origin.session, origin.written_at from copied t cross join lateral (" + all + ") origin", nil
-}

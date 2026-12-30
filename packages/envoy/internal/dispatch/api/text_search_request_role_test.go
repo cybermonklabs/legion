@@ -22,7 +22,8 @@ const wordsAuthor = `{"kind":"user","id":"alice"}`
 
 const everyProjectSettings = `select set_config('dispatch.viewer_sees', coalesce((select string_agg(key, ',') from public.projects), ''), true),
 	set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', '', true),
-	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true),
+	set_config('dispatch.viewer_session_proven', 'false', true)`
 
 const mainRelatedTermsSQL = `
 with body as (
