@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -313,5 +315,85 @@ func openDocsTestStoredText(t *testing.T, dir string, texts ...openDocsStoredTex
 	}
 	if err := os.WriteFile(filepath.Join(dir, "stored-text.jsonl"), b.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOpenDocsPageReturnsToItsServerAfterItGaveUpTheDocument(t *testing.T) {
+	const (
+		refuse     = "refuse the connection"
+		giveUp     = "serve the page, then close it with 4412"
+		neverServe = "close the page with 4412 before it is served"
+		lose       = "serve the page, then lose the connection"
+	)
+	revoked := gws.FormatCloseMessage(contracts.DocumentAdmissionRevokedCloseCode, "")
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		want  []string
+	}{
+		{"it gave up a page that it served", []string{giveUp}, []string{"own", "own"}},
+		{"it never served the page", []string{neverServe}, []string{"own", "other"}},
+		{"it refused the connection", []string{refuse}, []string{"own", "other"}},
+		{"it lost the page, and the other server gave it up", []string{lose, giveUp}, []string{"own", "other", "own"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dialled := make(chan string, len(tc.want))
+			var turn atomic.Int64
+			upgrader := gws.Upgrader{}
+			serve := func(name string) string {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					step := ""
+					if n := int(turn.Add(1)); n <= len(tc.steps) {
+						step = tc.steps[n-1]
+					}
+					dialled <- name
+					if step == refuse {
+						http.Error(w, "", http.StatusServiceUnavailable)
+						return
+					}
+					conn, err := upgrader.Upgrade(w, r, http.Header{"X-Dispatch-Process": []string{name}})
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					if step != neverServe {
+						if err := sendWholeCopy(conn, crdt.New()); err != nil {
+							return
+						}
+					}
+					switch step {
+					case giveUp, neverServe:
+						_ = conn.WriteControl(gws.CloseMessage, revoked, time.Now().Add(time.Second))
+					case lose:
+						return
+					}
+					for {
+						if _, _, err := conn.ReadMessage(); err != nil {
+							return
+						}
+					}
+				}))
+				t.Cleanup(server.Close)
+				return server.URL
+			}
+			drive := &openDocsDrive{targets: newOpenDocsTargets([]string{serve("own"), serve("other")})}
+			socket := &openDocsDriveSocket{login: "browser", path: "/", ed: &editorDoc{artifactID: "doc"}}
+			ctx, cancel := context.WithCancel(t.Context())
+			kept := make(chan struct{})
+			go func() {
+				defer close(kept)
+				drive.keepOpen(ctx, socket, make(chan struct{}, 1), newEditorStats())
+			}()
+			var got []string
+			for range tc.want {
+				got = append(got, testwait.Receive(t, "the page to dial a server", dialled))
+			}
+			cancel()
+			testwait.Receive(t, "the page to close", kept)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the page dialled %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -27,6 +27,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -191,7 +192,8 @@ socket's own. It reads them again for up to two minutes until they agree, closes
 then reads the stored text. It exits 1 where an acknowledged marker is not in the stored text or in
 a copy read after its answer, a marker is there twice or in another document, the copies of a
 document differ, the live copy of a process that serves it could not be read, or no update was
-acknowledged. An unanswered marker can be stored or not. The drive writes:
+acknowledged. A process's or a socket's copy with such a fault stays in the count until it is read
+again, also where its last page left. An unanswered marker can be stored or not. The drive writes:
   markers.json                nonce, and for each document: id, sockets, its acknowledged, refused and
                               unanswered marker numbers, acknowledged_at (when each was acknowledged),
                               serving (the processes that served it when its copies were read),
@@ -654,13 +656,17 @@ func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, i
 		stats.add(func(st *editorStats) { st.connects++ })
 		s.current.Store(c)
 		shift = 1
-		if dr.holdOpen(ctx, s, c, base, changed) {
+		if dr.holdOpen(ctx, s, c, base, changed) || c.givenUp() {
 			shift = 0
 		}
 		s.current.Store(nil)
 		dr.closed(record)
 		sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 	}
+}
+
+func (c *editorConn) givenUp() bool {
+	return c.synced.Load() && c.closeCode == contracts.DocumentAdmissionRevokedCloseCode
 }
 
 func (dr *openDocsDrive) holdOpen(ctx context.Context, s *openDocsDriveSocket, c *editorConn, base string, changed <-chan struct{}) (moved bool) {
