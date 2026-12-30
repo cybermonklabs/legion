@@ -613,6 +613,7 @@ func (r *tokenIntake) breakConnection(d *tokenDaemon) {
 		r.t.Fatalf("break the daemon's connection: %v", err)
 	}
 	r.awaitReconnect(d, reconnected)
+	time.Sleep(settledReconnect)
 }
 
 func (r *tokenIntake) requireOneInHandAndOthersWaiting() {
@@ -788,7 +789,10 @@ func TestAStartOnTheServiceTokenOverAStreamWithoutPrivateSubjects(t *testing.T) 
 	r.requireAppliedOnce("the private events sent once the stream stores them, with no restart of the daemon", private...)
 }
 
-const pullExpiry = 30 * time.Second
+const (
+	pullExpiry       = 30 * time.Second
+	settledReconnect = 2 * time.Second
+)
 
 func TestBreaksOfTheConnectionAloneLeaveEachReaderOnePullAndOneEventInHand(t *testing.T) {
 	t.Parallel()
