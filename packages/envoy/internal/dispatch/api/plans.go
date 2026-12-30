@@ -25,8 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// authorizeStoredPlanEdit is the AuthorizeStoredSuccess hook of the v2 plan row. It asks a
+// credential that replays a stored answer what the handler asks a writer: a positional plan (no
+// tasks, no text edit) only from a credential that proves the daemon session it names
+// (provenRecordWriter), and a plan of tasks that names previous_version only from a writer its plan
+// selection admits (core.RequireTaskPlanSelection).
 func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
 	input := core.V2Body[core.PlanRecordInput](r)
+	if textEdit, taskForm := input.PlanForm(input.StoreTasks()); !textEdit && !taskForm {
+		_, ok := s.provenRecordWriter(w, r, input.Actor, planRecordProof)
+		return ok
+	}
 	if input.PreviousVersion == nil {
 		return true
 	}
@@ -155,11 +164,8 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
 	} else if !textEdit {
 		var ok bool
-		actor, ok = s.RequireActor(w, r, input.Actor)
+		actor, ok = s.provenRecordWriter(w, r, input.Actor, planRecordProof)
 		if !ok {
-			return
-		}
-		if !requireDaemonRecordProof(w, r, actor, "a plan record") {
 			return
 		}
 		if answerUnchanged(s.Deps.Store.Pool) {

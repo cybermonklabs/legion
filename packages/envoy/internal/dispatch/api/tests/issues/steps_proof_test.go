@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -178,21 +180,41 @@ func keepAnswerFor(t *testing.T, database *store.Store, key, login string) {
 }
 
 // keyedWriteState is what a refused repeat must leave as it found: the issue's runs, its role
-// holders by session, its events and the request keys.
+// holders by session as the table holds them (daemon_proven included, which no read answers), the
+// workflow graph that holds runs, attestations and plans, the issue's events and the request keys.
 type keyedWriteState struct {
-	runs   []workflowstore.StepRead
-	set    any
-	events int64
-	keys   int64
+	runs    []workflowstore.StepRead
+	holders []string
+	graph   string
+	events  int64
+	keys    int64
 }
 
-func readKeyedWriteState(t *testing.T, handler http.Handler, database *store.Store, issue string) keyedWriteState {
+func readKeyedWriteState(t *testing.T, database *store.Store, issue string) keyedWriteState {
 	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select concat_ws(' ', role, session, claim, works_step, daemon_proven, recorded_at)
+		from issue_role_session_holders where issue_key = $1 order by 1`, issue)
+	if err != nil {
+		t.Fatalf("read the role holders by session of %s: %v", issue, err)
+	}
+	holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the role holders by session of %s: %v", issue, err)
+	}
+	var graph string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select md5(
+			coalesce((select string_agg(n::text, ',' order by n::text) from workflow_nodes n), '') || '|' ||
+			coalesce((select string_agg(u::text, ',' order by u::text) from workflow_tuples u), ''))`).Scan(&graph); err != nil {
+		t.Fatalf("read the workflow graph: %v", err)
+	}
 	return keyedWriteState{
-		runs:   testserver.StoredSteps(t, database, issue),
-		set:    testserver.ReadRoleHolderSessionSet(t, handler, issue),
-		events: testserver.DaemonProofIssueEvents(t, database, issue),
-		keys:   apitest.CountRows(t, database, `select count(*) from request_keys`),
+		runs:    testserver.StoredSteps(t, database, issue),
+		holders: holders,
+		graph:   graph,
+		events:  testserver.DaemonProofIssueEvents(t, database, issue),
+		keys:    apitest.CountRows(t, database, `select count(*) from request_keys`),
 	}
 }
 
@@ -201,8 +223,11 @@ func requireUnchangedKeyedWriteState(t *testing.T, what string, before, after ke
 	if !reflect.DeepEqual(after.runs, before.runs) {
 		t.Errorf("%s changed the stored runs: before=%s after=%s", what, apitest.AsJSON(t, before.runs), apitest.AsJSON(t, after.runs))
 	}
-	if !reflect.DeepEqual(after.set, before.set) {
-		t.Errorf("%s changed the role holders: before=%s after=%s", what, apitest.AsJSON(t, before.set), apitest.AsJSON(t, after.set))
+	if !slices.Equal(after.holders, before.holders) {
+		t.Errorf("%s changed the role holders by session: before=%q after=%q", what, before.holders, after.holders)
+	}
+	if after.graph != before.graph {
+		t.Errorf("%s changed the workflow graph, which holds runs, attestations and plans", what)
 	}
 	if after.events != before.events {
 		t.Errorf("%s changed the issue's event count from %d to %d", what, before.events, after.events)
@@ -246,9 +271,9 @@ func TestAPersonsReplayOfItsDaemonsKeyedStepIsRefused(t *testing.T) {
 			}
 			requireStoredAnswerReached(t, "the person's other body under the daemon's key",
 				sendKeyed(daemon, asPerson(apitest.WithFields(body, map[string]any{"generation": 2})), key))
-			before := readKeyedWriteState(t, daemon, database, issue)
+			before := readKeyedWriteState(t, database, issue)
 			requireRefusedReplay(t, "the person's request under the daemon's key", sendKeyed(daemon, asPerson(body), key), contracts.StepWriterCode)
-			requireUnchangedKeyedWriteState(t, "the person's refused repeat", before, readKeyedWriteState(t, daemon, database, issue))
+			requireUnchangedKeyedWriteState(t, "the person's refused repeat", before, readKeyedWriteState(t, database, issue))
 			requireReplayOf(t, "the daemon's repeat", sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key), first)
 
 			fresh := sendKeyed(daemon, asPerson(body), "person-step-"+uuid.NewString())
@@ -261,22 +286,30 @@ func TestAPersonsReplayOfItsDaemonsKeyedStepIsRefused(t *testing.T) {
 	}
 }
 
-// TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential: the five v2 rows that take a daemon's
-// record only from a credential that proves its session ask a repeat under an Idempotency-Key for
-// that proof too (AuthorizeStoredSuccess). Here the shared token, which proves no session, holds the
-// daemon's stored 200 under its own login, as a build that took the shared token's record would have
-// kept one (control: its other body under the key is 422 KEY_REUSED). Its repeat of the stored body
-// is 403 with the route's proof refusal, replays nothing and writes nothing, and the daemon's own
-// repeat is the stored 200.
+// TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential: the eight v2 rows that take a daemon's
+// record only from a credential that proves its session (the step, commit-set, experiment,
+// attestation, pull-request attestation, positional plan and both role-holder rows) ask a repeat
+// under an Idempotency-Key for that proof too (AuthorizeStoredSuccess). Here the shared token, which
+// proves no session, holds the daemon's stored 200 under its own login, as a build that took the
+// shared token's record would have kept one (control: its other body under the key is 422
+// KEY_REUSED). Its repeat of the stored body is 403 with the refusal the handler gives its write
+// under a new key, replays nothing and writes nothing, and the daemon's own repeat is the stored 200.
 func TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential(t *testing.T) {
 	daemon, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	stepIssue := testserver.CreateTestIssue(t, daemon, "LEG", "Replayed daemon records")
+	planIssue := apitest.DecodeBody[struct {
+		Key string `json:"key"`
+	}](t, apitest.DispatchRequest(t, daemon, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEG", "title": "A replayed plan"}, "alice")).Key
+	if planIssue == "" {
+		t.Fatal("the plan's issue was not made")
+	}
 	holderIssue := testserver.RoleHolderIssue(t, daemon)
+	legion := apitest.DaemonSessionOf("LEG")
 	run := func(suffix string) string {
 		return "/api/v2/issues/" + stepIssue + "/steps/" + uuid.NewString() + suffix
 	}
 	identity := func(facts map[string]any) map[string]any {
-		return apitest.WithFields(apitest.StepIdentity(apitest.DaemonSessionOf("LEG")), facts)
+		return apitest.WithFields(apitest.StepIdentity(legion), facts)
 	}
 	holders := func(session string) map[string]any {
 		return map[string]any{
@@ -284,6 +317,7 @@ func TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential(t *testing.T) {
 			"holders": []map[string]any{{"role": "implementer", "session": session}},
 		}
 	}
+	attestation := func(verdict string) map[string]any { return apitest.AttestationBody(legion, uuid.NewString(), verdict) }
 	for _, route := range []struct {
 		name, issue, path, code string
 		body, other             map[string]any
@@ -293,6 +327,11 @@ func TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential(t *testing.T) {
 			identity(map[string]any{"start_commit": apitest.HeadX}), identity(map[string]any{"start_commit": apitest.HexOf("f")})},
 		{"experiment", stepIssue, run("/experiment"), contracts.StepWriterCode,
 			identity(map[string]any{"experiment": "planning", "variant": "b"}), identity(map[string]any{"experiment": "planning", "variant": "c"})},
+		{"attestation", stepIssue, "/api/v2/issues/" + stepIssue + "/attestations/1/a/c/1", contracts.StepWriterCode, attestation("pass"), attestation("fail")},
+		{"pull-request-attestation", stepIssue, "/api/v2/issues/" + stepIssue + "/pull-request-attestations/1/a/c/2/acme/widgets/12",
+			contracts.StepWriterCode, attestation("pass"), attestation("fail")},
+		{"positional plan", planIssue, "/api/v2/issues/" + planIssue + "/plans/" + uuid.NewString(), contracts.StepWriterCode,
+			apitest.DefaultPlanBody(legion, 1), apitest.DefaultPlanBody(legion, 2)},
 		{"role-holder-set", holderIssue, "/api/v2/issues/" + holderIssue + "/role-holder-set", "ROLE_HOLDER_NOT_PROVEN", holders("ses-a"), holders("ses-b")},
 		{"role-holder-session-set", holderIssue, "/api/v2/issues/" + holderIssue + "/role-holder-session-set", "ROLE_HOLDER_NOT_PROVEN", holders("ses-c"), holders("ses-d")},
 	} {
@@ -307,20 +346,37 @@ func TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential(t *testing.T) {
 				return apitest.BrokerRequest(t, http.MethodPut, route.path, body, "Bearer agent-token", "")
 			}
 			requireStoredAnswerReached(t, "the shared token's other body under the key", sendKeyed(daemon, shared(route.other), key))
-			before := readKeyedWriteState(t, daemon, database, route.issue)
-			requireRefusedReplay(t, "the shared token's repeat", sendKeyed(daemon, shared(route.body), key), route.code)
-			requireUnchangedKeyedWriteState(t, "the shared token's refused repeat", before, readKeyedWriteState(t, daemon, database, route.issue))
+			before := readKeyedWriteState(t, database, route.issue)
+			repeat := sendKeyed(daemon, shared(route.body), key)
+			requireRefusedReplay(t, "the shared token's repeat", repeat, route.code)
+			requireUnchangedKeyedWriteState(t, "the shared token's refused repeat", before, readKeyedWriteState(t, database, route.issue))
 			requireReplayOf(t, "the daemon's repeat", sendKeyed(daemon, daemon.DaemonRequest(t, route.path, route.body), key), first)
+
+			fresh := sendKeyed(daemon, shared(route.body), "shared-"+uuid.NewString())
+			requireRefusedReplay(t, "the shared token's write under a new key", fresh, route.code)
+			if _, refused := testserver.RefusalOf(t, repeat); refused != "" {
+				if _, handler := testserver.RefusalOf(t, fresh); refused != handler {
+					t.Errorf("the refusal of the repeat is %q, and the handler refuses the write %q: want the handler's words", refused, handler)
+				}
+			}
 		})
 	}
 }
 
 // TestAPersonsReplayOfItsOwnKeyedAcceptanceIsTheStoredAnswer: the replay check of the step and
-// commit-set rows refuses a person only the answer of a run it did not make, so the assignee's own
-// keyed acceptance replays to her as it was answered, and the repeat writes nothing.
+// commit-set rows asks a person's repeat what the handler asks her write (authorizeStoredStepRun),
+// so the assignee's own keyed acceptance replays to her as it was answered, and the repeat writes
+// nothing. Once another person is the assignee, her repeat is 403 STEP_WRITER, as her write is
+// (refuseAllButTheAssignee), and replays nothing; made the assignee again, she reaches it again.
 func TestAPersonsReplayOfItsOwnKeyedAcceptanceIsTheStoredAnswer(t *testing.T) {
 	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A replayed acceptance")
+	assign := func(t *testing.T, login string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `update issues set assignee = $2 where key = $1`, issue, login); err != nil {
+			t.Fatalf("make %s the assignee of %s: %v", login, issue, err)
+		}
+	}
 	for _, route := range []struct {
 		suffix string
 		body   map[string]any
@@ -338,9 +394,52 @@ func TestAPersonsReplayOfItsOwnKeyedAcceptanceIsTheStoredAnswer(t *testing.T) {
 			if maker := testserver.StoredStep(t, database, issue, id).MadeBy; maker.Kind != "user" || maker.ID != "alice" {
 				t.Fatalf("her acceptance was made by %+v, want alice", maker)
 			}
-			before := readKeyedWriteState(t, handler, database, issue)
+			before := readKeyedWriteState(t, database, issue)
 			requireReplayOf(t, "her repeat", apitest.KeyedRequest(t, handler, http.MethodPut, path, route.body, "alice", key), first)
-			requireUnchangedKeyedWriteState(t, "her repeat", before, readKeyedWriteState(t, handler, database, issue))
+			requireUnchangedKeyedWriteState(t, "her repeat", before, readKeyedWriteState(t, database, issue))
+
+			assign(t, "bob")
+			before = readKeyedWriteState(t, database, issue)
+			requireRefusedReplay(t, "her repeat once bob is the assignee",
+				apitest.KeyedRequest(t, handler, http.MethodPut, path, route.body, "alice", key), contracts.StepWriterCode)
+			requireUnchangedKeyedWriteState(t, "her refused repeat", before, readKeyedWriteState(t, database, issue))
+			assign(t, "alice")
+			requireReplayOf(t, "her repeat as the assignee again", apitest.KeyedRequest(t, handler, http.MethodPut, path, route.body, "alice", key), first)
 		})
 	}
+}
+
+// TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused: the daemon may write a field a person
+// never states (fix_check) onto the acceptance she made, under its key, and her personal token
+// reaches that stored 200 (control: her other body under the key is 422 KEY_REUSED). She made the
+// run, and her write of that body is still refused, since a person states only an acceptance's own
+// fields (workflowstore.PutOwnAcceptance); so her repeat is 403 STEP_WRITER, replays nothing and
+// writes nothing. The daemon's own repeat is the stored 200.
+func TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused(t *testing.T) {
+	daemon, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, daemon, "LEG", "A replayed daemon write to her run")
+	id := uuid.NewString()
+	path := "/api/v2/issues/" + issue + "/steps/" + id
+	if made := apitest.DispatchRequest(t, daemon, http.MethodPut, path, apitest.AcceptanceBody(), "alice"); made.Code != http.StatusOK {
+		t.Fatalf("her acceptance: status=%d body=%s, want 200", made.Code, made.Body.String())
+	}
+	path += "/commit-set"
+	key := "daemon-fix-check-" + uuid.NewString()
+	body := map[string]any{"actor": apitest.DaemonSessionOf("LEG"), "task": "default", "step": 4, "kind": "step", "role": "acceptance", "generation": 1, "fix_check": "k-ci"}
+	first := sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key)
+	if first.Code != http.StatusOK || apitest.Replayed(first) {
+		t.Fatalf("the daemon's write to her run: status=%d replayed=%t body=%s, want a first 200", first.Code, apitest.Replayed(first), first.Body.String())
+	}
+	if maker := testserver.StoredStep(t, database, issue, id).MadeBy; maker.Kind != "user" || maker.ID != "alice" {
+		t.Fatalf("after the daemon's write the run was made by %+v, want alice", maker)
+	}
+	personal := testserver.PersonalTokenOwnedBy(t, database, apitest.BrokerTestPerson, model.ScopePerson)
+	asPerson := func(body map[string]any) *http.Request {
+		return apitest.BrokerRequest(t, http.MethodPut, path, body, "Bearer "+personal, "")
+	}
+	requireStoredAnswerReached(t, "her other body under the daemon's key", sendKeyed(daemon, asPerson(apitest.WithFields(body, map[string]any{"fix_check": "k-other"})), key))
+	before := readKeyedWriteState(t, database, issue)
+	requireRefusedReplay(t, "her repeat of the daemon's write", sendKeyed(daemon, asPerson(body), key), contracts.StepWriterCode)
+	requireUnchangedKeyedWriteState(t, "her refused repeat", before, readKeyedWriteState(t, database, issue))
+	requireReplayOf(t, "the daemon's repeat", sendKeyed(daemon, daemon.DaemonRequest(t, path, body), key), first)
 }

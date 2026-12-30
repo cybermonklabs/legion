@@ -73,10 +73,7 @@ func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	input := core.V2Body[attestationInput](r)
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if ok {
-		ok = requireDaemonRecordProof(w, r, actor, "an attestation record")
-	}
+	actor, ok := s.provenRecordWriter(w, r, input.Actor, attestationRecordProof)
 	if !ok {
 		return
 	}

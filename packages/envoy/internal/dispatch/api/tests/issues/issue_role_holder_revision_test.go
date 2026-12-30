@@ -253,9 +253,21 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if again := stores(t, daemon, issue, reordered); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
+				// Main's case, from pairs stored without proof, as a publication before this rule
+				// stored them: the change of daemon_proven alone in the holders by session leaves the
+				// revision, and the daemon's republication of the same pairs records its proof and
+				// leaves it too.
+				execInOneTransaction(t, rig.Database, issue, `update issue_role_session_holders set daemon_proven = false where issue_key = $1`)
+				requireRevision(t, issue, revision, "an update of daemon_proven alone in the holders by session")
+				if republished := stores(t, daemon, issue, first); republished != revision {
+					t.Errorf("the stored pairs again on the daemon's own token, over pairs stored without proof, answered revision %d, want %d", republished, revision)
+				}
+				if unproven := apitest.CountRows(t, rig.Database, `select count(*) from issue_role_session_holders where issue_key = $1 and not daemon_proven`, issue); unproven != 0 {
+					t.Errorf("after the daemon's republication %d holders by session hold no proof, want none: the republication records it", unproven)
+				}
 				testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, rig.Database, issue), first)
 				execInOneTransaction(t, rig.Database, issue, `update issue_role_holders set daemon_proven = not daemon_proven where issue_key = $1`)
-				requireRevision(t, issue, revision, "an update of daemon_proven alone")
+				requireRevision(t, issue, revision, "an update of daemon_proven alone in the per-role fold")
 			})
 
 			t.Run("an update that writes each pair as it was leaves it, and a PUT naming the revision read before it stores", func(t *testing.T) {

@@ -19,8 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 200 with the record as it stands after the write. A pass counts only for its own pull request; " +
 			"a fail or read at an equal or newer attempt and entry revokes other sources' evidence for the same task " +
 			"and step. Correcting that run withdraws its revocation. An invalid pair is 400 STEP_INPUT.",
-		Handler:  (&server{Server: s}).putIssuePullRequestAttestation,
-		Resource: "pull-request-attestations", Kind: core.KindItemForAPI, Key: "{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+		Handler:                (&server{Server: s}).putIssuePullRequestAttestation,
+		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredAttestation,
+		Resource:               "pull-request-attestations", Kind: core.KindItemForAPI, Key: "{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: attestationInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
