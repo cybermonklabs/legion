@@ -11,6 +11,7 @@ import (
 var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]issueKeyPathAnswer{
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text":  {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},

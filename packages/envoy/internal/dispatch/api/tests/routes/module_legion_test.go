@@ -153,6 +153,7 @@ var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":            callerTaskWrite,
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":             callerTaskWrite,
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution": callerTaskWrite,
+	apitest.TaskTextReadRow:                                           callerTaskWrite,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                    callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":    callerWorkflowWait,
 	"PUT /api/v2/issues/{key}/workflow/import":                        callerWorkflowImport,
@@ -207,6 +208,10 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			binding := rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.session})
 			send.target += "/runs/" + attempt + "/launches/1/execution"
 			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
+		case apitest.TaskTextReadRow:
+			text := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: testserver.TourCaller{Token: w.session}}
+			text.Saved(t, "save the probed task's text", w.session, map[string]any{"text": "Work.", "plan_id": text.PlanID(t)})
+			send.target += "/runs/" + text.Attempt + "/launches/1/task-text"
 		default:
 			t.Fatalf("no task write fixture for %s", mount.Name())
 		}
