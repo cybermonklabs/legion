@@ -336,7 +336,18 @@ func (r *expiryRig) ageOut(t *testing.T, through uint64) {
 	if err != nil {
 		t.Fatalf("read the stream's age limit: %v", err)
 	}
-	r.setClock(r.storedAt(t, through).Add(info.Config.MaxAge + time.Millisecond).Truncate(time.Millisecond))
+	// A message that was deleted, or that has aged out before, has no time any more: the last one before it gives the time.
+	for sequence := through; sequence >= max(info.State.FirstSeq, 1); sequence-- {
+		stored, err := r.harness.client.JS().GetMsg(bus.Stream, sequence)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read when the message at %d was stored: %v", sequence, err)
+		}
+		r.setClock(stored.Time.Add(info.Config.MaxAge + time.Millisecond).Truncate(time.Millisecond))
+		break
+	}
 	if err := r.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
 		t.Fatalf("remove the messages through %d from the stream: %v", through, err)
 	}
@@ -553,7 +564,7 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 	return walk
 }
 
-func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
+func (r *expiryRig) readExpiry(t testing.TB, sessionID string) session.KnownExpiry {
 	t.Helper()
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {

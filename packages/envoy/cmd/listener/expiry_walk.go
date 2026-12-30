@@ -43,16 +43,32 @@ const (
 const expiryPositionReadsAtOnce = 4
 
 func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
+	return m.settledExpiry(sessionID, streamID, 0)
+}
+
+// settledExpiry is answeredExpiry for a judgement of a stream whose first message is at first. What the listener took
+// elsewhere counts only once it has left the stream: until then it comes again where its acknowledgement was lost.
+func (m *sessionRelays) settledExpiry(sessionID, streamID string, first uint64) func(sequence uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	held := m.settledMail[sessionID]
-	if held == nil || held.streamID != streamID {
-		return func(uint64) bool { return false }
+	answered := []seqRanges{slices.Clone(m.leftAnswers[sessionID][streamID])}
+	var withheld, taken []seqRanges
+	for _, stop := range m.stops[sessionID] {
+		for _, ranges := range stop.answered[streamID] {
+			answered = append(answered, slices.Clone(ranges))
+		}
 	}
-	answered, unshown := slices.Clone(held.answered), maps.Clone(held.unshown)
+	for record := range m.records {
+		if done := record.done[streamID]; record.sessionID == sessionID && done != nil {
+			answered = append(answered, slices.Clone(done.answered))
+			withheld, taken = append(withheld, slices.Clone(done.withheld)), append(taken, slices.Clone(done.taken))
+		}
+	}
 	return func(sequence uint64) bool {
-		_, withheld := unshown[sequence]
-		return withheld || answered.contains(sequence)
+		key := session.ExpiryKey{StreamID: streamID, Sequence: sequence}
+		holds := func(done seqRanges) bool { return done.contains(sequence) }
+		return slices.ContainsFunc(answered, holds) ||
+			(slices.ContainsFunc(withheld, holds) || sequence < first && slices.ContainsFunc(taken, holds)) && !m.expiryWaits(sessionID, key)
 	}
 }
 
@@ -223,7 +239,8 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	c := m.newExpiryCycle(now)
 	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
-	if known == nil {
+	// A walk without the right to read the sessions' consumers counts mail that a session has read as unread.
+	if known == nil || m.delivery.configuredNoGrant() {
 		return nil
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)

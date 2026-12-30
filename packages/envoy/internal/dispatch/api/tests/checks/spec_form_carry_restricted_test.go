@@ -47,11 +47,11 @@ func TestALimitedMembersDeferredCarryUsesProjectNames(t *testing.T) {
 		{"open viewer control", "alice", "Dispatch names Ada Lovelace.", []int{2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			document := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, row.name, carrySpec("Dispatch keeps each message."))
+			document := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, row.name, apitest.CarrySpec("Dispatch keeps each message."))
 			comment := apitest.DispatchRequest(t, tree.Handler, http.MethodPost, "/api/v1/issues/"+document.Key+"/comments",
 				map[string]string{"body": "These are the project notes."}, apitest.NamedPersonAuthor)
 			apitest.NamedPersonStatus(t, "seed a visible author", comment, http.StatusCreated)
-			asks := apitest.InsertDecisionBlocks(t, tree.Handler, document.Key, document.PrimaryArtifactID, carryBlock(row.statement), 2,
+			asks := apitest.InsertDecisionBlocks(t, tree.Handler, document.Key, document.PrimaryArtifactID, apitest.CarryBlock(row.statement), 2,
 				map[string]string{"which": "Which statement does this spec keep?"})
 			copy := testserver.UploadFormDocument(t, tree.Handler, document.Key, "verification.md",
 				"# Verification\n\n:::check{#person}\n"+row.statement+"\n:::\n\n"+testserver.DocumentMarkdown(t, tree.Handler, document.PrimaryArtifactID))

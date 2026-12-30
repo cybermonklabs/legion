@@ -250,6 +250,23 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
 }
 
+func TestAWalkBesideASlowCreateOwesWhatLiesAfterItsStart(t *testing.T) {
+	t.Parallel()
+	rig := newSlowCreateRig(t)
+	read := rig.store(t, rig.inbox())
+	rig.removeConsumer(t)
+	waits := rig.store(t, rig.inbox())
+	rig.setClock(rig.aged(t, walkedAge))
+	rig.attach(t, answerDone)
+	held := rig.comeBackSlowly(t, expiryReturn{epoch: "epoch-2", resume: &read, confirms: true})
+	if held.answer.start != read+1 {
+		t.Fatalf("UNKNOWN: the new consumer starts at %d, want it after the message at %d that the session has read", held.answer.start, read)
+	}
+	rig.pass(t, walkedAge)
+	held.requireNoRequest(t, "while the walk passes the session's mail")
+	rig.requireOwed(t, "beside the create of its consumer", waits)
+}
+
 func TestALossIsToldWhereTheSessionAnswersNewMailBeforeTheJudgementAfterItsSlowCreate(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)

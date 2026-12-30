@@ -18,7 +18,7 @@ In slice order the ten statements come from:
 
 6. A message thread root with the synthetic `SEARCH` and `CYCLE` clauses from `TestBindKeepsTheStatementsOwnWithList`.
 
-7. An open ask's waiting person, with `WaitingOnExpression` and `LastReplyJoin` expanded.
+7. An open ask's waiting person, with `askrows.WhoseTurn` and `askrows.NewestReply` expanded.
 
 8. The WITH-list literal case in `TestBindKeepsTheStatementsOwnWithList`.
 

@@ -30,7 +30,7 @@ func init() {
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
 		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
-		"/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
+		"/projects/{key}/legion/fence", "/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
 		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
@@ -104,7 +104,7 @@ func init() {
 	asks := ReadRowDrives["GET /api/v2/asks"]
 	asks.Volatile = []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}
 	ReadRowDrives["GET /api/v2/asks"] = asks
-	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)
+	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)

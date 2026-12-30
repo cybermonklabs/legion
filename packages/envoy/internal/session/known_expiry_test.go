@@ -46,6 +46,27 @@ func TestARecordCoversAMessageOnlyBehindAnUnsettledOneOfItsSet(t *testing.T) {
 	}
 }
 
+func TestMessagesThatAskDifferentlyOfTheirReaderAreDifferentSets(t *testing.T) {
+	t.Parallel()
+	sets := func() []ExpiryAccessFacts {
+		var facts []ExpiryAccessFacts
+		for _, asks := range []*ExpiryAsks{
+			nil, {}, {Unplaced: true}, {Results: []string{"PRIV"}}, {Results: []string{"PRIV"}, ResultsUnread: "unread"}, {Undelivered: []string{"PRIV"}},
+		} {
+			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: asks})
+		}
+		return facts
+	}
+	for i, owed := range sets() {
+		record := &KnownExpiry{Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 3, AccessFacts: owed}}}
+		for j, next := range sets() {
+			if got := record.Covers(ExpiryCandidate{StreamID: "stream-a", Sequence: 7, AccessFacts: next}); got != (i == j) {
+				t.Errorf("a message that asks %+v covers one that asks %+v: %t, want %t", owed.Asks, next.Asks, got, i == j)
+			}
+		}
+	}
+}
+
 func storeAheadOfCopy(t *testing.T, known *KnownSessions, record KnownSession, unknown map[string]json.RawMessage) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -105,6 +126,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 				Confirmed: []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
 				Notices:   []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
 				Reports:   []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
+				ToldUnder: time.Date(2026, 12, 28, 12, 0, 0, 13, time.UTC),
 				Told:      true, Stopped: true, Judged: ExpiryKey{StreamID: "stream-a", Sequence: 11},
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"time"
 
@@ -91,9 +90,6 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 	if record == nil || record.ended || record.expiry.streamID != streamID {
 		return
 	}
-	if held := m.settledMail[run.sessionID]; held != nil {
-		delete(held.unshown, msg.StreamSeq)
-	}
 	record.expiry.taken = true
 	record.expiry.progress.Take(message, msg.ConsumerSeq)
 	if untold {
@@ -105,75 +101,88 @@ func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
-		m.unshownLocked(record, key)
 		record.expiry.progress.Answer(key.Sequence)
 	}
 }
 
-type settledMail struct {
-	streamID string
-	answered seqRanges
-	unshown  map[uint64]struct{}
-}
-
-func (m *sessionRelays) settledMailLocked(sessionID, streamID string) *settledMail {
-	held := m.settledMail[sessionID]
-	if held == nil || held.streamID != streamID {
-		held = &settledMail{streamID: streamID, unshown: map[uint64]struct{}{}}
-		if m.settledMail == nil {
-			m.settledMail = map[string]*settledMail{}
-		}
-		m.settledMail[sessionID] = held
-	}
-	return held
-}
-
-func (m *sessionRelays) dropSettledLocked(sessionID string, floor uint64) {
-	held := m.settledMail[sessionID]
-	if held == nil {
-		return
-	}
-	var owed []uint64
-	if record, known := m.cfg.known.Get(sessionID); known && record.Expiry != nil {
-		for _, message := range record.Expiry.Owed {
-			if message.StreamID == held.streamID && message.Sequence <= floor {
-				owed = append(owed, message.Sequence)
+// leaveAnswersLocked keeps what the session has answered beyond what record holds of it, for as long as the session's
+// record owes the message: the write that takes it off there can fail. A store that cannot serve does not say what that
+// record owes, so until it does every answer is kept.
+func (m *sessionRelays) leaveAnswersLocked(record *relayRecord) {
+	if m.cfg.known != nil && !m.cfg.known.Opened() {
+		for streamID, done := range record.done {
+			for _, span := range done.answered {
+				for sequence := span.first; sequence <= span.last; sequence++ {
+					m.leaveAnswerLocked(record.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: sequence}, m.doneRangesBound)
+				}
 			}
 		}
-	}
-	maps.DeleteFunc(held.unshown, func(sequence uint64, _ struct{}) bool {
-		return sequence <= floor && !slices.Contains(owed, sequence)
-	})
-	owed = slices.DeleteFunc(owed, func(sequence uint64) bool { return !held.answered.contains(sequence) })
-	held.answered.dropThrough(floor)
-	for _, sequence := range owed {
-		held.answered.add(sequence)
-	}
-	if len(held.answered)+len(held.unshown) == 0 {
-		delete(m.settledMail, sessionID)
-	}
-}
-
-func (m *sessionRelays) forgetUnshown(sessionID string) {
-	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
-	m.forgetUnshownLocked(sessionID)
-}
-
-func (m *sessionRelays) forgetUnshownLocked(sessionID string) {
-	if held := m.settledMail[sessionID]; held != nil {
-		clear(held.unshown)
-	}
-}
-
-func (m *sessionRelays) unshownLocked(record *relayRecord, key session.ExpiryKey) {
-	if record.ended {
 		return
 	}
-	held := m.settledMailLocked(record.sessionID, key.StreamID)
-	held.unshown[key.Sequence] = struct{}{}
-	m.floorPassedLocked(record, relayIdentityKey{streamID: key.StreamID, seq: key.Sequence})
-	m.floorReadDueLocked(record, key.StreamID, len(held.unshown))
+	left := m.leftAnswers[record.sessionID]
+	delete(m.leftAnswers, record.sessionID)
+	known, _ := m.cfg.known.Get(record.sessionID)
+	if known.Expiry == nil {
+		return
+	}
+	for _, owed := range known.Expiry.Owed {
+		key := owed.Key()
+		done := record.done[key.StreamID]
+		if done != nil && done.answered.contains(key.Sequence) || left[key.StreamID].contains(key.Sequence) {
+			m.leaveAnswerLocked(record.sessionID, key, 0)
+		}
+	}
+}
+
+func (m *sessionRelays) leaveAnswerLocked(sessionID string, key session.ExpiryKey, bound int) {
+	if m.leftAnswers == nil {
+		m.leftAnswers = map[string]map[string]seqRanges{}
+	}
+	if m.leftAnswers[sessionID] == nil {
+		m.leftAnswers[sessionID] = map[string]seqRanges{}
+	}
+	left := m.leftAnswers[sessionID][key.StreamID]
+	left.addWithin(key.Sequence, bound)
+	m.leftAnswers[sessionID][key.StreamID] = left
+}
+
+// takenElsewhere notes a message that the listener acknowledged with nothing left to show for it: it went to its role's
+// lane, or it is a copy of a message that is gone.
+func (m *sessionRelays) takenElsewhere(sessionID, streamID string, sequence uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.expiryRecordsLocked(sessionID, streamID) {
+		record.settledOn(streamID).taken.addWithin(sequence, m.doneRangesBound)
+	}
+}
+
+// forgetWithheld is for the end of a relay's pull: another listener can show the session its withheld mail from then on.
+func (m *sessionRelays) forgetWithheld(run *relayRun) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.relay == nil {
+		return
+	}
+	for _, done := range run.relay.done {
+		done.withheld, done.taken = nil, nil
+	}
+}
+
+func (m *sessionRelays) repeatAnswered(sessionID string, key session.ExpiryKey) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	m.answeredLocked(sessionID, key, slices.Collect(m.expiryRecordsLocked(sessionID, key.StreamID))...)
+}
+
+func (m *sessionRelays) expiryWaits(sessionID string, key session.ExpiryKey) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if record.expiry.progress.Waits(key.Sequence) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -263,10 +272,17 @@ type expiryLook struct {
 func (m *sessionRelays) expiryRelay(sessionID, streamID string) *session.ExpiryProgress {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	return m.expiryRelayLocked(sessionID, streamID)
+}
+
+func (m *sessionRelays) expiryRelayLocked(sessionID, streamID string) *session.ExpiryProgress {
+	var relay *session.ExpiryProgress
 	for record := range m.expiryRecordsLocked(sessionID, streamID) {
-		return record.expiry.progress
+		if relay == nil || !record.superseded {
+			relay = record.expiry.progress
+		}
 	}
-	return nil
+	return relay
 }
 
 // lookAtExpiry asks where the consumer of each session stands, and reads the stream only after the last answer. The
@@ -317,11 +333,9 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	var relay *session.ExpiryProgress
-	for record := range m.expiryRecordsLocked(sessionID, stream.StreamID) {
-		relay = record.expiry.progress
+	relay := m.expiryRelayLocked(sessionID, stream.StreamID)
+	if relay != nil {
 		read.Unanswered = relay.Unanswered(old)
-		break
 	}
 	if look.answer != nil {
 		answer := *look.answer
@@ -338,7 +352,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 // for the other.
 func (m *sessionRelays) writtenExpiry(sessionID string, read session.ExpiryRead) session.ExpiryRead {
 	written := read.WrittenAt(m.clk().Now())
-	written.Answered = m.answeredExpiry(sessionID, read.StreamID)
+	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
 	written.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), func(message session.ExpiryCandidate) bool {
 		return written.Answered(message.Sequence)
 	})
@@ -358,12 +372,13 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 }
 
 func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey, withheld bool) {
-	if record != nil && record.expiry.streamID == key.StreamID {
-		if withheld {
-			m.unshownLocked(record, key)
-		} else {
-			m.settledMailLocked(record.sessionID, key.StreamID).answered.add(key.Sequence)
-		}
+	if record == nil || key.Sequence == 0 {
+		return
+	}
+	if !withheld {
+		m.answeredLocked(record.sessionID, key, record)
+	}
+	if record.expiry.streamID == key.StreamID {
 		record.expiry.front.answered = true
 		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
 			record.expiry.answered = message

@@ -394,7 +394,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 }
 
 // TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo: the {id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (parseArtifactID), which
+// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (ParseArtifactID), which
 // reads `urn:uuid:<uuid>` as the document it names, so the document a block prefix is matched
 // within is read the same way: that spelling answers exactly what the plain id answers - the 409
 // of a prefix two of its blocks carry and the route's own 404 for the one block the live
@@ -866,4 +866,22 @@ func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInvocationPathIDIsOpaqueAndCaseSensitive(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := testserver.CreateTestIssue(t, handler, "INVID", "Opaque invocation id")
+	const id = "ABCDEFAB-1234-4ABC-8ABC-ABCDEFABCDEF"
+	digest := strings.Repeat("a", 64)
+	first := apitest.InvocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+		map[string]any{"body": "The invocation id is not a UUID lookup."}, "alice", id, digest, "note")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first invocation step: %d %s", first.Code, first.Body)
+	}
+	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+id, nil, "alice"),
+		id, &digest, []string{"note"}, []string{"answered"}, []*int{new(201)})
+	lower := strings.ToLower(id)
+	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+lower, nil, "alice"),
+		lower, nil, []string{}, []string{}, []*int{})
 }

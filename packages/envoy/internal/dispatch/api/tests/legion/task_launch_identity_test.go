@@ -25,6 +25,7 @@ import (
 // GitHub, and the IDs are then recorded on the launch. A conflicting identity is refused with its
 // reason, and only an identity nobody can read is left pending for retry.
 func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
+	t.Parallel()
 	const renamedRepo, otherPullNumber, missingPullNumber = "acme/widgets-renamed", apitest.SettlementPull + 1, apitest.SettlementPull + 29
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 	otherRepositoryID := repositoryID + 1
@@ -49,8 +50,8 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		unattributed bool
 		// pullIDOnly leaves the launch a pull ID without its repository ID.
 		pullIDOnly bool
-		// twoSpellings adds a second row of the pull under another spelling of the repository.
-		twoSpellings bool
+		// otherSpelling keeps the pull's row under another spelling of the repository.
+		otherSpelling bool
 		// replacedRow gives the launch's pull row the IDs of a new repository's pull, unattributed.
 		replacedRow bool
 		// renamedRow adds an attributed row of the pull, with its IDs, under the repository's new name.
@@ -115,7 +116,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		{name: "supplied IDs of another repository, against the held repository ID", olderRelease: true,
 			supplied:   &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: otherPullNumber, RepositoryID: otherRepositoryID, PullID: apitest.TestPullID(otherRepositoryID, otherPullNumber)},
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differs from the one Dispatch holds"},
-		{name: "two spellings of the observation, then a new repository at the name", olderRelease: true, twoSpellings: true, githubOther: true,
+		{name: "an observation under another spelling, then a new repository at the name", olderRelease: true, otherSpelling: true, githubOther: true,
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
 		{name: "a new repository's webhook replaced the launch's pull row", olderRelease: true, replacedRow: true, githubOther: true,
 			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantReason: "holds no repository ID for acme/widgets"},
@@ -139,6 +140,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "pull ID without its repository ID", wantLaunch: identity{0, pullID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
@@ -260,11 +262,9 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 					from pull_request_heads where repo = $1 and number = $2`,
 					apitest.SettlementRepo, apitest.SettlementPull, otherPullNumber, otherRepositoryID, apitest.TestPullID(otherRepositoryID, otherPullNumber))
 			}
-			if tc.twoSpellings {
-				apitest.SeedExec(t, f.Database, "a legacy row holds the pull under another spelling of the repository", `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id)
-					select upper(repo), number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, pull_repository_id, pull_request_id
-					from pull_request_heads where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+			if tc.otherSpelling {
+				apitest.SeedExec(t, f.Database, "the row holds the pull under another spelling of the repository", `update pull_request_heads
+					set repo = upper(repo) where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			}
 			if tc.replacedRow {
 				apitest.SeedExec(t, f.Database, "a new repository's webhook replaced the pull's row with its own IDs", `update pull_request_heads

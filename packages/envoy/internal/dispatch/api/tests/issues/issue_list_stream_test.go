@@ -2218,7 +2218,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		t.Fatalf("new stream request: %v", err)
 	}
 	req.Header.Set("X-Dispatch-User", "alice")
-	req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+	req.Header.Set(texttrees.Header, "1")
 	req.Header.Set("Accept-Encoding", "identity")
 	go func() {
 		response, err := client.Do(req)
@@ -3020,6 +3020,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			roster.Down.Store(row.listenerDown)
+			testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
 			var wroteBeforeLastFetch atomic.Bool
@@ -3197,7 +3198,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), apitest.CountedRead{}, true), http.MethodGet, target, nil)
 		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
-			req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			req.Header.Set(texttrees.Header, "1")
 		}
 		return req
 	}
@@ -3238,6 +3239,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			}
 			t.Run(sub, func(t *testing.T) {
 				roster.Down.Store(tc.listenerDown)
+				testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
 				(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()

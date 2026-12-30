@@ -113,7 +113,7 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 		}
 	}
-	var refusal *ApiError
+	var refusal *apicode.Refused
 	if RequestAPIVersion(r) == ApiV1 && errors.As(err, &refusal) {
 		switch refusal.Code {
 		case apicode.RunReportForbidden:
