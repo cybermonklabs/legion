@@ -67,11 +67,13 @@ func clusteredHubSelector(release string) map[string]string {
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
-// reads it: unset or "", the single-account text with no step tag; first-hold or containment, that
-// step's accounts block, its callout account and its server tag, which need AuthCallout. Any other
-// value is refused. A change of step rolls the pods, since the step's tag sits in the callout lines
-// the pod template's annotation hashes. AccountLayoutEdgeMachines are the machine ids of the edge
-// listeners whose inbox prefixes the step's delivery exports name; refused without AccountLayout.
+// reads it: unset or "", the single-account text with no step tag; first-hold or containment,
+// that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
+// other value is refused. A change of step rolls the pods, since the step's tag sits in the
+// callout lines the pod template's annotation hashes. An auth.conf with a step or a LoginLevel
+// also names itself to the servers, by natslayout.FileEntryKey, which rolls no pod.
+// AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
+// step's delivery exports name; refused without AccountLayout.
 //
 // HeldRender is the held render (core.Authorization.Held): the static writers with no stop path,
 // the session user, each daemon user and each permissions user whose publish allow overlaps the
@@ -445,6 +447,13 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
+		named, err := natslayout.WithFileEntry(clusteredHubConfigMap(s.name), []byte(s.authConf))
+		if err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.authConf = string(named)
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
