@@ -22,10 +22,14 @@ func keyedTables() []string {
 // misKeyedRows describes the rows of tables that hold other keys than their sources give them, or no complete
 // key: how many a table has, and at most five of them with the keys that their sources give.
 func (s *Store) misKeyedRows(ctx context.Context, tables ...string) ([]string, error) {
+	return s.misKeyedRowsUnder(ctx, RowSecurityClasses, tables...)
+}
+
+func (s *Store) misKeyedRowsUnder(ctx context.Context, classes RowSecurityList, tables ...string) ([]string, error) {
 	var found []string
 	var batch pgx.Batch
 	for _, table := range tables {
-		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		metadata, err := RowSecurityMetadataFor(classes, table)
 		if err != nil {
 			return nil, err
 		}
