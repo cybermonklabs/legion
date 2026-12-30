@@ -195,7 +195,7 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 	} else {
 		shared := m.expiryCandidate("", streamID, stored)
 		matched := map[string]session.KnownSession{}
-		for _, spelling := range contracts.PublicSpellings(stored.Subject) {
+		for _, spelling := range []string{contracts.PublicForm(stored.Subject)} {
 			known.MatchEach(spelling, func(record session.KnownSession) { matched[record.SessionID] = record })
 		}
 		for sessionID, record := range matched {
