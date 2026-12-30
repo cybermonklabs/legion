@@ -417,6 +417,16 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 
 type durableServer struct{ d *durableNames }
 
+func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	js, err := d.on(ctx, physical)
+	if err != nil {
+		return nil, err
+	}
+	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
+	return consumer, err
+}
+
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	js := s.d.own
 	if consumernames.LogicalOf(name) != name {
