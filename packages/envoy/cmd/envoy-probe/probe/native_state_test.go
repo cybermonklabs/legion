@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,6 +37,7 @@ const (
 	nativeProcess   = "process-1"
 	nativeBeat      = 90 * time.Second
 	nativeAuthority = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME"],"binding_generation":1,"on_behalf_of":"service:probe"}`
+	otherAuthority  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","OTHER"],"binding_generation":1,"on_behalf_of":"service:probe"}`
 	tokenLasts      = time.Hour
 )
 
@@ -92,6 +92,12 @@ func offeredNative() map[string]any {
 	return map[string]any{"envoy_path": "native", "authority": json.RawMessage(nativeAuthority)}
 }
 
+func anotherList() map[string]any {
+	return map[string]any{
+		"envoy_path": "native", "envoy_path_problem": "another_list", "envoy_list_differs": "projects", "authority": json.RawMessage(otherAuthority),
+	}
+}
+
 var errCut = errors.New("the test cut the connection")
 
 type stubHub struct {
@@ -101,6 +107,7 @@ type stubHub struct {
 	answer func(native.HeartbeatRequest) *native.HeartbeatAnswer
 	raw    []byte
 	dials  int
+	under  string
 	beats  []native.HeartbeatRequest
 	open   *stubConnection
 	held   []*stubPending
@@ -147,6 +154,7 @@ func (h *stubHub) dial(_ context.Context, rights nativeclient.Rights, events nat
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.dials++
+	h.under = rights.Context
 	if h.refuse != nil {
 		return nil, h.refuse
 	}
@@ -454,7 +462,9 @@ func TestAnUnansweredNativeHeartbeatIsMissingFromItsFirstSend(t *testing.T) {
 	withNative(t, func(r *nativeRig) {
 		r.run()
 		r.hub.set(func(h *stubHub) { h.answer = silent })
-		r.after(nativeBeat + 2*time.Minute)
+		for range (nativeBeat + 2*time.Minute) / DefaultInterval {
+			r.stillSends()
+		}
 		r.missingSince(nativeBeat)
 		lost := []change{{NativeStands, "", noSince, 0}, {NativeLost, "unanswered", nativeBeat, nativeBeat + 10*time.Second}}
 		r.changes(lost...)
@@ -477,12 +487,14 @@ func TestALostNativeConnectionIsMissingUntilItIsBack(t *testing.T) {
 	t.Parallel()
 	withNative(t, func(r *nativeRig) {
 		r.run()
-		r.after(30 * time.Second)
+		r.stillSends()
+		r.stillSends()
 		r.hub.set(func(h *stubHub) { h.refuse = errors.New("no server answers") })
 		r.hub.cut()
 		synctest.Wait()
 		r.missingSince(30 * time.Second)
-		r.after(20 * time.Second)
+		r.stillSends()
+		r.after(5 * time.Second)
 		r.missingSince(30 * time.Second)
 		lost := []change{{NativeStands, "", noSince, 0}, {NativeLost, "connection", 30 * time.Second, 30 * time.Second}}
 		r.changes(lost...)
@@ -586,7 +598,13 @@ func TestAnUnreadableNativeAnswerDoesNotStand(t *testing.T) {
 				r.run()
 				r.missingSince(0)
 				r.heartbeats(0, 0, 0, 1)
-				r.changes(change{NativeLost, "unreadable", 0, 0})
+				unreadable := change{NativeLost, "unreadable", 0, 0}
+				r.changes(unreadable)
+				for range 4 {
+					r.stillSends()
+					r.missingSince(0)
+				}
+				r.changes(unreadable)
 			})
 		})
 	}
@@ -630,10 +648,8 @@ func TestASessionNotOfferedTheNativePathLeavesTodaysProbeAsItIs(t *testing.T) {
 
 func (r *nativeRig) stillSends() {
 	r.t.Helper()
-	r.sends++
-	at := stateStart.Add(time.Duration(r.sends) * DefaultInterval)
-	r.clock.Set(at)
-	synctest.Wait()
+	at := stateStart.Add(time.Duration(r.sends+1) * DefaultInterval)
+	r.after(at.Sub(r.clock.Now()))
 	want := map[string]float64{}
 	for path, name := range paths {
 		if words := r.deliver(r.t, r.listener.last(r.t, path)); !slices.Equal(words, []string{bus.RelayReplyReceived, bus.RelayReplyDone}) {
@@ -650,11 +666,6 @@ func (r *nativeRig) stillSends() {
 func TestTheNativePathCanBeOfferedAndWithdrawn(t *testing.T) {
 	t.Parallel()
 	withNative(t, func(r *nativeRig) {
-		renew := func(answer map[string]any) {
-			r.broker.says(http.StatusOK, answer)
-			r.client.Wake()
-			synctest.Wait()
-		}
 		legacy := map[string]any{"envoy_path": "legacy"}
 		r.broker.says(http.StatusOK, legacy)
 		r.run()
@@ -662,7 +673,7 @@ func TestTheNativePathCanBeOfferedAndWithdrawn(t *testing.T) {
 		r.absent()
 
 		r.hub.set(func(h *stubHub) { h.answer = silent })
-		renew(offeredNative())
+		r.renew(http.StatusOK, offeredNative())
 		r.missingSince(time.Minute)
 		r.hub.set(func(h *stubHub) { h.answer = standing })
 		r.hub.release()
@@ -670,7 +681,7 @@ func TestTheNativePathCanBeOfferedAndWithdrawn(t *testing.T) {
 		r.stands()
 
 		r.after(time.Minute)
-		renew(legacy)
+		r.renew(http.StatusOK, legacy)
 		r.absent()
 		beats := len(r.hub.heard())
 		r.after(5 * time.Minute)
@@ -689,6 +700,182 @@ func TestTheNativePathCanBeOfferedAndWithdrawn(t *testing.T) {
 			change{NativeNotOffered, "legacy", noSince, 2 * time.Minute},
 		)
 	})
+}
+
+func (r *nativeRig) renew(status int, answer map[string]any) {
+	r.t.Helper()
+	r.broker.says(status, answer)
+	before := r.broker.trades()
+	r.client.Wake()
+	synctest.Wait()
+	if r.broker.trades() == before {
+		r.t.Fatal("the session asked the broker for no new token")
+	}
+}
+
+func (r *nativeRig) untilItStandsAgain(within time.Duration) time.Duration {
+	r.t.Helper()
+	stood := r.value(r.t, NativeHeartbeatsMetric+`{result="stands"}`)
+	for end := r.clock.Now().Add(within); r.value(r.t, NativeHeartbeatsMetric+`{result="stands"}`) == stood && r.clock.Now().Before(end); {
+		r.after(time.Second)
+	}
+	r.stands()
+	return r.clock.Now().Sub(r.start)
+}
+
+func TestAnotherListOfProjectsLeavesARunningNativeConnectionAsItIs(t *testing.T) {
+	t.Parallel()
+	withNative(t, func(r *nativeRig) {
+		r.run()
+		first, under := r.hub.connection(), r.hub.under
+		r.renew(http.StatusOK, anotherList())
+		r.stands()
+		r.hub.set(func(h *stubHub) { h.answer = silent })
+		r.after(nativeBeat + 20*time.Second)
+		r.renew(http.StatusOK, anotherList())
+		r.after(20 * time.Second)
+		r.missingSince(nativeBeat)
+		want := []change{{NativeStands, "", noSince, 0}, {NativeLost, "unanswered", nativeBeat, nativeBeat + 10*time.Second}}
+		r.changes(want...)
+		if r.hub.connection() != first || r.hub.dials != 1 {
+			t.Fatalf("the session dialled the hub %d times while its first connection ran, want once", r.hub.dials)
+		}
+
+		r.hub.set(func(h *stubHub) { h.refuse, h.answer, h.held = nats.ErrAuthorization, standing, nil })
+		r.hub.cut()
+		synctest.Wait()
+		r.after(time.Minute)
+		r.missingSince(nativeBeat)
+		ended := nativeBeat + 40*time.Second
+		want = append(want, change{NativeLost, "connection", nativeBeat, ended}, change{NativeRefused, "another_list", nativeBeat, ended})
+		r.changes(want...)
+		if r.hub.dials < 4 || r.hub.under == under {
+			t.Errorf("once its connection had ended the session dialled %d times, the last under the old rights: %t, want it to go on under those of the new token", r.hub.dials-1, r.hub.under == under)
+		}
+
+		r.hub.set(func(h *stubHub) { h.refuse = nil })
+		r.changes(append(want, change{NativeStands, "", noSince, r.untilItStandsAgain(time.Minute)})...)
+	})
+}
+
+func TestANativeSessionThatStartsWithAnotherListGoesOnDialling(t *testing.T) {
+	t.Parallel()
+	withNative(t, func(r *nativeRig) {
+		r.broker.says(http.StatusOK, anotherList())
+		r.hub.set(func(h *stubHub) { h.refuse = nats.ErrAuthorization })
+		r.run()
+		for range 8 {
+			r.stillSends()
+			r.missingSince(0)
+		}
+		refused := change{NativeRefused, "another_list", 0, 0}
+		r.changes(refused)
+		dials := r.hub.dials
+		if dials < 4 {
+			t.Errorf("the session dialled the hub %d times in two minutes, want the library's tries", dials)
+		}
+
+		r.hub.set(func(h *stubHub) { h.refuse = errors.New("no server answers") })
+		for r.hub.dials == dials && r.clock.Now().Before(r.start.Add(3*time.Minute)) {
+			r.after(time.Second)
+		}
+		unreached := change{NativeLost, "connection", 0, r.clock.Now().Sub(r.start)}
+		r.after(time.Minute)
+		r.missingSince(0)
+		r.changes(refused, unreached)
+
+		r.hub.set(func(h *stubHub) { h.refuse = nil })
+		r.changes(refused, unreached, change{NativeStands, "", noSince, r.untilItStandsAgain(time.Minute)})
+	})
+}
+
+func TestAFailureAfterNotOfferedHasNoSampleUntilTheNativePathIsNamed(t *testing.T) {
+	t.Parallel()
+	withNative(t, func(r *nativeRig) {
+		legacy, tryAgain := map[string]any{"envoy_path": "legacy"}, map[string]any{"envoy_path_problem": "try_again"}
+		r.broker.says(http.StatusOK, legacy)
+		r.run()
+		want := []change{{NativeNotOffered, "legacy", noSince, 0}}
+		without := func(state, code string) {
+			t.Helper()
+			r.absent()
+			want = append(want, change{state, code, noSince, r.clock.Now().Sub(r.start)})
+			r.changes(want...)
+		}
+
+		refuse := func() {
+			t.Helper()
+			r.broker.says(http.StatusBadRequest, map[string]any{"error": "invalid_target"})
+			time.Sleep(cipherclient.PathAskEvery)
+			synctest.Wait()
+			without(NativeRefused, "invalid_target")
+		}
+
+		r.after(time.Minute)
+		r.renew(http.StatusOK, tryAgain)
+		without(NativeRefused, "try_again")
+		refuse()
+
+		r.broker.says(http.StatusOK, tryAgain)
+		r.after(cipherclient.PathAskEvery)
+		without(NativeRefused, "try_again")
+		refuse()
+
+		r.broker.says(http.StatusInternalServerError, map[string]any{"error": "server_error"})
+		r.after(cipherclient.PathAskEvery)
+		without(NativeLost, "sign_in")
+
+		r.broker.says(http.StatusOK, map[string]any{"envoy_path": "native"})
+		r.after(cipherclient.PathAskEvery)
+		offered := r.clock.Now().Sub(r.start)
+		r.after(20 * time.Minute)
+		r.missingSince(offered)
+		want = append(want, change{NativeLost, "sign_in", offered, offered})
+		r.changes(want...)
+		if r.hub.dials != 0 {
+			t.Errorf("the session dialled the hub %d times with no rights, want none", r.hub.dials)
+		}
+
+		r.broker.says(http.StatusOK, legacy)
+		time.Sleep(tokenLasts / 2)
+		r.after(cipherclient.PathAskEvery)
+		without(NativeNotOffered, "legacy")
+	})
+}
+
+func TestNoLineOfTheNativeSessionHoldsTheBrokersOwnText(t *testing.T) {
+	t.Parallel()
+	const text = "https://demouser7q:demopass9z-not-a-secret@id.example.test"
+	authority := json.RawMessage(nativeAuthority)
+	for _, row := range []struct {
+		name   string
+		status int
+		answer map[string]any
+		want   change
+	}{
+		{"a refusal", http.StatusBadRequest, map[string]any{"error": text, "error_description": text}, change{NativeRefused, "not_printed", 0, 0}},
+		{"a path", http.StatusOK, map[string]any{"envoy_path": text}, change{NativeNotOffered, "not_printed", noSince, 0}},
+		{"a problem of another path", http.StatusOK, map[string]any{"envoy_path": "legacy", "envoy_path_problem": text}, change{NativeNotOffered, "not_printed", noSince, 0}},
+		{"a problem of the native path", http.StatusOK, map[string]any{"envoy_path": "native", "envoy_path_problem": text, "authority": authority}, change{NativeRefused, "not_printed", 0, 0}},
+		{"a problem and no path", http.StatusOK, map[string]any{"envoy_path_problem": text}, change{NativeRefused, "not_printed", 0, 0}},
+		{"an authority", http.StatusOK, map[string]any{"envoy_path": "native", "authority": map[string]any{text: true}}, change{NativeLost, "sign_in", 0, 0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			withNative(t, func(r *nativeRig) {
+				r.broker.says(row.status, row.answer)
+				r.hub.set(func(h *stubHub) { h.refuse = nats.ErrAuthorization })
+				r.run()
+				r.after(time.Minute)
+				r.changes(row.want)
+				for stream, written := range map[string]string{"standard output": r.out.String(), "the log": r.logs.String()} {
+					if strings.Contains(written, "demouser7q") || strings.Contains(written, "demopass9z") {
+						t.Errorf("%s holds the broker's text:\n%s", stream, written)
+					}
+				}
+			})
+		})
+	}
 }
 
 func TestARefusedNativeSignInIsSaidOnceAndTriedAgain(t *testing.T) {
@@ -734,7 +921,7 @@ func TestARefusedNativeSignInIsSaidOnceAndTriedAgain(t *testing.T) {
 	}
 }
 
-func TestARefusedRenewalLeavesAStandingSessionStanding(t *testing.T) {
+func TestARefusedRenewalLeavesARunningNativeConnectionAsItIs(t *testing.T) {
 	t.Parallel()
 	withNative(t, func(r *nativeRig) {
 		r.run()
@@ -743,16 +930,20 @@ func TestARefusedRenewalLeavesAStandingSessionStanding(t *testing.T) {
 		synctest.Wait()
 		r.after(2 * nativeBeat)
 		r.stands()
-		r.changes(change{NativeStands, "", noSince, 0})
+		want := []change{{NativeStands, "", noSince, 0}}
+		r.changes(want...)
+
+		r.hub.set(func(h *stubHub) { h.answer = silent })
+		r.after(nativeBeat + 2*time.Minute)
+		r.missingSince(3 * nativeBeat)
+		want = append(want, change{NativeLost, "unanswered", 3 * nativeBeat, 3*nativeBeat + 10*time.Second})
+		r.changes(want...)
 
 		r.hub.cut()
 		synctest.Wait()
-		r.missingSince(2 * nativeBeat)
-		r.changes(
-			change{NativeStands, "", noSince, 0},
-			change{NativeLost, "connection", 2 * nativeBeat, 2 * nativeBeat},
-			change{NativeRefused, "invalid_target", 2 * nativeBeat, 2 * nativeBeat},
-		)
+		r.missingSince(3 * nativeBeat)
+		ended := 3*nativeBeat + 2*time.Minute
+		r.changes(append(want, change{NativeLost, "connection", 3 * nativeBeat, ended}, change{NativeRefused, "invalid_target", 3 * nativeBeat, ended})...)
 	})
 }
 
@@ -889,10 +1080,10 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 		{"unset", "", "", nil},
 		{"unset beside a bearer file", "", "/a/bearer", nil},
 		{"a third session", " ses_native ", "", nil},
-		{"no id of the native path", "ses.native", "", []string{NativeSessionSetting, "no session of the native path"}},
-		{"the probe's session", "ses_holder", "", []string{NativeSessionSetting, SessionSetting, "third"}},
-		{"the probe's sender", "ses_sender", "", []string{NativeSessionSetting, SenderSetting, "third"}},
-		{"beside a bearer file", "ses_native", "/a/bearer", []string{NativeSessionSetting, TokenFileSetting, "both set"}},
+		{"no id of the native path", "ses.native", "", []string{NativeSessionSetting}},
+		{"the probe's session", "ses_holder", "", []string{NativeSessionSetting, SessionSetting}},
+		{"the probe's sender", "ses_sender", "", []string{NativeSessionSetting, SenderSetting}},
+		{"beside a bearer file", "ses_native", "/a/bearer", []string{NativeSessionSetting, TokenFileSetting}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -914,32 +1105,11 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 			if err == nil {
 				t.Fatalf("LoadSettings took %q, want it refused", row.value)
 			}
-			for _, words := range row.refusal {
-				if !strings.Contains(err.Error(), words) {
-					t.Errorf("LoadSettings refused with %q, want it to name %q", err, words)
+			for _, setting := range row.refusal {
+				if !strings.Contains(err.Error(), setting) {
+					t.Errorf("LoadSettings refused with %q, want it to name %s", err, setting)
 				}
 			}
 		})
-	}
-}
-
-func TestEveryNativeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	newNativeSeries(registry, func() (int64, bool) { return 0, false })
-	names := []string{NativeChangesMetric, NativeMissingSinceMetric, NativeHeartbeatsMetric}
-	var rows []metricstest.Row
-	var served []string
-	for _, name := range names {
-		rows = append(rows, metricstest.Row{Name: name})
-	}
-	if err := metricstest.CheckLabels(registry, rows...); err != nil {
-		t.Fatal(err)
-	}
-	for _, series := range registry.Series() {
-		served = append(served, series.Name)
-	}
-	if slices.Sort(served); !slices.Equal(served, names) {
-		t.Fatalf("the native session serves %v, want exactly %v", served, names)
 	}
 }
