@@ -78,8 +78,6 @@ func TestAPooledConnectionKeepsTheRegistrysClockAndTheAbortsSocketOnEitherTransp
 	}
 }
 
-// abortBeforeClock is PoolConfig with the abort's socket installed before the registry's write
-// clock, so the clock wraps the socket.
 func abortBeforeClock(t *testing.T, databaseURL string) *pgxpool.Config {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(databaseURL)
