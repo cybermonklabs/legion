@@ -64,12 +64,9 @@ function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_00
   };
 }
 
-function ofAnotherList(number: number): NatsToken {
+function ofAnotherList(number: number, listDiffers = "projects"): NatsToken {
   const given = snapshot(number, "native");
-  return {
-    ...given,
-    token: { ...given.token, pathProblem: "another_list", listDiffers: "projects" },
-  };
+  return { ...given, token: { ...given.token, pathProblem: "another_list", listDiffers } };
 }
 
 afterEach(() => jest.useRealTimers());
@@ -375,6 +372,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     signIn,
     first,
     drops: () => input?.connection(false),
+    stands: () => input?.connection(true),
     makesRenewalDue: () => {
       isRenewalDue = true;
     },
@@ -456,5 +454,52 @@ test("a first sign-in refused for another list of projects asks for one more tok
   await turn();
   expect(host.shown).toEqual(["token-1", "token-1", "token-2"]);
   expect(host.paths).toEqual(["native", "relay"]);
+  await host.controller.close();
+});
+
+test.each([
+  ["projects", "token-1"],
+  ["access", "token-1"],
+  ["projects access", "token-1"],
+  ["identity", "token-2"],
+  ["projects identity", "token-2"],
+  ["projects access identity", "token-2"],
+  ["", "token-2"],
+])("after a drop, an answer whose list differs in '%s' shows %s", async (listDiffers, token) => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2, listDiffers));
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", token]);
+  await host.controller.close();
+});
+
+test("an admitted token is shown again after a dial that got no answer, and not after a refusal", async () => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2));
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.show(host.first)).toBe(true);
+  host.first?.refused(ProtocolHandler.toError(VIOLATION));
+  expect(host.show(host.first)).toBe(true);
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-1", "token-1", "token-2", "token-2"]);
+  await host.controller.close();
+});
+
+test("once the admitted token stands again, the next renewal brings the answer with the other list", async () => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2));
+  host.renewsForAnotherCaller();
+  host.drops();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-1"]);
+  expect(host.first?.needsReconnect()).toBe(false);
+  host.first?.admitted();
+  host.stands();
+  await host.first?.renew();
+  expect(host.first?.needsReconnect()).toBe(true);
+  expect(host.first?.listDiffers()).toBe("projects");
   await host.controller.close();
 });

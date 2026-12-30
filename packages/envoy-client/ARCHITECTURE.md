@@ -43,6 +43,8 @@ This package has no `AGENTS.md`.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
   A path-selecting host opts into a new trade before an admitted token could be presented again on redial.
   Until that trade answers, its dials end before CONNECT with the error code of a missing token file: a server with a fallback user admits a CONNECT that has no credential, and that user may read other sessions' mail.
+  It presents the admitted token again only where the newest answer is native with another list of projects of the same person or service, the admitted token has not expired, and the hub has not refused it since: the hub takes no token of another list while it holds the session's old one.
+  Until the connection is back, the credential then gets the admitted token as the answer, since the native library ends its role calls once it sees other rights; the next planned renewal brings it the new answer.
   An unpresented renewal survives its planned reconnect; callers without that option can still redial with a live token while the broker is away.
   The credential tells its token functions each token that a connection stood with, since another sign-in has a credential of its own and cannot know it.
 
@@ -145,7 +147,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
 
 - Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
-  A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again.
+  A path-selecting host is the exception: "Transport selection" and "Credentials" above say which token it does not present again, and when it presents an admitted one again.
 
 ## Role mail
 
