@@ -400,6 +400,75 @@ func TestANewLoginSupersedesARenamedSignIn(t *testing.T) {
 	}
 }
 
+func TestANewLoginSupersedesDuplicateLegacySignIns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		canonical bool
+	}{
+		{name: "standard and renamed", canonical: true},
+		{name: "both renamed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storeFor(t)
+			other := signedIn(t, "grace@example.com")
+			if err := store.Write(other); err != nil {
+				t.Fatal(err)
+			}
+			older := signedIn(t, "ada@example.com")
+			if err := store.Write(older); err != nil {
+				t.Fatal(err)
+			}
+			original := store.Path(older.Person)
+			if !tc.canonical {
+				renamed := filepath.Join(store.Dir, "first-login.json")
+				if err := os.Rename(original, renamed); err != nil {
+					t.Fatal(err)
+				}
+				original = renamed
+			}
+			older, err := store.Read(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stale := signedIn(t, older.Person)
+			raw, err := json.Marshal(stale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(store.Dir, "second-login.json")
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stale, err = store.Read(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Choose(older.Person); err == nil {
+				t.Fatal("the duplicate fixture was not ambiguous")
+			}
+			replacement := signedIn(t, older.Person)
+			replacement.EnrollmentID = "replacement-enrollment"
+			if err := store.Write(replacement); err != nil {
+				t.Fatalf("the new login could not replace both prior records: %v", err)
+			}
+			active, err := store.Choose(older.Person)
+			if err != nil || active.EnrollmentID != replacement.EnrollmentID || active.BoxKey != replacement.BoxKey {
+				t.Fatalf("the new login is not the selected record: %v", err)
+			}
+			for _, prior := range []SignInRecord{older, stale} {
+				if _, err := store.UpdateEnrollment(prior, "late-enrollment"); !errors.Is(err, errSignInChanged) {
+					t.Fatalf("a superseded login could still update the active record: %v", err)
+				}
+			}
+			unrelated, err := store.Choose(other.Person)
+			if err != nil || unrelated.BoxKey != other.BoxKey {
+				t.Fatalf("the other person's selected sign-in changed: %v", err)
+			}
+		})
+	}
+}
+
 func TestRenewalPreservesOtherFieldsOfAnExistingSignIn(t *testing.T) {
 	t.Parallel()
 	store := storeFor(t)

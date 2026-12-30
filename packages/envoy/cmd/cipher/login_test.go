@@ -855,6 +855,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		wantDecisionDeadline         bool
 		ordinary, older, googleFails bool
 		earlier                      bool
+		earlierFile                  string
 	}{
 		{
 			name: "opening", polls: []loginTrade{
@@ -893,6 +894,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		{name: "the page from the answer", polls: []loginTrade{approved}, page: answerPage},
 		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)", noVerificationURI: true},
 		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlier: true},
+		{name: "an earlier sign-in in a renamed file", polls: []loginTrade{approved}, page: answerPage, earlier: true, earlierFile: "record.json"},
 		{name: "Google never approves", googleFails: true, exit: 1, stderr: "expired_token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -946,6 +948,11 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
+				if row.earlierFile != "" {
+					if err := os.Rename(store.Path(person), filepath.Join(store.Dir, row.earlierFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 
 			args := []string{"login", "--approve"}
@@ -960,7 +967,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			}
 			observe := loginPromptObserver(func(text string) {
 				if strings.Contains(text, printedCode) {
-					record, err := store.Read(store.Path(person))
+					record, err := store.Choose(person)
 					sawRecordAtPrompt = err == nil && record.EnrollmentID == "enrollment-1" && record.Thumbprint != earlierKey
 				}
 			})
@@ -988,7 +995,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			if row.googleFails {
 				return
 			}
-			record, err := store.Read(store.Path(person))
+			record, err := store.Choose(person)
 			if err != nil || record.EnrollmentID != "enrollment-1" || len(record.Thumbprint) != 43 {
 				t.Fatalf("login did not keep its sign-in and enrollment: %v", err)
 			}
