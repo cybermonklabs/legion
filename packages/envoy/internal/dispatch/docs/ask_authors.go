@@ -46,28 +46,35 @@ func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
 
 func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
 	blocks := pmdoc.CreditedBlocks(tree)
-	before := make([]string, len(blocks))
-	for index, block := range blocks {
-		before[index] = block.ID()
+	ids := func() []string {
+		held := make([]string, len(blocks))
+		for index, block := range blocks {
+			held[index] = block.ID()
+		}
+		return held
 	}
+	before := ids()
 	minted := pmdoc.EnsureBlockIDsWith(tree, mint)
+	return minted, stampedAskBlocks(before, ids())
+}
+
+func stampedAskBlocks(before, after []string) []stampedAsk {
 	var held map[string]struct{}
 	var stamped []stampedAsk
 	for index, previous := range before {
-		id := blocks[index].ID()
-		if id == previous {
+		if after[index] == previous {
 			continue
 		}
 		if held == nil {
-			held = make(map[string]struct{}, len(blocks))
-			for _, block := range blocks {
-				held[block.ID()] = struct{}{}
+			held = make(map[string]struct{}, len(after))
+			for _, id := range after {
+				held[id] = struct{}{}
 			}
 		}
 		_, copied := held[previous]
-		stamped = append(stamped, stampedAsk{previous: previous, minted: id, copied: copied})
+		stamped = append(stamped, stampedAsk{previous: previous, minted: after[index], copied: copied})
 	}
-	return minted, stamped
+	return stamped
 }
 
 func (state *roomState) recordStampedAskBlocks(stamped []stampedAsk) map[string]model.Actor {

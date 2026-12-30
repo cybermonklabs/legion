@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,7 +115,7 @@ type changedAnchor struct {
 	ask       *asks.Event
 }
 
-func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
+func (s *Service) refreshDocumentAnchors(ctx context.Context, tx pgx.Tx, artifactID string, document *pmdoc.SparseDocument, actor model.Actor) error {
 	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -127,7 +128,10 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			keys = append(keys, mark.markRef())
 		}
 	}
-	found := pmdoc.FindMarks(tree, keys)
+	found, err := s.anchorMarks(ctx, artifactID, document, keys)
+	if err != nil {
+		return err
+	}
 	var changed []changedAnchor
 	for _, mark := range anchors {
 		if skipped(mark) {
@@ -230,6 +234,31 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		}
 		return nil
 	})
+}
+
+func (s *Service) anchorMarks(ctx context.Context, artifactID string, document *pmdoc.SparseDocument, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if whole, err := document.Whole(); err == nil {
+		return pmdoc.FindMarks(whole, keys), nil
+	}
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil {
+		return nil, fmt.Errorf("refresh document %s's anchors: its sparse source has no joined write", artifactID)
+	}
+	doc, err := s.operationDocument(ctx, write)
+	if err != nil {
+		return nil, err
+	}
+	var found map[pmdoc.MarkRef]pmdoc.MarkFound
+	_, _, _, err = s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
+		write.blockWork().streamedPass("anchors")
+		var err error
+		found, err = pmdoc.StreamAnchorQuotes(txn, txn.GetXmlFragment(fragmentName), keys)
+		return err
+	})
+	return found, err
 }
 
 func commentRefreshEvent(

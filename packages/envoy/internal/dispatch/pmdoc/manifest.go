@@ -895,7 +895,7 @@ func unknownBeside(doc *Node, err error) error {
 // called only when nodes hold an element or a value to compare; the one that reads a document
 // (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, true)
+	return refuseUncreatableIn(nodes, held, true, nil)
 }
 
 // refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
@@ -903,19 +903,19 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 // (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
 // and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
 func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, false)
+	return refuseUncreatableIn(nodes, held, false, nil)
 }
 
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
 // is true, and refuseUncreatableFragment otherwise.
-func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
+func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool, layout *Layout) error {
 	if err := refuseSetMinutes(nodes, held, whole); err != nil {
 		return err
 	}
-	return refuseUncreatableElements(nodes, held)
+	return refuseUncreatableElements(nodes, held, layout)
 }
 
-func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
+func refuseUncreatableElements(nodes []*Node, held func() *Node, layout *Layout) error {
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil
@@ -943,6 +943,11 @@ func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
 				}
 				return true
 			})
+			if len(present) < len(made) {
+				if err := layout.heldUncreatable(source, present); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, element := range made {

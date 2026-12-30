@@ -1361,6 +1361,7 @@ type settlementRead struct {
 	tree    *pmdoc.Node
 	point   roomPoint
 	through uint64
+	source  *versionState
 }
 
 func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool) (settlementRead, error) {
@@ -1368,14 +1369,15 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 	if afterTake != nil {
 		afterTake(room)
 	}
-	tree, point, settles, err := s.treePoint(room, doc)
+	var source *versionState
+	tree, point, settles, err := s.treePointSource(room, doc, &source)
 	if settles && followUp {
 		s.scheduleSettle(room)
 	}
 	if err != nil {
 		return settlementRead{}, err
 	}
-	return settlementRead{tree: tree, point: point, through: through}, nil
+	return settlementRead{tree: tree, point: point, through: through, source: source}, nil
 }
 
 func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {

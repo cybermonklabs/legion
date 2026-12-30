@@ -514,6 +514,9 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 	_, _, _, err = s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		var readErr error
 		valid, readErr = treeInTransaction(txn)
+		if readErr == nil {
+			write.versionState = versionStateIn(txn)
+		}
 		return readErr
 	})
 	return valid, err

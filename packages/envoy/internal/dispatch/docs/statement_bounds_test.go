@@ -440,7 +440,7 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			database, service := blockIndexService(t)
 			owed := createOwedDocument(t, database, service, "CORE-1", "", "bounded", "First.\n\nSecond.\n\nThird.\n", "")
 			settle(t, database, owed)
-			markdown, blocks, _, err := service.indexedRead(ctx, owed)
+			markdown, blocks, _, _, err := service.indexedRead(ctx, owed)
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}
@@ -453,7 +453,7 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			issue := "CORE-1"
 			var indexed error
 			queued := holdDocumentBlocks(t, database, "the index", tx.Conn().PgConn().PID(), bounds, func() {
-				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
+				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil, nil)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited for document_blocks, want nil", indexed)

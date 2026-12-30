@@ -95,7 +95,7 @@ func assertTransactionReadersAgree(t *testing.T, doc *crdt.Doc) {
 				}
 				return true
 			}
-			block, _, err := ReadBlockInTransaction(txn, element)
+			block, err := ReadBlockInTransaction(txn, element)
 			wholeBlock, wholeErr := readElement(element, newUnsharedTexts().read, 1, true)
 			assertReaderRefusal(t, err, wholeErr)
 			if err == nil && readerDump(block) != readerDump(wholeBlock) {
@@ -159,7 +159,7 @@ func assertReaderRefusal(t *testing.T, got, want error) {
 	t.Fatalf("held reader refuses %v; whole reader refuses %v", got, want)
 }
 
-func TestTransactionReaderContentRefusalsMatchStrictReader(t *testing.T) {
+func TestTheIDCensusReportsWhatOnlyTheStrictReaderRefuses(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -180,22 +180,21 @@ func TestTransactionReaderContentRefusalsMatchStrictReader(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			doc := itemsDoc(row.item)
 			fragment := doc.GetXmlFragment("prosemirror")
-			element := fragment.Children()[0].(*crdt.YXmlElement)
 			doc.Transact(func(txn *crdt.Transaction) {
 				_, strictErr := ReadInTransaction(txn, fragment)
-				got := TransactionReaderError(element)
-				assertReaderRefusal(t, got, strictErr)
-				if row.want != "" {
-					want := fmt.Errorf("%w: %s", ErrSchema, row.want)
-					if got == nil || got.Error() != want.Error() {
-						t.Fatalf("content refusal %v, want %v", got, want)
+				if row.want == "" {
+					if strictErr != nil {
+						t.Fatalf("the strict reader refuses %v, want it to read the text", strictErr)
 					}
+				} else if want := fmt.Errorf("%w: %s", ErrSchema, row.want); strictErr == nil || strictErr.Error() != want.Error() {
+					t.Fatalf("the strict reader refuses %v, want %v", strictErr, want)
 				}
-				if flagged := TransactionReaderRefuses(element); flagged != (row.want != "") {
-					t.Fatalf("content refusal flag %t, want %t", flagged, row.want != "")
+				census, err := NewLiveFinder(txn, fragment).BlockIDCensus()
+				if err == nil && census.StrictReaderRefuses() != (strictErr != nil) {
+					t.Fatalf("the census reports refused content %t, and the strict reader answers %v", census.StrictReaderRefuses(), strictErr)
 				}
-				if _, flagged, _ := ReadBlockInTransaction(txn, element); flagged != (row.want != "") {
-					t.Fatalf("block read refusal flag %t, want %t", flagged, row.want != "")
+				if _, tolerantErr := ReadUnsharedInTransaction(txn, fragment); (err == nil) != (tolerantErr == nil) {
+					t.Fatalf("the census answers %v, and the tolerant reader %v", err, tolerantErr)
 				}
 			})
 		})
@@ -212,7 +211,7 @@ func TestTransactionHeldReaderOwnsAttributes(t *testing.T) {
 		element.SetAttributeValue(txn, BlockIDAttr, "duplicate")
 		element.SetAttributeValue(txn, "unknown", map[string]any{"list": []any{"node"}})
 		var err error
-		held, _, err = ReadBlockInTransaction(txn, element)
+		held, err = ReadBlockInTransaction(txn, element)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,11 +244,11 @@ func TestTransactionHeldReadersRejectMissingInputs(t *testing.T) {
 	if _, err := ReadUnsharedInTransaction(nil, nil); !errors.Is(err, ErrSchema) {
 		t.Fatalf("missing transaction: %v", err)
 	}
-	if _, _, err := ReadBlockInTransaction(nil, crdt.NewYXmlElement("paragraph")); !errors.Is(err, ErrSchema) {
+	if _, err := ReadBlockInTransaction(nil, crdt.NewYXmlElement("paragraph")); !errors.Is(err, ErrSchema) {
 		t.Fatalf("missing transaction: %v", err)
 	}
 	crdt.New().Transact(func(txn *crdt.Transaction) {
-		if _, _, err := ReadBlockInTransaction(txn, nil); !errors.Is(err, ErrSchema) {
+		if _, err := ReadBlockInTransaction(txn, nil); !errors.Is(err, ErrSchema) {
 			t.Fatalf("missing element: %v", err)
 		}
 	})
@@ -357,11 +356,8 @@ func TestStrictReaderRefusesContentBeforeMarks(t *testing.T) {
 		if _, err := ReadInTransaction(txn, fragment); err == nil || err.Error() != content {
 			t.Fatalf("strict refusal %v, want %s", err, content)
 		}
-		if err := TransactionReaderError(element); err == nil || err.Error() != content {
-			t.Fatalf("content refusal %v, want %s", err, content)
-		}
-		if _, flagged, err := ReadBlockInTransaction(txn, element); !flagged || err == nil || err.Error() != mark {
-			t.Fatalf("block read flag %t, refusal %v; want flagged and %s", flagged, err, mark)
+		if _, err := ReadBlockInTransaction(txn, element); err == nil || err.Error() != mark {
+			t.Fatalf("block read refusal %v, want %s", err, mark)
 		}
 	})
 }
@@ -405,10 +401,7 @@ func TestStrictAndSharedReadersRefuseTheSameDepth(t *testing.T) {
 		})
 		return doc, fragment, top
 	}
-	_, fragment, top := nested(MaxTreeDepth)
-	if err := TransactionReaderError(top); err != nil {
-		t.Fatalf("content refusal at the depth bound: %v", err)
-	}
+	_, fragment, _ := nested(MaxTreeDepth)
 	if err := (&liveWalk{}).fragment(fragment); err != nil {
 		t.Fatalf("shared walk at the depth bound: %v", err)
 	}
@@ -423,20 +416,13 @@ func TestStrictAndSharedReadersRefuseTheSameDepth(t *testing.T) {
 	_, err := ReadUnshared(fragment)
 	same("ReadUnshared", err)
 	same("shared walk", (&liveWalk{}).fragment(fragment))
-	same("TransactionReaderError", TransactionReaderError(top))
-	if TransactionReaderRefuses(top) {
-		t.Fatal("a block without refused content is flagged")
-	}
 	doc.Transact(func(txn *crdt.Transaction) {
 		_, err := ReadInTransaction(txn, fragment)
 		same("ReadInTransaction", err)
 		_, err = ReadUnsharedInTransaction(txn, fragment)
 		same("ReadUnsharedInTransaction", err)
-		_, flagged, err := ReadBlockInTransaction(txn, top)
+		_, err = ReadBlockInTransaction(txn, top)
 		same("ReadBlockInTransaction", err)
-		if flagged {
-			t.Fatal("a too-deep block without refused content is flagged")
-		}
 	})
 }
 

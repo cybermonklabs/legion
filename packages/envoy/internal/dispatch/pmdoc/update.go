@@ -79,8 +79,8 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want V
 	if err := refuseSetMinutesIn(written, document, after); err != nil {
 		return err
 	}
-	if refuseUncreatableElements(written, heldNear(frag, children, runs)) != nil {
-		if err := refuseUncreatableElements(written, document); err != nil {
+	if refuseUncreatableElements(written, heldNear(frag, children, runs), want.valid.layout) != nil {
+		if err := refuseUncreatableElements(written, document, nil); err != nil {
 			return err
 		}
 	}

@@ -257,13 +257,6 @@ func tableIndexError(table *Node, axis, index, problem string) error {
 	}
 }
 
-func editTable(doc *Node, blockID, operation string) ([]int, *Node, error) {
-	if _, err := ValidateDocument(doc, operation); err != nil {
-		return nil, nil, err
-	}
-	return tableAt(doc, blockID)
-}
-
 func tableAt(doc *Node, blockID string) ([]int, *Node, error) {
 	path, _, ok := findBlock(doc, blockID)
 	if !ok {
@@ -274,14 +267,6 @@ func tableAt(doc *Node, blockID string) ([]int, *Node, error) {
 		return nil, nil, fmt.Errorf("%w: block %q is %s, not a table", ErrSchema, blockID, table.Type)
 	}
 	return path, table, nil
-}
-
-func TableIndexErrorFor(doc *Node, blockID, axis, index, problem string) error {
-	_, table, err := editTable(doc, blockID, "TableIndexErrorFor")
-	if err != nil {
-		return err
-	}
-	return tableIndexError(table, axis, index, problem)
 }
 
 func TableRowMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
@@ -794,7 +779,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if fragment == nil || fragment.Type != "doc" {
 		return nil, nil, fmt.Errorf("%w: invalid insert into block %q", ErrSchema, blockID)
 	}
-	if err := refuseUncreatableFragment(fragment.Children, func() *Node { return d.doc }); err != nil {
+	if err := refuseUncreatableIn(fragment.Children, func() *Node { return d.doc }, false, d.layout); err != nil {
 		return nil, nil, err
 	}
 	out, block := pathCopy(d.doc, path)

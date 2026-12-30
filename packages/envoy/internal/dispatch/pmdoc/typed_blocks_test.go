@@ -328,7 +328,7 @@ func TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody(t *testing.T) {
 		Children: []*Node{{Type: "text", Text: "Which transport should we expose?"}},
 	}}}
 
-	retyped, err := RetypeBlock(doc, "question-id", "ask", map[string]any{"urgency": "high", "multiple": true})
+	retyped, err := validOf(t, doc).RetypeBlock("question-id", "ask", map[string]any{"urgency": "high", "multiple": true})
 	if err != nil {
 		t.Fatalf("retype paragraph as ask: %v", err)
 	}

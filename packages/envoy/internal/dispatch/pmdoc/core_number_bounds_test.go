@@ -77,9 +77,9 @@ func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 				t.Fatal(err)
 			}
 			const firstItemText = 3
-			marker, ok := MarkerAt(tree, firstItemText)
-			if !ok || marker.Kind != MarkerOrdered {
-				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", row.order, marker, ok)
+			marker, ok, err := WholeDocument(tree).MarkerAt(firstItemText, nil)
+			if err != nil || !ok || marker.Kind != MarkerOrdered {
+				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t, %v; want an ordered marker", row.order, marker, ok, err)
 			}
 			if marker.Number != row.want {
 				t.Fatalf("a Yjs order of %v reads as %d, want %d", row.order, marker.Number, row.want)

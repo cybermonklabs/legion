@@ -75,6 +75,7 @@ type carryWriting struct {
 
 type carryUnit struct {
 	nodes                          []carryNode
+	source                         *carrySource
 	flip                           []uint32
 	more                           *carryUnitMore
 	vary                           *carryVariants
@@ -167,6 +168,10 @@ func (r *renderer) beginCarryBlock() {
 
 func carryAskParts(node *Node) []carryAskPart {
 	content, _ := splitAdmitted(node.Type, node.Children)
+	return carryPartsOf(content)
+}
+
+func carryPartsOf(content []*Node) []carryAskPart {
 	if len(content) == 0 {
 		return nil
 	}
@@ -337,7 +342,7 @@ func carryDefinitions(node *Node) []string {
 	return labels
 }
 
-func carryUnitOf(index int, block *Node, r *renderer, own string) *carryUnit {
+func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carryUnit {
 	defer func() {
 		r.carryEscapes = nil
 		r.carryRecording = false
@@ -375,9 +380,15 @@ func carryUnitOf(index int, block *Node, r *renderer, own string) *carryUnit {
 	if len(nodes) == 0 && len(defs) == 0 && len(ownEscapes) == 0 && len(r.carryFlips) == 0 && block.Type != "hr" && !leading && !browserDrops {
 		return nil
 	}
+	schema := ServedSchema()
+	if r.layout != nil {
+		schema = r.layout.Schema()
+	}
+	sourceFacts := carrySourceOf(source, schema)
 	root := len(nodes) > 0 && nodes[0].id == block.ID() && nodes[0].typ == block.Type
 	unit := &carryUnit{
 		nodes:        nodes,
+		source:       sourceFacts,
 		rule:         block.Type == "hr",
 		browserDrops: browserDrops,
 		root:         root,
@@ -568,4 +579,165 @@ func (l *Layout) MarkedCheckIDs() (ids []string, ok bool) {
 		}
 	}
 	return ids, ok
+}
+
+type carrySource struct {
+	schema Schema
+	nodes  []carrySourceNode
+}
+
+type carrySourceNode struct {
+	id, typ  string
+	attrs    Attrs
+	block    []carryAttr
+	parts    []carryAskPart
+	readings []string
+	ask      bool
+}
+
+func carrySourceOf(node *Node, schema Schema) *carrySource {
+	if node == nil || schema.manifest == nil {
+		return nil
+	}
+	source := &carrySource{schema: schema}
+	complete := true
+	Walk(node, func(node *Node) bool {
+		if node.unfilled() {
+			complete = false
+			return false
+		}
+		if _, typed := schema.manifest.types[node.Type]; !typed {
+			return true
+		}
+		fact := carrySourceNode{
+			id: node.ID(), typ: node.Type, attrs: node.Attrs,
+			block: carryAttrsOf(node.Attrs.Block), ask: schema.manifest.waitingTypes[node.Type],
+		}
+		fact.attrs.Block = nil
+		if fact.typ == "decision" || fact.ask {
+			end := len(node.Children)
+			admits := schema.manifest.admitted[node.Type]
+			for end > 0 && node.Children[end-1] != nil && admits[node.Children[end-1].Type] {
+				end--
+			}
+			if fact.ask {
+				fact.parts = carryPartsOf(node.Children[:end])
+			}
+			for _, reading := range node.Children[end:] {
+				if reading.Type == readingType {
+					fact.readings = append(fact.readings, reading.ID())
+				}
+			}
+		}
+		source.nodes = append(source.nodes, fact)
+		return true
+	})
+	if !complete {
+		return nil
+	}
+	return source
+}
+
+func (n *carrySourceNode) attributes() Attrs {
+	attrs := n.attrs
+	if n.block != nil {
+		attrs.Block = make(BlockValues, len(n.block))
+		for _, attribute := range n.block {
+			attrs.Block[attribute.name] = attribute.value
+		}
+	}
+	return attrs
+}
+
+func (l *Layout) sourceCarryUnits() ([]blockCarryUnit, bool) {
+	units, ok := l.carryUnits()
+	if !ok || l.Schema().manifest == nil || l.Schema() != ServedSchema() {
+		return nil, false
+	}
+	previous := int32(-1)
+	for _, block := range units {
+		if block.block <= previous || int(block.block) >= len(l.ends) || block.unit == nil ||
+			block.unit.source == nil || block.unit.source.schema != l.Schema() {
+			return nil, false
+		}
+		previous = block.block
+	}
+	return units, true
+}
+
+// TypedFactsTree returns extraction-only source holders and their direct readings.
+// Its attribute values are immutable borrowed values; the tree is not a renderable document.
+func (l *Layout) TypedFactsTree() (*Node, bool) {
+	units, ok := l.sourceCarryUnits()
+	if !ok {
+		return nil, false
+	}
+	tree := &Node{Type: "doc"}
+	for _, block := range units {
+		for index := range block.unit.source.nodes {
+			fact := &block.unit.source.nodes[index]
+			if fact.typ != "decision" && !fact.ask {
+				continue
+			}
+			node := &Node{Type: fact.typ, Attrs: fact.attributes()}
+			if fact.ask {
+				node.Children = askFactParts(fact.parts)
+			}
+			for _, id := range fact.readings {
+				node.Children = append(node.Children, &Node{Type: readingType, Attrs: Attrs{BlockID: Some(id)}})
+			}
+			tree.Children = append(tree.Children, node)
+		}
+	}
+	return tree, true
+}
+
+// TypedAttributesTree returns all typed source attributes in document preorder.
+// Its borrowed values are immutable, and its content-free nodes are not renderable.
+func (l *Layout) TypedAttributesTree() (*Node, bool) {
+	units, ok := l.sourceCarryUnits()
+	if !ok {
+		return nil, false
+	}
+	tree := &Node{Type: "doc"}
+	for _, block := range units {
+		for index := range block.unit.source.nodes {
+			fact := &block.unit.source.nodes[index]
+			tree.Children = append(tree.Children, &Node{Type: fact.typ, Attrs: fact.attributes()})
+		}
+	}
+	return tree, true
+}
+
+// BlockPointers returns the complete source pointer view in document order.
+// The first typed holder suppresses later holders even when it writes no pointer.
+func (l *Layout) BlockPointers() ([]BlockPointer, bool) {
+	units, ok := l.sourceCarryUnits()
+	if !ok {
+		return nil, false
+	}
+	manifest := l.Schema().manifest
+	if len(manifest.linkKinds) == 0 {
+		return nil, true
+	}
+	var pointers []BlockPointer
+	held := make(map[string]struct{})
+	for _, block := range units {
+		for index := range block.unit.source.nodes {
+			fact := &block.unit.source.nodes[index]
+			id := nulAsReplacement(fact.id)
+			if id != "" {
+				if _, repeated := held[id]; repeated {
+					continue
+				}
+				held[id] = struct{}{}
+			}
+			if len(manifest.pointerAttributes[fact.typ]) == 0 {
+				continue
+			}
+			node := Node{Type: fact.typ, Attrs: fact.attributes()}
+			pointers = appendBlockPointers(pointers, manifest, id, &node, false)
+		}
+	}
+	return pointers, true
 }

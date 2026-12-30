@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -54,18 +55,20 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	return BlockMarker{}, 0
 }
 
-func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
+func markerAt(doc *Node, position int) (BlockMarker, int, bool) {
 	var marker BlockMarker
+	depth := 0
 	found := false
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
 		if !isTextblock(node.Type) || pos+1 != position {
 			return true
 		}
 		found = true
+		depth = len(path)
 		marker = textblockMarker(doc, node, path)
 		return false
 	})
-	return marker, found
+	return marker, depth, found
 }
 
 func HeadingLevel(node *Node) int {
@@ -126,27 +129,71 @@ func (at TextblockAt) OneLine() bool {
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
 }
 
-func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
+// SetHeadingLevel sets the level of the heading whose text starts at position. It validates only
+// the top-level block the change copied, and takes d's unread blocks from d's layout. A position
+// inside a block no edit read is refused with ErrStandIn.
+func (d ValidDocument) SetHeadingLevel(position, level int) (*Node, error) {
+	if d.doc == nil {
+		return nil, wantsDocument("SetHeadingLevel")
+	}
+	return setHeadingLevel(d.doc, position, level, d.validateChanged)
+}
+
+func setHeadingLevel(doc *Node, position, level int, validate func(*Node) error) (*Node, error) {
 	var target []int
-	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+	found := false
+	index, err := walkBlockAt(doc, position, func(_, node *Node, path []int, pos int) bool {
 		if node.Type != "heading" || pos+1 != position {
 			return true
 		}
-		target = append([]int(nil), path...)
+		target, found = slices.Clone(path), true
 		return false
 	})
-	if target == nil {
+	if err != nil {
+		return nil, err
+	}
+	if !found {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out, heading := pathCopy(doc, target)
+	out, heading := pathCopy(doc, append([]int{index}, target...))
 	attrs := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs
 	heading.Attrs = heading.Attrs.withoutCarried("level")
-	if err := out.Validate(); err != nil {
+	if err := validate(out); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func walkBlockAt(doc *Node, position int, visit func(block, node *Node, path []int, pos int) bool) (int, error) {
+	index, start, found := topLevelAround(doc, position)
+	if !found {
+		return -1, nil
+	}
+	block := doc.Children[index]
+	if block.unfilled() {
+		return -1, fmt.Errorf("%w: position %d lies inside block %d, which this edit did not read", ErrStandIn, position, block.standInIndex())
+	}
+	walk(block, func(node *Node, path []int, pos, _ int) bool {
+		return visit(block, node, path, start+pos)
+	})
+	return index, nil
+}
+
+func topLevelAround(doc *Node, position int) (index, start int, found bool) {
+	if doc == nil {
+		return 0, 0, false
+	}
+	pos := 0
+	for index, child := range doc.Children {
+		end := pos + nodeSize(child)
+		if pos < position && position < end {
+			return index, pos, true
+		}
+		pos = end
+	}
+	return 0, 0, false
 }
 
 func HeadingMarker(quote string) string {

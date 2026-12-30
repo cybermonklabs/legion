@@ -926,14 +926,14 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout) - carryCensusSize(layout.census); size < 5*5 || size > 5*5+int(unsafe.Sizeof(Layout{})) {
-		t.Errorf("layoutSize without its carry census = %d, want 5 bytes per block and the layout's own fields", size)
+	if size := layoutSize(layout) - carryCensusSize(layout.census); size < 5*6 || size > 5*6+int(unsafe.Sizeof(Layout{})) {
+		t.Errorf("layoutSize without its carry census = %d, want 6 bytes per block and the layout's own fields", size)
 	}
 }
 
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)*int(unsafe.Sizeof(blockFlags(0)))
-	size += cap(l.charges) * int(unsafe.Sizeof(blockCharge{}))
+	size += cap(l.marked)*int(unsafe.Sizeof(int32(0))) + cap(l.charges)*int(unsafe.Sizeof(blockCharge{}))
 	labels := func(records []blockLabels) int {
 		held := cap(records) * int(unsafe.Sizeof(blockLabels{}))
 		for _, record := range records {
@@ -944,7 +944,7 @@ func layoutSize(l *Layout) int {
 		}
 		return held
 	}
-	size += labels(l.labels)
+	size += labels(l.labels) + labels(l.sources)
 	mapStrings := func(held map[string]bool) int {
 		if len(held) == 0 {
 			return 0
@@ -955,8 +955,88 @@ func layoutSize(l *Layout) int {
 		}
 		return bytes
 	}
-	size += mapStrings(l.footnotes.keys) + mapStrings(l.footnotes.lowered)
+	size += mapStrings(l.footnotes.set.keys) + mapStrings(l.footnotes.set.lowered)
+	keys := l.footnotes.keys
+	size += cap(keys.labels) * int(unsafe.Sizeof(""))
+	for _, label := range keys.labels {
+		size += len(label)
+	}
+	size += cap(keys.keys) * int(unsafe.Sizeof(footnoteKey{}))
+	for _, key := range keys.keys {
+		size += len(key.key) + cap(key.later)*int(unsafe.Sizeof(0))
+	}
+	if len(keys.byHash) > 0 {
+		size += 64 + len(keys.byHash)*(int(unsafe.Sizeof(footnoteKeyHash{}))+int(unsafe.Sizeof(0)))*16/7
+	}
+	if l.records != nil && len(l.records.stamped) > 0 {
+		size += 64 + len(l.records.stamped)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(blockStored{})))*16/7
+		for _, stored := range l.records.stamped {
+			size += blockStoredPayloadSize(stored)
+		}
+	}
+	if partial := l.partial; partial != nil {
+		size += int(unsafe.Sizeof(*partial))
+		size += documentTotalsPayloadSize(partial.totals)
+		if len(partial.blocks) > 0 {
+			size += 64 + len(partial.blocks)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(measuredBlock{})))*16/7
+			for _, block := range partial.blocks {
+				size += len(block.record.typ)
+				size += blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
+			}
+		}
+		size += cap(partial.rerendered) * int(unsafe.Sizeof(blockStored{}))
+		for _, stored := range partial.rerendered {
+			size += blockStoredPayloadSize(stored)
+		}
+	}
 	return size + carryCensusSize(l.census)
+}
+
+func blockStoredPayloadSize(stored blockStored) int {
+	size := cap(stored.found) * int(unsafe.Sizeof(misread{}))
+	for _, found := range stored.found {
+		size += len(found.id) + len(found.differs) + len(found.kind) + len(found.reason)
+	}
+	size += cap(stored.spreads) * int(unsafe.Sizeof(""))
+	for _, spread := range stored.spreads {
+		size += len(spread)
+	}
+	return size
+}
+
+func elementPayloadSize(element Element) int {
+	return len(element.Kind) + len(element.Block) + len(element.Attribute) + len(element.Name)
+}
+
+func elementsPayloadSize(elements []Element) int {
+	size := cap(elements) * int(unsafe.Sizeof(Element{}))
+	for _, element := range elements {
+		size += elementPayloadSize(element)
+	}
+	return size
+}
+
+func documentTotalsPayloadSize(totals DocumentTotals) int {
+	size := cap(totals.UncreatableElements) * int(unsafe.Sizeof(ElementBlocks{}))
+	for _, entry := range totals.UncreatableElements {
+		size += elementPayloadSize(entry.Element)
+	}
+	size += cap(totals.Since) * int(unsafe.Sizeof(SinceBlocks{}))
+	size += cap(totals.Stored) * int(unsafe.Sizeof(StoredBlockReading{}))
+	for _, stored := range totals.Stored {
+		size += cap(stored.Misreads) * int(unsafe.Sizeof(StoredReadingDifference{}))
+		for _, difference := range stored.Misreads {
+			size += len(difference.ID) + len(difference.Differs) + len(difference.Kind)
+		}
+		size += cap(stored.Spreads) * int(unsafe.Sizeof(""))
+		for _, spread := range stored.Spreads {
+			size += len(spread)
+		}
+		if measure := stored.Measure; measure != nil {
+			size += int(unsafe.Sizeof(*measure)) + elementsPayloadSize(measure.Uncreatable)
+		}
+	}
+	return size
 }
 
 func carryCensusSize(census *[]blockCarryUnit) int {
@@ -966,29 +1046,6 @@ func carryCensusSize(census *[]blockCarryUnit) int {
 	size := int(unsafe.Sizeof(*census)) + len(*census)*int(unsafe.Sizeof(blockCarryUnit{}))
 	for _, held := range *census {
 		size += carryUnitSize(held.unit)
-	}
-	return size
-}
-
-func carryRecordSize(record *carryRecord) int {
-	if record == nil || record == &carryEmptyRecord {
-		return 0
-	}
-	size := int(unsafe.Sizeof(*record)) + len(record.typ) + len(record.checkbox) + len(record.definition) + len(record.children)*int(unsafe.Sizeof(record))
-	for _, attrs := range record.attrs {
-		size += len(attrs)
-	}
-	if record.codeColons != nil {
-		size += int(unsafe.Sizeof(*record.codeColons))
-	}
-	for _, leaf := range record.leaves {
-		size += int(unsafe.Sizeof(leaf)) + len(leaf.head.line) + len(leaf.head.footnote)
-		for _, held := range leaf.writings {
-			size += len(held.text) + len(held.escapes)*int(unsafe.Sizeof(carryEscape{}))
-		}
-	}
-	for _, child := range record.children {
-		size += carryRecordSize(child)
 	}
 	return size
 }
@@ -1025,6 +1082,25 @@ func carryUnitSize(unit *carryUnit) int {
 			size += int(unsafe.Sizeof(*ids)) + labels(ids.dropIDs) + labels(ids.readingIDs) + labels(ids.admittedReadings) + labels(ids.defs)
 		}
 	}
+	if source := unit.source; source != nil {
+		size += int(unsafe.Sizeof(*source)) + cap(source.nodes)*int(unsafe.Sizeof(carrySourceNode{}))
+		for _, node := range source.nodes {
+			size += len(node.typ) + int(node.attrs.HeapBytes()) + cap(node.block)*int(unsafe.Sizeof(carryAttr{}))
+			for _, attribute := range node.block {
+				size += len(attribute.name) + int(boxedWeight(attribute.value))
+			}
+			size += cap(node.parts)*int(unsafe.Sizeof(carryAskPart{})) + cap(node.readings)*int(unsafe.Sizeof(""))
+			for _, part := range node.parts {
+				size += len(part.typ) + len(part.text) + cap(part.options)*int(unsafe.Sizeof(carryAskOption{}))
+				for _, option := range part.options {
+					size += len(option.typ) + len(option.text)
+				}
+			}
+			for _, id := range node.readings {
+				size += len(id)
+			}
+		}
+	}
 	if more := unit.more; more != nil {
 		size += int(unsafe.Sizeof(*more)) + labels(more.defs) + labels(more.refs) + writing(carryWriting{escapes: more.escapes})
 		if more.leading != nil {
@@ -1043,6 +1119,29 @@ func carryUnitSize(unit *carryUnit) int {
 				size += int(unsafe.Sizeof(*whole.zero)) + writing(whole.zero.writing)
 			}
 		}
+	}
+	return size
+}
+
+func carryRecordSize(record *carryRecord) int {
+	if record == nil || record == &carryEmptyRecord {
+		return 0
+	}
+	size := int(unsafe.Sizeof(*record)) + len(record.typ) + len(record.checkbox) + len(record.definition) + len(record.children)*int(unsafe.Sizeof(record))
+	for _, attrs := range record.attrs {
+		size += len(attrs)
+	}
+	if record.codeColons != nil {
+		size += int(unsafe.Sizeof(*record.codeColons))
+	}
+	for _, leaf := range record.leaves {
+		size += int(unsafe.Sizeof(leaf)) + len(leaf.head.line) + len(leaf.head.footnote)
+		for _, held := range leaf.writings {
+			size += len(held.text) + len(held.escapes)*int(unsafe.Sizeof(carryEscape{}))
+		}
+	}
+	for _, child := range record.children {
+		size += carryRecordSize(child)
 	}
 	return size
 }

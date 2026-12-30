@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -118,35 +119,32 @@ func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 
 func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
-	if err != nil {
-		t.Fatalf("parse table: %v", err)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
+	tree := liveTree(t, service, artifactID)
+	ops := []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
+	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, notInTransaction)
+	if err != nil || len(snapshots) != 1 {
+		t.Fatalf("prevalidate the unmarked row = %#v, %v, want its one snapshot", snapshots, err)
 	}
-	tableID := tree.Children[0].ID()
-	op := model.EditOp{Op: "delete_row", Block: tableID, Index: []byte("1")}
-	snapshot, marks, table, err := tableAnchorCheck(newBatchTree(tree), op)
-	if err != nil || !table || len(marks) != 0 {
-		t.Fatalf("table snapshot = %#v marks=%#v err=%v", snapshot, marks, err)
+	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: MarkComment, ID: "00000000-0000-4000-8000-000000000009", By: model.Actor{Kind: "user", ID: "alice"},
+	}, "delete", nil); err != nil {
+		t.Fatalf("mark table cell: %v", err)
 	}
-	var markText func(*pmdoc.Node) bool
-	markText = func(node *pmdoc.Node) bool {
-		if node.Type == "text" && node.Text == "delete" {
-			node.Marks = append(node.Marks, pmdoc.Mark{
-				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("comment-1"), By: pmdoc.Some("user:alice")}},
-			})
-			return true
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	err = joinedWrite(service, func(ctx context.Context) error {
+		write := batchWrite{ops: ops, snapshots: snapshots, working: notInTransaction}
+		options := write.options()
+		options.batch = func(txn *crdt.Transaction) (writtenOperation, error) {
+			return service.runEditBatch(ctx, artifactID, txn, &write)
 		}
-		for _, child := range node.Children {
-			if markText(child) {
-				return true
-			}
+		options.outside = func(err error) error {
+			return service.finishBatch(ctx, artifactID, &write, dropperOf(ctx, actor), err)
 		}
-		return false
-	}
-	if !markText(tree) {
-		t.Fatal("delete cell text missing")
-	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
+		return service.applyLiveOperation(ctx, artifactID, actor, options, nil)
+	})
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
 		t.Fatalf("table snapshot validation error = %v", err)
@@ -159,16 +157,14 @@ func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
 	}
-	deleteRow := model.EditOp{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}
-	snapshot, _, table, err := tableAnchorCheck(newBatchTree(tree), deleteRow)
-	if err != nil || !table {
-		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
+	ops := []model.EditOp{
+		{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")},
+		{Op: "insert", After: "Rule.", Markdown: "## H"},
 	}
-	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
+	_, err = runBatch(newBatchTree(tree), ops, nil, "", blockReadBacks{}, notInTransaction)
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
-		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
+		t.Fatalf("the batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
 	}
 	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 {
 		t.Fatalf("the refusal offers %v, want no anchor: %v", offered, err)
@@ -722,7 +718,7 @@ func TestApplyOperationDeletesABlockByID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, err := renderTree(next.tree)
+	markdown, err := renderTree(batchDocument(t, next))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +837,7 @@ func TestApplyOperationDeletingABlocksWholeTextRemovesTheBlock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			markdown, err := renderTree(next.tree)
+			markdown, err := renderTree(batchDocument(t, next))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1404,7 +1400,7 @@ func TestApplyOperationsInsertKeepsAnIDADeleteEarlierInTheBatchFreed(t *testing.
 		t.Fatalf("delete then insert: %v", err)
 	}
 	carriers := 0
-	for _, child := range batch.tree.Children {
+	for _, child := range batchDocument(t, batch).Children {
 		if child.ID() == id {
 			carriers++
 		}
@@ -1741,7 +1737,7 @@ func TestReplacePlusInsertKeepsTheParagraphsBlockID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replace then insert: %v", err)
 	}
-	tree = batch.tree
+	tree = batchDocument(t, batch)
 	markdown, err := pmdoc.Render(tree)
 	if err != nil {
 		t.Fatal(err)
@@ -3322,7 +3318,7 @@ func TestApplyOperationsJudgesTableRowsAgainstTheirTable(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := pmdoc.Render(batch.tree)
+				got, err := pmdoc.Render(batchDocument(t, batch))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -3834,11 +3830,11 @@ func TestReplacementBrokePassesAPanicOnAsAnError(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			found, err := matchedBlocks(valid, match)
+			found, err := matchedBlocks(valid.Sparse(), match)
 			if err != nil {
 				t.Fatal(err)
 			}
-			block, broke, err := replacementBroke(before, after, found, test.check)
+			block, broke, err := replacementBroke(pmdoc.WholeDocument(before), pmdoc.WholeDocument(after), found, test.check)
 			if block != -1 || broke != nil || !errors.Is(err, pmdoc.ErrPanic) {
 				t.Fatalf("replacementBroke = (%d, %v, %v), want an ErrPanic error and no verdict", block, broke, err)
 			}
@@ -3893,7 +3889,7 @@ func TestADeleteWhoseFindSelectsAListItemRemovesTheItem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("deletes by list marker = %v, want them applied", err)
 			}
-			if markdown, err := renderTree(batch.tree); err != nil || markdown != test.want {
+			if markdown, err := renderTree(batchDocument(t, batch)); err != nil || markdown != test.want {
 				t.Fatalf("after the deletes = %q, %v; want %q", markdown, err, test.want)
 			}
 		})
@@ -4003,7 +3999,7 @@ func TestAnInsertBesideABlockALaterOperationDeletesKeepsItsBlocks(t *testing.T) 
 			if err != nil {
 				t.Fatalf("insert, then delete = %v, want both applied", err)
 			}
-			if markdown, err := renderTree(batch.tree); err != nil || markdown != test.want {
+			if markdown, err := renderTree(batchDocument(t, batch)); err != nil || markdown != test.want {
 				t.Fatalf("after the insert and the delete = %q, %v; want %q", markdown, err, test.want)
 			}
 		})
@@ -4068,7 +4064,7 @@ func TestADeleteTakesTheBlocksAnEarlierReplaceWroteInsideItsBlock(t *testing.T) 
 			if err != nil {
 				t.Fatalf("replace, then delete = %v, want both applied", err)
 			}
-			if markdown, err := renderTree(batch.tree); err != nil || markdown != "After.\n" {
+			if markdown, err := renderTree(batchDocument(t, batch)); err != nil || markdown != "After.\n" {
 				t.Fatalf("after the replace and the delete = %q, %v; want %q", markdown, err, "After.\n")
 			}
 		})
@@ -4093,7 +4089,7 @@ func TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("move, then delete = %v, want both applied", err)
 	}
-	if markdown, err := renderTree(batch.tree); err != nil || markdown != "Intro.\n\n- moved one\n\nAfter.\n" {
+	if markdown, err := renderTree(batchDocument(t, batch)); err != nil || markdown != "Intro.\n\n- moved one\n\nAfter.\n" {
 		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, "Intro.\n\n- moved one\n\nAfter.\n")
 	}
 }
@@ -4217,7 +4213,8 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	afterMarkdown, afterOffsets, err := renderTreeWithOffsets(batch.tree)
+	after := batchDocument(t, batch)
+	afterMarkdown, afterOffsets, err := renderTreeWithOffsets(after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4229,8 +4226,8 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 		}
 		return "", false
 	}
-	at := make(map[string]int, len(batch.tree.Children))
-	for index, block := range batch.tree.Children {
+	at := make(map[string]int, len(after.Children))
+	for index, block := range after.Children {
 		at[block.ID()] = index
 	}
 	last := -1
@@ -4240,8 +4237,8 @@ func TestABatchChangesNoBlockItsOperationsDoNotName(t *testing.T) {
 		if !held {
 			t.Fatalf("block %d (%s %q) is gone from %q", index, tree.Children[index].Type, blockID, afterMarkdown)
 		}
-		if !batch.tree.Children[place].EqualWithBlockIDs(tree.Children[index]) {
-			t.Fatalf("block %d (%s %q) changed: %#v, want %#v", index, tree.Children[index].Type, blockID, batch.tree.Children[place], tree.Children[index])
+		if !after.Children[place].EqualWithBlockIDs(tree.Children[index]) {
+			t.Fatalf("block %d (%s %q) changed: %#v, want %#v", index, tree.Children[index].Type, blockID, after.Children[place], tree.Children[index])
 		}
 		was, _ := written(beforeMarkdown, beforeOffsets, blockID)
 		is, _ := written(afterMarkdown, afterOffsets, blockID)
@@ -4273,7 +4270,16 @@ func applyAlone(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return batch.tree, nil
+	return batch.tree.Whole()
+}
+
+func batchDocument(t *testing.T, batch editBatch) *pmdoc.Node {
+	t.Helper()
+	whole, err := batch.tree.Whole()
+	if err != nil {
+		t.Fatalf("a batch begun on a whole tree holds a block it never read: %v", err)
+	}
+	return whole
 }
 
 // If this test fails because it is brittle, delete it.

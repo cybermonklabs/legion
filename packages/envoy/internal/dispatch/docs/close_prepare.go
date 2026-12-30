@@ -259,7 +259,9 @@ func (s *Service) stageCloseVersion(ctx context.Context, op *liveOperation, stam
 	if err != nil {
 		return closeVersion{}, err
 	}
-	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, schema)
+	if made.staged, err = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, schema: schema}); err != nil {
+		return closeVersion{}, err
+	}
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
 }

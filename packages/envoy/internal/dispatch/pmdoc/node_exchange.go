@@ -157,7 +157,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 			return "", nil
 		}
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
+		r := renderBlocks(paragraph, paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
 		if r.err != nil {
 			return "", r.err
 		}

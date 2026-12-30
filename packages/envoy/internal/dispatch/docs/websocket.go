@@ -138,9 +138,34 @@ func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room str
 	return a.LoadDoc(room)
 }
 
-func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+// LoadDocument hands the admission's decoded source to ygo instead of decoding it twice.
+func (a *servicePersistenceAdapter) LoadDocument(ctx context.Context, room string) (*crdt.Doc, error) {
+	if isRoomClose(ctx) {
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, websocket.ErrRoomNotFound)
+	}
+	if err := a.service.refuseIfRebuilding(room); err != nil {
+		return nil, err
+	}
+	doc, load, err := a.readRoom(room, true)
+	if err == nil && doc == nil {
+		load.markReadForLoadDoc()
+	}
+	return doc, err
+}
+
+var _ websocket.PersistenceAdapterLoadDocument = (*servicePersistenceAdapter)(nil)
+
+func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
+	if value, ok := a.service.roomLoads.Load(room); ok && value.(*roomLoad).takeReadForLoadDoc() {
+		return nil, nil
+	}
+	_, _, err := a.readRoom(room, false)
+	return nil, err
+}
+
+func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crdt.Doc, load *roomLoad, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
-	load := a.service.beginRoomLoad(room)
+	load = a.service.beginRoomLoad(room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
@@ -149,19 +174,24 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 			a.service.failRoomLoad(room, load, err)
 		}
 	}()
-	if loaded, rendered, ok := a.service.takePreload(room); ok {
+	if loaded, rendered, doc, ok := a.service.takePreload(room); ok {
 		load.read(loaded, rendered)
-		return nil, nil
+		if handover && doc != nil {
+			load.takeState()
+			doc.SetFormatCleanup(true)
+			return doc, load, nil
+		}
+		return nil, load, nil
 	}
 	result, err := loadRoomHistory(context.Background(), a.store, room)
 	if err == nil {
 		err = loadableHistory(result.Update)
 	}
 	if err != nil {
-		return nil, err
+		return nil, load, err
 	}
 	load.read(result, admissionRendering{})
-	return nil, nil
+	return nil, load, nil
 }
 
 func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) error {
@@ -501,6 +531,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return renderErr
 	default:
 		askBlocks = loaded.askBlocks
+	}
+	if renderErr == nil && rendered.rendering != nil {
+		withTotals, err := s.roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)
+		if err != nil {
+			s.log().Warn("dispatch: a room loaded without its rendering's stored totals", "room", room, "error", LoggedError(err))
+		}
+		rendered.rendering = withTotals
 	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {

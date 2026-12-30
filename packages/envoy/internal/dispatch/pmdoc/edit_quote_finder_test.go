@@ -49,7 +49,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the edit finder = %v, want the paragraph's one match", err)
 			}
-			if edit.SpansBlocks(got) || got.To > Size(doc.Children[0]) {
+			if !edit.insideOneTextblock(got) || got.To > Size(doc.Children[0]) {
 				t.Fatalf("the edit finder resolved %v, want a range inside the first paragraph (size %d)", got, Size(doc.Children[0]))
 			}
 		})
@@ -72,7 +72,7 @@ func TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst(t *testing.T) {
 		t.Fatalf("the anchor finder = %v, want both joins as two places", err)
 	}
 	first, err := finder.Find("v46). The", nil, nil)
-	if err != nil || !finder.SpansBlocks(first) {
+	if err != nil || finder.insideOneTextblock(first) {
 		t.Fatalf("the edit finder = %v, %v; want the first join, which spans blocks", first, err)
 	}
 	occurrence := 1

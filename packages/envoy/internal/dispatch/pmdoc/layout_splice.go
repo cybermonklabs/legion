@@ -3,23 +3,58 @@ package pmdoc
 import (
 	"bytes"
 	"math"
+	"slices"
 	"strings"
 	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+const (
+	causeNotSpliceable      = "the rendering is not one a splice continues"
+	causeFewerThanTwoBlocks = "fewer than two blocks"
+	causeRuleFirst          = "a rule first or becoming first"
+	causeLabelChanged       = "a footnote label added or removed"
+	causeSpansPastTheBudget = "table spans past their budget"
+	causeBlankEmptyCode     = "a blank empty code block"
+	causeBlockRefused       = "a block does not read, validate or render"
+	causeFirstBlockChanged  = "the document's first block changed"
+	causeReadsAsOthers      = "a block that reads as none or several"
+)
+
 // Splice renders changed blocks and returns the whole render's markdown, offsets and layout.
 // A false answer requires the caller to render the document whole.
 func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+	result, positions, next, ok, _, _ := l.spliceRendering(markdown, offsets, runs, read, false)
+	return result, positions, next, ok
+}
+
+// AgentSplice declines documents whose contextual verbatim reading is not block-local.
+// It also returns the decline cause and kept blocks rendered again.
+func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
+	return l.spliceRendering(markdown, offsets, runs, read, true)
+}
+
+func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
+	if agent && l != nil {
+		if cause := l.flaggedCause(); cause != "" {
+			return "", nil, nil, false, cause, nil
+		}
+		if l.folded {
+			return "", nil, nil, false, causeLabelChanged, nil
+		}
+	}
 	if l != nil && keepsEvery(runs, len(l.ends)) {
-		return markdown, offsets, l, true
+		return markdown, offsets, l, true, "", nil
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read)
+	spliced, err := l.splice(markdown, offsets, runs, read, agent)
 	if err != nil || spliced == nil {
-		return "", nil, nil, false
+		return "", nil, nil, false, causeBlockRefused, nil
 	}
-	return spliced.markdown, spliced.offsets, spliced.layout, true
+	if spliced.cause != "" {
+		return "", nil, nil, false, spliced.cause, nil
+	}
+	return spliced.markdown, spliced.offsets, spliced.layout, true, "", spliced.rendered
 }
 
 func keepsEvery(runs []BlockRun, blocks int) bool {
@@ -59,6 +94,8 @@ type splicedRendering struct {
 	markdown string
 	offsets  []BlockOffset
 	layout   *Layout
+	rendered []int
+	cause    string
 }
 
 type touchedBlock struct {
@@ -66,42 +103,79 @@ type touchedBlock struct {
 	labels        []string
 }
 
-type spliceChange struct {
-	labelsKept bool
-	labels     []string
-	touched    []touchedBlock
+type blockMarked struct {
+	block int32
+	node  *Node
 }
 
-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (spliced *splicedRendering, err error) {
+type movedFirstBlock struct {
+	index int
+	flags blockFlags
+}
+
+type spliceChange struct {
+	labelsKept     bool
+	sourcesChanged bool
+	labels         []string
+	touched        []touchedBlock
+	moved          []movedFirstBlock
+}
+
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
-	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
-		return nil, nil
+	decline := func(cause string) (*splicedRendering, error) {
+		return &splicedRendering{cause: cause}, nil
+	}
+	if l == nil || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
+		return decline(causeNotSpliceable)
+	}
+	if !l.incremental {
+		cause := l.wholeCause
+		if cause == "" {
+			cause = causeNotSpliceable
+		}
+		return decline(cause)
 	}
 	blocks, ok := newBlocks(runs, len(l.ends))
-	if !ok || blocks < 2 {
-		return nil, nil
-	}
-	change, ok := l.readChange(runs, read)
 	if !ok {
-		return nil, nil
+		return decline(causeNotSpliceable)
+	}
+	if blocks < 2 {
+		return decline(causeFewerThanTwoBlocks)
+	}
+	if agent && l.readsAsOthers() {
+		return decline(causeReadsAsOthers)
+	}
+	change, cause := l.readChange(markdown, runs, read)
+	if cause != "" {
+		return decline(cause)
 	}
 	footnotes := l.footnotes
 	if !change.labelsKept {
-		footnotes = footnoteLabelsOf(change.labels)
+		footnotes.set = footnoteLabelsOf(change.labels)
 	}
 	next := newLayout(blocks)
 	keptCells := l.keptSpanCells(runs)
-	next.footnotes, next.schema = footnotes, l.schema
-	keptLabels := change.labelsKept && blocksKeepTheirIndexes(runs)
+	next.records.schema = l.Schema()
+	if l.records != nil {
+		next.records.rootEmpty, next.records.readAlone, next.records.bareEmptyCode = l.records.rootEmpty, l.records.readAlone, l.records.bareEmptyCode
+	}
+	next.spanCells, next.footnotes = keptCells, footnotes
+	keepIndexes := blocksKeepTheirIndexes(runs)
+	keptLabels := change.labelsKept && keepIndexes
 	if keptLabels {
 		next.labels = l.labels
 	} else if len(l.labels) > 0 {
 		next.labels = make([]blockLabels, 0, len(l.labels))
 	}
+	if keepIndexes {
+		next.sources = l.sources
+	}
 	s := &splicer{
 		l: l, markdown: markdown, offsets: offsets, read: read, next: next,
-		r:       &renderer{footnoteLabels: footnotes, spanBudget: maxSpanCells - keptCells},
-		touched: change.touched, keptLabels: keptLabels, census: l.spliceCensus(runs),
+		r:       &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - keptCells},
+		touched: change.touched, moved: change.moved, agent: agent,
+		keptLabels: keptLabels, keptSources: keepIndexes, pending: -1, census: l.spliceCensus(runs),
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
 	s.r.b.Grow(len(markdown) + slack)
@@ -129,12 +203,45 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			}
 		}
 		if !ok {
-			return nil, nil
+			if s.cause == "" {
+				s.cause = causeNotSpliceable
+			}
+			return decline(s.cause)
 		}
+	}
+	if s.pending >= 0 && s.pendingOld+1 < len(l.ends) {
+		s.decide = append(s.decide, blockMarked{block: int32(s.pending)})
+	}
+	for _, marked := range s.decide {
+		node := marked.node
+		if node == nil {
+			block, err := read(int(marked.block))
+			if err != nil || block == nil {
+				return decline(causeBlockRefused)
+			}
+			node = asWritten(block)
+		}
+		next.flags[marked.block] &^= blockReadsOtherwise
+		if next.declinesAt(node, s.r.b.Bytes(), int(marked.block), footnotes.keys) {
+			next.flags[marked.block] |= flagOfCause(VerbatimTextCause(node, marked.block == 0))
+		}
+	}
+	if change.sourcesChanged || s.sourcesChanged {
+		if s.keptSources {
+			next.sources = s.rebuiltSources()
+		}
+		sources := next.SourceLabels()
+		if !sameLabels(l.SourceLabels(), sources) {
+			return decline(causeLabelChanged)
+		}
+		next.footnotes.keys = keyFootnoteSources(sources)
+	}
+	if cause := next.flaggedCause(); agent && cause != "" {
+		return decline(cause)
 	}
 	s.r.b.WriteByte('\n')
 	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
-		return nil, nil
+		return decline(causeNotSpliceable)
 	}
 	answered := s.r.blockOffsets
 	if len(answered) == 0 {
@@ -146,30 +253,36 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if cap(written) > 2*len(written) {
 		written = bytes.Clone(written)
 	}
+	rendered := unsafe.String(unsafe.SliceData(written), len(written))
+	l.carryMeasurements(next, markdown, rendered, runs, read, s.rendered)
+	if agent && next.readsAsOthers() {
+		return decline(causeReadsAsOthers)
+	}
 	return &splicedRendering{
-		markdown: unsafe.String(unsafe.SliceData(written), len(written)),
-		offsets:  answered, layout: next,
+		markdown: rendered,
+		offsets:  answered, layout: next, rendered: s.rendered,
 	}, nil
 }
 
-func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spliceChange, bool) {
+func (l *Layout) readChange(markdown string, runs []BlockRun, read func(int) (*Node, error)) (spliceChange, string) {
 	change := spliceChange{labelsKept: true}
 	old, index := 0, 0
 	for _, run := range runs {
 		switch run.Edit {
 		case BlockKept:
-			if index == 0 && old != 0 {
-				first, err := read(0)
-				if err != nil || first == nil || first.Type == "hr" {
-					return spliceChange{}, false
+			if (old == 0) != (index == 0) {
+				moved, cause := l.movedFlags(markdown, read, old, index)
+				if cause != "" {
+					return spliceChange{}, cause
 				}
+				change.moved = append(change.moved, moved)
 			}
 			old, index = old+run.Blocks, index+run.Blocks
 		case BlockChanged, BlockInserted:
 			for range run.Blocks {
 				node, err := read(index)
 				if err != nil || node == nil {
-					return spliceChange{}, false
+					return spliceChange{}, causeBlockRefused
 				}
 				written := asWritten(node)
 				labels := FootnoteDefinitionLabels(written)
@@ -182,17 +295,43 @@ func (l *Layout) readChange(runs []BlockRun, read func(int) (*Node, error)) (spl
 				old += run.Blocks
 			}
 		case BlockDeleted:
+			change.sourcesChanged = change.sourcesChanged || l.definesSources(old, old+run.Blocks)
 			change.labelsKept = change.labelsKept && !l.definesLabels(old, old+run.Blocks)
 			old += run.Blocks
 		}
 	}
 	if !change.labelsKept {
 		change.labels = l.spliceLabels(runs, change.touched)
-		if !sameLabels(l.footnoteLabels(), change.labels) {
-			return spliceChange{}, false
+		if !sameLabels(l.FootnoteLabels(), change.labels) {
+			return spliceChange{}, causeLabelChanged
 		}
 	}
-	return change, true
+	return change, ""
+}
+
+func (l *Layout) movedFlags(markdown string, read func(int) (*Node, error), old, index int) (movedFirstBlock, string) {
+	block, err := read(index)
+	if err != nil || block == nil {
+		return movedFirstBlock{}, causeBlockRefused
+	}
+	if index == 0 && block.Type == "hr" {
+		return movedFirstBlock{}, causeRuleFirst
+	}
+	written := asWritten(block)
+	if index == 0 && written.Type == "frontmatter" && !closedFrontMatter(written) {
+		return movedFirstBlock{}, verbatimTextCause
+	}
+	if !slices.Equal(sourceLabelsAt(markdown[l.start(old):l.ends[old]], index == 0), l.sourcesOf(old)) {
+		return movedFirstBlock{}, causeLabelChanged
+	}
+	flags := l.flags[old]
+	if written.Type == "frontmatter" {
+		flags &^= blockVerbatimText
+		if VerbatimTextCause(written, index == 0) != "" {
+			flags |= blockVerbatimText
+		}
+	}
+	return movedFirstBlock{index: index, flags: flags}, ""
 }
 
 func (l *Layout) keptSpanCells(runs []BlockRun) int {

@@ -110,6 +110,7 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	observeWholeRender()
+	schema := ServedSchema()
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -122,6 +123,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 			return nil, err
 		}
 	}
+	source := doc
 	written := asWritten(doc)
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
@@ -129,14 +131,18 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		r = &renderer{spanBudget: spanCells}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
+			r.layout.records.schema = schema
 		}
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, source, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, source, labels, breakLineHTML, true, spanCells, recordLayout)
+	}
+	if recordLayout {
+		r.layout.records.schema = schema
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -147,13 +153,13 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+func renderBlocks(doc, source *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 		r.layout.census = &[]blockCarryUnit{}
 	}
-	r.blocks(doc.Children, "")
+	r.blocks(doc.Children, source.Children, "")
 	if r.err != nil {
 		return r
 	}
@@ -229,7 +235,7 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 	return labels
 }
 
-func (r *renderer) blocks(nodes []*Node, prefix string) {
+func (r *renderer) blocks(nodes, sources []*Node, prefix string) {
 	otherMarkers := otherListMarkers(nodes)
 	for i, n := range nodes {
 		if i > 0 {
@@ -247,7 +253,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 			r.layout.record(r, n, otherMarkers[i], spans)
 			if census {
 				own := r.b.Bytes()[start:]
-				r.layout.recordCarryUnit(i, n, r, unsafe.String(unsafe.SliceData(own), len(own)))
+				r.layout.recordCarryUnit(i, n, sources[i], r, unsafe.String(unsafe.SliceData(own), len(own)))
 			}
 		}
 	}

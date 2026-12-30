@@ -1,16 +1,23 @@
 package pmdoc
 
-import "math"
+import (
+	"math"
+)
 
 type Layout struct {
 	ends        []uint32
 	flags       []blockFlags
 	labels      []blockLabels
+	sources     []blockLabels
+	marked      []int32
 	charges     []blockCharge
-	footnotes   footnoteLabelSet
+	footnotes   layoutFootnotes
+	folded      bool
+	spanCells   int
 	incremental bool
+	partial     *partialRecords
+	records     *layoutRecords
 	wholeCause  string
-	schema      Schema
 	census      *[]blockCarryUnit
 }
 
@@ -18,7 +25,7 @@ type blockCharge struct {
 	block, cells int32
 }
 
-type blockFlags uint8
+type blockFlags uint16
 
 const (
 	blockHoldsFootnoteDefinition blockFlags = 1 << iota
@@ -26,14 +33,15 @@ const (
 	blockBulletList
 	blockOrderedList
 	blockOtherListMarker
+	blockVerbatimText
+	blockUnheldSpread
+	blockMarkTwice
 )
 
 const (
-	causeBlankEmptyCode     = "a blank empty code block"
-	causeSpansPastTheBudget = "table spans past their budget"
+	blockMarkerClass    = blockEmptyParagraph | blockBulletList | blockOrderedList
+	blockReadsOtherwise = blockVerbatimText | blockMarkTwice
 )
-
-const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
 
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
 	return renderWithLayout(doc, true)
@@ -49,27 +57,21 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 	if err != nil {
 		return "", nil, nil, err
 	}
-	r.layout.schema = schema
+	r.layout.records.schema = schema
+	r.layout.records.rootEmpty = len(writtenAttrs(doc)) == 0
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
-// Schema is the schema served when the render that made the layout began; a splice keeps the
-// schema of the layout it splices.
-func (l *Layout) Schema() Schema {
-	if l == nil {
-		return Schema{}
-	}
-	return l.schema
-}
-
 func newLayout(blocks int) *Layout {
-	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
+	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true, records: &layoutRecords{schema: ServedSchema(), rootEmpty: true}}
 }
 
 func onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph},
-		census: &[]blockCarryUnit{},
+		wholeCause: causeFewerThanTwoBlocks,
+		records:    &layoutRecords{schema: ServedSchema(), rootEmpty: true, readAlone: true},
+		census:     &[]blockCarryUnit{},
 	}
 }
 
@@ -78,13 +80,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	if uint64(end) > math.MaxUint32 || !r.carriesNothingPastABlock() {
 		l.incremental = false
 	}
-	flags := renderedFlags(written, otherMarker)
-	if flags&blockHoldsFootnoteDefinition != 0 {
-		if labels := FootnoteDefinitionLabels(written); len(labels) > 0 {
-			l.labels = append(l.labels, blockLabels{block: int32(len(l.ends)), labels: labels})
-		}
-	}
-	l.appendRendered(flags, end, spans-r.spanBudget)
+	l.appendRendered(renderedFlags(written, otherMarker), end, spans-r.spanBudget)
 }
 
 func renderedFlags(written *Node, other bool) blockFlags {
@@ -95,7 +91,27 @@ func renderedFlags(written *Node, other bool) blockFlags {
 	if holdsFootnoteDefinition(written) {
 		flags |= blockHoldsFootnoteDefinition
 	}
+	if holdsUnheldSpread(written) {
+		flags |= blockUnheldSpread
+	}
 	return flags
+}
+
+func holdsUnheldSpread(node *Node) bool {
+	if derivedAttribute(node.Type) == "spread" {
+		if _, held := listSpread(node).Get(); !held {
+			return true
+		}
+	}
+	if isTextblock(node.Type) {
+		return false
+	}
+	for _, child := range writtenChildren(node) {
+		if holdsUnheldSpread(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
@@ -107,15 +123,23 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 }
 
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
+	l.records.rootEmpty = len(writtenAttrs(written)) == 0
+	l.records.bareEmptyCode = r.bareEmptyCode
+	l.records.readAlone = len(written.Children) > 0 && !opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
+	l.spanCells = spanCells - r.spanBudget
+	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
+		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	switch {
 	case blankEmptyCode:
 		l.wholeCause = causeBlankEmptyCode
 	case r.spansCutShort:
 		l.wholeCause = causeSpansPastTheBudget
+	case len(written.Children) < 2:
+		l.wholeCause = causeFewerThanTwoBlocks
+	case written.Children[0].Type == "hr":
+		l.wholeCause = causeRuleFirst
 	}
-	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
-		l.wholeCause == "" && spanCells == maxSpanCells
-	l.footnotes = r.footnoteLabels
+	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels)
 	l.compactStructure()
 }
 

@@ -329,7 +329,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			if err != nil {
 				return err
 			}
-			written := editBatch{tree: next, operations: 1}
+			written := editBatch{operations: 1}
 			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
 				updateErr := pmdoc.UpdateDocument(txn, fragment, valid, tree)
 				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {

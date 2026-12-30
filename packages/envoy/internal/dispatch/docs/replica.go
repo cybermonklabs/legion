@@ -43,6 +43,7 @@ type roomRendering struct {
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
+	work   func() *blockWorkRecorder
 	logger *slog.Logger
 }
 
@@ -84,19 +85,24 @@ func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc
 	return live, s.renderingOf(live), nil
 }
 
-func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, error) {
-	_, rendering, err := s.residentRendering(ctx, room)
+func (s *Service) residentVerdict(ctx context.Context, room string, schema pmdoc.Schema) (schemaVerdict, error) {
+	live, rendering, err := s.residentRendering(ctx, room)
 	if err != nil || rendering == nil {
 		return verdictUnknown, err
 	}
-	return rendering.verdictUnder(pmdoc.ServedSchema()), nil
+	if rendering.verdictUnder(schema) == verdictUnknown {
+		_, _, _ = rendering.residentReadUnder(ctx, live, false, schema)
+	}
+	return rendering.verdictUnder(schema), nil
 }
 
 type layoutRendering struct {
-	schema   pmdoc.Schema
-	markdown string
-	layout   *pmdoc.Layout
-	offsets  []pmdoc.BlockOffset
+	schema      pmdoc.Schema
+	markdown    string
+	layout      *pmdoc.Layout
+	offsets     []pmdoc.BlockOffset
+	totalsCause string
+	indexHeld   bool
 }
 
 func layoutRenderingWith(schema pmdoc.Schema, markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
@@ -291,6 +297,7 @@ func (s *noteScratch) clear() {
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	served := pmdoc.ServedSchema()
+	unrendered := r.rendering == nil
 	r.seq++
 	if r.instance != nil {
 		r.instance.delivery.committed.Store(r.seq)
@@ -311,10 +318,12 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
+		note.contentChanged = note.contentChanged || unrendered
 		r.scratch.clear()
 		r.noted(note)
 		value = note
 	}()
+	r.takeRead(served)
 	root := crdt.SharedType(fragment)
 	if r.scratch.changed == nil {
 		r.scratch.changed = make(map[crdt.SharedType]struct{})
@@ -377,7 +386,7 @@ func (r *roomRendering) moveGeneration() {
 	cache := &r.resident
 	cache.mu.Lock()
 	cache.generation++
-	cache.entry, cache.rendering, cache.flight = nil, nil, nil
+	cache.entry, cache.rendering, cache.asks, cache.flight = nil, nil, nil, nil
 	cache.mu.Unlock()
 }
 
@@ -907,7 +916,7 @@ type pointRead struct {
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, work: s.blockWork, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
 	case loaded != nil:

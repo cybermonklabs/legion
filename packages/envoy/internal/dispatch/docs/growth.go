@@ -12,21 +12,22 @@ import (
 )
 
 type growth struct {
-	before, after string
-	unchanged     bool
-	anchors       anchorWatch
-	serverState   func() bool
+	before, after             string
+	beforeLayout, afterLayout *pmdoc.Layout
+	unchanged                 bool
+	anchors                   anchorWatch
+	serverState               func() bool
 }
 
 func refuseGrowth(g growth) error {
-	if g.anchors.after != nil {
+	if g.anchors.after != nil || g.anchors.summed {
 		if err := g.anchors.refusal(); err != nil {
 			return err
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
-			return err
+		if err := weigh(layoutRenderingSize(g.before, g.beforeLayout), layoutRenderingSize(g.after, g.afterLayout)); err != nil {
+			return &renderingRefusal{err}
 		}
 	}
 	return nil
@@ -46,6 +47,16 @@ type rendering struct {
 
 func renderingOf(markdown string) rendering {
 	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return pmdoc.MeasureDocument(markdown) })}
+}
+
+func layoutRenderingSize(markdown string, layout *pmdoc.Layout) rendering {
+	if layout == nil {
+		return renderingOf(markdown)
+	}
+	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize {
+		_, _, _, size := layout.Measure(markdown)
+		return size
+	})}
 }
 
 func (r rendering) size() pmdoc.DocumentSize {
@@ -107,14 +118,20 @@ const maxAnchorBytes = maxMarginBytes
 
 func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
 
-type anchorWatch struct{ before, after *pmdoc.Node }
+type anchorWatch struct {
+	before, after       *pmdoc.Node
+	beforeSum, afterSum int
+	summed              bool
+}
 
 func (w anchorWatch) refusal() error {
-	held := anchorText(w.after)
+	held, was := w.afterSum, w.beforeSum
+	if !w.summed {
+		held, was = anchorText(w.after), anchorText(w.before)
+	}
 	if held <= maxAnchorBytes {
 		return nil
 	}
-	was := anchorText(w.before)
 	if held <= was {
 		return nil
 	}
@@ -143,6 +160,22 @@ func anchorText(tree *pmdoc.Node) int {
 		return true
 	})
 	return text
+}
+
+func anchorMarkSum() (pmdoc.MarkVisitor, func() int) {
+	seen := map[string]struct{}{}
+	size := 0
+	return func(markType string, attrs pmdoc.MarkAttrs) {
+		mark := pmdoc.Mark{Type: markType, Attrs: attrs}
+		key := markType + "\x00" + attrs.ID().Value()
+		if _, held := seen[key]; held {
+			return
+		}
+		seen[key] = struct{}{}
+		for value := range mark.Strings() {
+			size += len(value)
+		}
+	}, func() int { return size }
 }
 
 func binarySize(bytes int) string {

@@ -69,7 +69,7 @@ func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 	var pointers []BlockPointer
 	held := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		typ, typed := manifest.types[node.Type]
+		_, typed := manifest.types[node.Type]
 		if !typed {
 			return true
 		}
@@ -80,31 +80,37 @@ func blockPointers(tree *Node, includeIssueNeeds bool) []BlockPointer {
 			}
 			held[id] = struct{}{}
 		}
-		for _, name := range manifest.pointerAttributes[node.Type] {
-			refs, _ := node.Attrs.Block[name].([]string)
-			if len(refs) == 0 {
-				continue
-			}
-			declared := typ.Attributes.Get(name)
-			policy := issueTreePolicyAt(manifest.schema.Version, declared.IssueTreeCreatableSince)
-			outsideTree := planNeedAttribute(node.Type, name, declared) && rolePlanTask(node)
-			for _, ref := range refs {
-				target, canonical := text.CanonicalBlockRef(ref)
-				if !canonical && includeIssueNeeds && outsideTree {
-					target, canonical = issuePlanNeedTarget(ref)
-				}
-				if !canonical {
-					continue
-				}
-				pointers = append(pointers, BlockPointer{
-					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
-					Targets: declared.Targets, Scope: declared.Scope,
-					outsideTree: outsideTree, issueTree: policy,
-				})
-			}
-		}
+		pointers = appendBlockPointers(pointers, manifest, id, node, includeIssueNeeds)
 		return true
 	})
+	return pointers
+}
+
+func appendBlockPointers(pointers []BlockPointer, manifest *compiledManifest, id string, node *Node, includeIssueNeeds bool) []BlockPointer {
+	typ := manifest.types[node.Type]
+	for _, name := range manifest.pointerAttributes[node.Type] {
+		refs, _ := node.Attrs.Block[name].([]string)
+		if len(refs) == 0 {
+			continue
+		}
+		declared := typ.Attributes.Get(name)
+		policy := issueTreePolicyAt(manifest.schema.Version, declared.IssueTreeCreatableSince)
+		outsideTree := planNeedAttribute(node.Type, name, declared) && rolePlanTask(node)
+		for _, ref := range refs {
+			target, canonical := text.CanonicalBlockRef(ref)
+			if !canonical && includeIssueNeeds && outsideTree {
+				target, canonical = issuePlanNeedTarget(ref)
+			}
+			if !canonical {
+				continue
+			}
+			pointers = append(pointers, BlockPointer{
+				Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
+				Targets: declared.Targets, Scope: declared.Scope,
+				outsideTree: outsideTree, issueTree: policy,
+			})
+		}
+	}
 	return pointers
 }
 
@@ -137,8 +143,16 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 	if len(pointers) == 0 {
 		return nil
 	}
+	return CheckBlockPointerValues(pointers, blockPointers(prior, true), resolve)
+}
+
+// CheckBlockPointerValues applies the document writer's introduction rules to complete pointer views.
+func CheckBlockPointerValues(pointers, prior []BlockPointer, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
+	if len(pointers) == 0 {
+		return nil
+	}
 	held := make(map[[4]string]bool)
-	for _, pointer := range blockPointers(prior, true) {
+	for _, pointer := range prior {
 		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = pointer.outsideTree
 	}
 	var introduced []BlockPointer

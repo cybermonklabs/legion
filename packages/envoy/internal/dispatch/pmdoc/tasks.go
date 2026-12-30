@@ -89,11 +89,25 @@ func LeadingTaskCheckbox(markdown string) (checked, found bool, width int) {
 }
 
 func TaskItemAt(doc *Node, position int) bool {
-	return taskItemPathAt(doc, position) != nil
+	path, _ := taskItemPathAt(doc, position)
+	return path != nil
 }
 
-func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
-	path := taskItemPathAt(doc, position)
+// SetTaskChecked checks or clears the task item whose text starts at position. It validates only
+// the top-level block the change copied, and takes d's unread blocks from d's layout. A position
+// inside a block no edit read is refused with ErrStandIn.
+func (d ValidDocument) SetTaskChecked(position int, checked bool) (*Node, error) {
+	if d.doc == nil {
+		return nil, wantsDocument("SetTaskChecked")
+	}
+	return setTaskChecked(d.doc, position, checked, d.validateChanged)
+}
+
+func setTaskChecked(doc *Node, position int, checked bool, validate func(*Node) error) (*Node, error) {
+	path, err := taskItemPathAt(doc, position)
+	if err != nil {
+		return nil, err
+	}
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
 	}
@@ -102,26 +116,29 @@ func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	core.Checked = Some(checked)
 	item.Attrs.Core = core
 	item.Attrs = item.Attrs.withoutCarried("checked")
-	if err := out.Validate(); err != nil {
+	if err := validate(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func taskItemPathAt(doc *Node, position int) []int {
+func taskItemPathAt(doc *Node, position int) ([]int, error) {
 	var item []int
-	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+	index, err := walkBlockAt(doc, position, func(block, node *Node, path []int, pos int) bool {
 		if node.Type != "paragraph" || pos+1 != position {
 			return true
 		}
-		if path[len(path)-1] != 0 {
+		if len(path) == 0 || path[len(path)-1] != 0 {
 			return false
 		}
-		parent := nodeAtPath(doc, path[:len(path)-1])
+		parent := nodeAtPath(block, path[:len(path)-1])
 		if _, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get(); parent.Type == "list_item" && task {
 			item = slices.Clone(path[:len(path)-1])
 		}
 		return false
 	})
-	return item
+	if err != nil || item == nil {
+		return nil, err
+	}
+	return append([]int{index}, item...), nil
 }

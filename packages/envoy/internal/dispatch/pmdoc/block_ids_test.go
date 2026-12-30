@@ -46,15 +46,23 @@ func TestEnsureBlockIDsRemintsDuplicateAfterFirstOccurrence(t *testing.T) {
 	}
 }
 
-func TestWithBlockIDsCopiesOnlyRepairedPaths(t *testing.T) {
+func TestEnsureBlockIDsSparseCopiesOnlyRepairedPaths(t *testing.T) {
 	t.Parallel()
-	first := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}}
-	duplicate := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}}
-	missing := &Node{Type: "paragraph"}
-	nested := &Node{Type: "blockquote", Attrs: Attrs{BlockID: Some("quote")}, Children: []*Node{duplicate, missing}}
-	kept := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}}
-	tree := &Node{Type: "doc", Children: []*Node{first, nested, kept}}
-	next := WithBlockIDs(tree)
+	tree, census := liveBlockIDCensus(t, &Node{Type: "doc", Children: []*Node{
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+		{Type: "blockquote", Attrs: Attrs{BlockID: Some("quote")}, Children: []*Node{
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("same")}},
+			{Type: "paragraph"},
+		}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("kept")}},
+	}})
+	first, nested, kept := tree.Children[0], tree.Children[1], tree.Children[2]
+	duplicate, missing := nested.Children[0], nested.Children[1]
+	repaired, stamped, err := ensureBlockIDsSparse(WholeDocument(tree), census, counterBlockIDs())
+	if err != nil || stamped != 2 {
+		t.Fatalf("the repair stamped %d ids, %v; want 2", stamped, err)
+	}
+	next := repaired.node()
 	if next == tree || next.Children[1] == nested || next.Children[1].Children[0] == duplicate || next.Children[1].Children[1] == missing {
 		t.Fatal("an id repair kept a mutated node or ancestor shared with the input")
 	}
@@ -67,8 +75,10 @@ func TestWithBlockIDsCopiesOnlyRepairedPaths(t *testing.T) {
 	if repairs := BlockIDRepairCount(next); repairs != 0 {
 		t.Fatalf("the repaired tree needs %d further repairs, want none", repairs)
 	}
-	if WithBlockIDs(next) != next {
-		t.Fatal("an already repaired tree was copied")
+	settled, census := liveBlockIDCensus(t, next)
+	again := WholeDocument(settled)
+	if out, stamped, err := ensureBlockIDsSparse(again, census, counterBlockIDs()); err != nil || stamped != 0 || out != again {
+		t.Fatalf("an already repaired tree was copied or stamped %d ids: %v", stamped, err)
 	}
 }
 
