@@ -51,12 +51,16 @@ func (c *campaign) refuseUncarriedRunFiles() error {
 		if !strings.HasPrefix(args[i-1], "--") || strings.HasPrefix(args[i], "--") {
 			continue
 		}
-		info, err := os.Stat(args[i])
-		if err != nil || !info.Mode().IsRegular() {
+		path := args[i]
+		if args[i-1] == headroomMixFlag {
+			_, path, _ = strings.Cut(path, "=")
+		}
+		size, err := cfg.carriedSize(args[i-1], path)
+		if err != nil {
 			continue
 		}
-		total += info.Size()
-		sizes = append(sizes, fmt.Sprintf("%s %s %d bytes", args[i-1], args[i], info.Size()))
+		total += size
+		sizes = append(sizes, fmt.Sprintf("%s %s %d bytes", args[i-1], path, size))
 	}
 	if total > campaignJobFilesLimit-campaignJobFilesLater {
 		return fmt.Errorf("a run's Job cannot carry its files: %s, %d bytes together, over the %d that one ConfigMap's %d bytes leave beside the copy's own records; give the largest as compact JSON",
