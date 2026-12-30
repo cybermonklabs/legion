@@ -42,11 +42,13 @@ go_library(
 go_test(
     name = "events_test",
     srcs = [
+        "broker_hooks_test.go",
         "broker_revisions_test.go",
         "broker_test.go",
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "horizon_hooks_test.go",
         "horizon_lag_test.go",
         "horizon_test.go",
         "horizon_wait_test.go",
