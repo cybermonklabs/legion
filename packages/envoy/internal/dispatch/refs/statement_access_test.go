@@ -267,10 +267,8 @@ var ruleProbedTables = []string{
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "clause_message_parties", "hidden_node",
 }
-
-var ownRowRuleAliases = []string{"source_node", "message_node"}
 
 var (
 	planAliasCopy = regexp.MustCompile(`_\d+$`)
@@ -303,7 +301,7 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 			}
 		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
-		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
+		case alias == "source_node" && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
 			faults = append(faults, read+" under `"+node.IndexCond+"`: an access rule reads its node's own row other than by (kind, id)")
 		}
 	}

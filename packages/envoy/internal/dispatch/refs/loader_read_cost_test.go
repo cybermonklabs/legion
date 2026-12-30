@@ -77,13 +77,14 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 			select md5('ldr-other-doc-' || n)::uuid, 'LDR-2', 'LDR', 'other' || n, 'Other ' || n, 'doc', '{"kind":"user","id":"alice"}'
 			from generate_series(1, ` + strconv.Itoa(loaderOtherDocuments) + `) n`},
 		{"write the comments, a third of them the public project's, every second one anchored in another document than its owner", `
-			insert into comments (id, artifact_id, author, body, anchor)
-			select md5('ldr-comment-' || n)::uuid, md5(owner || '0')::uuid, '{"kind":"user","id":"alice"}', 'Comment ' || n,
+			insert into comments (id, artifact_id, project_key, author, body, anchor)
+			select md5('ldr-comment-' || n)::uuid, md5(owner || '0')::uuid, project, '{"kind":"user","id":"alice"}', 'Comment ' || n,
 				case when n % 2 = 1 then jsonb_build_object('artifact_id', md5(owner || '1')::uuid::text, 'version', '1', 'block', 'b' || n) end
-			from generate_series(1, ` + strconv.Itoa(loaderComments) + `) n cross join lateral (select case when n % 3 = 0 then 'opn-doc-' else 'ldr-doc-' end) document (owner)`},
+			from generate_series(1, ` + strconv.Itoa(loaderComments) + `) n cross join lateral (
+				select case when n % 3 = 0 then 'opn-doc-' else 'ldr-doc-' end, case when n % 3 = 0 then 'OPN' else 'LDR' end) document (owner, project)`},
 		{"write the asks, a third of them the public project's, a quarter anchored in another document than their owner, a quarter from its block and a quarter to approve it", `
-			insert into asks (id, artifact_id, author, question, anchor, block_artifact_id, block_id, kind, approval)
-			select md5('ldr-ask-' || n)::uuid, md5(document.owner || '0')::uuid, '{"kind":"user","id":"alice"}', 'Ask ' || n,
+			insert into asks (id, artifact_id, project_key, author, question, anchor, block_artifact_id, block_id, kind, approval)
+			select md5('ldr-ask-' || n)::uuid, md5(document.owner || '0')::uuid, case when n % 3 = 0 then 'OPN' else 'LDR' end, '{"kind":"user","id":"alice"}', 'Ask ' || n,
 				case when n % 4 = 1 then jsonb_build_object('artifact_id', document.id::text, 'version', '1', 'block', 'b' || n) end,
 				case when n % 4 = 2 then document.id end, case when n % 4 = 2 then 'b' || n end,
 				case when n % 4 = 3 then 'approval' else 'question' end,
@@ -97,8 +98,8 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 			from generate_series(1, ` + strconv.Itoa(loaderMessages) + `) n`},
 		{"write other comments, asks and messages", `
 			with numbered as (select n, md5('ldr-other-item-' || n)::uuid as id from generate_series(1, ` + strconv.Itoa(loaderOtherItems) + `) n),
-			commented as (insert into comments (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other comment ' || n from numbered),
-			asked as (insert into asks (id, issue_key, author, question) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other ask ' || n from numbered)
+			commented as (insert into comments (id, issue_key, project_key, author, body) select id, 'LDR-2', 'LDR', '{"kind":"user","id":"alice"}', 'Other comment ' || n from numbered),
+			asked as (insert into asks (id, issue_key, project_key, author, question) select id, 'LDR-2', 'LDR', '{"kind":"user","id":"alice"}', 'Other ask ' || n from numbered)
 			insert into messages (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other message ' || n from numbered`},
 		{"store the comments' nodes", node("comment", `md5('ldr-comment-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderComments)+`) n`)},
 		{"store the asks' nodes", node("ask", `md5('ldr-ask-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderAsks)+`) n`)},
@@ -259,7 +260,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			tb.Helper()
 			var faults []string
 			for _, read := range explaintest.ScanReads(t, plan) {
-				if read.Relation == "graph_nodes" && !slices.Contains(ownRowRuleAliases, planAlias(read.Node)) && (read.Node.Loops > 1 || read.Node.Loops == 1 && read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
+				if read.Relation == "graph_nodes" && planAlias(read.Node) != "source_node" && (read.Node.Loops > 1 || read.Node.Loops == 1 && read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
 					faults = append(faults, fmt.Sprintf("  %s ran %.0f times through %q", read.Node, read.Node.Loops, read.Node.Index))
 				}
 			}

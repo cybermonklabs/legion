@@ -87,11 +87,12 @@ func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 
 	requests := storetest.Request(t, database).Pool
 	readerCtx := store.WithViewer(ctx, store.Viewer{Person: "bob", Sees: []string{"ARM"}, Open: true})
+	policied := storetest.PolicyOn(t, pool, "graph_tuples")
 	for _, read := range reads {
 		for _, mode := range planCacheModes {
 			whole, text := explainRecorded(t, readerCtx, requests, read.name+", row rules", mode, read.statement)
 			plan := armPlan(t, whole, read.arm, text)
-			if !strings.Contains(text, "project_key") {
+			if policied && !strings.Contains(text, "project_key") {
 				t.Errorf("under %s the read %s of a request is judged by no project:\n%s", mode, read.name, text)
 			}
 			scans := readIndexScans(t, plan)

@@ -58,6 +58,9 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 	return run, frames
 }
 
+// TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources: a run whose answer rests on what its author may not
+// read answers the withdrawal alone. Where a source names no row at all, no project of it is known, so the rule of the
+// run's own row hides the run from each reader who does not see every row.
 func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -145,14 +148,17 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				}
 				if reader.who.ID == "alice" {
 					want := saved
-					if !reader.want {
+					switch namesNoRow := one.statement == input && !one.insider; {
+					case namesNoRow && !access.SeesEveryRow(*reader.who.Viewer):
+						want = nil
+					case !reader.want:
 						want = []model.GraphFrame{{Sequence: 3, Name: "error", Data: map[string]any{"code": "ANSWER_WITHDRAWN"}}}
 					}
 					if got, err := interactionFrames(ctx, tx, reader.who, run); err != nil || !reflect.DeepEqual(got, want) {
 						t.Errorf("%s reads source-arm frames %+v, error %v, want %+v", reader.who.ID, got, err, want)
 					}
 					node, found, err := Node(ctx, tx, reader.who, graphstore.KindInteraction, run, false)
-					if err != nil || !found || !reflect.DeepEqual(node.Frames, want) {
+					if err != nil || found != (want != nil) || !reflect.DeepEqual(node.Frames, want) {
 						t.Errorf("%s reads source-arm node: found %t, frames %+v, error %v, want %+v", reader.who.ID, found, node.Frames, err, want)
 					}
 				}

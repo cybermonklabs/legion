@@ -77,6 +77,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"create the projects", `insert into projects (key, name, default_assignee) values ('PUB', 'PUB', 'alice'), ('PRIV', 'PRIV', 'alice')`},
 		{"make PRIV private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`},
 		{"list carol on PRIV", `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'carol', ` + alice + `)`},
+		{"place the sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('` + accessPrivateSession + `', 'PRIV', true, 'alice', array['PRIV']), ('` + accessPublicSession + `', 'PUB', true, null, array['PUB'])`},
 		{"create the issues", `insert into issues (key, project_key, number, title, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'The issue every case cites', ` + alice + `, 'U'),
 			('PUB-2', 'PUB', 2, 'Another issue of PUB', ` + alice + `, 'U'),

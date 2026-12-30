@@ -133,7 +133,7 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 
 // TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee: a version drops a check that a risk of another project rests
 // on, and a requirement that a constraint of that project holds. Both pointers are taken back, also where the
-// version's writer may not see that project.
+// version's writer may not see that project. The store refuses such a pointer today, so the test writes the rows.
 //
 // Control: read the pointers, or append their retractions, on the request's own role.
 func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
@@ -175,18 +175,21 @@ func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
 					MadeAt: record.at, MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 				}
 			}
-			pointer := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
-				return graphstore.Tuple{
-					FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
-					At: record.at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
-				}
-			}
 			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-				return graphstore.Write(t.Context(), tx, []graphstore.Node{node(graphstore.KindRisk, risk), node(graphstore.KindConstraint, constraint)}, []graphstore.Tuple{
-					pointer(graphstore.KindRisk, risk, graphstore.TuplePreventedBy, BlockNodeKind, document.address("c-dropped")),
-					pointer(graphstore.KindRisk, risk, graphstore.TuplePreventedBy, BlockNodeKind, document.address("c-kept")),
-					pointer(BlockNodeKind, document.address("r-dropped"), graphstore.TupleConstrainedBy, graphstore.KindConstraint, constraint),
-				})
+				if err := graphstore.Write(t.Context(), tx, []graphstore.Node{node(graphstore.KindRisk, risk), node(graphstore.KindConstraint, constraint)}, nil); err != nil {
+					return err
+				}
+				for _, pointer := range [][5]string{
+					{graphstore.KindRisk, risk, graphstore.TuplePreventedBy, BlockNodeKind, document.address("c-dropped")},
+					{graphstore.KindRisk, risk, graphstore.TuplePreventedBy, BlockNodeKind, document.address("c-kept")},
+					{BlockNodeKind, document.address("r-dropped"), graphstore.TupleConstrainedBy, graphstore.KindConstraint, constraint},
+				} {
+					if _, err := tx.Exec(t.Context(), `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+						values ($1, $2, $3, $4, $5, $6, '{"kind":"user","id":"alice"}', 0, true)`, pointer[0], pointer[1], pointer[2], pointer[3], pointer[4], record.at); err != nil {
+						return err
+					}
+				}
+				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}

@@ -88,8 +88,9 @@ func StaleSQL(kindExpr, idExpr string) string {
 		) stale_lens
 		where ` + foot + ` not in (` + store.QuoteLiterals(standingKinds) + `)
 		  and stale_lens.recorded is not null
-		  and (select stale_row.id::text from artifacts stale_row
-		       where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)`
+		  and (select stale_row.id::text
+		       from (select split_part(stale_foot.id, '#', 1) as ref_key offset 0) stale_key
+		       join artifacts stale_row on stale_row.ref_key = stale_key.ref_key) is distinct from stale_lens.recorded)`
 }
 
 func staleOfKindSQL(kindExpr, idExpr string) string {

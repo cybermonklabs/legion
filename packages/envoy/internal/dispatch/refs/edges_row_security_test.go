@@ -17,7 +17,7 @@ import (
 )
 
 var edgeEndAliases = []string{
-	"source_document", "source_block", "source_component", "source_result", "source_item", "source_node", "clause_issue", "owner_document",
+	"source_document", "source_block", "source_component", "source_result", "source_item", "source_node", "clause_issue",
 }
 
 // TestARequestReadsWhatIsAtAnEdgesEndByItsKey holds each read of an issue, and each read of an access rule

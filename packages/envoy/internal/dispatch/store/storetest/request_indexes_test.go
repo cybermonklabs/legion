@@ -96,11 +96,7 @@ func requestContext(ctx context.Context) context.Context {
 
 func requirePolicyOn(t *testing.T, q store.Queryer, table string) {
 	t.Helper()
-	var named bool
-	if err := q.QueryRow(t.Context(), "select exists (select from pg_policy where polrelid = to_regclass($1))", "public."+table).Scan(&named); err != nil {
-		t.Fatalf("read the policies of %s: %v", table, err)
-	}
-	if !named {
+	if !PolicyOn(t, q, table) {
 		t.Skipf("not applicable here: no policy on %s", table)
 	}
 }
