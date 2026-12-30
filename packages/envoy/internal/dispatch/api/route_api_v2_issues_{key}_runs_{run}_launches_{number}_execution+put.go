@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&server{Server: s}).putTaskLaunchExecution, Resource: "launch-execution", Kind: core.KindSingletonForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:launch-execution",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+		Refusals: []apicode.Refusal{core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportMissingRefusal, runReportConflictRefusal},
 	}
 })

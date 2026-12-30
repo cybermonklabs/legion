@@ -175,6 +175,7 @@ go_test(
         "unreadable_states_test.go",
         "verified_close_result_defect_test.go",
         "visual_shot_reads_test.go",
+        "workflow_turn_answers_test.go",
         "workspace_attribute_test.go",
     ],
     args = skipped_tests(),  # keep
@@ -265,6 +266,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
