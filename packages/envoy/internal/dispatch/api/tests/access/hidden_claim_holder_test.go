@@ -238,7 +238,7 @@ func TestAnIssuesHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 					sights, _ := w.questionsOf(func() { response = w.as(t, login, http.MethodGet, path, nil) })
 					w.requireHolders(t, name, login, heldIn(t, response), openly[name])
 					if login != apitest.SightControl {
-						requireNamesNoSecret(t, name+" as "+login, response.Body.String())
+						requireNamesNone(t, name+" as "+login, response.Body.String(), secretAgent, secretTitle, strings.Fields(secretTitle)[0])
 					}
 					if sights != 1 {
 						t.Errorf("%s as %s asks %d times what its reader may be told of agents, want once for the answer", name, login, sights)
