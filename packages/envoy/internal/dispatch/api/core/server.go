@@ -405,7 +405,7 @@ type Server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails)
+// several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -893,11 +893,7 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	actor, err := SessionActorOf(r.Context(), q, authenticated, supplied)
+	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -950,7 +946,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
 		q = authority.sessionAuthorityQueryer()
 	}
-	if person == nil || q == nil {
+	if person == nil {
 		return nil
 	}
 	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
@@ -976,11 +972,7 @@ func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor
 }
 
 func (s *Server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	return PathSessionPersonRefusal(ctx, q, person, session)
+	return PathSessionPersonRefusal(ctx, s.Database(), person, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -1286,11 +1278,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		apiform.WarnLoneCR(r.Context(), "session", sent)
 	}
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	person, err := ActingPersonOf(r.Context(), q, actor, sent)
+	person, err := ActingPersonOf(r.Context(), s.Database(), actor, sent)
 	if err != nil {
 		return model.Actor{}, err
 	}
@@ -1706,6 +1694,31 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
+// every read answers 503 DATABASE_UNAVAILABLE. A rule that needs a read refuses then, and is never
+// left out.
+func (s *Server) Database() Queryer {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return refusedQueryer{err}
+	}
+	return pool
+}
+
+type refusedQueryer struct{ err error }
+
+func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return RefusedRow{Err: q.err}
+}
+
+func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, q.err
+}
+
+func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
