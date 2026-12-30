@@ -218,7 +218,17 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
-	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
+	unsent := func() bool {
+		switch conn.Status() {
+		case nats.CONNECTED:
+			return errors.Is(err, ErrNoServerVersion)
+		case nats.DRAINING_SUBS, nats.DRAINING_PUBS, nats.CLOSED:
+			return false
+		default:
+			return true
+		}
+	}
+	if reconnecting, answered := readWithin(ctx, unsent); answered && !reconnecting {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err, conn: conn}

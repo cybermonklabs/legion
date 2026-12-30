@@ -1034,14 +1034,18 @@ func (r *reconnectingJetStream) AccountInfo(opts ...natsgo.JSOpt) (*natsgo.Accou
 
 func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
 	r.creates.Add(1)
-	if r.at == "stream create" {
+	if r.at == "stream create" || r.at == "stream create answered" {
 		info, err := r.JetStreamContext.AddStream(cfg, opts...)
 		if err != nil {
 			return info, err
 		}
-		if dropped := r.answered("stream create"); dropped != nil {
+		if dropped := r.answered(r.at); dropped != nil {
 			return nil, dropped
 		}
+		if r.at == "stream create answered" {
+			return info, nil
+		}
+		r.conn.Close()
 		return nil, natsgo.ErrTimeout
 	}
 	if r.dial != nil {
@@ -1129,13 +1133,29 @@ func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersi
 // If this test fails because it is brittle, delete it.
 func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent and its answer was never read")
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent")
 	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create", true, 1)
 	if code != 1 || stdout != "" || stderr != refusal {
 		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
 	}
 	if creates := reconnecting.creates.Load(); creates != 1 {
 		t.Fatalf("the create sent %d STREAM.CREATE, want the one whose answer was lost", creates)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACreateWhoseConnectionDropsAfterItsStreamCreateIsAnsweredSaysTheBucketMayBeThere(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent")
+	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create answered", true, 1)
+	if code != 1 || stdout != "" || stderr != refusal {
+		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
+	}
+	if creates := reconnecting.creates.Load(); creates != 1 {
+		t.Fatalf("the create sent %d STREAM.CREATE, want the one the server answered", creates)
 	}
 	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
 		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)

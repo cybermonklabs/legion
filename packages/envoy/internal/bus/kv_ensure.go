@@ -87,6 +87,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			return streamCreateUnconfirmed, err
 		}
 		outcome, err = sentAgain(ctx, logger, create, send)
+		acknowledged := err == nil
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
@@ -105,7 +106,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		default:
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
 		}
-		if err != nil && unread.Load() {
+		if err != nil && (acknowledged || unread.Load()) {
 			err = fmt.Errorf("%w: %w", err, ErrStreamCreateSent)
 		}
 		created = err == nil

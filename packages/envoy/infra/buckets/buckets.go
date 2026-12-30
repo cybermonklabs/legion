@@ -419,7 +419,7 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 		}
 		if errors.Is(err, bus.ErrNoServerVersion) {
 			if errors.Is(err, bus.ErrStreamCreateSent) {
-				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and its answer was never read")
+				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent")
 			}
 			return noServerVersion(stderr, "KV_"+bucket+" is not created")
 		}

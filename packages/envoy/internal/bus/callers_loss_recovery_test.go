@@ -343,9 +343,12 @@ func (h cutAtSendAgain) Handle(ctx context.Context, record slog.Record) error {
 				case <-cut.withheld:
 				case <-time.After(RequestTimeout):
 				}
-				reconnecting := cut.conn.StatusChanged(nats.RECONNECTING)
+				dropped := cut.conn.StatusChanged(nats.RECONNECTING, nats.CLOSED)
 				cut.hold.Cut()
-				<-reconnecting
+				select {
+				case <-dropped:
+				case <-time.After(RequestTimeout):
+				}
 			})
 		case strings.HasPrefix(record.Message, "envoy nats stream request refused while NATS reconnects"):
 			cut.refused.Add(1)
