@@ -214,7 +214,9 @@ func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string, 
 		if key, err = e.readCommitEnvironmentKey(ctx, dir, commit); err != nil {
 			return leanEnvKey{}, err
 		}
-		known[commit] = key
+		if known != nil {
+			known[commit] = key
+		}
 	}
 	key.Lakefiles = slices.Clone(key.Lakefiles)
 	return key, nil

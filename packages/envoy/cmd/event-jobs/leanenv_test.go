@@ -417,6 +417,7 @@ esac
 
 func TestEnvironmentKeyReadOncePerPass(t *testing.T) {
 	h := task3History(t, nil)
+	same := h.remote.commitOn(h.base, factsAt(1), "Add a theorem", map[string]string{task3Witness: task3Clean})
 	t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
 	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", task3Registry(t, task3EnvironmentAt(h, h.base)))
 	env, err := newLeanEnvFromSettings()
@@ -434,20 +435,28 @@ func TestEnvironmentKeyReadOncePerPass(t *testing.T) {
 	}
 	log := filepath.Join(t.TempDir(), "git.log")
 	env.git.git = task3Script(t, "printf '%s\\n' \"$*\" >> "+task3ShellQuote(log)+"\nexec "+task3ShellQuote(git)+" \"$@\"\n")
-	read := &repoRead{dir: h.remote.work, repo: codeRepository{name: h.remote.work}}
-	for pass, want := range []int{1, 2} {
-		known := map[string]leanEnvKey{}
-		for range 2 {
-			if got := env.resolve(t.Context(), read, h.base, known); got.reason != "" || got.entry == nil {
-				t.Fatalf("the registered start commit must resolve to its environment, got reason %q", got.reason)
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	h.remote.git(h.remote.work, nil, "clone", "--quiet", "--shared", "--no-checkout", h.remote.work, shallow)
+	if err := os.WriteFile(filepath.Join(shallow, ".git", "shallow"), []byte(h.base+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, pass := range []struct {
+		dir  string
+		want int
+	}{{h.remote.work, 2}, {h.remote.work, 4}, {shallow, 8}} {
+		read := &repoRead{dir: pass.dir, repo: codeRepository{name: h.remote.work}}
+		_, environments := env.resolvePairs(t.Context(), read, []mergePair{{FirstParent: h.base, SHA: same}})
+		for _, commit := range []string{h.base, same} {
+			if got := environments[commit]; got.reason != "" || got.entry == nil {
+				t.Fatalf("pass %d: %s must resolve to the registered environment, got reason %q", i+1, commit, got.reason)
 			}
 		}
 		calls, err := os.ReadFile(log)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := strings.Count(string(calls), "ls-tree"); n != want {
-			t.Fatalf("after pass %d the environment files of one commit were read %d times, want %d:\n%s", pass+1, n, want, calls)
+		if n := strings.Count(string(calls), "ls-tree"); n != pass.want {
+			t.Fatalf("after pass %d the environment files were read %d times, want %d:\n%s", i+1, n, pass.want, calls)
 		}
 	}
 }
