@@ -64,7 +64,7 @@ func (c caller) principal(auth routeAuth) Principal {
 	case authService:
 		return Principal{Kind: answer.CallerService, Subject: c.service.Subject, Service: c.service.Service, Person: c.service.Person,
 			recorded: serviceIdentity(c.service)}
-	case authOperator:
+	case authOperator, authEnd:
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
 	case authSessionMove:
 		service := "session-move"
