@@ -85,7 +85,8 @@ type admittedParkRow struct {
 func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
-	p := newAdmittedParkRig(t, "compatibility", "proven", "reverse", "person", "title", "protected")
+	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: []string{"compatibility", "proven", "reverse", "person"}},
+		"compatibility", "proven", "reverse", "person", "title", "protected")
 	compatibility, proven, reverse, person, title, protected := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4], p.trees[5]
 	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
 	p.step("session-park-compatibility-mode", func(t *testing.T) {
