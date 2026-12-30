@@ -314,7 +314,7 @@ func TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers(t *testing.T) {
 			ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 			worker.stop()
 			logged := worker.logs.String()
-			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
 				t.Errorf("the round wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
 			}
 		})
@@ -361,7 +361,7 @@ func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, registers))
 	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 	first := worker.logs.String()
-	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
 		t.Errorf("the round beside the registration wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
 	}
 	ticks.Advance(ReportInterval)
