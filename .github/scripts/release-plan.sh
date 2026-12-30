@@ -158,14 +158,20 @@ if [ -n "$base" ]; then
 else
   git ls-files -z -- "$unreleased/" > "$work/fragments"
 fi
+fragment_count=0
 while IFS= read -r -d '' path; do
-  leaf=${path##*/}
-  [[ $leaf == .gitkeep ]] && continue
-  [[ $path == "$unreleased/"*.yaml && $leaf != */* ]] || {
+  rel=${path#"$unreleased/"}
+  [[ $rel != */* ]] || {
     printf 'Not a Changie fragment: %s\n' "$path" >&2
     exit 1
   }
-  git show "HEAD:$path" > "$work/.changes/unreleased/$leaf"
+  [[ $rel == .gitkeep ]] && continue
+  [[ $rel == *.yaml ]] || {
+    printf 'Not a Changie fragment: %s\n' "$path" >&2
+    exit 1
+  }
+  git show "HEAD:$path" > "$work/.changes/unreleased/$rel"
+  fragment_count=$((fragment_count + 1))
 done < "$work/fragments"
 if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
   pre_build_args=()
@@ -210,8 +216,8 @@ if [ -n "$content_decision" ] && [ "$content_decision" != changed ] && [ "$conte
 fi
 if [ "$content_decision" = unchanged ]; then skip_release false; fi
 version=''
-if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
-  if [ -s "$work/fragments" ]; then
+if [ "$fragment_count" -gt 0 ] || [ "$#" -gt 0 ]; then
+  if [ "$fragment_count" -gt 0 ]; then
     git show "HEAD:$package/.changie.yaml" > "$work/.changie.yaml"
     version_ext=$(sed -n 's/^versionExt:[[:space:]]*//p' "$work/.changie.yaml")
     : "${version_ext:=md}"
@@ -268,7 +274,7 @@ else
   done
 fi
 has_notes=false
-if [ -s "$work/fragments" ]; then
+if [ "$fragment_count" -gt 0 ]; then
   {
     printf '## Changelog\n\n'
     (cd "$work" && changie batch "$version" --dry-run)
