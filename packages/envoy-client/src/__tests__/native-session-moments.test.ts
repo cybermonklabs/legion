@@ -479,17 +479,21 @@ describe("rule 5: a receipt names the newest message that the host handled, also
     expect(rig.calls("receipt")).toHaveLength(receipts);
   });
 
-  test("a receipt answered with a mailbox that was left goes again after growing pauses, until a page says which one stands", () => {
+  const refusedByLeft = () => {
     const rig = new Rig().start().answer("mail", page([], 0n));
     ack(rig);
     ack(moved(rig).answer("mail", page([copy(1)], 1n, second)));
     rig.word("m1", "handled");
     const refusal = { code: "other_mailbox", mailbox_id: "m1" } as const;
-    const answered = () => {
-      const { call } = rig.last("receipt");
+    const answered = ({ call } = rig.last("receipt")) => {
       rig.event({ kind: "answer", call, answer: { request_id: "x", refusal } }).run();
       return rig.calls("receipt").length;
     };
+    return { rig, answered };
+  };
+
+  test("a receipt answered with a mailbox that was left goes again after growing pauses", () => {
+    const { rig, answered } = refusedByLeft();
     const sent = answered();
     const start = rig.now;
     expect(rig.advance(start + 4_999).calls("receipt")).toHaveLength(sent);
@@ -497,6 +501,40 @@ describe("rule 5: a receipt names the newest message that the host handled, also
     answered();
     expect(rig.advance(start + 14_999).calls("receipt")).toHaveLength(sent + 1);
     expect(rig.advance(start + 15_000).calls("receipt")).toHaveLength(sent + 2);
+  });
+
+  test.each([
+    ["m1", {}],
+    ["m2", second],
+  ])("that pause ends with the page that says that %s stands", (mailbox_id, rest) => {
+    const { rig, answered } = refusedByLeft();
+    const sent = answered();
+    rig.answer("mail", page([copy(1)], 1n, rest));
+    expect(rig.calls("receipt")).toHaveLength(sent + 1);
+    expect(currentReceipt(rig)).toMatchObject({ mailbox_id });
+  });
+
+  test("a page whose read went out before that answer leaves the pause", () => {
+    const { rig, answered } = refusedByLeft();
+    const mail = { ...known(), mailbox_id: "m2", gaps: true };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    const early = rig.last("mail").call;
+    const sent = answered();
+    const result = page([copy(1)], 1n, second);
+    rig.event({ kind: "answer", call: early, answer: { request_id: "x", result } }).run();
+    expect(rig.calls("receipt")).toHaveLength(sent);
+    rig.answer("mail", result);
+    expect(rig.calls("receipt")).toHaveLength(sent + 1);
+  });
+
+  test("a newer try that has no answer yet keeps its own pause", () => {
+    const { rig, answered } = refusedByLeft();
+    const first = rig.last("receipt");
+    rig.advance(5_000);
+    expect(rig.last("receipt").call).toBeGreaterThan(first.call);
+    const sent = answered(first);
+    rig.answer("mail", page([copy(1)], 1n, second));
+    expect(rig.calls("receipt")).toHaveLength(sent);
   });
 
   test("the host handles it only after the move", () => {
