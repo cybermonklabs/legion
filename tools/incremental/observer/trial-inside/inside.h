@@ -15,6 +15,8 @@ typedef uint64_t u64; typedef uint32_t u32; typedef uint16_t u16; typedef uint8_
 #define SHARED 0x200000000000ul
 #define MAGIC_OK 0x0ffffff1
 #define MAGIC_FAIL 0x0ffffff2
+#define MAGIC_TOLD 0x0ffffff4  // the note comes by a stop: the recorder has to act before the program goes on. First argument: why
+enum { T_YOUNG = 1, T_MADEUP, T_FULL, TELLS };
 #define MEMO (1u << 18)
 #define CHUNKS 16384
 #define RINGS 64
@@ -24,7 +26,7 @@ struct local { u64 busy; u32 chunk, prog; u64 resume; u64 inside[8]; };
 struct slot { _Atomic u32 busy; u32 nr; u64 path, before; u32 who, pad; u64 rest[4]; };         // a call that began
 struct memo { _Atomic u64 hash, note; };
 struct chunk { char name[24]; _Atomic u32 hits[KINDS], notes[KINDS], again[KINDS]; u32 pad[3]; }; // counts of one program that was started
-struct note { u32 len; u8 kind, done; u16 mode; u32 prog, chunk, tid; int res; u16 at, path; u32 pad; u64 before, after, st[6]; char text[]; };
+struct note { u32 len; u8 kind, done; u16 mode; u32 prog, chunk, tid; int res; u16 at, path; u32 pad; u64 hash, before, after, st[6]; char text[]; };
 struct ring { _Atomic u64 head; u64 pad[7]; };
 struct shared {
   _Atomic u64 writes; u64 pad[7];

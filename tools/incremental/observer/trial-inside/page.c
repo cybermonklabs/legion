@@ -48,37 +48,44 @@ static struct slot *claim(void) {
 }
 
 // Notes one look, unless this program noted the same look with the same answer before. Says whether there was room.
-static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path, u32 pathlen, int res, const u64 *st, u64 before, u64 after) {
+static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path, u32 pathlen, int res, const u64 *st, u64 before, u64 after, int *told) {
   struct chunk *c = &S->chunk[L->chunk];
   u64 h = hash(hash(mix(mix(0, (u64)kind << 32 | mode), L->prog), at, atlen), path, pathlen) | 1;
-  struct memo *m = 0;
+  // Only the recorder writes this table, once it has judged a note: what is in it needs no further one.
   int is_own = S->ownlen && (atlen ? atlen >= S->ownlen && same(at, S->own, S->ownlen) : pathlen >= S->ownlen && same(path, S->own, S->ownlen));
   if (S->usememo) for (u32 i = 0; i < 16; i++) {
     struct memo *one = &S->memo[(h >> 20 ^ i) & (MEMO - 1)];
     u64 there = __atomic_load_n(&one->hash, __ATOMIC_ACQUIRE);
-    if (!there) { if (__atomic_compare_exchange_n(&one->hash, &there, h, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { m = one; break; } }
+    if (!there) break;
     if (there != h) continue;
-    m = one;
     u64 off = __atomic_load_n(&one->note, __ATOMIC_ACQUIRE);
     if (!off) break;
     struct note *n = (struct note *)((char *)S + off);
-    if (n->kind != kind || n->mode != mode || n->prog != L->prog || n->at != atlen || n->path != pathlen || !same(n->text, at, atlen) || !same(n->text + atlen, path, pathlen)) { m = 0; break; } // two paths with one number: noted each time
+    if (n->kind != kind || n->mode != mode || n->prog != L->prog || n->at != atlen || n->path != pathlen || !same(n->text, at, atlen) || !same(n->text + atlen, path, pathlen)) break; // two paths with one number: noted each time
     int is_same = n->res == res;
     for (int k = 0; k < 6; k++) is_same &= n->st[k] == st[k];
     if (is_same && !is_own) { __atomic_fetch_add(&c->hits[kind], 1, RELAXED); return 1; }
     if (is_same) __atomic_fetch_add(&c->again[kind], 1, RELAXED); // own: the recorder has to see it each time
     break;
   }
+  // A file that changed just now can change again with the same time, so its content has to be read while the program stands still. What the unit made
+  // itself is no input. What the kernel makes up has no time that says anything.
+  const char *whole = atlen ? at : path; u32 wholelen = atlen ? atlen : pathlen;
+  #define UNDER(d) (wholelen >= sizeof d - 1 && same(whole, d, sizeof d - 1))
+  if (kind != K_CWD && kind != K_LIST && (UNDER("/proc/") || UNDER("/sys/") || UNDER("/dev/"))) *told = T_MADEUP;
+  else if (st[5] && !is_own && (kind == K_STAT || kind == K_LSTAT || kind == K_OPEN)) {
+    u64 now[2]; PASS(__NR_clock_gettime, 5, now, 0, 0);
+    if (st[5] + 20000000ull > now[0] * 1000000000ull + now[1]) *told = T_YOUNG;
+  }
   u32 len = (sizeof(struct note) + atlen + pathlen + 7) & ~7u, ring = cpu() % RINGS;
   u64 off = __atomic_fetch_add(&S->ring[ring].head, len, RELAXED);
-  if (off + len > RING) { __atomic_fetch_add(&S->full, 1, RELAXED); return 0; }
+  if (off + len > RING) { __atomic_fetch_add(&S->full, 1, RELAXED); *told = T_FULL; return 0; }
   struct note *n = (struct note *)(S->notes[ring] + off);
-  n->len = len; n->kind = kind; n->mode = mode; n->prog = L->prog; n->chunk = L->chunk; n->tid = PASS(__NR_gettid, 0, 0, 0, 0); n->res = res; n->at = atlen; n->path = pathlen;
+  n->len = len; n->kind = kind; n->mode = mode; n->prog = L->prog; n->chunk = L->chunk; n->tid = PASS(__NR_gettid, 0, 0, 0, 0); n->res = res; n->at = atlen; n->path = pathlen; n->hash = h;
   n->before = before; n->after = after;
   for (int k = 0; k < 6; k++) n->st[k] = st[k];
   copy(n->text, at, atlen); copy(n->text + atlen, path, pathlen);
   __atomic_store_n(&n->done, 1, __ATOMIC_RELEASE);
-  if (m) __atomic_store_n(&m->note, (u64)((char *)n - (char *)S), __ATOMIC_RELEASE);
   __atomic_fetch_add(&c->notes[kind], 1, RELAXED);
   return 1;
 }
@@ -122,12 +129,18 @@ long core(regs *r) {
     PASS(__NR_fstat, a, &t, 0, 0);
     of_stat(st, &t);
     if (res < 0 || s.st_mtime_nsec != t.st_mtime_nsec || s.st_ctime_nsec != t.st_ctime_nsec) mode = 1; // it changed under the look
-    path = (const char *)st; pathlen = 16; res = 0 > res ? res : 0;
+    char name[32] = "/proc/self/fd/"; int k = 14, v = a, digits = 1;
+    for (int x = v; x > 9; x /= 10) digits++;
+    for (int i = digits; i--; v /= 10) name[k + i] = '0' + v % 10;
+    name[k + digits] = 0;
+    long n = PASS(__NR_readlink, name, at, sizeof at, 0);
+    if (n > 0) atlen = n;
+    path = at; pathlen = 0;
   } else {
     res = PASS(nr, a, b, c, d);
     if (res == -14) goto end;
     if (kind == K_CWD) { path = (const char *)a; pathlen = res > 0 ? res : 0; goto told; }
-    if (dir >= 0 && !path[0]) { __atomic_fetch_add(&chunk->hits[K_SELF], 1, RELAXED); goto end; } // fstat by another name
+    if (!path[0]) { __atomic_fetch_add(&chunk->hits[K_SELF], 1, RELAXED); goto end; } // fstat by another name, or a name that is none: neither asks for anything outside
     pathlen = length(path);
     if (path[0] != '/') {
       long n;
@@ -154,9 +167,10 @@ long core(regs *r) {
     }
   }
 told:;
-  int is_told = note(kind, mode, at, atlen, path, pathlen, kind == K_OPEN && res >= 0 ? 0 : res, st, before, __atomic_load_n(&S->writes, __ATOMIC_ACQUIRE));
+  int why = 0;
+  note(kind, mode, at, atlen, path, pathlen, (kind == K_OPEN || kind == K_LIST) && res >= 0 ? 0 : res, st, before, __atomic_load_n(&S->writes, __ATOMIC_ACQUIRE), &why);
   __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
-  if (!is_told && kind != K_LIST) PLAIN(__NR_access, path, 0, 0, 0); // no room: the recorder hears of it by a stop
+  if (why) PLAIN(MAGIC_TOLD, why, path, 0, 0);
   return res;
 end:
   __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
