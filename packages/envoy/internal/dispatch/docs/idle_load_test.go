@@ -471,7 +471,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 		name, before string
 		reach        func(ctx context.Context, holder pgx.Tx)
 	}{
-		{"between two statements", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+		{"between two statements", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
 			testwait.Receive(t, "the read's own limit to end it", ctx.Done())
 		}},
 		{"in a statement", "from doc_guarded_ranges g", func(ctx context.Context, holder pgx.Tx) {
@@ -479,7 +479,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 				t.Fatalf("hold up the read: %v", err)
 			}
 		}},
-		{"after its last row", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+		{"after its last row", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
 			gate.hold(ctx, func(ctx context.Context, data pgx.TraceQueryEndData) {
 				if data.Err != nil || data.CommandTag.RowsAffected() == 0 || ctx.Err() != nil {
 					t.Fatalf("the read of the stored updates ended with %d rows, error %v and its limit %v, want every row in time",
@@ -548,7 +548,7 @@ func TestAWriteThatComputesPastTheIdleLimitKeepsItsSession(t *testing.T) {
 			model.EditOp{Op: "replace", Find: "Charlie paragraph.", With: "Foxtrot paragraph.[^1]\n\n[^1]: A note."},
 			"Delta paragraph.\n\nEcho paragraph.\n\nFoxtrot paragraph.[^1]\n\n[^1]: A note.\n", 9, unguarded,
 		},
-		{"with block preconditions, which run the edits a second time", last, stored, 9, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
+		{"with block preconditions", last, stored, 6, func(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
 			blocks, err := service.Blocks(context.Background(), artifactID)
 			if err != nil {
 				t.Fatalf("read the blocks' tokens: %v", err)

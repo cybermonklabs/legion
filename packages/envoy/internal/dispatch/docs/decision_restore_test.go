@@ -850,7 +850,7 @@ func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 		if !named || !node.Named {
 			t.Fatalf("ask %s names no graph node after the restore", ask)
 		}
-		var read model.Ask
+		var read asks.Ask
 		node.ApplyTo(&read)
 		if read.State != asks.StateAnswered || read.Answer == nil || read.Answer.User != "alice" ||
 			read.Answer.Text == nil || *read.Answer.Text != want {

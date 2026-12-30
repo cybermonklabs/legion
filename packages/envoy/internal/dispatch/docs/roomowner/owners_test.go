@@ -788,6 +788,12 @@ func TestReleaseAllRetriesALockedDocument(t *testing.T) {
 	}
 }
 
+type finishedStatements struct{ store.Queryer }
+
+func (q finishedStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return q.Queryer.QueryRow(context.WithoutCancel(ctx), sql, args...)
+}
+
 func TestReleaseAllReportsTheDocumentStillLockedAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -798,7 +804,7 @@ func TestReleaseAllReportsTheDocumentStillLockedAtItsDeadline(t *testing.T) {
 	appendTo(t, tx, room)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
 	defer cancel()
-	err := owners.ReleaseAll(ctx, database.Pool)
+	err := owners.ReleaseAll(ctx, finishedStatements{database.Pool})
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), room) {
 		t.Fatalf("ReleaseAll answered %v, want its deadline and the still-owned document %s", err, room)
 	}

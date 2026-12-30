@@ -204,6 +204,13 @@ func (s *unloadableStore) LoadDocument(ctx context.Context, room string) (Loaded
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *unloadableStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.broken.Load() {
+		return LoadedDocument{}, fmt.Errorf("%w: this test holds it unloadable", ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source, err := s.VersionedStore.RebuildSource(ctx, room)
 	if s.afterSourceRead != nil {
@@ -650,6 +657,11 @@ func TestARebuildCountsTheGuardedEditThatStillWaits(t *testing.T) {
 
 func TestARebuildThatResolvesAClosedIssuesAskKeepsTheDocumentsComment(t *testing.T) {
 	t.Parallel()
+	requireRebuildResolvesAClosedIssuesAsk(t, func(*Service) {})
+}
+
+func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Service)) {
+	t.Helper()
 	const commentID, quote, body = "00000000-0000-4000-8000-000000000073", "Commented words", "Is this so?"
 	const seed = "Commented words stand here.\n\n:::ask{#closed-ask urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	database := storetest.Open(t)
@@ -668,6 +680,7 @@ func TestARebuildThatResolvesAClosedIssuesAskKeepsTheDocumentsComment(t *testing
 	if _, err := database.Pool.Exec(context.Background(), `update asks set state = 'resolved', resolution = $2 where id = $1`, withdrawn.ID, resolution); err != nil {
 		t.Fatalf("withdraw the ask: %v", err)
 	}
+	beforeRebuild(service)
 
 	report, _, err := rebuildDocument(t, service, artifactID, nil)
 	if err != nil || report.Source != FromStoredUpdates {

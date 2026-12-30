@@ -296,6 +296,14 @@ func (s *rebuildCaptureStore) RebuildSource(context.Context, string) (RebuildSou
 	return RebuildSource{Refused: errors.New("the history this test stored does not decode")}, nil
 }
 
+func (s *rebuildCaptureStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if s.invalid {
+		s.invalid = false
+		return LoadedDocument{}, fmt.Errorf("%w: decode live document: invalid update", ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error) {
 	s.rebuilds++
 	if s.beforeRebuild != nil {
