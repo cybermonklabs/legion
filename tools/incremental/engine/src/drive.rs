@@ -65,7 +65,11 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
 /// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
 /// a later one is told as in the earlier one. For a host that looks back ([`Engine::look_back`]) all is decided once more, once,
-/// where somebody wrote unsaid, and a unit that ran starts again only where an output that it read is another one now.
+/// where somebody wrote unsaid.
+///
+/// Whatever has units decided again, one that ran in this run starts again in it only where an output of another unit that it
+/// read is another one now, and once at most. All else that is wrong with its record is for the next run, and this one says so
+/// ([`Engine::later`]).
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     engine.begin_run();
     let ends = pass(engine, wanted, jobs);
@@ -517,7 +521,9 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// The units that ran, and of which the plug-in says something else now than their run did
-    /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be.
+    /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be. Such a unit is
+    /// decided again: where the answer rests on what another one made it starts again, and else the run says that the next one
+    /// starts it.
     fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeSet<String>> {
         let did = |one: &&Settled| one.end.did_something();
         let mut ends: Vec<usize> = self.settled.values().filter(did).map(|one| one.settled).collect();

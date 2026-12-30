@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, Now, drive, status};
-use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Question, Ran, Seen, Side, Unit, Used};
+use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Question, Ran, Seen, Side, Unit, Used, Why};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -506,14 +506,28 @@ fn starts(plugin: &Closures, one: &str) -> usize {
     plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == one).count()
 }
 
+/// Says of this run that it says of `one` alone that the next run starts it, because of its question, and that it does.
+fn is_for_the_next_run(
+    scratch: &Scratch,
+    plugin: &mut Closures,
+    one: &str,
+    question: &Question,
+    later: &BTreeMap<String, Why>,
+) {
+    assert_eq!(later.keys().collect::<Vec<_>>(), [one]);
+    assert!(matches!(&later[one], Why::Changed { question: asked, .. } if asked == question), "{later:?}");
+    the_next_run_starts(scratch, plugin, one, &later[one]);
+}
+
 /// `lists` takes each table in `data`, and `writes`, which nothing orders after it, writes something there in the same run:
 /// a text, or a table. The run of `lists` says itself which tables it took, so nobody asked the plug-in before `writes` ended.
-/// Where that is another answer by then, `lists` runs again in that run, and no other run has to. Where it is the same one it
-/// does not run again, whatever `writes` put there.
+/// Where that is another answer by then, `lists` stays, since it ran and read no output of `writes`: the run says that the
+/// next one starts it, and that one does. In the fourth run `lists` was kept until then, so it starts in that run. Where the
+/// answer is the same one nobody says anything, whatever `writes` put there.
 #[test]
-fn a_unit_that_ran_is_decided_again_where_the_answer_of_its_run_is_another_one_by_the_end() {
+fn a_unit_that_ran_is_for_the_next_run_where_the_answer_of_its_run_is_another_one_by_the_end() {
     for how in [Says::Grounds, Says::Alone] {
-        for (kind, runs) in [("txt", [1, 0, 0, 0]), ("csv", [2, 0, 1, 0])] {
+        for (kind, runs) in [("txt", [1, 0, 0, 0, 0]), ("csv", [1, 1, 0, 1, 0])] {
             let scratch = Scratch::new();
             let tables = || {
                 let all = names(&scratch.path("data"));
@@ -540,16 +554,24 @@ fn a_unit_that_ran_is_decided_again_where_the_answer_of_its_run_is_another_one_b
             let mut plugin = Closures::new(units, answer, run);
             scratch.write("data/old.csv", "1");
             scratch.write("in", "new");
-            let mut count = [0; 4];
+            let (mut count, mut said) = ([0; 5], None);
             for (turn, ran) in count.iter_mut().enumerate() {
-                if turn == 2 {
+                if turn == 3 {
                     scratch.write("in", "newer");
                 }
                 plugin.started.borrow_mut().clear();
-                let ends = scratch.drive(&mut plugin);
+                let (ends, mut later) = drive_and_later(&scratch, &mut plugin);
                 *ran = starts(&plugin, "lists");
-                assert!(ends.values().all(End::is_good), "{ends:?}");
-                assert_eq!(scratch.read("lists.txt"), tables(), "{how:?}, a {kind}, run {turn}: {ends:?}");
+                let what = format!("{how:?}, a {kind}, run {turn}: {ends:?}, {later:?}");
+                assert!(ends.values().all(End::is_good), "{what}");
+                assert!(later.keys().all(|unit| unit == "lists"), "{what}");
+                // It has all, or the run says that it does not.
+                assert_eq!(scratch.read("lists.txt") == tables(), later.is_empty(), "{what}");
+                assert_eq!(later.is_empty(), (kind, turn) != ("csv", 0), "{what}");
+                if let Some(why) = said.take() {
+                    assert!(matches!(&ends["lists"], End::Ran(because, _) if *because == why), "{why:?}: {what}");
+                }
+                said = later.remove("lists");
             }
             assert_eq!(count, runs, "{how:?}, a {kind}");
         }
@@ -557,9 +579,10 @@ fn a_unit_that_ran_is_decided_again_where_the_answer_of_its_run_is_another_one_b
 }
 
 /// `takes` finds no `made.txt`, writes one and says that it left it so. `writes`, which nothing orders after it, writes
-/// another one in the same run. Then `takes` runs once more and takes the file that is there.
+/// another one in the same run, as its output. Where the plug-in says that its answer rests on that file, `takes` runs once
+/// more in that run and takes the file that is there. Where it says nothing of that, the next run starts it.
 #[test]
-fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again_in_that_run() {
+fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again() {
     for how in [Says::Grounds, Says::Alone] {
         let scratch = Scratch::new();
         let left = || own("left", "made.txt mine");
@@ -587,20 +610,28 @@ fn a_unit_that_left_a_file_which_a_later_one_changed_is_decided_again_in_that_ru
         };
         let units = vec![unit("first"), unit("takes"), needs("writes", &["first"])];
         let mut plugin = Closures::new(units, answer, run);
-        let ends = scratch.drive(&mut plugin);
-        assert_eq!(scratch.read("takes.txt"), "theirs", "{how:?}: {ends:?}");
-        assert_eq!(starts(&plugin, "takes"), 2, "{how:?}: {ends:?}");
+        let (ends, later) = drive_and_later(&scratch, &mut plugin);
         assert_eq!(starts(&plugin, "writes"), 1, "{how:?}: {ends:?}");
-        runs_nothing(&scratch, &mut plugin);
+        match how {
+            Says::Grounds => {
+                assert_eq!((starts(&plugin, "takes"), &later), (2, &BTreeMap::new()), "{ends:?}");
+                runs_nothing(&scratch, &mut plugin);
+            }
+            Says::Alone => {
+                assert_eq!((starts(&plugin, "takes"), scratch.read("takes.txt")), (1, "mine".to_owned()), "{ends:?}");
+                is_for_the_next_run(&scratch, &mut plugin, "takes", &left(), &later);
+            }
+        }
+        assert_eq!(scratch.read("takes.txt"), "theirs", "{how:?}: {ends:?}");
     }
 }
 
 /// `asks` says of its run what the plug-in said to it, and `writes` ends after it. Where the plug-in can't say that any more,
-/// nobody knows whether it is so: `asks` runs again, once. Where the run did not know it either, the next run runs it, and
-/// that is enough.
+/// nobody knows whether it is so: each run says that the next one starts `asks`. Where its run did not know it either, that
+/// is no news, and the next run starts it for that.
 #[test]
-fn a_unit_whose_answer_nobody_knows_at_the_end_runs_once_more_unless_its_run_did_not_know_it() {
-    for (then, runs) in [(Answer::Found("x".to_owned()), 2), (Answer::Unknown, 1)] {
+fn a_unit_whose_answer_nobody_knows_at_the_end_is_for_the_next_run() {
+    for (then, is_said) in [(Answer::Found("x".to_owned()), true), (Answer::Unknown, false)] {
         let scratch = Scratch::new();
         let run = |name: &str| {
             sleep(Duration::from_millis(if name == "writes" { 60 } else { 0 }));
@@ -613,19 +644,23 @@ fn a_unit_whose_answer_nobody_knows_at_the_end_runs_once_more_unless_its_run_did
         let mut plugin = Closures::new(vec![unit("first"), unit("asks"), needs("writes", &["first"])], answer, run);
         for turn in 0..2 {
             plugin.started.borrow_mut().clear();
-            let ends = scratch.drive(&mut plugin);
+            let (ends, later) = drive_and_later(&scratch, &mut plugin);
             assert!(ends.values().all(End::is_good), "{ends:?}");
-            assert_eq!(starts(&plugin, "asks"), if turn == 0 { runs } else { 1 }, "{then:?}, run {turn}: {ends:?}");
+            assert_eq!(starts(&plugin, "asks"), 1, "{then:?}, run {turn}: {ends:?}");
+            // In the second run `writes` is kept, so nothing ends after `asks`.
+            let is_new = is_said && turn == 0;
+            let is_it = matches!(later.get("asks"), Some(Why::Changed { now: Answer::Unknown, .. }));
+            assert_eq!((is_it, later.len()), (is_new, usize::from(is_new)), "{then:?}, run {turn}: {later:?}");
         }
     }
 }
 
 /// `looks` asks as somebody who sees `made.txt`, which `writes` makes in the same run, and its run says itself what it was
 /// told. `other` asks the same as somebody who sees the same all the time, so the engine has the answer for all: that it
-/// depends on who asks. That is no answer for `looks`. What its asker is told is another one by the end, so it runs again in
-/// that run, and no other run has to.
+/// depends on who asks. That is no answer for `looks`. What its asker is told is another one by the end, so the run says that
+/// the next one starts it.
 #[test]
-fn a_unit_whose_asker_is_told_something_else_by_the_end_is_decided_again_in_that_run() {
+fn a_unit_whose_asker_is_told_something_else_by_the_end_is_for_the_next_run() {
     let scratch = Scratch::new();
     let question = own("sees", "it");
     let run = |name: &str| match name {
@@ -653,15 +688,15 @@ fn a_unit_whose_asker_is_told_something_else_by_the_end_is_decided_again_in_that
     let other = Unit { standpoint: Some(own("view", "O")), ..asker("other", "O") };
     let units = vec![unit("first"), asker("looks", "L"), other, needs("writes", &["first"])];
     let mut plugin = Closures::new(units, answer, run);
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("looks.txt"), "new", "{ends:?}");
-    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "other")), (2, 1), "{ends:?}");
-    runs_nothing(&scratch, &mut plugin);
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "other")), (1, 1), "{ends:?}");
+    is_for_the_next_run(&scratch, &mut plugin, "looks", &question, &later);
+    assert_eq!(scratch.read("looks.txt"), "new");
 }
 
 /// `looks` asks as somebody whose standpoint is what `sees/it.txt` holds, and `writes` changes that in the same run. For all
 /// together the plug-in says the same before and after, and that it depends on who asks. That spares the asker of `looks` no
-/// question, since its standpoint is another one by the end: it is told something else, and `looks` runs again in that run.
+/// question, since its standpoint is another one by the end: it is told something else, and the next run starts `looks`.
 #[test]
 fn an_answer_for_all_spares_nothing_where_the_standpoint_is_another_one_by_the_end() {
     let scratch = Scratch::new();
@@ -691,15 +726,15 @@ fn an_answer_for_all_spares_nothing_where_the_standpoint_is_another_one_by_the_e
     };
     let looks = Unit { standpoint: Some(own("view", "L")), ..asker("looks", "L") };
     let mut plugin = Closures::new(vec![looks, unit("first"), needs("writes", &["first"])], answer, run);
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("looks.txt"), "new", "{ends:?}");
-    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "writes")), (2, 1), "{ends:?}");
-    runs_nothing(&scratch, &mut plugin);
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "writes")), (1, 1), "{ends:?}");
+    is_for_the_next_run(&scratch, &mut plugin, "looks", &own("sees", "it"), &later);
+    assert_eq!(scratch.read("looks.txt"), "new");
 }
 
 /// `lists` runs and takes each table in `data`. After its end `counts` is kept, for which the plug-in says once more which
 /// tables there are, and the engine puts the output of `table` back beside them. No unit ends after that. What the plug-in
-/// said for `counts` is from before, so it is asked again at the end, and `lists` runs again in that run.
+/// said for `counts` is from before, so it is asked again at the end, and the run says that the next one starts `lists`.
 #[test]
 fn an_answer_from_before_an_output_was_put_back_does_not_serve_at_the_end() {
     let scratch = Scratch::new();
@@ -737,9 +772,11 @@ fn an_answer_from_before_an_output_was_put_back_does_not_serve_at_the_end() {
     settle(&mut plugin, &["lists", "counts"]);
     scratch.write("why", "2");
     plugin.started.borrow_mut().clear();
-    let ends = scratch.drive(&mut plugin);
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!((&ends["counts"], &ends["table"]), (&KEPT, &RESTORED), "{ends:?}");
     assert_eq!(tables(), "new.csv old.csv");
-    assert_eq!(scratch.read("lists.txt"), tables(), "{ends:?}");
-    assert_eq!(starts(&plugin, "lists"), 2, "{ends:?}");
+    assert_eq!((starts(&plugin, "lists"), later.len()), (1, 1), "{ends:?}, {later:?}");
+    assert!(matches!(&later["lists"], Why::Changed { question, .. } if *question == taken()), "{later:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((starts(&plugin, "lists"), scratch.read("lists.txt")), (2, tables()), "{ends:?}");
 }

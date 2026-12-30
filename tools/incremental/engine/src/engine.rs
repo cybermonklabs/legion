@@ -212,8 +212,17 @@ pub struct Engine<'a> {
     stay_failed: BTreeSet<String>,
     /// The units that had a second start in this run, which none gets a third time ([`Engine::ran_already`]).
     started_twice: BTreeSet<String>,
-    /// The units of which this run said that they stay as they ended, and that the next run starts them.
-    told_later: BTreeSet<String>,
+    /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
+    later: BTreeMap<String, Later>,
+}
+
+/// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Later {
+    /// What is wrong with it.
+    pub why: Why,
+    /// Whether the next run starts the unit. Else an earlier result of it holds, and the next run puts that back.
+    pub starts: bool,
 }
 
 /// The moment that a run named for its look at something ([`Asked::AsOf`]).
@@ -279,9 +288,12 @@ impl Candidate<'_> {
         self.own.as_ref().is_some_and(|own| Rc::ptr_eq(own, record))
     }
 
-    /// The same unit as the next run meets it, where it ran in this run: with the record of that as it is.
-    fn in_the_next_run(&self) -> Option<Self> {
-        let records = vec![self.ran.clone()?];
+    /// The same unit as the next run meets it, where it ran in this run: with the record of that as it is, and the older ones
+    /// or none beside it.
+    fn in_the_next_run(&self, with_older: bool) -> Option<Self> {
+        let ran = self.ran.as_ref()?;
+        let one = |one: &(Rc<Record>, Option<String>)| if self.is_own(&one.0) { ran.clone() } else { one.clone() };
+        let records = self.records.iter().filter(|(record, _)| with_older || self.is_own(record)).map(one).collect();
         let (asks, before, sight) = (self.asks.clone(), self.before.clone(), self.sight.clone());
         Some(Self { asks, before, sight, records, own: None, ran: None, ..*self })
     }
@@ -565,7 +577,7 @@ impl<'a> Engine<'a> {
             wrote_first: None,
             stay_failed: BTreeSet::new(),
             started_twice: BTreeSet::new(),
-            told_later: BTreeSet::new(),
+            later: BTreeMap::new(),
         })
     }
 
@@ -751,7 +763,8 @@ impl<'a> Engine<'a> {
             return None;
         }
         self.world.moved();
-        for unit in units {
+        // One that ran and stays has its word already: the next run starts it.
+        for unit in units.filter(|unit| !self.later.contains_key(*unit)) {
             let Some(record) = self.used(unit).or_else(|| self.store.records(unit).first().cloned()) else { continue };
             let held = self.held.get(unit);
             // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
@@ -785,8 +798,7 @@ impl<'a> Engine<'a> {
     /// Has a run in which something ran or was put back look once more at all that it had looked at, and decide all once more
     /// where something else is there and no unit said that it wrote there ([`Engine::saw_another`]). A host that does not call
     /// this has the next run decide that. It is for a host whose units write where they do not say so: an edit of the user during
-    /// the run looks the same. A unit that ran already starts again in that run only where an output of another one that it read
-    /// is another one now ([`Engine::ran_already`]).
+    /// the run looks the same. A unit that ran already stays as it is all the same, as in every run ([`Engine::ran_already`]).
     pub fn look_back(&mut self) {
         self.looks_back = true;
     }
@@ -796,13 +808,18 @@ impl<'a> Engine<'a> {
         self.looked_back = 0;
         self.ended_by.clear();
         self.started_twice.clear();
-        self.told_later.clear();
+        self.later.clear();
         self.wrote_first = Some(HashMap::new());
     }
 
-    /// Ends the run: what is decided after it is decided as in a run of its own.
+    /// Ends the run, and says once of each unit that ran in it and stays, though its record is not used, what the next run does
+    /// with it. What is decided after this is decided as in a run of its own.
     pub(crate) fn end_run(&mut self) {
         self.wrote_first = None;
+        for (unit, Later { why, starts }) in &self.later {
+            let is_last = self.started_twice.contains(unit);
+            crate::aside::tell(&format!("{unit}: {}", crate::say::later(why, is_last, *starts)));
+        }
     }
 
     /// Begins a pass of a run ([`Engine::look_back`]).
@@ -883,7 +900,7 @@ impl<'a> Engine<'a> {
     /// that starts each unit once.
     ///
     /// For all else that is wrong with its record, from before its end or after, the unit stays as it ended, and the run says
-    /// so ([`Engine::tell_later`]). So it does where the unit had its second start already, as two units that read what the
+    /// so ([`Engine::note_later`]). So it does where the unit had its second start already, as two units that read what the
     /// other makes would start each other for ever. The next run decides by the record as it is.
     fn ran_already(&mut self, unit: &str, withdrawn: &Withdrawn) -> Option<Rc<Record>> {
         let record = self.ran_in_this(unit)?;
@@ -897,15 +914,24 @@ impl<'a> Engine<'a> {
         let is_mine = |at: &Path| self.made.around(at).contains(&unit) || wrote.iter().any(|path| path.starts_with(at));
         let is_theirs = |at: &Path| self.made.around(at).into_iter().any(|maker| maker != unit) && !is_mine(at);
         let is_output = |number| matches!(facts.questions.get(number), Question::Output(maker, _) if maker != unit);
+        let is_at_theirs = |at: &At| at.places().any(|(place, _)| is_theirs(place));
+        // Which entries a directory has says nothing of what an output holds.
+        let is_of_content = |question: &Question| {
+            matches!(question, Question::File(_) | Question::Link(_) | Question::May(..) | Question::Tree(_))
+        };
+        // What rests on the load of the project rests on what that read.
+        let of_load = std::cell::OnceCell::new();
+        let is_load_of_theirs = || {
+            let mut read = self.loaded.iter().filter(|read| is_of_content(&read.question));
+            read.any(|read| read.at.as_ref().is_some_and(is_at_theirs))
+        };
         let mut others_make = |number: QuestionNo| match facts.questions.get(number) {
             Question::Output(..) => is_output(number),
             Question::View(_) => self.lists.has(number, is_output),
             // This names no unit, so nobody can say that it is only this one.
             Question::Made(()) => true,
-            // Which entries a directory has says nothing of what an output holds.
-            question @ (Question::File(_) | Question::Link(_) | Question::May(..) | Question::Tree(_)) => {
-                ways.of(question).is_some_and(|at| at.places().any(|(place, _)| is_theirs(place)))
-            }
+            Question::Load(_) => *of_load.get_or_init(is_load_of_theirs),
+            question if is_of_content(question) => ways.of(question).is_some_and(|at| is_at_theirs(&at)),
             _ => false,
         };
         // An answer of the plug-in is another one with what others make where it rests on that.
@@ -932,6 +958,12 @@ impl<'a> Engine<'a> {
         let by = by.duration_since(SystemTime::UNIX_EPOCH).ok()?;
         let of_run = |record: &&Rc<Record>| u128::from(record.at_ms) >= by.as_millis();
         self.store.records(unit).first().filter(of_run).cloned()
+    }
+
+    /// The units that ran in the last run ([`crate::drive::drive`]) and stay as they ended, though something is wrong with
+    /// their records: each with what the next run does with it.
+    pub fn later(&self) -> &BTreeMap<String, Later> {
+        &self.later
     }
 
     /// Whether this unit failed in this run already, and does not start again in it ([`Engine::ran_already`]).
@@ -1773,14 +1805,14 @@ impl<'a> Engine<'a> {
                 let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
                 let whole = candidate.ran.as_ref().filter(|_| is_own).map(|(record, _)| record).or(record.as_ref());
                 let on_load = whole.is_some_and(|one| self.rests_on_load(&candidate, one));
-                let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load);
+                // The record of one that ran here says itself whether it is good, and the next run asks anew what rests on the load.
+                let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load && !is_own);
                 let refused = refused.map(|why| {
                     let what = "it rests on the load of the project, which does not hold in this run";
                     Why::Excluded(format!("{what}: {why}"))
                 });
                 let mut waits = None;
                 match (refused, &candidate.own) {
-                    (why, Some(_)) if is_own => waits = why,
                     (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
                     (None, Some(own)) if self.started_twice.contains(candidate.unit) => {
                         let gives = if own.ended == Ended::Done { self.in_place(own) } else { failed() };
@@ -1793,8 +1825,8 @@ impl<'a> Engine<'a> {
                     _ => {}
                 }
                 let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
-                if is_own && let Some(next) = candidate.in_the_next_run() {
-                    later.push((next, waits));
+                if is_own && let Some(alone) = candidate.in_the_next_run(false) {
+                    later.extend(candidate.in_the_next_run(true).map(|next| (alone, next, waits)));
                 }
                 if is_own && record.as_ref().is_some_and(|record| record.ended != Ended::Done) {
                     self.stay_failed.insert(candidate.unit.to_owned());
@@ -1850,27 +1882,34 @@ impl<'a> Engine<'a> {
                 verdicts.push(verdict);
             }
             self.carry(units)?;
-            self.tell_later(later)?;
+            self.note_later(later)?;
             if self.store.withdrawn()?.number == withdrawn.number {
                 return Ok(verdicts);
             }
         }
     }
 
-    /// Says once in a run of each of these units, which ran in it and stay as they ended, why the next run starts them, where
-    /// it does: it decides by their record as it is. Where nothing in that is another one now, `waits` can say why.
-    fn tell_later(&mut self, mut units: Vec<(Candidate, Option<Why>)>) -> Result<()> {
-        units.retain(|(candidate, _)| !self.told_later.contains(candidate.unit));
+    /// Notes of each of these units, which ran in this run and stay as they ended, why the next run does not leave them so,
+    /// where it does not: it decides by their record as it is, and by the older ones. Each comes with that record alone, and
+    /// with all. Where nothing in that is another one now, the last can say why. The run says it when it ends
+    /// ([`Engine::end_run`]), since a unit can still start again for an output of another one.
+    fn note_later(&mut self, units: Vec<(Candidate, Candidate, Option<Why>)>) -> Result<()> {
         if units.is_empty() {
             return Ok(());
         }
-        let (candidates, waits): (Vec<Candidate>, Vec<Option<Why>>) = units.into_iter().unzip();
+        let (candidates, waits): (Vec<[Candidate; 2]>, Vec<Option<Why>>) =
+            units.into_iter().map(|(alone, next, waits)| ([alone, next], waits)).unzip();
+        let candidates = candidates.into_iter().flatten().collect::<Vec<_>>();
         let looks = self.look(&candidates)?;
-        for (candidate, waits) in candidates.iter().zip(waits) {
-            let Some(why) = self.find_record(candidate, &looks).err().or(waits) else { continue };
-            let is_last = self.started_twice.contains(candidate.unit);
-            crate::aside::tell(&format!("{}: {}", candidate.unit, crate::say::later(&why, is_last)));
-            self.told_later.insert(candidate.unit.to_owned());
+        for (both, waits) in candidates.chunks(2).zip(waits) {
+            let [alone, next] = both else { continue };
+            let Some(why) = self.find_record(alone, &looks).err().or(waits) else {
+                self.later.remove(alone.unit);
+                continue;
+            };
+            let is_of_run = |place: usize| alone.records.iter().any(|(own, _)| Rc::ptr_eq(own, &next.records[place].0));
+            let starts = self.find_record(next, &looks).map_or(true, is_of_run);
+            self.later.insert(alone.unit.to_owned(), Later { why, starts });
         }
         Ok(())
     }
@@ -3243,6 +3282,7 @@ impl<'a> Engine<'a> {
         if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
+        self.later.remove(&unit);
         // It can have written anything, also what it does not name as an output.
         let is_again = self.ended_by.insert(unit.clone(), SystemTime::now()).is_some() && self.wrote_first.is_some();
         if is_again {

@@ -44,10 +44,10 @@ pub fn because(why: &Why) -> String {
 }
 
 /// Why the next run starts a unit that ran in this one and stays as it ended. `is_last` says that it had its second start.
-pub fn later(why: &Why, is_last: bool) -> String {
+pub fn later(why: &Why, is_last: bool, starts: bool) -> String {
+    let next = if starts { "the next run starts it" } else { "the next run puts back what an earlier run made" };
     if is_last {
-        let what = "it had two starts in this run and gets no third one: the next run starts it";
-        return format!("{what}, because {}", because(why));
+        return format!("it had two starts in this run and gets no third one: {next}, because {}", because(why));
     }
     let what = match why {
         Why::Changed { question, then, now, .. } | Why::Used { question, then, now, .. }
@@ -59,7 +59,7 @@ pub fn later(why: &Why, is_last: bool) -> String {
         }
         _ => because(why),
     };
-    format!("{what}, and nothing starts twice in one run for that: the next run starts it")
+    format!("{what}, and nothing starts twice in one run for that: {next}")
 }
 
 /// How the answer changed, where there is no text for a reader.
