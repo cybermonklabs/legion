@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A native root keeps the pull requests Dispatch links to it. The issue worker applies an issue
+  update that changes the issue's external links at its own event, so the workflow records the
+  linked pull requests that the root's workflow core reads; before, it acknowledged the notice and
+  recorded nothing. The issue reconcile's read of Dispatch now carries each row's links into
+  admission, and on a listing it reads the row of each issue whose record the listing moves, so a
+  read that moves a record past a link's event takes that link and the later event, outdated, loses
+  nothing. A link event that carries a status, label or parent the record has not taken is left to
+  the read of current facts, which takes the links with that move.
+time: 2026-12-30T21:15:42Z
+custom:
+    Issue: INFRA-9179

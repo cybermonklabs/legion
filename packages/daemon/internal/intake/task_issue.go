@@ -36,6 +36,9 @@ type IssueHint struct {
 	Lifecycle     bool
 	Priority      bool
 	ParentChanged bool
+	// Links is an issue.updated that changed the issue's external links. The issue worker applies it
+	// at its own event, so the workflow records the pull requests it links (R53).
+	Links bool
 }
 
 type taskRootReopen struct {
@@ -105,6 +108,10 @@ func taskIssueParked(status string) bool {
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" ||
 		statusChanged("issue.updated", p.Changed) && (taskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) changesLinks() bool {
+	return slices.Contains(p.Changed, "external_links")
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -437,7 +444,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if (hint.Kind != "issue.updated" && hint.Kind != "issue.closed") || (!hint.Lifecycle && !hint.ParentChanged) {
+	if (hint.Kind != "issue.updated" && hint.Kind != "issue.closed") || (!hint.Lifecycle && !hint.ParentChanged && !hint.Links) {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -1014,6 +1021,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
 			hint.Priority = payload.changesPriority()
+			hint.Links = payload.changesLinks()
 		}
 	}
 	return hint, true, nil
