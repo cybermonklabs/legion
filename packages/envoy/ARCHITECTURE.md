@@ -935,6 +935,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The metric of the contact is what the follower's own statements find in the state's row, so it covers the other processes and a restart.
   Without a login database of its own (`BROKER_NATS_LOGIN_DATABASE_URL`) the follower uses the broker's pool, and a full pool there delays a cut.
 
+- The sign-ins at the hub that wait at the same moment write their paths and lists in one transaction (`logindb.Writes`), so a wave after a restart of the hub waits for the disk once for each batch and not once or twice for each session.
+  None is answered before that commit, and none waits for others to come: one that finds no batch under way goes out at once.
+  A batch that fails says nothing about the sign-ins in it, so each of them then writes alone, within its own time.
+  A batch locks its rows in the order of table and session, and the sweeps skip locked rows.
+  A new statement that locks several of these rows in one transaction has to do one of the two, or it can end in a deadlock with a batch.
+
 - A sign-in is judged by the applied list without a further trip to the login's database.
   Its prepared path statement also reads the current list hash and remaining database-clock contact, and takes no state-row lock.
   The token-neutral verdict runs before a first path is written, and the write stands only while its judged hash is still applied.
