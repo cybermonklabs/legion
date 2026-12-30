@@ -19,7 +19,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  pressClearanceAbove,
+  pressClearanceAround,
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
@@ -118,7 +118,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
 
   return (
     <>
-      <div className={rowLineClass}>
+      <div className={`${rowLineClass} ${pressClearanceAround}`}>
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
         <Button
@@ -133,7 +133,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </Button>
       </div>
-      <p className={`mt-0.5 text-xs ${pressClearanceAbove} ${textMutedOnCanvas}`}>
+      <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (
           "Its deadline passed"
         ) : (

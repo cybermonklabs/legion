@@ -139,6 +139,7 @@ test("an expired secret request is marked with its deadline, leads to no decisio
   });
 });
 
+// SLOW(>=2s): a sign-in on a touch screen and a load of the Inbox.
 test("on a touch screen the Dismiss of an expired request that names six secrets does not cover its deadline", async ({
   browser,
 }) => {

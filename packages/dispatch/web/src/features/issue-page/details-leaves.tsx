@@ -7,7 +7,6 @@ import {
   pageInkText,
   pageMutedText,
   pageQuietText,
-  pressClearance,
   pressClearanceRow,
 } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
@@ -228,7 +227,7 @@ export function Row({
         </div>
       )}
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${clearsPresses ? `${pressClearance} ` : ""}${pageInkText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
         ref={valueRef}
       >
         {children}
