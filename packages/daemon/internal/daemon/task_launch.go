@@ -36,7 +36,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	if pending || slot.Ready {
+	if pending || slot.Ready && !(slot.Attempt == "" && slices.ContainsFunc(snapshot.Children, func(child dispatch.WorkflowChild) bool { return child.Open })) {
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
