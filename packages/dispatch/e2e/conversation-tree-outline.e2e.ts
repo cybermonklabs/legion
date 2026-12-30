@@ -674,15 +674,15 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       await expect(field).toBeFocused();
       const open = await wordsPlace(field);
       const belowTop = await topOfRow(below);
-      expect(open.line, "the height of a line of text").toBe(line);
-      expect(open.height, "the open line is as high as one line of a row").toBe(oneLine);
-      expect(await topOfRow(above), "opening the line moved the row above").toBe(aboveTop);
+      expect.soft(open.line, "the height of a line of text").toBe(line);
+      expect.soft(open.height, "the open line is as high as one line of a row").toBe(oneLine);
+      expect.soft(await topOfRow(above), "opening the line moved the row above").toBe(aboveTop);
 
       const words = await writeUntilTwoLines(field);
       const grown = { ...open, height: open.height + line };
-      expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
-      expect(await topOfRow(above), "the second line moved the row above").toBe(aboveTop);
-      expect(await topOfRow(below), "the row below went down by one line").toBe(belowTop + line);
+      expect.soft(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
+      expect.soft(await topOfRow(above), "the second line moved the row above").toBe(aboveTop);
+      expect.soft(await topOfRow(below), "the row below went down by one line").toBe(belowTop + line);
 
       await page.route("**/api/v2/issues/*/comments", (route) =>
         route.request().method() === "POST"
@@ -696,19 +696,19 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       await expect(row.locator("[data-tree-unsaved]")).toHaveText("Dispatch refused the words");
       const refused = row.locator("[data-tree-words] > span").first();
       await expect(refused).toHaveText(words);
-      expect(await wordsPlace(refused), "the refusal moved the words").toEqual(grown);
-      expect(await topOfRow(above), "the refusal moved the row above").toBe(aboveTop);
+      expect.soft(await wordsPlace(refused), "the refusal moved the words").toEqual(grown);
+      expect.soft(await topOfRow(above), "the refusal moved the row above").toBe(aboveTop);
       await page.keyboard.press("Enter");
       await expect(field, "Enter opens the refused line again").toBeFocused();
-      expect(await wordsPlace(field), "opening the line again moved the words").toEqual(grown);
+      expect.soft(await wordsPlace(field), "opening the line again moved the words").toEqual(grown);
 
       await page.unroute("**/api/v2/issues/*/comments");
       await field.press("Escape");
       await expect(row).toHaveCount(0);
       const saved = page.locator("[data-tree-row] .dispatch-markdown").filter({ hasText: words });
       await expect(saved).toHaveCount(1);
-      expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
-      expect(await topOfRow(above), "the save moved the row above").toBe(aboveTop);
+      expect.soft(await wordsPlace(saved), "the save moved the words").toEqual(grown);
+      expect.soft(await topOfRow(above), "the save moved the row above").toBe(aboveTop);
     });
   });
 }
