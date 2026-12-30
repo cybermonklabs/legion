@@ -109,6 +109,21 @@ func newInitRigOf(t *testing.T, legion string, opts Options) *initRig {
 			t.Fatal(err)
 		}
 	}
+	realGit, err := filepath.EvalSymlinks(filepath.Join(rig.bin, "git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := filepath.Join(root, "slowbin")
+	if err := os.MkdirAll(slow, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(rig.bin, "jj"), filepath.Join(slow, "jj")); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif ! " + realGit + " -c user.useConfigOnly=true var GIT_COMMITTER_IDENT >/dev/null 2>&1; then\n  echo \"$*\" >> " + filepath.Join(root, "derived.txt") + "\n  sleep 5\nfi\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(slow, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return rig
 }
 
@@ -297,7 +312,7 @@ func (rig *initRig) runContainer(podDir string, volumes map[string]string, c cor
 	if _, set := declared["TMPDIR"]; !set {
 		env = append(env, "TMPDIR="+tmp)
 	}
-	env = append(env, "PATH="+rig.bin+":/usr/bin:/bin", "HOME="+home)
+	env = append(env, "PATH="+filepath.Join(rig.root, "slowbin")+":/usr/bin:/bin", "HOME="+home)
 	env = append(env, rig.network...)
 	env = append(env, podCPUs(c.Resources.Limits[corev1.ResourceCPU])...)
 	argv := make([]string, len(c.Command))
@@ -348,6 +363,8 @@ func (rig *initRig) runContainer(podDir string, volumes map[string]string, c cor
 	command.Env = env
 	command.Dir = remap(c.WorkingDir)
 	output, err := command.CombinedOutput()
+	derived, _ := os.ReadFile(filepath.Join(rig.root, "derived.txt"))
+	rig.t.Logf("FORCING init container %s: %d git calls would derive the committer: %q", c.Name, strings.Count(string(derived), "\n"), derived)
 	if err != nil {
 		return fmt.Errorf("init container %s: %w\n%s", c.Name, err, output)
 	}
