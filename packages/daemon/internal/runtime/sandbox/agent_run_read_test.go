@@ -63,6 +63,48 @@ func TestAWorkspaceReadIsLeftToTheLauncherOnlyForTheAgentRunItRuns(t *testing.T)
 	}
 }
 
+func TestAWorkspaceReadIsLeftToTheLauncherOfAnAgentRunThatHasNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		otherPod bool
+		dead     bool
+		launcher bool
+	}{
+		{name: "its launcher is away", recorded: true, launcher: true},
+		{name: "its launcher is connected and the agent died", recorded: true, dead: true, launcher: true},
+		{name: "control: a run of a shim that is gone"},
+		{name: "control: an agent run of another pod", recorded: true, otherPod: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runs := &recordedAgentRun{}
+			g := newRig(t, nil, withOptions(func(o *Options) { o.AgentRuns = runs }))
+			loc := g.spawn(workerSpec(t))
+			pod := loc.Sandbox.PodUID
+			g.store.mu.Lock()
+			g.store.claims = []supervise.Claim{{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc}}
+			g.store.mu.Unlock()
+			if tc.dead {
+				readingLauncherOf(t, g, workerToken,
+					shimwire.LauncherHello{LauncherID: "agent", PodUID: pod, ReadsWorkspace: true, AgentPrograms: []string{shimwire.AgentProgramClaudeCode}},
+					shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1}})
+			}
+			if tc.recorded {
+				runs.run = &taskway.Run{Generation: 1, PodUID: pod}
+			}
+			if tc.otherPod {
+				runs.run.PodUID = "another-pod"
+			}
+			_, err := g.r.ReadUnpushed(g.ctx, runtime.UnpushedRead{Issue: testTree}, workerToken)
+			if err == nil || errors.Is(err, taskway.ErrLauncherReadsWorkspace) != tc.launcher {
+				t.Fatalf("the read of unpushed work answered %v; want an error that leaves it to the launcher: %t", err, tc.launcher)
+			}
+		})
+	}
+}
+
 type recordedAgentRun struct {
 	AgentRuns
 	run *taskway.Run

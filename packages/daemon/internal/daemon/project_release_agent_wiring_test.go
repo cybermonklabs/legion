@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -60,6 +61,26 @@ func TestAReleaseReadsALauncherRunAgentsPodAgainAfterItsStopWhenItsLauncherRefus
 	r.requireAskedBeforeTheDelete(t, line)
 	if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != 1 {
 		t.Fatalf("the released pod = %s, want %s with the commit its launcher counted after the stop", saidOf(line), api.ReleaseDeletedLost)
+	}
+}
+
+func TestAReleaseCountsTheCommitsOfALauncherRunAgentThatDiedAfterItWasAsked(t *testing.T) {
+	t.Parallel()
+	r := newAgentPodRig(t)
+	r.launcher.setUnpushed(1)
+	r.onAsk = func() {
+		if err := r.launcher.write.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: r.generation}}); err != nil {
+			t.Error(err)
+		}
+		testwait.Eventually(t, "the daemon to hear from the launcher that its agent died", func() bool { return !r.agentConnected() })
+	}
+
+	line := r.release(t)
+	if at := r.sandboxAtTheAsk(); at != "Running" || len(line.Asked) != 1 {
+		t.Fatalf("the released pod = %s, asked %+v while its Sandbox was %q; want its agent asked while the Sandbox runs", saidOf(line), line.Asked, at)
+	}
+	if line.Outcome != api.ReleaseDeletedLost || line.Commits == nil || *line.Commits != 1 {
+		t.Fatalf("the released pod = %s, want %s with the commit its launcher still counts", saidOf(line), api.ReleaseDeletedLost)
 	}
 }
 
@@ -105,6 +126,8 @@ type agentPodRig struct {
 	launcher   *agentPodLauncher
 	releaser   *projectReleaser
 	onAsk      func()
+
+	agentConnected func() bool
 
 	mu         sync.Mutex
 	askedWhile string
@@ -169,6 +192,13 @@ func newAgentPodRig(t *testing.T) *agentPodRig {
 		obs, err := s.runtime.Probe(ctx, *m.View().Locator)
 		return err == nil && obs.Kind == runtime.Alive && m.View().State == supervise.StateReady
 	})
+	r.agentConnected = func() bool {
+		_, connected := s.runtime.(taskway.Launcher).AgentConnection(r.token, podUID, r.generation)
+		return connected
+	}
+	if !r.agentConnected() {
+		t.Fatal("the runtime names no connection of the agent, so a test could not see it go")
+	}
 	r.releaser = newProjectReleaser(s, st, &workflowRuntime{bootStore: st, projectID: "legion", dispatchProject: "LEGION",
 		outbox: &outbox{pool: st.Pool(), supervisor: s.supervisor, records: record.NewStore(), dispatchProject: "LEGION"}})
 	return r
