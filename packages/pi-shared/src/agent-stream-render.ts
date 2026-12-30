@@ -27,6 +27,7 @@ import {
   type PlannedPicture,
   type RenderedPictures,
   retainedPictures,
+  type ScannedPictures,
   scanPictures,
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
@@ -440,6 +441,16 @@ function* eventTexts(content: unknown, origins?: number[]): Generator<string> {
     origins?.push(index);
     yield text;
   }
+}
+
+function reachedParts(texts: Iterable<string>, origins: readonly number[]): number {
+  let room = FRAME_LIMIT;
+  for (const text of texts) {
+    const { end, bytes } = jsonTextPrefix(text, room - TEXT_PART_BYTES);
+    room -= TEXT_PART_BYTES + bytes;
+    if (end < text.length || room < 0) return (origins.at(-1) ?? -1) + 1;
+  }
+  return Number.POSITIVE_INFINITY;
 }
 
 export function hiddenMessage(message: ReadableMessage): boolean {
@@ -1150,11 +1161,13 @@ function renderTexts(
     ...(facts.supersedes.length > 0 && { supersedes: facts.supersedes }),
   };
   const planned: PlannedPicture[] = [];
-  const pictures = scanPictures(
-    content,
-    undefined,
-    options.picked === undefined ? undefined : (picture) => planned.push(picture)
-  );
+  const scan = (limit?: number): ScannedPictures =>
+    scanPictures(
+      content,
+      undefined,
+      options.picked === undefined ? undefined : (picture) => planned.push(picture),
+      limit
+    );
   const picked = (kept: RenderedPictures): RenderedPictures => {
     if (options.picked !== undefined) {
       const digests = new Set(kept.images?.map(({ digest }) => digest));
@@ -1163,10 +1176,13 @@ function renderTexts(
     return kept;
   };
   const origins: number[] = [];
-  const retain = (kept: number): RenderedPictures => {
-    const shown = new Set(origins.slice(0, kept));
-    return picked(retainedPictures(pictures, (part) => shown.has(part)));
-  };
+  const retaining =
+    (pictures: ScannedPictures) =>
+    (kept: number): RenderedPictures => {
+      const shown = new Set(origins.slice(0, kept));
+      return picked(retainedPictures(pictures, (part) => shown.has(part)));
+    };
+  const reached: number[] = [];
   if (role === "event") {
     const heading = `${host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
     origins.push(-1);
@@ -1178,6 +1194,7 @@ function renderTexts(
       if (!first.done) yield first.value;
       yield* body;
     })();
+    const pictures = scan(reachedParts(eventTexts(content, reached), reached));
     return fittedTexts(
       "event",
       { ...base, heading },
@@ -1188,12 +1205,13 @@ function renderTexts(
       "none",
       {
         noteSource: typeof host.sourceEntryId === "string" ? host.sourceEntryId : undefined,
-        retain,
+        retain: retaining(pictures),
       }
     );
   }
   if (message.delivered !== undefined) {
     const delivered = message.delivered;
+    const pictures = scan();
     return fittedTexts(
       "texts",
       {
@@ -1210,6 +1228,8 @@ function renderTexts(
     );
   }
   const { head, headPart, rest } = cardBlocks(content, FRAME_LIMIT, origins);
+  const pictures = scan(reachedParts(cardBlocks(content, FRAME_LIMIT, reached).rest, reached));
+  const retain = retaining(pictures);
   const card = head === undefined ? undefined : agentStreamCard(head, CARD_HEAD_CAP);
   const cardId =
     card?.message === undefined ? undefined : storedFacts(host).details?.dispatchMessageId;

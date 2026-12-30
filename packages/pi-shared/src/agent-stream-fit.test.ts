@@ -292,6 +292,43 @@ test("T9 an event lists and holds no picture whose place the text cut removed", 
   expect(picked).toEqual([]);
 });
 
+test.each([
+  ["event", { role: "event", origin: "Fixture" }, []],
+  ["card", { role: "custom" }, [{ type: "text", text: "card head" }]],
+] as const)("T9 the %s path opens no picture part after its text cut", (_kind, host, head) => {
+  const reads = { before: 0, after: 0 };
+  const counted = (side: keyof typeof reads) => ({
+    type: "image",
+    mimeType: "image/png",
+    get data() {
+      reads[side] += 1;
+      return picture.data;
+    },
+  });
+  const after = counted("after");
+  const body = rendered(
+    renderBody(
+      readable({
+        ...host,
+        timestamp: 1,
+        content: [
+          counted("before"),
+          ...head,
+          { type: "text", text: "x".repeat(2 * historyBytes) },
+          ...Array.from({ length: 10_000 }, () => after),
+        ],
+      }),
+      rowFacts()
+    )
+  );
+  expect(decoded(body.plain).texts.at(-1).endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(decoded(body.pictures)).toEqual({
+    listed: [expect.objectContaining({ part: 0 })],
+    omitted: 0,
+  });
+  expect(reads).toEqual({ before: 1, after: 0 });
+});
+
 test("T9 a conversation row counts no omitted picture whose place the cut removed", () => {
   const blob = { type: "image", data: "blob:held-elsewhere", mimeType: "image/png" };
   const filler = (length: number) =>
