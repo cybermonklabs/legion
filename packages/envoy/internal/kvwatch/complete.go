@@ -21,8 +21,12 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 	}
 }
 
-func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
-	switch check, state := w.streamBeforeCompletion(generation); check {
+func (w *Watcher) completeRead(generation uint64, read Read, replay *replayEvidence, scan KeyScan, started time.Time, idle chan<- struct{}) uint64 {
+	check, state := w.streamBeforeCompletion(generation)
+	if read.resumeFrom != 0 && !w.replayStreamConfirmed(generation, read, check, state) {
+		return 0
+	}
+	switch check {
 	case streamReplaced, streamUnread:
 		return 0
 	case streamSame:
@@ -48,16 +52,20 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 		}
 		w.mu.Unlock()
 	}
-	w.finishRead(generation, read)
+	w.finishRead(generation, read, replay, state, scan, started)
 	return 0
 }
 
-func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
-	if check, _ := w.streamBeforeCompletion(generation); check == streamReplaced || check == streamUnread {
+func (w *Watcher) finishWaitedRead(generation uint64, read Read, replay *replayEvidence, scan KeyScan, started time.Time) {
+	check, state := w.streamBeforeCompletion(generation)
+	if read.resumeFrom != 0 && !w.replayStreamConfirmed(generation, read, check, state) {
+		return
+	}
+	if check == streamReplaced || check == streamUnread {
 		w.endWait(generation)
 		return
 	}
-	w.finishRead(generation, read)
+	w.finishRead(generation, read, replay, state, scan, started)
 }
 
 func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
@@ -65,7 +73,7 @@ func (w *Watcher) expireWait(generation uint64, read Read, settle uint64) {
 	completes := w.completes(generation)
 	w.mu.RUnlock()
 	if !completes {
-		w.finishRead(generation, read)
+		w.finishRead(generation, read, nil, bus.StreamState{}, KeyScan{}, time.Time{})
 		return
 	}
 	cause := unsettledCause
@@ -115,7 +123,28 @@ func (w *Watcher) settleFor() (uint64, error) {
 	return kv.LastRevisionFromLeader(context.Background(), w.keys)
 }
 
-func (w *Watcher) finishRead(generation uint64, read Read) {
+func (w *Watcher) replayStreamConfirmed(generation uint64, read Read, check streamCheck, state bus.StreamState) bool {
+	if check == streamSame && canReplay(read.state, state, read.resumeFrom-1) {
+		return true
+	}
+	if check == streamSame {
+		w.mu.Lock()
+		w.readAgainLater(generation, 0, replayGapCause)
+		w.mu.Unlock()
+	}
+	return false
+}
+
+func (w *Watcher) finishRead(generation uint64, read Read, replay *replayEvidence, state bus.StreamState, scan KeyScan, started time.Time) {
+	certified := replay != nil && replay.certifies(w.KV(), w.keys, read, state)
+	resumed := false
+	if read.resumeFrom != 0 {
+		defer func() {
+			if resumed {
+				w.logWarmUp(scan, time.Since(started), false, true)
+			}
+		}()
+	}
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()
 	w.mu.Lock()
@@ -127,11 +156,17 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 	if !completes && generation == w.generation {
 		w.reading = false
 	}
+	if completes && read.resumeFrom != 0 && !certified {
+		w.readAgainLater(generation, 0, replayGapCause)
+		completes = false
+	}
 	w.mu.Unlock()
 	if !completes {
 		return
 	}
-	w.cache.CompleteRead(read)
+	if read.resumeFrom == 0 {
+		w.cache.CompleteRead(read)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	completes = w.completes(generation)
@@ -139,6 +174,12 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 		w.reading = false
 	}
 	if completes {
+		if certified {
+			w.replayComplete = true
+			w.replayThrough = replay.through
+			w.replayState = state
+		}
+		resumed = read.resumeFrom != 0
 		w.following = true
 		w.completedOnce = true
 		w.staleSince = time.Time{}

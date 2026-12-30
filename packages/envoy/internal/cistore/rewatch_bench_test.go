@@ -21,8 +21,9 @@ import (
 const rewatchBenchChecks = 8
 
 type benchWarmUp struct {
-	Entries int64  `json:"entries"`
-	Outcome string `json:"outcome"`
+	Entries   int64  `json:"entries"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	Outcome   string `json:"outcome"`
 }
 
 type warmUpWriter struct{ warmUps chan<- benchWarmUp }
@@ -39,7 +40,7 @@ func (w warmUpWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func awaitBenchWarmUp(b *testing.B, warmUps <-chan benchWarmUp) benchWarmUp {
+func awaitBenchWarmUp(b testing.TB, warmUps <-chan benchWarmUp) benchWarmUp {
 	b.Helper()
 	line := testwait.Receive(b, "the store's next cistore cache warm-up line", warmUps)
 	if line.Outcome != "completed" && line.Outcome != "resumed" {
@@ -57,7 +58,7 @@ func benchProcessCPU(b *testing.B) time.Duration {
 	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
-func benchRecord(b *testing.B, i int) (string, []byte) {
+func benchRecord(b testing.TB, i int) (string, []byte) {
 	b.Helper()
 	st := State{
 		Owner:       "example-org",
@@ -129,8 +130,95 @@ func stallWait(end time.Time, bounded bool) natsgo.PubOpt {
 	return natsgo.StallWait(max(time.Until(end), time.Nanosecond))
 }
 
+func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		gap    bool
+		policy string
+		start  uint64
+	}{
+		{name: "continuous", policy: "by_start_sequence", start: 3},
+		{name: "missing delete marker", gap: true, policy: "last_per_subject"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			cluster := testnats.StartCluster(t, 3)
+			uri := cluster.URL()
+			writer := bustest.Connect(t, uri)
+			t.Cleanup(writer.Close)
+			js, err := writer.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, err := bus.EnsureKeyValue(ctx, writer, js, &natsgo.KeyValueConfig{
+				Bucket: bus.CIStateBucket, Replicas: 3, Storage: natsgo.FileStorage, TTL: time.Hour,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cluster.AwaitBucket(t, bus.CIStateBucket)
+			put := func(i int) string {
+				t.Helper()
+				key, value := benchRecord(t, i)
+				if _, err := kv.Put(key, value); err != nil {
+					t.Fatalf("put CI record %d: %v", i, err)
+				}
+				return key
+			}
+			kept, deleted := put(1), put(2)
+			old := testnats.Connect(t, uri)
+			t.Cleanup(old.Close)
+			store := openStore(t, old)
+			t.Cleanup(store.StopWatch)
+			if err := store.watcher.WaitFollowing(ctx); err != nil {
+				t.Fatalf("wait for initial full read: %v", err)
+			}
+			if _, found := store.cached(kept); !found {
+				t.Fatal("initial copy did not hold the unchanged CI record")
+			}
+			if _, found := store.cached(deleted); !found {
+				t.Fatal("initial copy did not hold the CI record to delete")
+			}
+			store.Disconnected()
+			old.Close()
+			if err := kv.DeleteWithin(ctx, deleted); err != nil {
+				t.Fatal(err)
+			}
+			added := put(3)
+			if tc.gap {
+				if err := js.PurgeStream("KV_"+bus.CIStateBucket, &natsgo.StreamPurgeRequest{Sequence: 4}, natsgo.Context(ctx)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			creates := testnats.FollowConsumerCreates(t, writer, "KV_"+bus.CIStateBucket)
+			replacement := testnats.Connect(t, uri)
+			t.Cleanup(replacement.Close)
+			if err := store.Rewatch(ctx, replacement); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.watcher.WaitFollowing(ctx); err != nil {
+				t.Fatalf("wait for the replacement watch: %v", err)
+			}
+			got := creates.Take(t)
+			if len(got) != 1 || got[0].DeliverPolicy != tc.policy || got[0].OptStartSeq != tc.start {
+				t.Fatalf("replacement consumer creates = %+v, want one with policy %q and start %d", got, tc.policy, tc.start)
+			}
+			if _, found := store.cached(kept); found == tc.gap {
+				t.Fatalf("unchanged row present = %v, want %v", found, !tc.gap)
+			}
+			if _, found := store.cached(deleted); found {
+				t.Fatal("the CI record deleted while disconnected is still cached")
+			}
+			if _, found := store.cached(added); !found {
+				t.Fatal("the CI record added while disconnected is absent")
+			}
+		})
+	}
+}
+
 func BenchmarkRewatch(b *testing.B) {
-	for _, keys := range []int{0, 1000, 25000} {
+	for _, keys := range []int{0, 1000, 25000, 73000} {
 		b.Run(fmt.Sprintf("keys=%d", keys), func(b *testing.B) {
 			benchmarkStoreRewatch(b, keys)
 		})
@@ -138,7 +226,8 @@ func BenchmarkRewatch(b *testing.B) {
 }
 
 func benchmarkStoreRewatch(b *testing.B, keys int) {
-	_, uri := testnats.Start(b)
+	cluster := testnats.StartCluster(b, 3)
+	uri := cluster.URL()
 	conn := bustest.Connect(b, uri)
 	b.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(b))
@@ -147,24 +236,27 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	}
 	kv, err := bus.EnsureKeyValue(testnats.Context(b), conn, js, &natsgo.KeyValueConfig{
 		Bucket:   bus.CIStateBucket,
-		Replicas: 1,
+		Replicas: 3,
 		Storage:  natsgo.FileStorage,
 		TTL:      time.Hour,
 	})
 	if err != nil {
 		b.Fatalf("CI bucket: %v", err)
 	}
-	_, sample := benchRecord(b, 0)
+	cluster.AwaitBucket(b, bus.CIStateBucket)
+	changedKey, sample := benchRecord(b, 0)
 	b.Logf("each record is %d bytes", len(sample))
 	fillCIBucket(b, conn, kv, keys)
 
 	warmUps := make(chan benchWarmUp, 4)
-	s, err := Open(b.Context(), conn, logging.NewWithWriter("bench", warmUpWriter{warmUps: warmUps}), WithReplicas(1), WithTTL(time.Hour))
+	previous := testnats.Connect(b, uri)
+	b.Cleanup(func() { previous.Close() })
+	s, err := Open(b.Context(), previous, logging.NewWithWriter("bench", warmUpWriter{warmUps: warmUps}), WithReplicas(3), WithTTL(time.Hour))
 	if err != nil {
 		b.Fatalf("open cistore: %v", err)
 	}
 	b.Cleanup(s.StopWatch)
-	if err := s.WaitForCacheReady(testwait.Context(b)); err != nil {
+	if err := s.watcher.WaitFollowing(testwait.Context(b)); err != nil {
 		b.Fatalf("cache not ready: %v", err)
 	}
 	if line := awaitBenchWarmUp(b, warmUps); line.Entries != int64(keys) {
@@ -181,17 +273,33 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	var entries int64
 	cpuBefore := benchProcessCPU(b)
 	for b.Loop() {
-		if err := s.Rewatch(context.Background(), conn); err != nil {
+		s.Disconnected()
+		previous.Close()
+		revision, err := kv.Put(changedKey, sample)
+		if err != nil {
+			b.Fatalf("write the CI record during the outage: %v", err)
+		}
+		previous = testnats.Connect(b, uri)
+		if err := s.Rewatch(testwait.Context(b), previous); err != nil {
 			b.Fatalf("Rewatch: %v", err)
 		}
 		line := awaitBenchWarmUp(b, warmUps)
-		want := int64(keys)
-		if line.Outcome == "resumed" {
-			want = 0
+		if line.Outcome != "resumed" || line.Entries != 1 {
+			b.Fatalf("reconnect warm-up = %q with %d puts, want resumed with one put", line.Outcome, line.Entries)
 		}
-		if line.Entries != want {
-			b.Fatalf("%s warm-up delivered %d entries, want %d", line.Outcome, line.Entries, want)
+		if line.ElapsedMS >= (2 * time.Minute).Milliseconds() {
+			b.Fatalf("reconnect warm-up took %d ms, want under the 120-second serving limit", line.ElapsedMS)
 		}
+		s.mu.RLock()
+		held := s.cache.Len()
+		s.mu.RUnlock()
+		if held != max(keys, 1) {
+			b.Fatalf("reconnect left %d cached rows, want %d", held, max(keys, 1))
+		}
+		if row, found := s.cached(changedKey); !found || row.Revision != revision {
+			b.Fatalf("reconnect left revision %d (found %v), want revision %d", row.Revision, found, revision)
+		}
+		b.Logf("replayed revision %d in %d ms and kept %d cached rows", revision, line.ElapsedMS, held)
 		entries += line.Entries
 	}
 	cpu := benchProcessCPU(b) - cpuBefore

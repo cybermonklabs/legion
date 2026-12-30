@@ -32,6 +32,8 @@ type Read struct {
 	Stream     time.Time
 	LastSeq    uint64
 	StreamRead uint64
+	resumeFrom uint64
+	state      bus.StreamState
 }
 
 type Watcher struct {
@@ -48,6 +50,7 @@ type Watcher struct {
 	scanIdle          time.Duration
 	rereadWait        time.Duration
 	rereadBackoff     Backoff
+	resumeOnRewatch   bool
 	rereads           int
 
 	ready     chan struct{}
@@ -95,6 +98,9 @@ type Watcher struct {
 	reading         bool
 	disconnects     uint64
 	readDisconnects uint64
+	replayState     bus.StreamState
+	replayThrough   uint64
+	replayComplete  bool
 
 	watching int
 	idle     chan struct{}
@@ -126,6 +132,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 	for _, option := range options {
 		option(w)
 	}
+	w.resumeOnRewatch = w.resumeOnRewatch && w.keys == jetstream.AllKeys
 	if w.idleAfter == nil {
 		w.idleAfter = w.after
 	}
@@ -147,7 +154,7 @@ func (w *Watcher) Start() {
 	}
 	w.mu.Unlock()
 	go func() {
-		err := w.watch(context.Background(), w.first, 0)
+		err := w.watch(context.Background(), w.first, 0, false)
 		if err == nil {
 			return
 		}
@@ -186,7 +193,7 @@ func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	if err != nil {
 		return fmt.Errorf("open %s KV bucket: %w", w.name, err)
 	}
-	if err := w.watch(ctx, kv, 0); err != nil {
+	if err := w.watch(ctx, kv, 0, w.resumeOnRewatch); err != nil {
 		return fmt.Errorf("watch %s KV bucket: %w", w.name, err)
 	}
 	return nil
@@ -255,7 +262,7 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 	}
 }
 
-func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
+func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, allowResume bool) error {
 	w.mu.Lock()
 	stopped := w.stopped
 	if stopped {
@@ -264,6 +271,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		w.watching++
 	}
 	disconnects := w.disconnects
+	previousGeneration := w.generation
+	resumeThrough, resumeState, resumeComplete := w.replayThrough, w.replayState, w.replayComplete
+	since := w.staleSince
 	w.streamReads++
 	streamRead := w.streamReads
 	w.mu.Unlock()
@@ -278,10 +288,18 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if err != nil {
 		return err
 	}
+	var resumeFrom uint64
+	var options []jetstream.WatchOpt
+	if allowResume && resumeComplete && resumeThrough != ^uint64(0) &&
+		canReplay(resumeState, state, resumeThrough) &&
+		(state.MaxAge <= 0 || since.IsZero() || w.now().Sub(since) < state.MaxAge) {
+		resumeFrom = resumeThrough + 1
+		options = []jetstream.WatchOpt{jetstream.ResumeFromRevision(resumeFrom)}
+	}
 	stream := state.Created
 	ctx, cancel := context.WithCancel(context.Background())
 	abandon := context.AfterFunc(run, cancel)
-	watcher, err := kv.WatchKeys(ctx, w.keys)
+	watcher, err := kv.WatchKeys(ctx, w.keys, options...)
 	if !abandon() {
 		if err == nil {
 			sub := &subscription{watcher: watcher, cancel: cancel}
@@ -292,9 +310,21 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	}
 	if err != nil {
 		cancel()
+		if resumeFrom != 0 && run.Err() == nil {
+			return w.watch(run, kv, previousGeneration, false)
+		}
 		return err
 	}
 	sub := &subscription{watcher: watcher, cancel: cancel}
+	if resumeFrom != 0 {
+		confirmed, err := kv.ReadStreamState(run)
+		eventline.APIError("Watcher.watchReplacing", "STREAM.INFO", err)
+		if err != nil || !canReplay(state, confirmed, resumeThrough) {
+			sub.retireWithin(run, w.after)
+			return w.watch(run, kv, previousGeneration, false)
+		}
+		state = confirmed
+	}
 	w.applyMu.Lock()
 	w.mu.Lock()
 	if w.stopped {
@@ -318,18 +348,36 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		sub.retireWithin(run, w.after)
 		return nil
 	}
+	if resumeFrom != 0 && (w.generation != previousGeneration || w.disconnects != disconnects ||
+		!w.replayComplete || w.applied > state.LastSeq) {
+		w.mu.Unlock()
+		w.applyMu.Unlock()
+		sub.retireWithin(run, w.after)
+		return w.watch(run, kv, previousGeneration, false)
+	}
 	previous := w.watcher
 	recreated := !w.stream.IsZero() && !stream.Equal(w.stream)
+	if w.resumeOnRewatch && state.FromLeader && !w.stream.IsZero() && stream.Equal(w.stream) &&
+		state.LastSeq < max(w.applied, w.replayState.LastSeq) {
+		recreated = true
+	}
 	if recreated {
 		w.epoch++
 	}
 	w.applied = 0
+	if resumeFrom != 0 {
+		w.applied = resumeThrough
+	}
 	w.wakeApplied()
 	w.generation++
 	generation := w.generation
 	w.watcher = sub
 	w.kv = kv
 	w.stream = stream
+	if w.resumeOnRewatch {
+		w.replayState = state
+		w.replayComplete = false
+	}
 	w.confirmedAt = sent
 	w.unreadSince = time.Time{}
 	w.err = nil
@@ -346,8 +394,13 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	w.armIdle(w.scanIdle, idle)
 	w.waitSince = time.Time{}
 	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
+	if w.resumeOnRewatch {
+		read.state, read.resumeFrom = state, resumeFrom
+	}
 	w.mu.Unlock()
-	w.cache.BeginRead(read)
+	if resumeFrom == 0 {
+		w.cache.BeginRead(read)
+	}
 	w.applyMu.Unlock()
 	if recreated {
 		w.logger().Info(w.name+" bucket was recreated; its cache is re-read from the new bucket and kept until the read completes",
@@ -371,6 +424,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
+	replay := newReplayEvidence(w.resumeOnRewatch, read)
 	var settle uint64
 	last := since
 	updates := sub.watcher.Updates()
@@ -387,9 +441,11 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			switch {
 			case scanning && w.idleExpired(generation, last, idle):
 				scanning = false
-				settle = w.endScan(generation, read, scan, started, true, idle)
+				settle = w.endScan(generation, read, scan, replay, started, true, idle)
+				replay = nil
 			case settle != 0 && w.idleExpired(generation, last, idle):
 				w.expireWait(generation, read, settle)
+				replay = nil
 				settle = 0
 				w.readEnded(generation)
 			}
@@ -399,11 +455,23 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			if scanning {
 				scanning = false
 				last = w.now()
-				settle = w.endScan(generation, read, scan, started, false, idle)
+				settle = w.endScan(generation, read, scan, replay, started, false, idle)
+				if settle == 0 {
+					replay = nil
+				}
 			}
 			continue
 		}
 		entry := JetStreamEntry(delivered)
+		if replay != nil {
+			replay.observe(entry)
+			if read.resumeFrom != 0 && replay.gap {
+				w.mu.Lock()
+				w.readAgainLater(generation, 0, replayGapCause)
+				w.mu.Unlock()
+				return
+			}
+		}
 		if scanning {
 			if w.beforeApply != nil {
 				w.beforeApply(read)
@@ -413,25 +481,29 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		w.applyCurrent(entry, generation, read)
 		if settle != 0 {
+			if read.resumeFrom != 0 {
+				scan.count(entry)
+			}
 			last = w.now()
 			if entry.Revision >= settle {
 				settle = 0
-				w.finishWaitedRead(generation, read)
+				w.finishWaitedRead(generation, read, replay, scan, started)
+				replay = nil
 				w.readEnded(generation)
 			}
 		}
 	}
 }
 
-func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
+func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, replay *replayEvidence, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
 	w.mu.Lock()
 	current := generation == w.generation
 	if current {
 		w.clearIdleArm()
 	}
 	w.mu.Unlock()
-	if current {
-		w.logWarmUp(scan, time.Since(started), timedOut)
+	if current && (read.resumeFrom == 0 || timedOut) {
+		w.logWarmUp(scan, time.Since(started), timedOut, false)
 	}
 	var settle uint64
 	if timedOut {
@@ -439,8 +511,10 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 		w.readAgainLater(generation, w.rereadDelay(false), timedOutCause)
 		w.mu.Unlock()
 	} else {
-		w.tellScanEnded(generation, read)
-		settle = w.completeRead(generation, read, idle)
+		if read.resumeFrom == 0 {
+			w.tellScanEnded(generation, read)
+		}
+		settle = w.completeRead(generation, read, replay, scan, started, idle)
 	}
 	if settle == 0 {
 		w.readEnded(generation)
@@ -519,10 +593,12 @@ func (w *Watcher) clearIdleArm() {
 	w.idleTimer = nil
 }
 
-func (w *Watcher) logWarmUp(scan KeyScan, elapsed time.Duration, timedOut bool) {
+func (w *Watcher) logWarmUp(scan KeyScan, elapsed time.Duration, timedOut, resumed bool) {
 	level, outcome := slog.LevelInfo, "completed"
 	if timedOut {
 		level, outcome = slog.LevelWarn, "timed out"
+	} else if resumed {
+		outcome = "resumed"
 	}
 	w.logger().Log(context.Background(), level, w.name+" cache warm-up",
 		slog.String("bucket", w.bucket),
@@ -548,6 +624,14 @@ func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read) {
 	w.cache.Apply(entry, read)
 	w.mu.Lock()
 	w.advanceApplied(read.Epoch, entry.Revision)
+	if w.replayComplete {
+		switch {
+		case entry.Revision == w.replayThrough+1:
+			w.replayThrough = entry.Revision
+		case entry.Revision > w.replayThrough:
+			w.replayComplete = false
+		}
+	}
 	w.mu.Unlock()
 }
 

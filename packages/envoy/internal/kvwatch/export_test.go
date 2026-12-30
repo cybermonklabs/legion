@@ -7,15 +7,15 @@ import (
 )
 
 func WatchOn(w *Watcher, kv bus.KeyValue) error {
-	return w.watch(context.Background(), kv, 0)
+	return w.watch(context.Background(), kv, 0, false)
 }
 
 func WatchUnder(w *Watcher, run context.Context, kv bus.KeyValue) error {
-	return w.watch(run, kv, 0)
+	return w.watch(run, kv, 0, false)
 }
 
 func RereadUnder(w *Watcher, run context.Context, kv bus.KeyValue, generation uint64) error {
-	return w.watch(run, kv, generation)
+	return w.watch(run, kv, generation, false)
 }
 
 func Generation(w *Watcher) uint64 {
@@ -25,7 +25,7 @@ func Generation(w *Watcher) uint64 {
 }
 
 func RereadOn(w *Watcher, kv bus.KeyValue, generation uint64) error {
-	return w.watch(context.Background(), kv, generation)
+	return w.watch(context.Background(), kv, generation, false)
 }
 
 func TakeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, bool) {

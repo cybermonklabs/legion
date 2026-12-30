@@ -109,7 +109,7 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	if !due {
 		return
 	}
-	err := w.watch(context.Background(), kv, generation)
+	err := w.watch(context.Background(), kv, generation, false)
 	if err == nil {
 		return
 	}

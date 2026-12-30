@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The listener resumes its CI store watch after reconnecting when it can confirm
+  that the complete in-memory copy can catch up on the same stream. It keeps
+  unchanged records and reads the bucket in full when continuity is uncertain.
+time: 2026-12-30T06:13:14Z
+custom:
+  Issue: INFRA-8473

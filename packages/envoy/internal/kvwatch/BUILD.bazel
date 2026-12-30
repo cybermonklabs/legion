@@ -12,6 +12,7 @@ go_library(
         "options.go",
         "read_listed.go",
         "repair.go",
+        "replay.go",
         "scan.go",
         "serving.go",
         "shutdown.go",

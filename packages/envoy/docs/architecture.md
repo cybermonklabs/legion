@@ -260,14 +260,16 @@ Later losses are reported without repeating that first-readiness wait; a stopped
 See [readiness](../cmd/listener/README.md#readiness-healthz) for the first-readiness conditions and later degraded answers.
 See [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out) for which failures the process waits out.
 
-A listener's caches follow their buckets through watchers (`internal/kvwatch`): the interest,
-session and role claim buckets, and the CI bucket on a listener that mounts the GitHub webhook
-route. A start reads each bucket in full, and so does a rewatch after a NATS reconnect or a
-self-health rebuild (`kvwatch.Watcher.Rewatch`), which resumes from no revision: the copy keeps
-every row while the new read runs, each delivered record replaces its row as it arrives, and only
-a completed read removes the rows it did not find, so an incomplete read removes nothing and the
-listener reads again itself. A rewatch that cannot be created is logged at WARN. The role claim
-watcher also reads its bucket in full one minute after each read that completed
+A listener's caches follow their buckets through watchers (`internal/kvwatch`).
+At startup the listener reads each bucket in full.
+On a NATS reconnect or self-health rebuild, the CI store can continue after the last revision it applied to a complete copy.
+It reads the bucket in full if the stream's leader cannot confirm continuity, including a changed creation time, a lower last sequence or a gap in the replay.
+The CI store keeps unchanged rows across a resume and applies new records and delete markers as they arrive.
+Its `cistore cache warm-up` log reports `outcome=resumed` once it catches up.
+The interest, session and role claim watchers read their buckets in full on reconnect.
+During a whole read the copy keeps its rows, applies incoming records and removes unseen rows only after the read completes.
+The listener retries an incomplete read and logs a failed watch creation at WARN.
+The role claim watcher also reads its bucket in full one minute after each read that completed
 (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`),
 by the same rules, and that read repairs both directions of its copy: it puts back a claim the
 copy lost and takes out one the bucket no longer holds. Every completed read counts, the start's

@@ -9,12 +9,75 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAWholeReadThatOmittedAStoredKeyCannotResume(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	cluster := testnats.StartCluster(t, 3)
+	admin := testnats.Connect(t, cluster.URL())
+	t.Cleanup(admin.Close)
+	legacy := cluster.CreateKeyValue(t, admin, &natsgo.KeyValueConfig{Bucket: testBucketName, Replicas: 3})
+	kv := wrap(t, admin, legacy)
+	putKeys(t, kv, "missing", "newest")
+	_ = jetStreamEntry(t, kv, "missing")
+	initial, err := kv.ReadStreamState(ctx)
+	if err != nil || !initial.FromLeader || initial.Msgs != 2 || initial.LastSeq != 2 {
+		t.Fatalf("setup: initial stream = %+v, %v, want two messages through revision 2 from the leader", initial, err)
+	}
+	omit := func(ctx context.Context, keys jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		upstream, err := keys.WatchAll(ctx)
+		if err != nil {
+			return nil, err
+		}
+		updates := make(chan jetstream.KeyValueEntry)
+		go func() {
+			defer close(updates)
+			for entry := range upstream.Updates() {
+				if entry != nil && entry.Key() == "missing" {
+					continue
+				}
+				select {
+				case updates <- entry:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return &forwardedWatcher{KeyWatcher: upstream, updates: updates}, nil
+	}
+	cache := newSeen()
+	w := kvwatch.New("test cache", scripted(kv, omit).handle(), cache, kvwatch.WithWholeBucketResume())
+	t.Cleanup(w.Stop)
+	w.Start()
+	kvwatchtest.AwaitFollowing(t, "the initial whole read to finish serving", w)
+	if cache.has("missing") || !cache.has("newest") {
+		t.Fatalf("the initial watch delivered missing=%v and newest=%v, want only newest",
+			cache.has("missing"), cache.has("newest"))
+	}
+
+	creates := testnats.FollowConsumerCreates(t, admin, "KV_"+testBucketName)
+	w.Disconnected()
+	replacement := testnats.Connect(t, cluster.URL())
+	t.Cleanup(replacement.Close)
+	if err := w.Rewatch(ctx, replacement); err != nil {
+		t.Fatalf("rewatch: %v", err)
+	}
+	kvwatchtest.AwaitFollowing(t, "the replacement whole read to complete", w)
+	if got := creates.Take(t); len(got) != 1 || got[0].DeliverPolicy != "last_per_subject" {
+		t.Fatalf("replacement consumer creates = %+v, want one full-read consumer", got)
+	}
+	if !cache.has("missing") || !cache.has("newest") {
+		t.Fatalf("cache after the full read has missing=%v and newest=%v, want both",
+			cache.has("missing"), cache.has("newest"))
+	}
+}
 
 // A read waits past its scan's end for the newest record of its keys, a write in its window,
 // whose message then leaves the stream before the read's consumer delivers it, as a purge or an

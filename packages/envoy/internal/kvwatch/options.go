@@ -80,6 +80,12 @@ func WithScheduledRead(interval time.Duration) Option {
 	return func(w *Watcher) { w.scheduledInterval = interval }
 }
 
+// WithWholeBucketResume lets Rewatch retain a proven whole-bucket copy and replay missed revisions.
+// It requires an unfiltered watch of a bucket that retains delete markers until MaxAge.
+func WithWholeBucketResume() Option {
+	return func(w *Watcher) { w.resumeOnRewatch = true }
+}
+
 func WithStaleBound(bound time.Duration) Option {
 	return func(w *Watcher) { w.staleBound = bound }
 }
