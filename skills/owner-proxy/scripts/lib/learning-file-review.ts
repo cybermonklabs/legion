@@ -6,6 +6,18 @@ import type { Owner } from "./learning-types.ts";
 
 type FileReview = { publishedLine: string; previousLine?: string; reviewAsk: string };
 
+export async function restoreReviewedFile(
+  path: string,
+  { publishedLine, previousLine }: Pick<FileReview, "publishedLine" | "previousLine">,
+  stop: () => Promise<void>
+) {
+  if (!(await readFile(path, "utf8")).split(/\r?\n/).includes(publishedLine)) return;
+  await stop();
+  await updatePrinciplesFile(path, publishedLine, previousLine, true);
+  if ((await readFile(path, "utf8")).split(/\r?\n/).includes(publishedLine))
+    throw new Error("The reverted principle remained in the file");
+}
+
 export async function revertFileIfRequested(
   path: string,
   { publishedLine, previousLine, reviewAsk }: FileReview,
@@ -29,9 +41,6 @@ export async function revertFileIfRequested(
   ) {
     return false;
   }
-  await stop();
-  await updatePrinciplesFile(path, publishedLine, previousLine, true);
-  if ((await readFile(path, "utf8")).split(/\r?\n/).includes(publishedLine))
-    throw new Error("The reverted principle remained in the file");
+  await restoreReviewedFile(path, { publishedLine, previousLine }, stop);
   return true;
 }

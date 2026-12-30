@@ -4,7 +4,11 @@ import { activePrincipleLines } from "./active-principles.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { ATTRIBUTION } from "./judge-model.ts";
-import { dispatchActTime, matchesConfirmedDispatchAnswer } from "./learning-confirmation.ts";
+import {
+  dispatchActTime,
+  matchesConfirmedDispatchAnswer,
+  matchesRepairedDispatchAnswer,
+} from "./learning-confirmation.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { decisionAction } from "./learning-types.ts";
 
@@ -100,8 +104,23 @@ export function dispatchLesson(
       dispatchActTime(entry, entry.at) <= at
   );
   const verdict = previous.findLast((entry) => entry.type === "verdict");
-  const sent = previous
-    .filter((entry) => ["confirmed", "sending", "sent", "unknown"].includes(entry.type))
+  const actIds = new Set(
+    previous
+      .filter((entry) => ["confirmed", "sending", "sent", "unknown"].includes(entry.type))
+      .map((entry) => entry.id)
+  );
+  const confirmedIds = new Set(
+    previous.filter((entry) => entry.type === "confirmed").map((entry) => entry.id)
+  );
+  const sent = records
+    .filter(
+      (entry) =>
+        actIds.has(entry.id) ||
+        (entry.type === "review_repaired" &&
+          typeof entry.entry_id === "string" &&
+          confirmedIds.has(entry.entry_id) &&
+          dispatchActTime(entry, entry.at) <= at)
+    )
     .reduce<LearningRecord | undefined>(
       (latest, entry) =>
         !latest || dispatchActTime(entry, entry.at) >= dispatchActTime(latest, latest.at)
@@ -114,9 +133,14 @@ export function dispatchLesson(
   let corrects: string | undefined;
   if (sent || asObject(priorAnswer?.act)) {
     if (
-      sent?.type !== "confirmed" ||
+      !sent ||
       !priorAnswer ||
-      !matchesConfirmedDispatchAnswer(sent, priorAnswer, event.id) ||
+      !(
+        (sent.type === "confirmed" &&
+          matchesConfirmedDispatchAnswer(sent, priorAnswer, event.id)) ||
+        (sent.type === "review_repaired" &&
+          matchesRepairedDispatchAnswer(sent, priorAnswer, event.id))
+      ) ||
       sameDispatchAnswer(answer, priorAnswer) !== false
     )
       return;

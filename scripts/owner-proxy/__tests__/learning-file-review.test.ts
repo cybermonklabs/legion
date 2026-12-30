@@ -25,6 +25,7 @@ test.each([
   "refuse a write when Dispatch refuses its review",
   "honor Revert before an interrupted file write",
   "honor Revert between checking the ask and writing the file",
+  "recover Revert after publication stops following the file write",
   "revert with the source kind off",
 ])(
   "outside-checkout file learning can %s",
@@ -45,6 +46,7 @@ test.each([
         if (mode === 'honor Revert before an interrupted file write') lesson.owner.email = 'File-Owner@example.test';
         let reverted = mode === 'revert with the source kind off';
         let readOpenReview = false;
+        const interruptAfterWrite = mode === 'recover Revert after publication stops following the file write';
         const asks = [], rows = [];
         const docs = new Map();
         const file = ${JSON.stringify(file)};
@@ -91,6 +93,8 @@ test.each([
               return { body: row };
             }
             assert.equal(path, '/api/v1/asks/' + ask);
+            if (interruptAfterWrite && reverted && (await Bun.file(file).text()).includes(publishedLine))
+              return { code: 1, status: 503, body: {} };
             if (!reverted) readOpenReview = true;
             return { body: { ask: reverted
               ? { state: 'answered', answer: { user: nativeOwner, selected: ['Revert'] } }
@@ -126,17 +130,26 @@ test.each([
             reverted = true;
             const receipt = await publish();
             console.log(JSON.stringify({ receipt, asks: asks.length, text: await Bun.file(file).text() }));
-          } else if (mode === 'honor Revert between checking the ask and writing the file') {
+          } else if (mode === 'honor Revert between checking the ask and writing the file' || interruptAfterWrite) {
             const line = { id: lesson.id, type: 'principle_line', at: new Date().toISOString(),
               project: lesson.project, line: lesson.line, answer_links: lesson.answerLinks };
             rows.push(line);
             const config = { path: file, owner: lesson.owner, projects: {}, principles: { path: file } };
-            const receipt = await publish(async () => {
+            const publication = publish(async () => {
               if (readOpenReview && !reverted) {
                 reverted = true;
                 await reconcileLearning(config, ledger, await ledger.readDays());
               }
             });
+            let receipt;
+            if (interruptAfterWrite) {
+              await assert.rejects(publication, /Could not read file review/);
+              assert((await Bun.file(file).text()).includes(publishedLine));
+              assert(rows.some((row) => row.type === 'principle_retired'));
+              await reconcileLearning(config, ledger, await ledger.readDays());
+            } else {
+              receipt = await publication;
+            }
             assert(reverted, 'the owner must answer in the window before the file write');
             const judged = await readJudgeInstructions(config, lesson.project, await ledger.readDays());
             console.log(JSON.stringify({ receipt, asks: asks.length, text: await Bun.file(file).text(),
@@ -205,6 +218,14 @@ test.each([
         expect(read).toMatchObject({
           retired: { reason: "owner_reverted_file" },
           receipt: { reviewAsk: `${reviewRef}/ask/${ask}`, ownerReverted: true },
+          asks: 1,
+          text: base,
+          learned: [],
+          configured: base,
+        });
+      } else if (mode === "recover Revert after publication stops following the file write") {
+        expect(read).toMatchObject({
+          retired: { reason: "owner_reverted_file" },
           asks: 1,
           text: base,
           learned: [],

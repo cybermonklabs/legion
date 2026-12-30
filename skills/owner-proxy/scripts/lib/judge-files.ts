@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { stringField } from "./json.ts";
+import { asObject } from "./json.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
@@ -14,7 +14,7 @@ import {
   type JudgeFacts,
 } from "./judge-packet.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
-import { githubItemRepository, githubRepo } from "./learning-github-api.ts";
+import { resolveItemRepository } from "./learning-github-api.ts";
 
 interface WithheldField {
   source: string;
@@ -110,16 +110,21 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   return packet;
 }
 
-function judgeRepository(item: JudgedItem, facts: JudgeFacts): string | undefined {
-  const native = githubItemRepository(item.item);
-  if (native || !item.issue) return native;
-  const issue = facts.evidence.find((entry) => entry.link === `dispatch://${item.issue}`);
-  if (!issue) return;
-  try {
-    return githubRepo(stringField(JSON.parse(issue.text), "resolved_repo"));
-  } catch {
-    return;
-  }
+function judgeRepository(item: JudgedItem, facts: JudgeFacts) {
+  const issue = item.issue;
+  return resolveItemRepository(
+    item.item,
+    item.project,
+    issue
+      ? () => {
+          const record = facts.evidence.find((entry) => entry.link === `dispatch://${issue}`);
+          if (!record) throw new Error(`The facts omit Dispatch issue ${issue}`);
+          const evidence = asObject(JSON.parse(record.text));
+          if (!evidence) throw new Error(`The facts contain invalid Dispatch issue ${issue}`);
+          return evidence.resolved_repo;
+        }
+      : undefined
+  ).catch(() => undefined);
 }
 
 export async function prepareJudgeInputs(
@@ -129,7 +134,7 @@ export async function prepareJudgeInputs(
   records: ProxyEntry[]
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
-  const repository = judgeRepository(item, facts);
+  const repository = await judgeRepository(item, facts);
   const [, , instructionsRevision] = await Promise.all([
     writeFile(
       join(directory, "facts.json"),

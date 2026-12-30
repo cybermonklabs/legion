@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -102,12 +102,25 @@ test("an unreadable lesson publication does not block an independent owner's dep
       console.log(JSON.stringify({ work, rows: await ledger.readDays() }));
     `;
     const result = Bun.spawnSync([process.execPath, "-e", probe], {
-      env: { ...process.env, OMP_SESSION_ID: "fixture" },
+      env: { ...process.env, OMP_SESSION_ID: "fixture", XDG_STATE_HOME: dir },
     });
     if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     const { work, rows } = JSON.parse(result.stdout.toString());
+    const key = `learning-read:${prior.id}`;
     expect(rows).toContainEqual(
-      expect.objectContaining({ type: "report", message: expect.stringContaining("403") })
+      expect.objectContaining({ type: "report", failure_key: key, delivery_route: "local" })
+    );
+    const report = await readFile(join(dir, "legion", "owner-proxy", "reports.jsonl"), "utf8");
+    expect(
+      report
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row))
+    ).toContainEqual(
+      expect.objectContaining({
+        type: "report",
+        failure: expect.objectContaining({ key, message: expect.stringContaining("403") }),
+      })
     );
     expect(rows).not.toContainEqual(
       expect.objectContaining({ type: "principle_retired", principle_id: prior.principle_id })

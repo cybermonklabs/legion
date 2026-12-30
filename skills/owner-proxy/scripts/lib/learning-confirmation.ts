@@ -15,6 +15,10 @@ function eventNumber(row: Record<string, unknown>) {
 }
 
 export function dispatchActTime(row: Record<string, unknown>, recordedAt: string) {
+  if (row.type === "review_repaired") {
+    const at = asObject(row.repair)?.at;
+    return typeof at === "string" ? Date.parse(at) : NaN;
+  }
   if (
     row.type === "confirmed" &&
     eventNumber(row) !== undefined &&
@@ -23,6 +27,31 @@ export function dispatchActTime(row: Record<string, unknown>, recordedAt: string
     return Date.parse(row.acted_at);
   }
   return Date.parse(recordedAt);
+}
+
+export function matchesRepairedDispatchAnswer(
+  row: Record<string, unknown>,
+  previous: Record<string, unknown>,
+  correctionEvent: number
+): boolean {
+  const receipt = asObject(row.repair);
+  if (
+    typeof receipt?.id !== "string" ||
+    !receipt.id ||
+    receipt.id !== previous.id ||
+    typeof receipt.at !== "string" ||
+    typeof previous.at !== "string" ||
+    Date.parse(receipt.at) !== Date.parse(previous.at)
+  )
+    return false;
+  const event = receipt.source_event_id;
+  return (
+    event === undefined ||
+    (typeof event === "number" &&
+      Number.isSafeInteger(event) &&
+      event > 0 &&
+      event < correctionEvent)
+  );
 }
 
 export function matchesConfirmedDispatchAnswer(

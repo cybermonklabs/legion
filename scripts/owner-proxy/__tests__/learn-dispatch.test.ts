@@ -50,6 +50,8 @@ test.each([
   "read_back",
   "late_confirmation",
   "wrong_token",
+  "corrected_repair",
+  "other_repair_answer",
 ] as const)(
   "wake records native Dispatch answers and schedules eligible teaching for %s",
   async (variant) => {
@@ -100,7 +102,9 @@ console.log(JSON.stringify(output));
       const delegated = variant === "token";
       const nativeReceipt =
         variant === "read_back" || variant === "late_confirmation" || variant === "wrong_token";
-      const correcting = variant === "correction" || nativeReceipt;
+      const repaired = variant === "corrected_repair" || variant === "other_repair_answer";
+      const repairedAnswerId = "93c579e9-acef-4e23-8957-4796f0d6c3f5";
+      const correcting = variant === "correction" || nativeReceipt || repaired;
       const predecessor = nativeReceipt
         ? {
             ...previous,
@@ -112,7 +116,12 @@ console.log(JSON.stringify(output));
               }),
             },
           }
-        : previous;
+        : repaired
+          ? {
+              ...previous,
+              id: variant === "corrected_repair" ? repairedAnswerId : "another-native-answer",
+            }
+          : previous;
       const agreeingSample = variant === "agreeing_sample";
       const statePath = join(dir, `${variant}.json`);
       const ledgerPath = join(dir, `${variant}.md`);
@@ -196,6 +205,18 @@ console.log(JSON.stringify(output));
           })
         );
       let confirmed = correcting && variant !== "late_confirmation" ? await confirm() : undefined;
+      const repair = repaired
+        ? await ledger.append(
+            newEntry({
+              type: "review_repaired",
+              kind: "proxy",
+              actor: "agent:fixture",
+              session: "fixture",
+              entry_id: confirmed?.id,
+              repair: { id: repairedAnswerId, link: item, at: opened, source_event_id: 10 },
+            })
+          )
+        : undefined;
       if (agreeingSample) {
         await ledger.append(
           newEntry({
@@ -257,7 +278,7 @@ console.log(JSON.stringify(output));
             (entry) => entry.type === "owner_answer" || entry.type === "principle_line"
           )
         ).toEqual([]);
-      } else if (agreeingSample || variant === "wrong_token") {
+      } else if (agreeingSample || variant === "wrong_token" || variant === "other_repair_answer") {
         expect(teaching).toEqual([]);
         const recorded = afterWake.filter((entry) => entry.type === "owner_answer");
         expect(recorded).toHaveLength(1);
@@ -275,7 +296,7 @@ console.log(JSON.stringify(output));
         });
         if (confirmed) {
           expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
-            corrects: confirmed.id,
+            corrects: repair?.id ?? confirmed.id,
             previous_answer: predecessor,
           });
         } else {

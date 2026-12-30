@@ -101,9 +101,10 @@ export async function pendingLearningWork(
     records.flatMap((entry) =>
       entry.type === "learning_skipped" ||
       (entry.type === "principle_line" &&
+        entry.verification !== "unverified" &&
         (!entry.replaces || retired.has(entry.replaces)) &&
-        ((entry.verification !== "unverified" &&
-          (!active.has(entry.id) || entry.destination === "report")) ||
+        (!active.has(entry.id) ||
+          entry.destination === "report" ||
           records.some(
             (update) => update.type === "principle_update" && update.principle_id === entry.id
           )))

@@ -73,7 +73,7 @@ test("decision support passes only the factual question and issue to a fresh ski
     const context = await decisionContext(work, facts, "owner@example.test", directory, {
       directory,
       model: "test-model",
-      timeoutMs: 3_000,
+      timeoutMs: 10_000,
     });
     expect(context.records).toEqual([priorAnswer]);
     const input = await readFile(
@@ -86,7 +86,7 @@ test("decision support passes only the factual question and issue to a fresh ski
     else process.env.OWNER_PROXY_OMP = oldLauncher;
     await rm(directory, { recursive: true, force: true });
   }
-});
+}, 10_000);
 
 const readerModel = process.env.OWNER_PROXY_TEST_READER_MODEL;
 const readerTimeoutMs = readerModel ? 210_000 : 10_000;

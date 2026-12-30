@@ -10,6 +10,7 @@ import {
   learningArtifact,
 } from "./learning-direct.ts";
 import { checkDirect } from "./learning-direct-review.ts";
+import { restoreReviewedFile } from "./learning-file-review.ts";
 import { checkGitHub, type GitHubReceipt } from "./learning-github.ts";
 import { activePrincipleLines, answerText } from "./learning-records.ts";
 import { learningReviewAskId } from "./learning-review-ref.ts";
@@ -37,37 +38,45 @@ export async function requireLearningLive(config: ProxyConfig, ledger: Ledger, l
   return records;
 }
 
+function pendingFileReceipt(plan: ProxyEntry, line: ProxyEntry): DirectReceipt | undefined {
+  const target = asObject(plan.target);
+  const reviewAsk = answerText(plan.review_ask);
+  if (
+    target?.kind !== "file" ||
+    typeof target.path !== "string" ||
+    !learningReviewAskId(plan) ||
+    !reviewAsk
+  )
+    return;
+  return {
+    destination: { kind: "file", path: target.path },
+    publishedLine: renderLesson({
+      line: String(line.line),
+      answerLinks: stringsField(line, "answer_links"),
+    }),
+    previousLine: answerText(plan.previous_line),
+    link: reviewAsk,
+    reviewAsk,
+  };
+}
+
 async function checkPendingDirect(
   plan: ProxyEntry,
   line: ProxyEntry,
   owner: ProxyConfig["owner"],
   stop: () => Promise<void>
 ) {
+  const file = pendingFileReceipt(plan, line);
+  if (file) return { review: await checkDirect(file, owner, stop), link: file.link };
   const target = asObject(plan.target);
-  const publishedLine = renderLesson({
-    line: String(line.line),
-    answerLinks: stringsField(line, "answer_links"),
-  });
-  const reviewAsk = answerText(plan.review_ask);
-  if (
-    target?.kind === "file" &&
-    typeof target.path === "string" &&
-    learningReviewAskId(plan) &&
-    reviewAsk
-  ) {
-    const receipt: DirectReceipt = {
-      destination: { kind: "file", path: target.path },
-      publishedLine,
-      previousLine: answerText(plan.previous_line),
-      link: reviewAsk,
-      reviewAsk,
-    };
-    return { review: await checkDirect(receipt, owner, stop), link: receipt.link };
-  }
   if (target?.kind === "document" && typeof target.ref === "string") {
     const document = await learningArtifact(target.ref);
     const version = documentLessonVersion(document, String(plan.publication_id));
     if (version !== undefined) {
+      const publishedLine = renderLesson({
+        line: String(line.line),
+        answerLinks: stringsField(line, "answer_links"),
+      });
       const reverted = await documentLessonReverted(
         document,
         target.ref,
@@ -90,7 +99,18 @@ export async function reconcileLearning(
   project?: string,
   onReviewError?: (entry: ProxyEntry, error: unknown) => void | Promise<void>
 ) {
-  for (const line of activePrincipleLines(records)) {
+  const reverted = new Set(
+    records
+      .filter((row) => row.type === "principle_retired" && row.reason === "owner_reverted_file")
+      .map((row) => row.principle_id ?? row.line_id)
+  );
+  const revertedLines = records
+    .filter((line) => line.type === "principle_line" && reverted.has(line.id))
+    .reverse();
+  const stop = async () => {
+    await requireLearningLive(config, ledger);
+  };
+  for (const line of [...revertedLines, ...activePrincipleLines(records)]) {
     if (project !== undefined && line.project !== project) continue;
     const publication = latestPublication(records, line.id);
     const plan = publication?.receipt
@@ -101,14 +121,28 @@ export async function reconcileLearning(
             entry.principle_id === line.id &&
             (asObject(entry.target)?.kind === "document" || learningReviewAskId(entry))
         );
-    const reviewed = plan ?? publication;
+    const reviewed = plan ?? publication ?? (reverted.has(line.id) ? line : undefined);
     if (!reviewed) continue;
-    const stop = async () => {
-      await requireLearningLive(config, ledger);
-    };
     let review: ReviewState | undefined;
     let link = publication?.link;
     try {
+      if (reverted.has(line.id)) {
+        const receipt = plan
+          ? pendingFileReceipt(plan, line)
+          : (publication?.receipt as DirectReceipt | undefined);
+        if (
+          receipt?.destination?.kind !== "file" ||
+          typeof receipt.destination.path !== "string" ||
+          typeof receipt.publishedLine !== "string" ||
+          !receipt.publishedLine ||
+          (receipt.previousLine !== undefined && typeof receipt.previousLine !== "string")
+        )
+          throw new Error(
+            "Cannot confirm the retired principle is absent without its file receipt"
+          );
+        await restoreReviewedFile(receipt.destination.path, receipt, stop);
+        continue;
+      }
       if (plan) {
         const pending = await checkPendingDirect(plan, line, config.owner, stop);
         review = pending?.review;
