@@ -251,6 +251,7 @@ filegroup(
         "fixtures/envoy-native/role-calls.json",
         "fixtures/envoy-native/role-lease-read.json",
         "fixtures/envoy-native/role-mail-runs.json",
+        "fixtures/envoy-native/session-mail-runs.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-session-no-interests.json",
@@ -540,7 +541,10 @@ exports_files(
 
 # keep
 exports_files(
-    ["fixtures/envoy-native/role-mail-runs.json"],
+    [
+        "fixtures/envoy-native/role-mail-runs.json",
+        "fixtures/envoy-native/session-mail-runs.json",
+    ],
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

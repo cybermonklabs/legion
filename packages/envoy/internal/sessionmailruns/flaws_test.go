@@ -1,0 +1,218 @@
+package sessionmailruns_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	runs "github.com/sjawhar/envoy/internal/sessionmailruns"
+)
+
+const (
+	takesAllBelowForHandled  = "takes all below its number for handled"
+	givesEachLiveCopy        = "gives each live copy as it comes"
+	forgetsOpenCalls         = "forgets its open calls at a new mailbox"
+	knowsByNumber            = "knows what is handled by its number"
+	givesTheOldPage          = "gives the rest of the old page on a new connection"
+	neverStatesNewRights     = "never states its new rights"
+	looksAtBeforeAlone       = "looks at the number before alone"
+	readsForEachLiveCopy     = "reads for each live copy"
+	refusesTheWholePage      = "takes a page with one bad copy for unreadable"
+	opensUnknownKinds        = "opens a kind that it does not know"
+	givesForeignOrders       = "gives an order for another session to its host"
+	givesAgainAtOnce         = "gives again one second after not now"
+	givesAgainFromMemory     = "gives again from memory on a new connection"
+	neverGivesAgain          = "never gives again after not now"
+	waitsForTheHeartbeat     = "reads only after the next heartbeat"
+	readsAtEachHeartbeat     = "reads at each heartbeat"
+	readsWithoutReach        = "reads without reach"
+	forgetsDroppedNumbers    = "forgets the number of what a reset dropped"
+	asksFromItsOldNumber     = "asks from its old number after not now"
+	takesBothAnswers         = "takes both answers to one request"
+	namesTheHighestHandled   = "names the highest place that is handled"
+	waitsForTheNextCopy      = "keeps the receipt until the next copy"
+	namesTheRefused          = "names a refused copy as handled"
+	namesThePlaceAsHandled   = "names the place as handled"
+	receiptAtOnce            = "sends a receipt before the first page"
+	refusesBeforeTheSave     = "refuses before the host has saved it"
+	passesUnreadable         = "passes an unreadable copy without a refusal"
+	passesOpenRefusals       = "passes a refusal that has no answer"
+	waitsForRefused          = "takes not_here for no answer"
+	confirmsOnDelivery       = "confirms a gap on delivery"
+	readsForNumbersAlone     = "reads for a higher number alone"
+	omitsThePlace            = "omits the place beside a gap"
+	readsBeforeTheSignIn     = "reads before the sign-in"
+	changesWithTheSignIn     = "sends its changes with the sign-in"
+	stopsAtChanged           = "takes changed for the end of the sign-in"
+	neverSaysAnswered        = "never says that a wish has its answer"
+	endsNewerWishes          = "ends a newer wish with an older answer"
+	sendsTheWholeListAtStart = "sends the whole list at each start"
+	sendsBeforeTheMark       = "sends the whole list before the mark is saved"
+	savesNoNumber            = "saves the list with another number than its own"
+	neverSavesAgain          = "never repeats a failed save"
+	tellsAtEachHeartbeat     = "tells a topic that was taken off at each heartbeat"
+	silentAboutTakenOff      = "is silent about a topic that was taken off"
+	neverAddsBack            = "never adds a topic back"
+	signsInBeforeTheNotice   = "signs in before the notice is saved"
+	neverEndsTheMark         = "never ends the mark"
+	endsTheMarkWithAPage     = "ends the mark with the page"
+	repeatsAtOnce            = "cuts a named wait short"
+	waitsFiveMinutes         = "waits five minutes after no answer"
+	waitsAMonth              = "waits as long as the service says"
+	namesBufferedCopies      = "names a buffered copy in the heartbeat"
+	takesALateHeartbeat      = "takes a heartbeat from before the last list"
+	givesAfterStop           = "starts a copy after the word to stop"
+	waitsPastTheBound        = "waits for a call past the bound"
+	dropsABadMailPart        = "takes a heartbeat with a bad mail part for no answer"
+	changesUnderOtherRights  = "states its rights again at once each time"
+	silentAboutMissing       = "is silent about a project whose mail may be missing"
+	repeatsRequestIDs        = "sends each request under the same id"
+	sendsReceiptsSideBySide  = "sends a receipt while another one is open"
+	givesTheNewestFirst      = "gives the newest of a page first"
+	keepsAListToItself       = "takes in the list of another program, and never saves it"
+	repeatsMalformedCalls    = "repeats a malformed call at once"
+	changesOverOtherRights   = "changes a list with other rights"
+	goesOnBeforeTheNames     = "goes on before the host has named its topics"
+	asksTooSoon              = "asks too soon for a topic that has to wait"
+	sendsAWholeListUnnamed   = "sends a whole list that the host has not named"
+	emptiesTooSoon           = "sends the empty list before the save"
+	asksTheHostTwice         = "asks the host twice for its topics"
+	asksBeforeTheMark        = "asks the host before the mark is saved"
+	savesAgainAtOnce         = "saves again one second after a failure"
+	neverAsksTheHost         = "never asks the host for its topics"
+	keepsASavedWord          = "never says which words the host has saved"
+	neverRestates            = "never states its rights over other rights"
+	neverReconciles          = "never asks for the list of another program"
+	readsAfterStop           = "reads on after the word to stop"
+	readsAhead               = "reads while a page waits for the host"
+	readsWithAFullRow        = "reads for each live copy behind a full row"
+	readsBeforeTheWait       = "reads before the wait of a page is over"
+	refusesAtOnce            = "refuses before the first page"
+	givesTooMany             = "gives more than sixteen"
+	beatsAfterTheEnd         = "sends a heartbeat after the end"
+	waitsInTheRepair         = "holds a new place back for an old one"
+	keepsAFollowThatEnded    = "keeps a follow of a topic that was taken off"
+	takesARemovalAskedFor    = "takes a removal while it asks for the topic"
+	endsBesideTheSignIn      = "ends the list beside its open sign-in"
+	comparesNumbersAlone     = "compares the number of a list under another log"
+	waitsForTheOtherLog      = "waits for a heartbeat after changed names another log"
+	takesTheFirstListEarly   = "takes its first list from changed"
+	putOffEndsTheWait        = "takes a copy that is put off for the first page"
+	takesTheNumberBack       = "takes the end of an older page for its number"
+	dropsPagesForASignIn     = "drops a page for a sign-in that no_list did not ask for"
+	neverTellsOfAStandstill  = "never tells of a standstill"
+	countsOnEachConnection   = "counts a standstill anew on each connection"
+	listsAfterTheEnd         = "sends a list after the end of the session"
+)
+
+func TestEachBrokenClientIsFound(t *testing.T) {
+	all := shared(t)
+	for _, f := range slices.Concat(flaws, bentFlaws) {
+		t.Run(f.name, func(t *testing.T) {
+			t.Parallel()
+			run := runs.Run{Script: script(t, all, f.script)}
+			if f.call != "" {
+				run.Faults = []runs.At{{Call: f.call, Fault: runs.Fault{Name: f.fault}}}
+			}
+			out := runs.Play(t, all, run, 20*time.Second, newSample(f.name, f.bend))
+			if !slices.ContainsFunc(out.Broken, func(broken string) bool {
+				return strings.HasPrefix(broken, f.statement+": ") && strings.Contains(broken, f.says)
+			}) {
+				t.Errorf("%s does not find it by %q, %q, only by %q", run, f.statement, f.says, out.Broken)
+			}
+		})
+	}
+}
+
+func script(t *testing.T, all *runs.Runs, name string) runs.Script {
+	t.Helper()
+	i := slices.IndexFunc(all.Scripts, func(s runs.Script) bool { return s.Name == name })
+	if i < 0 {
+		t.Fatalf("no script is called %q", name)
+	}
+	return all.Scripts[i]
+}
+
+type flaw struct {
+	name, statement, says, script, call, fault string
+	bend                                       bend
+	faults                                     bool
+}
+
+var flaws = []flaw{
+	{name: takesAllBelowForHandled, statement: "given", says: "is neither handled nor refused in the end", script: "put off"},
+	{name: givesEachLiveCopy, statement: "live", says: ", which neither a page nor a live copy has brought that counts", script: "a live copy is lost"},
+	{name: forgetsOpenCalls, statement: "once", says: "again while it has it open", script: "the mailbox comes back while a page is on its way"},
+	{name: knowsByNumber, statement: "once", says: "again, which it has finished", script: "a full row"},
+	{name: givesTheOldPage, statement: "rights", says: ", and the session has", script: "the rights shrink"},
+	{name: neverStatesNewRights, statement: "sign-in", says: "goes out, and the sign-in is not stored", script: "a hidden copy comes to light"},
+	{name: looksAtBeforeAlone, statement: "live", says: ", which neither a page nor a live copy has brought that counts", script: "the rights shrink"},
+	{name: readsForEachLiveCopy, statement: "read", says: "while the host has not got", script: "one after the other"},
+	{name: refusesTheWholePage, statement: "given", says: "is neither handled nor refused in the end", script: "what cannot be read"},
+	{name: opensUnknownKinds, statement: "as it is", says: "the host gets", script: "what cannot be read"},
+	{name: givesForeignOrders, statement: "as it is", says: ", a message of the kind", script: "orders and modes"},
+	{name: givesAgainAtOnce, statement: "put off", says: "after it said not now", script: "put off"},
+	{name: givesAgainFromMemory, statement: "put off", says: "the host does not get", script: "one server is behind"},
+	{name: neverGivesAgain, statement: "put off", says: "the host does not get", script: "the host is not ready"},
+	{name: waitsForTheHeartbeat, statement: "read", says: "no read goes out, though", script: "a live copy is lost"},
+	{name: readsAtEachHeartbeat, statement: "read", says: "goes out without a reason", script: "one after the other"},
+	{name: readsWithoutReach, statement: "reach", says: ", the highest number that the library has heard of", script: "a live copy is lost"},
+	{name: forgetsDroppedNumbers, statement: "reach", says: ", the highest number that the library has heard of", script: "a full row"},
+	{name: asksFromItsOldNumber, statement: "after", says: "names a number, and the reading begins anew", script: "put off"},
+	{name: takesBothAnswers, statement: "waits", says: "before its time", script: "one after the other", call: "mail 1", fault: "answer_late"},
+	{name: namesTheHighestHandled, statement: "place", says: ", which is neither handled nor refused", script: "one after the other"},
+	{name: waitsForTheNextCopy, statement: "place", says: "no receipt names the place", script: "one after the other"},
+	{name: namesTheRefused, statement: "handled", says: ", which the host has not handled", script: "what cannot be read"},
+	{name: namesThePlaceAsHandled, statement: "handled", says: ", and the newest one is", script: "mail waits at the start"},
+	{name: receiptAtOnce, statement: "first page", says: "goes out before the first page", script: "refused for good"},
+	{name: refusesBeforeTheSave, statement: "refusal", says: "refuses a copy that nobody has to refuse", script: "what cannot be read"},
+	{name: passesUnreadable, statement: "refusal", says: "no refusal goes out for", script: "what cannot be read"},
+	{name: passesOpenRefusals, statement: "place", says: ", whose refusal has no answer", script: "a refusal finds the copy gone"},
+	{name: waitsForRefused, statement: "refusal", says: "goes out again for", script: "a refusal finds the copy gone"},
+	{name: confirmsOnDelivery, statement: "gap", says: ", which the host has not saved", script: "a copy that no server can read"},
+	{name: readsForNumbersAlone, statement: "read", says: "no read goes out, though", script: "a gap behind a full row"},
+	{name: omitsThePlace, statement: "place", says: "names no place, and the library knows it", script: "a copy that no server can read"},
+	{name: readsBeforeTheSignIn, statement: "sign-in", says: "goes out, and the sign-in is not stored", script: "one after the other"},
+	{name: changesWithTheSignIn, statement: "sign-in", says: "carries a change before the sign-in is stored", script: "a mark without a list"},
+	{name: stopsAtChanged, statement: "sign-in", says: "no sign-in goes out", script: "the log comes back older"},
+	{name: neverSaysAnswered, statement: "save", says: "the host saves an answer and does not strike", script: "topics"},
+	{name: endsNewerWishes, statement: "wish", says: "no call carries", script: "topics"},
+	{name: sendsTheWholeListAtStart, statement: "whole list", says: "is a whole list, and the service has not said that it has none", script: "one after the other"},
+	{name: sendsBeforeTheMark, statement: "whole list", says: "goes out before the host has saved that the list was asked for", script: "no list is left"},
+	{name: savesNoNumber, statement: "save", says: ", which the library has not taken in or has saved already", script: "one after the other"},
+	{name: neverSavesAgain, statement: "save", says: "the host does not save the list", script: "one after the other", call: "save 1", fault: "save_fails"},
+	{name: tellsAtEachHeartbeat, statement: "told", says: "the host hears of", script: "the service takes a topic off"},
+	{name: silentAboutTakenOff, statement: "told", says: "the host does not hear that", script: "the service takes a topic off"},
+	{name: neverAddsBack, statement: "add back", says: "goes out before the host has named its topics", script: "a mark without a list"},
+	{name: signsInBeforeTheNotice, statement: "add back", says: "goes out before the host has saved which topics are added back", script: "a mark without a list"},
+	{name: neverEndsTheMark, statement: "the mark", says: "does not save that the list ask is over", script: "no list is left"},
+	{name: endsTheMarkWithAPage, statement: "the mark", says: "the host saves that the list ask is over: mark", script: "no list is left"},
+	{name: repeatsAtOnce, statement: "waits", says: "before its time", script: "a wait of a month"},
+	{name: waitsFiveMinutes, statement: "read", says: "no read goes out, though", script: "the service is away"},
+	{name: waitsAMonth, statement: "read", says: "no read goes out, though", script: "a wait of a month"},
+	{name: namesBufferedCopies, statement: "heartbeat", says: ", and the highest copy that the host was given is", script: "the rights shrink"},
+	{name: takesALateHeartbeat, statement: "sign-in", says: "carries nothing, and nothing asks for it", script: "another list at the start", call: "heartbeat 2", fault: "answer_slow"},
+	{name: givesAfterStop, statement: "stop", says: "after its word to stop", script: "the program stops with a full row"},
+	{name: waitsPastTheBound, statement: "stop", says: "the presence does not end within the bound", script: "the program stops with a full row"},
+	{name: dropsABadMailPart, statement: "waits", says: "before its time", script: "one after the other", call: "heartbeat 2", fault: "mail_part_unreadable"},
+	{name: changesUnderOtherRights, statement: "waits", says: "before its ten minutes are over", script: "a list with other rights"},
+	{name: silentAboutMissing, statement: "told", says: "as times in which mail may be missing, want", script: "a list with other rights"},
+	{name: repeatsRequestIDs, statement: "first answer", says: "has the request id of", script: "one after the other"},
+	{name: sendsReceiptsSideBySide, statement: "one at a time", says: "goes out while", script: "a full row"},
+	{name: givesTheNewestFirst, statement: "order", says: "before m", script: "mail waits at the start"},
+	{name: keepsAListToItself, statement: "list in the end", says: "the host has saved another list than the service has", script: "two programs that change nothing"},
+	{name: waitsInTheRepair, statement: "place", says: "no receipt names the place", script: "two programs with other rights"},
+	{name: keepsAFollowThatEnded, statement: "told", says: "which follows it again, is not struck", script: "a topic is taken off while its follow waits"},
+	{name: takesARemovalAskedFor, statement: "told", says: "the host hears of", script: "a topic is taken off while its follow is on its way", call: "list 3", fault: "request_late"},
+	{name: endsBesideTheSignIn, statement: "end for good", says: "while the sign-in has no answer", script: "the session ends during its sign-in"},
+	{name: comparesNumbersAlone, statement: "sign-in", says: "no sign-in goes out", script: "the log comes back older"},
+	{name: waitsForTheOtherLog, statement: "sign-in", says: "has start false, and a sign-in is owed", script: "a call hears first of another log"},
+	{name: takesTheFirstListEarly, statement: "live", says: "which neither a page nor a live copy has brought that counts", script: "a call hears first of another log"},
+	{name: putOffEndsTheWait, statement: "first page", says: "goes out before the first page of the connection", script: "put off before a first page"},
+	{name: takesTheNumberBack, statement: "read", says: "while the host has not got m3", script: "a live copy is handled while a read is out", call: "mail 2", fault: "answer_slow"},
+	{name: dropsPagesForASignIn, statement: "read", says: "while the host has not got gap", script: "a call hears first of another log", call: "list 2", fault: "connection_breaks"},
+	{name: neverTellsOfAStandstill, statement: "standstill", says: "the host does not hear that the mail stands still:", script: "the service is away"},
+	{name: countsOnEachConnection, statement: "standstill", says: "the host does not hear that the mail stands still:", script: "the service is away"},
+	{name: listsAfterTheEnd, statement: "end for good", says: "goes out after the host ended the session", script: "the session ends for good"},
+}

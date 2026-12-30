@@ -1,0 +1,277 @@
+package sessionmailruns
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	keptFor     = 72 * time.Hour
+	farAbove    = 1_000_000
+	firstNumber = 40
+	firstLog    = 90_100
+)
+
+type message struct {
+	name, kind, project, topic string
+	id                         string
+	at                         time.Time
+	hostTakes, readyAfter      time.Duration
+	bad                        string
+	elsewhere                  bool
+}
+
+type stored struct {
+	message     *message
+	seq, before uint64
+	logID       string
+	logSeq      uint64
+	listSeq     uint64
+	at          time.Time
+	gap         bool
+	missing     bool
+	noted       bool
+	judgedFrom  time.Time
+}
+
+type mailbox struct {
+	id     string
+	copies []stored
+	last   uint64
+}
+
+type logStore struct {
+	id   string
+	last uint64
+	kept []kept
+}
+
+type kept struct {
+	seq     uint64
+	message *message
+}
+
+type list struct {
+	native.SessionListBase
+	id        string
+	topics    []string
+	rights    string
+	takenOff  map[string]string
+	leavesOut map[string][]string
+}
+
+type record struct {
+	mailboxID, logID string
+	place            native.SessionPlace
+	handled          *native.SessionHandled
+	gaps             []native.SessionMailPageGap
+	refused          []uint64
+	asksReplaces     bool
+}
+
+type stores struct {
+	world       *Runs
+	session     string
+	log         logStore
+	box         mailbox
+	record      record
+	list        *list
+	ownEnd      bool
+	highestList uint64
+	wantsWhole  bool
+	fanOutList  uint64
+	fanOutAt    time.Time
+	view        uint64
+	ids         map[string]int
+	losses      map[string]time.Time
+	moments     map[string]stores
+	laterUntil  time.Time
+	kept        time.Duration
+}
+
+func newStores(world *Runs, session string) *stores {
+	s := &stores{world: world, session: session, kept: keptFor, ids: map[string]int{}, losses: map[string]time.Time{}, moments: map[string]stores{}}
+	s.log = logStore{id: s.newID("l"), last: firstLog}
+	s.box = mailbox{id: s.newID("m"), last: firstNumber}
+	s.record = record{mailboxID: s.box.id, logID: s.log.id, place: native.SessionPlace{Seq: firstNumber, LogID: s.log.id, LogSeq: firstLog}}
+	s.highestList = firstLog
+	return s
+}
+
+func (s *stores) newID(kind string) string {
+	s.ids[kind]++
+	return fmt.Sprintf("%s.%d", kind, s.ids[kind])
+}
+
+func (s *stores) next() uint64 {
+	s.log.last++
+	return s.log.last
+}
+
+func (s *stores) sees(rights, project string) bool {
+	return project == "" || slices.Contains(s.world.World.Rights[rights], project)
+}
+
+func (s *stores) publish(m *message) *stored {
+	seq := s.next()
+	s.log.kept = append(s.log.kept, kept{seq, m})
+	if m.topic != "" && (s.list == nil || !slices.Contains(s.list.topics, m.topic) || !s.sees(s.list.rights, m.project)) {
+		return nil
+	}
+	return s.copyInto(m, seq)
+}
+
+func (s *stores) copyInto(m *message, logSeq uint64) *stored {
+	c := stored{message: m, before: s.box.last, seq: s.box.last + 1, logID: s.log.id, logSeq: logSeq, listSeq: s.fanOutList, at: time.Now()}
+	if m.kind == kindGap {
+		c.gap = true
+	}
+	s.box.last = c.seq
+	s.box.copies = append(s.box.copies, c)
+	return &s.box.copies[len(s.box.copies)-1]
+}
+
+func (s *stores) copyOf(seq uint64) *stored {
+	i, ok := slices.BinarySearchFunc(s.box.copies, seq, func(c stored, seq uint64) int { return cmp.Compare(c.seq, seq) })
+	if !ok {
+		return nil
+	}
+	return &s.box.copies[i]
+}
+
+func (s *stores) stands(c *stored) bool { return time.Since(c.at) < s.kept && !c.missing }
+
+func (s *stores) place(seq uint64) native.SessionPlace {
+	if seq == s.record.place.Seq {
+		return s.record.place
+	}
+	at := native.SessionPlace{Seq: seq, LogID: s.record.place.LogID, LogSeq: s.record.place.LogSeq}
+	for i := range s.box.copies {
+		if c := &s.box.copies[i]; c.seq <= seq && !c.gap {
+			at.LogID, at.LogSeq = c.logID, c.logSeq
+		}
+	}
+	return at
+}
+
+func (s *stores) noteGap(since time.Time, lastLost uint64, open bool) {
+	ms := uint64(since.UnixMilli())
+	for slices.ContainsFunc(s.record.gaps, func(g native.SessionMailPageGap) bool {
+		return g.Since == ms && g.LastLost == lastLost && g.MailboxID == s.box.id
+	}) {
+		ms++
+	}
+	s.addGap(native.SessionMailGapKindLost, ms, lastLost, open)
+}
+
+func (s *stores) addGap(kind string, ms, lastLost uint64, open bool) {
+	s.record.gaps = append(s.record.gaps, native.SessionMailPageGap{
+		SessionMailGap: native.SessionMailGap{Kind: kind, Session: s.session, MailboxID: s.box.id, LastLost: lastLost, Since: ms},
+		OpenStart:      open,
+	})
+}
+
+func (s *stores) noteLosses() {
+	if s.record.mailboxID != s.box.id {
+		s.noteGap(s.losses["mailboxes"], 0, false)
+		s.record.mailboxID, s.record.refused = s.box.id, nil
+		place := native.SessionPlace{LogID: s.log.id}
+		for i := range s.box.copies {
+			if c := &s.box.copies[i]; !c.gap && c.logID == s.record.place.LogID && c.logSeq <= s.record.place.LogSeq {
+				place = native.SessionPlace{Seq: c.seq, LogID: c.logID, LogSeq: c.logSeq}
+			}
+		}
+		if place.Seq == 0 && s.record.place.Seq == firstNumber {
+			place = s.record.place
+		}
+		s.record.place = place
+	}
+	if s.record.logID != s.log.id {
+		s.noteGap(s.losses["log"], 0, false)
+		s.record.logID = s.log.id
+	}
+}
+
+func (s *stores) take(rights string, topics []string, start bool) {
+	l := &list{SessionListBase: native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}, topics: topics, rights: rights, takenOff: map[string]string{}, leavesOut: map[string][]string{}}
+	if s.list != nil {
+		l.id, l.takenOff = s.list.id, s.list.takenOff
+	}
+	if start || l.id == "" {
+		l.id = s.newID("s")
+	}
+	for _, topic := range topics {
+		if out := s.world.how(topic).LeavesOut; len(out) > 0 {
+			l.leavesOut[topic] = out
+		}
+	}
+	s.list, s.ownEnd, s.wantsWhole = l, false, false
+	s.highestList = max(s.highestList, l.ListSeq)
+	s.fanOutAt = time.Now().Add(s.world.World.ListReadAfter.d())
+}
+
+func (s *stores) fansOut() {
+	if s.list != nil && !time.Now().Before(s.fanOutAt) {
+		s.fanOutList = s.list.ListSeq
+	}
+}
+
+func (s stores) snapshot() stores {
+	s.log.kept = slices.Clone(s.log.kept)
+	s.box.copies = slices.Clone(s.box.copies)
+	s.record.gaps, s.record.refused = slices.Clone(s.record.gaps), slices.Clone(s.record.refused)
+	s.moments = nil
+	return s
+}
+
+func (s *stores) restore(store, moment string, fresh bool) {
+	then := s.moments[moment].snapshot()
+	s.losses[store] = time.Now()
+	switch store {
+	case "mailboxes":
+		then.box.id = s.newID("m")
+		s.box, s.view = then.box, 0
+	case "log":
+		if fresh {
+			then.log.id = s.newID("l")
+		}
+		s.log = then.log
+		if s.list != nil && fresh {
+			s.highestList = 0
+			l := *s.list
+			l.SessionListBase = native.SessionListBase{LogID: s.log.id, ListSeq: s.next()}
+			s.list = &l
+			s.highestList, s.fanOutList = l.ListSeq, l.ListSeq
+		}
+	case "records":
+		s.record = then.record
+		s.record.asksReplaces = true
+		s.noteGap(time.Now().Add(-keptFor), 0, true)
+	case "lists":
+		s.list, s.ownEnd = then.list, then.ownEnd
+		if s.list != nil {
+			s.fanOutList = s.list.ListSeq
+		}
+	default:
+		panic("no such store: " + store)
+	}
+}
+
+func (s *stores) copyAgain(n int) []*stored {
+	var out []*stored
+	for _, k := range s.log.kept[max(0, len(s.log.kept)-n):] {
+		out = append(out, s.copyInto(k.message, k.seq))
+	}
+	return out
+}
+
+func (s *stores) newestSeen() uint64 {
+	if s.view != 0 {
+		return min(s.view, s.box.last)
+	}
+	return s.box.last
+}

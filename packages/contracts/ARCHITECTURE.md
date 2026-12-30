@@ -25,6 +25,9 @@ The side that defines a shape holds its source; the other side is generated from
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
+- `fixtures/envoy-native/session-mail-runs.json` is the same for a session's own mail, with what each step and each fault means, and in `statements` both halves of what a runner judges.
+  Go's runner is `packages/envoy/internal/sessionmailruns`.
+
 - The listener's `frameDeliveryMode` and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.

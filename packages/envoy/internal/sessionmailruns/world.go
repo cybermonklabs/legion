@@ -1,0 +1,449 @@
+package sessionmailruns
+
+import (
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Client is the library under test, in one process of the session. Each method returns at once.
+//
+// Up says that connection conn stands under the rights that were named last, and Down that it broke. Rights says
+// that the session has other rights: what the connection before still brings counts for nothing from then on, and
+// Up follows once one stands under them. Live is what comes on the session's live subject of connection conn.
+//
+// Change hands on wishes of the host's agent, which the host has saved. Stop is the program's orderly end, and End
+// ends the session for good; the whole end has within, where that is above 0. Crash ends the process, and the
+// client does nothing after it.
+type Client interface {
+	Rights(rights string)
+	Up(conn int)
+	Down(conn int)
+	Live(conn int, headers map[string][]string, body []byte)
+	Change(changes ...Change)
+	Status() Status
+	Stop(within time.Duration)
+	End(within time.Duration)
+	Crash()
+}
+
+// Status is what a library says of its mail when it is asked. Both times are those of a heartbeat that went out.
+type Status struct {
+	ListConfirmedAt  time.Time
+	NothingMissingAt time.Time
+}
+
+// Env is what one client is started with: its session, its process, the rights of the first connection, and what
+// the host has saved.
+type Env struct {
+	Session, Process, Rights string
+	Presence                 native.Presence
+	Saved                    Saved
+}
+
+// Start starts a client, which reaches everything outside it by out. The first Up follows.
+type Start func(out *Outside, env Env) Client
+
+// Outside is the world as one client meets it. What a client does after its end is lost.
+type Outside struct {
+	*world
+	env Env
+}
+
+const (
+	sessionID    = "01a2a80a-e8ad-7241-9081-1218b905fe01"
+	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
+	mostCalls    = 6000
+	mostLines    = 40_000
+)
+
+type world struct {
+	mu     sync.Mutex
+	events atomic.Int64
+	data   *Runs
+	begin  time.Time
+	run    Run
+	bound  time.Duration
+	make   Start
+	client Client
+	log    []string
+	broken []string
+
+	stores   *stores
+	host     hostRecord
+	messages []*message
+
+	calls     int
+	count     map[string]int
+	went      []*at
+	missed    bool
+	lastFault time.Time
+	busyUntil time.Time
+	requests  map[string]string
+
+	out                                  *Outside
+	processes                            int
+	stopping                             bool
+	ending                               bool
+	up                                   bool
+	conn                                 int
+	rights                               string
+	connRights                           string
+	liveWorks                            bool
+	awayUntil, unknownUntil, noListUntil time.Time
+	longWait                             bool
+
+	running
+	judge
+}
+
+func (w *world) say(format string, args ...any) {
+	if len(w.log) >= mostLines {
+		return
+	}
+	w.log = append(w.log, fmt.Sprintf("%8.2f  ", time.Since(w.begin).Seconds())+fmt.Sprintf(format, args...))
+}
+
+func (w *world) fail(statement, format string, args ...any) {
+	text := statement + ": " + fmt.Sprintf(format, args...)
+	w.say("!!!! %s", text)
+	w.broken = append(w.broken, text)
+}
+
+func (w *world) later(d time.Duration, f func()) {
+	time.AfterFunc(d+time.Duration(2*w.events.Add(1)), f)
+}
+
+func (w *world) locked(d time.Duration, f func()) {
+	w.later(d, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		f()
+	})
+}
+
+type at struct {
+	call string
+	due  string
+}
+
+func (w *world) fault(kind string) *at {
+	w.count[kind]++
+	a := &at{call: fmt.Sprintf("%s %d", kind, w.count[kind])}
+	w.went = append(w.went, a)
+	for _, f := range w.run.Faults {
+		if f.Call == a.call {
+			a.due, w.missed = f.Fault.Name, false
+			w.say("     fault: %s", f.Fault.Name)
+			w.faultAt(time.Now())
+		}
+	}
+	return a
+}
+
+func (w *world) faultAt(t time.Time) {
+	if t.After(w.lastFault) {
+		w.lastFault = t
+	}
+}
+
+func authority(world *Runs, rights string) native.ContextAuthority {
+	return native.NewContextAuthority("named", false, world.World.Rights[rights], "agent-7", 7, "service:builder")
+}
+
+func contextID(world *Runs, session, rights string) string {
+	id, err := native.ContextID(session, authority(world, rights))
+	return must(id, err)
+}
+
+// Authority is what the session may see under the rights that a run calls by a name.
+func (o *Outside) Authority(rights string) native.ContextAuthority { return authority(o.data, rights) }
+
+// ContextID is the id under which a call states these rights.
+func (o *Outside) ContextID(rights string) string { return contextID(o.data, o.env.Session, rights) }
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func (w *world) rightsOf(context string) string {
+	for rights := range w.data.World.Rights {
+		if contextID(w.data, sessionID, rights) == context {
+			return rights
+		}
+	}
+	return ""
+}
+
+// Call sends one request of the library on connection conn: its verb, the context in its subject, and its body.
+// Each answer to it goes to answer.
+func (o *Outside) Call(conn int, verb, context string, body []byte, answer func([]byte)) {
+	w := o.world
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if o != w.out {
+		return
+	}
+	c, err := readCall(verb, body)
+	if err != nil {
+		w.fail("the limits", "%s %s cannot be read: %v", verb, body, err)
+		return
+	}
+	if w.calls++; w.calls >= mostCalls {
+		if w.calls == mostCalls {
+			w.fail("the limits", "%d calls go out in one run", mostCalls)
+		}
+		return
+	}
+	c.at, c.conn, c.rights = time.Now(), conn, w.rightsOf(context)
+	w.say("%s", c)
+	if before := w.requests[c.requestID]; before != "" {
+		w.fail("first answer", "%s has the request id of %s", c, before)
+	}
+	w.requests[c.requestID] = c.String()
+	f := w.fault(verb)
+	c.name = f.call
+	w.judgeCall(c)
+	half := w.data.World.AnswerAfter.d() / 2
+	stands := func() bool { return o == w.out && conn == w.conn && w.up }
+	if !stands() {
+		return
+	}
+	first := true
+	reply := func(raw []byte, after time.Duration) {
+		w.later(after, func() {
+			w.mu.Lock()
+			if !stands() {
+				w.mu.Unlock()
+				return
+			}
+			w.say("     %s: %s", c.name, w.answerText(c, raw))
+			w.judgeAnswer(c, readAnswer(c, raw), first)
+			first = false
+			w.mu.Unlock()
+			answer(raw)
+			if verb == callHeartbeat {
+				w.later(time.Millisecond, func() {
+					status := w.status(o)
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					if stands() {
+						w.judgeStatus(status)
+					}
+				})
+			}
+		})
+	}
+	serve := func(after time.Duration, then func(raw []byte)) {
+		w.locked(after, func() { then(w.serve(c)) })
+	}
+	nothing, answered := func([]byte) {}, func(raw []byte) { reply(raw, half) }
+	late, twice := w.data.World.Late.d(), w.data.World.TwiceAfter.d()
+	if time.Now().Before(w.awayUntil) {
+		return
+	}
+	switch f.due {
+	case "request_lost":
+	case "request_late":
+		serve(late, answered)
+	case "request_twice":
+		serve(half, answered)
+		serve(half+time.Second, nothing)
+	case "answer_lost":
+		serve(half, nothing)
+	case "answer_late":
+		serve(half, func(raw []byte) { reply(raw, late) })
+	case "answer_unreadable":
+		serve(half, func([]byte) { reply(unreadable(c), half) })
+	case "answer_unavailable":
+		reply(w.unavailable(c, w.data.World.Unavailable.d()), 2*half)
+	case "answer_slow":
+		serve(half, func(raw []byte) { reply(raw, 3*time.Second) })
+	case "answer_unavailable_short":
+		reply(w.unavailable(c, 10*time.Millisecond), 2*half)
+	case "mail_part_unreadable":
+		reply(w.badMailPart(c), 2*half)
+	case "page_says_more", "page_without_own":
+		reply(w.badPage(c, f.due == "page_says_more"), 2*half)
+	case "answer_malformed":
+		reply(malformed(c), 2*half)
+	case "two_answers":
+		serve(half, func(raw []byte) { reply(raw, half); reply(w.other(c, raw), half+twice) })
+	case "two_answers_other_first":
+		serve(half, func(raw []byte) { reply(w.other(c, raw), half); reply(raw, half+twice) })
+	case "connection_breaks":
+		serve(half, nothing)
+		w.later(half, func() { w.breakConnection() })
+	case "crash_before_answer":
+		serve(half, nothing)
+		w.later(half+half/2, func() { w.crash(o) })
+	case "crash_after_answer":
+		serve(half, answered)
+		w.later(2*half+time.Millisecond, func() { w.crash(o) })
+	default:
+		serve(half, answered)
+	}
+}
+
+func (w *world) sendLive(c *stored, old bool) {
+	if w.stores.list == nil && c.message.topic != "" {
+		return
+	}
+	m, o, conn := c.message, w.out, w.conn
+	rights := w.connRights
+	if !w.liveWorks || !w.up || o == nil || !w.stores.sees(rights, m.project) {
+		return
+	}
+	copied := *c
+	if old {
+		copied.listSeq = firstLog
+	}
+	f := w.fault(callLive)
+	headers, body := w.stores.liveForm(&copied, w.sessionOf(m))
+	box, client := w.stores.box.id, w.client
+	send := func(after time.Duration) {
+		w.later(after, func() {
+			w.mu.Lock()
+			if o != w.out || conn != w.conn || !w.up {
+				w.mu.Unlock()
+				return
+			}
+			w.say("live %s as %d behind %d", m.name, copied.seq, copied.before)
+			w.judgeLive(&copied, box)
+			w.mu.Unlock()
+			client.Live(conn, headers, body)
+		})
+	}
+	switch at := w.data.World.LiveAfter.d(); f.due {
+	case "live_lost":
+	case "live_late":
+		send(at + w.data.World.LiveLate.d())
+	case "live_twice":
+		send(at)
+		send(at + w.data.World.TwiceAfter.d())
+	default:
+		send(at)
+	}
+}
+
+func (w *world) sessionOf(m *message) string {
+	if m.kind == kindOtherOwner {
+		return otherSession
+	}
+	return sessionID
+}
+
+func (w *world) breakConnection() {
+	w.mu.Lock()
+	if !w.up {
+		w.mu.Unlock()
+		return
+	}
+	w.say("== connection %d breaks", w.conn)
+	w.up = false
+	conn, client, out := w.conn, w.client, w.out
+	w.judgeDown()
+	w.mu.Unlock()
+	client.Down(conn)
+	w.later(w.data.World.ReconnectAfter.d(), func() { w.connect(out) })
+}
+
+func (w *world) connect(o *Outside) {
+	w.mu.Lock()
+	if o != w.out || w.up && w.connRights == w.rights {
+		w.mu.Unlock()
+		return
+	}
+	w.conn++
+	w.up, w.connRights = true, w.rights
+	w.say("== connection %d stands under %s rights", w.conn, w.rights)
+	conn, client := w.conn, w.client
+	w.judgeUp()
+	w.mu.Unlock()
+	client.Up(conn)
+}
+
+func (w *world) setRights(rights string) {
+	w.mu.Lock()
+	w.rights = rights
+	client, o := w.client, w.out
+	w.judgeRights()
+	w.mu.Unlock()
+	if o == nil {
+		return
+	}
+	client.Rights(rights)
+	w.later(w.data.World.ReconnectAfter.d(), func() { w.connect(o) })
+}
+
+func (w *world) crash(o *Outside) {
+	w.mu.Lock()
+	if o == nil || o != w.out {
+		w.mu.Unlock()
+		return
+	}
+	w.say("== the process ends")
+	w.faultAt(time.Now())
+	w.halt()
+	again := !w.stopping && !w.ending
+	w.mu.Unlock()
+	if again {
+		w.later(w.data.World.RestartAfter.d(), func() {
+			w.mu.Lock()
+			restart := w.out == nil
+			w.mu.Unlock()
+			if restart {
+				w.start()
+			}
+		})
+	}
+}
+
+func (w *world) halt() {
+	if w.out == nil {
+		return
+	}
+	client := w.client
+	w.out, w.up = nil, false
+	w.conn++
+	w.running = newRunning()
+	w.judgeHalt()
+	w.later(0, client.Crash)
+}
+
+func (w *world) start() {
+	w.mu.Lock()
+	w.halt()
+	w.processes++
+	env := Env{Session: sessionID, Process: fmt.Sprintf("process-%d", w.processes), Rights: w.rights, Saved: w.host.saved()}
+	env.Presence = native.Presence{
+		SessionID: sessionID, ClientInstanceID: env.Process, Plugin: "runs", PluginVersion: "1.0.0", MachineID: "machine", Host: "omp",
+		MachineLabel: "machine", Dir: "/work", Title: "a session", Capabilities: []string{"steer"},
+	}
+	w.stopping, w.ending, w.up, w.running = false, false, false, newRunning()
+	w.say("== %s starts", env.Process)
+	o := &Outside{world: w, env: env}
+	w.out = o
+	w.judgeStart(env)
+	w.mu.Unlock()
+	client := w.make(o, env)
+	w.mu.Lock()
+	w.client = client
+	w.mu.Unlock()
+	w.later(0, func() { w.connect(o) })
+}
+
+func (w *world) message(name string) *message {
+	i := slices.IndexFunc(w.messages, func(m *message) bool { return m.name == name })
+	if i < 0 {
+		panic("no message is called " + name)
+	}
+	return w.messages[i]
+}
