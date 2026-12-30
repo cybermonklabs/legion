@@ -140,7 +140,6 @@ func openCopyStore(ctx context.Context, dsn string) (*store.Store, error) {
 // store.Open sets this over the DSN's own settings, so the DSN cannot turn it off.
 func quietSearchWrites(ctx context.Context, database *store.Store) (*store.Store, error) {
 	config := database.Pool.Config()
-	config.ConnConfig.RuntimeParams["dispatch.search_write_stamps"] = "off"
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open the copy's sessions: %w", err)
