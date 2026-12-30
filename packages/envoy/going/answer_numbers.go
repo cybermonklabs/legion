@@ -59,8 +59,9 @@ func wholeNumber(run string) (int64, bool) {
 var wordDates = func() *regexp.Regexp {
 	month := `(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.?`
 	day, year := `(?:[1-9]|[12][0-9]|3[01])`, `[0-9]{4}`
+	days := day + `(?:\s*(?:-|–|to|and)\s*` + day + `)?`
 	return regexp.MustCompile(`\b` + month + `\s+(?:` + day + `(?:,?\s+` + year + `)?|` + year + `)\b|\b` +
-		day + `\s+` + month + `(?:,?\s+` + year + `)?\b`)
+		days + `\s+` + month + `(?:,?\s+` + year + `)?\b`)
 }()
 
 func givesACount(text string, counts map[int64]bool) bool {

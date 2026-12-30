@@ -130,7 +130,6 @@ type answer struct {
 	issues      map[string]issueRead
 	cites       []citation
 	cited       map[string]int
-	read        []string
 	facts       []string
 	blocks      []going.BlockData
 	shaped      bool
@@ -167,7 +166,6 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	default:
 		return read, false, fmt.Errorf("question: the read %s answered status %d: %s", path, read.Status, cut(string(read.Body), 300))
 	}
-	a.read = append(a.read, string(read.Body))
 	if into == nil {
 		return read, true, nil
 	}
@@ -328,7 +326,6 @@ func (a *answer) readRoster(ctx context.Context) error {
 		a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
 		return nil
 	}
-	a.read = append(a.read, string(read.Body))
 	a.roster = roster
 	on := map[string]bool{}
 	for _, row := range roster {

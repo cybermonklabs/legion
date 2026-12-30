@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -38,6 +39,7 @@ const (
 	aspectBlockers   = "blockers"
 	aspectListing    = "listing"
 	aspectAskListing = "ask_listing"
+	aspectAsksNamed  = "asks_named"
 	aspectChart      = "chart"
 	aspectTable      = "table"
 	aspectCount      = "count"
@@ -46,6 +48,8 @@ const (
 )
 
 const pickOther = "other"
+
+var askWord = regexp.MustCompile(`(?i)\basks?\b`)
 
 var aspects = map[string]string{
 	aspectChildren:   "Does `request` ask about the sub-issues or children of an issue, such as what is left of an epic, how its parts are going, or which of them are done?",
@@ -78,6 +82,9 @@ func (a *answer) firstQuestions(subjects map[string]string) map[string]agentloop
 	for id, words := range aspects {
 		questions[id] = noul("%s", words)
 	}
+	if askWord.MatchString(a.request.Words) {
+		questions[aspectAsksNamed] = noul("Is the noun ask or asks in `request` the word for the things it wants listed, counted or grouped, as in \"asks by state\"? Answer no when the request has only the verb ask, as in \"I ask\" or \"what did they ask\", when it wants issues, or when it means one ask.")
+	}
 	if a.page != nil {
 		questions[aspectThis] = noul("Does `request` ask about `this_issue`, the issue of the page the person asks from, by words such as this, it, here or this issue, or by its subject, without naming another issue?")
 	}
@@ -106,9 +113,9 @@ func readFirstLook(found decisions) firstLook {
 		this: found.yes(aspectThis), children: found.yes(aspectChildren), discussion: found.yes(aspectDiscussion),
 		document: found.yes(aspectDocument), asks: found.yes(aspectAsks), work: found.yes(aspectWork),
 		history: found.yes(aspectHistory), blockers: found.yes(aspectBlockers), listing: found.yes(aspectListing),
-		askListing: found.yes(aspectAskListing), chart: found.yes(aspectChart), table: found.yes(aspectTable),
+		askListing: found.yes(aspectAskListing) || found.yes(aspectAsksNamed), chart: found.yes(aspectChart), table: found.yes(aspectTable),
 		count: found.yes(aspectCount), subject: found.pick(pickSubject), scope: found.pick(pickScope),
-		listingNoul: found[aspectListing].Noul, askListingNoul: found[aspectAskListing].Noul,
+		listingNoul: found[aspectListing].Noul, askListingNoul: max(found[aspectAskListing].Noul, found[aspectAsksNamed].Noul),
 	}
 }
 

@@ -95,6 +95,35 @@ func TestTheNumberOfAnItemIsNoEvidenceForAClaim(t *testing.T) {
 	}
 }
 
+func TestANumberThatTheWriterWasNeverGivenIsRefused(t *testing.T) {
+	a := newAnswer(berthRun(), Request{Words: "how many sailings does FERRY-7 have", Now: noon})
+	if _, found, err := a.get(t.Context(), "Read the comments", "/api/v2/issues/FERRY-7/comments?limit=100", nil); err != nil || !found {
+		t.Fatalf("the comments are not read: %v, %v", found, err)
+	}
+	if refusal := a.check("FERRY-7 has 3 sailings a day."); !strings.Contains(refusal, "the number 3") {
+		t.Fatalf("a comment that the writer was not given holds the 3, and the check says %q", refusal)
+	}
+	a.cite(Item{Kind: "comment", ID: "c1", Href: "dispatch://FERRY-7/comment/c1"}, "comment on FERRY-7 by ana@example.com: The ferry has 3 sailings a day.")
+	if refusal := a.check("FERRY-7 has 3 sailings a day."); refusal != "" {
+		t.Fatalf("a comment that the writer was given holds the 3, and the check says %q", refusal)
+	}
+}
+
+func TestASpanOfDaysIsADateAndNoCount(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "when did the backfill run", Now: noon})
+	for _, days := range []string{"from 23 to 25 October", "between 23 and 25 October 2026", "on 23-25 October", "on 23–25 Oct"} {
+		text := "The batches ran " + days + "."
+		if refusal := a.check(text); refusal != "" || len(a.claims(text)) != 0 {
+			t.Errorf("%q is read as a count: %q, %+v", text, refusal, a.claims(text))
+		}
+	}
+	for _, count := range []string{"There were 23 to 25 runs.", "It made 23 runs before 25 October."} {
+		if refusal := a.check(count); !strings.Contains(refusal, "the number 23") {
+			t.Errorf("%q gives a number that nothing holds, and the check says %q", count, refusal)
+		}
+	}
+}
+
 func TestEachClaimIsJudgedAloneAndTheRefusalNamesTheFirstUnsupportedOne(t *testing.T) {
 	run := &fakeRun{denied: "11 jobs"}
 	a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})

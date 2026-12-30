@@ -231,6 +231,24 @@ func TestAQuestionThatGroupsByProjectNamesNoProject(t *testing.T) {
 	}
 }
 
+func TestAsksThatTheWordsNameAreListedWhereTheKindIsNotSure(t *testing.T) {
+	run := opsRun(2, "The table shows the open asks.")
+	run.reads["/api/v2/asks?limit=200&offset=0&state=open"] = `{"items":[{"id":"k1","issue_key":"OPS-1","project":"OPS","question":"Which berth?","state":"open"},{"id":"k2","issue_key":"FERRY-7","project":"FERRY","question":"Which pier?","state":"open"}],"total":2}`
+	run.nouls = map[string]float64{aspectAskListing: 0.44, aspectAsksNamed: 0.77, aspectListing: 0.34, aspectTable: 0.49}
+	run.picks = map[string]string{pickShape: shapeTable, pickGroup: "project", pickStatus: "open"}
+	ask(t, run, "open asks by project")
+	if len(run.drawn) != 1 || !strings.Contains(run.drawn[0].Title, "asks") {
+		t.Errorf("the question about asks drew %+v, want one table of asks", run.drawn)
+	}
+	for words, asked := range map[string]bool{"open issues by project": false, "open tasks by project": false, "what did the planner ask ana": true} {
+		run := opsRun(2, "OPS has 2 open issues.")
+		ask(t, run, words)
+		if _, was := run.asked[aspectAsksNamed]; was != asked {
+			t.Errorf("%q: asked whether its asks are a noun: %v, want %v", words, was, asked)
+		}
+	}
+}
+
 func TestAProjectOfThePersonsOwnListNarrowsWhateverTheChoiceSays(t *testing.T) {
 	for _, words := range []string{"open PDF issues in OPS", "open PDF issues of operations"} {
 		run := opsRun(2, "OPS has 2 open issues.")
