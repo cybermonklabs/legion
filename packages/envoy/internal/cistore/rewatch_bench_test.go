@@ -2,7 +2,6 @@ package cistore
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -192,7 +191,7 @@ func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
 				}
 			}
 			creates := testnats.FollowConsumerCreates(t, writer, "KV_"+bus.CIStateBucket)
-			replacement := testnats.Connect(t, uri)
+			replacement := testnats.Connect(t, writer.ConnectedUrl())
 			t.Cleanup(replacement.Close)
 			if err := store.Rewatch(ctx, replacement); err != nil {
 				t.Fatal(err)

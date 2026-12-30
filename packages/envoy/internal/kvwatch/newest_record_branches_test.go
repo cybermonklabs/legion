@@ -64,7 +64,7 @@ func TestAWholeReadThatOmittedAStoredKeyCannotResume(t *testing.T) {
 
 	creates := testnats.FollowConsumerCreates(t, admin, "KV_"+testBucketName)
 	w.Disconnected()
-	replacement := testnats.Connect(t, cluster.URL())
+	replacement := testnats.Connect(t, admin.ConnectedUrl())
 	t.Cleanup(replacement.Close)
 	if err := w.Rewatch(ctx, replacement); err != nil {
 		t.Fatalf("rewatch: %v", err)
