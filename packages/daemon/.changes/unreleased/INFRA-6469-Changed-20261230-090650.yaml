@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Every role, the controller included, is told never to close and reopen a pull request or flip it to draft and back to start its CI again. Apart from one rerun of a failure the code did not cause, a red run is restarted only when it tested an older base that lacks a fix now on the target branch and the same head passes the failed target on the current base, and then with one rerun of all jobs only where the repository's guide says that such a rerun tests the head on the current base.
+time: 2026-12-30T09:06:50Z
+custom:
+  Issue: INFRA-6469
