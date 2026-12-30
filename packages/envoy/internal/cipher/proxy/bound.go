@@ -447,6 +447,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// answers false. A read whose values are of another shape than the ones the request was decided
 	// on (sameShape) refuses it (refuseChanged). The caller sends nothing of the values read before.
 	afterBody := func(slot string) (requests.AirlockSecret, bool) {
+		// MUTANT: the values the request started with are sent, with no read after its body.
+		if true {
+			return *secret, true
+		}
 		read := chosen
 		read.slot = slot
 		again, ok := s.valuesAfterBody(r, info, read, refuse)
