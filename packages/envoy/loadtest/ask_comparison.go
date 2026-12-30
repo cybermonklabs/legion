@@ -41,6 +41,7 @@ const (
 	askComparisonLimit     = 15 * time.Second
 	askComparisonSettle    = 30 * time.Second
 	askComparisonQuietWait = 15 * time.Minute
+	askComparisonBusyReads = 6
 )
 
 const askComparisonUsage = `usage: loadgen ask-comparison ready [flags]
@@ -297,7 +298,7 @@ func writeAskComparisonFile(path string, value any) error {
 func runAskComparisonReady(ctx context.Context, opts askComparisonOptions, clocks askComparisonClocks, stdout, stderr io.Writer) int {
 	var site askComparisonSite
 	err := onAskComparisonDB(ctx, opts, clocks, stdout, func(run *askComparisonRun) (err error) {
-		site, err = run.ready(ctx, 0, "the check of the database")
+		site, err = run.ready(ctx, 0, 0, "the check of the database")
 		return err
 	})
 	if err == nil {
@@ -321,7 +322,7 @@ func onAskComparisonDB(ctx context.Context, opts askComparisonOptions, clocks as
 	return use(&askComparisonRun{askComparisonOptions: opts, clocks: clocks, api: newAPI(opts.url, opts.token, 256), db: db, out: out})
 }
 
-func (r *askComparisonRun) ready(ctx context.Context, creates int, phase string) (askComparisonSite, error) {
+func (r *askComparisonRun) ready(ctx context.Context, creates, busyReads int, phase string) (askComparisonSite, error) {
 	site, err := r.db.site(ctx)
 	if err != nil {
 		return site, err
@@ -331,7 +332,7 @@ func (r *askComparisonRun) ready(ctx context.Context, creates int, phase string)
 			creates, len(site.open), site.Project)
 	}
 	gate := &quietGate{
-		command: "ask-comparison", read: continuationDB{conn: r.db.conn}.active, now: r.clocks.run.Now, out: r.out, bound: r.quietWait,
+		command: "ask-comparison", read: continuationDB{conn: r.db.conn}.active, now: r.clocks.run.Now, out: r.out, bound: r.quietWait, busyReads: busyReads,
 		sleep: func(ctx context.Context, d time.Duration) bool { return r.clocks.run.Sleep(ctx, d) == nil },
 	}
 	if _, err := gate.wait(ctx, phase); err != nil {
@@ -341,7 +342,7 @@ func (r *askComparisonRun) ready(ctx context.Context, creates int, phase string)
 }
 
 func (r *askComparisonRun) measure(ctx context.Context, block *askComparisonBlock) error {
-	site, err := r.ready(ctx, r.creates, "a block at the "+r.side)
+	site, err := r.ready(ctx, r.creates, askComparisonBusyReads, "a block at the "+r.side)
 	if err != nil {
 		return err
 	}

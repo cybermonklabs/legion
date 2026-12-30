@@ -421,6 +421,44 @@ func TestAskComparisonSaysWhatAReadyDatabaseHolds(t *testing.T) {
 	}
 }
 
+func TestABlockWaitsForABacklogAndNotForAServersPeriodicWork(t *testing.T) {
+	t.Parallel()
+	const statement = "select coalesce(sum(n), 0) from"
+	repeated := func(times, busy, quiet int) (reads [][]string) {
+		for range times {
+			reads = slices.Concat(reads, scriptReads(busy, statement), scriptReads(quiet))
+		}
+		return reads
+	}
+	periodic := repeated(200, 1, 7)
+	for _, c := range []struct {
+		name      string
+		reads     [][]string
+		busyReads int
+		after     int
+		want      string
+	}{
+		{"periodic work", periodic, askComparisonBusyReads, 30, "4 of the last 30 reads saw another backend active, and none of the last 5"},
+		{"periodic work after a backlog", slices.Concat(scriptReads(180, statement), periodic), askComparisonBusyReads, 210, "4 of the last 30 reads saw another backend active"},
+		{"a backlog with gaps of 5 quiet reads", repeated(200, 5, 5), askComparisonBusyReads, 0, "15 of its last 30 reads saw a statement active"},
+		{"periodic work where no read may see any", periodic, 0, 0, "short of the 30 it waits for"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var said bytes.Buffer
+			gate := scriptedQuietGate(time.Date(2026, 12, 4, 7, 8, 38, 0, time.UTC), askComparisonQuietWait, c.reads, &said)
+			gate.busyReads = c.busyReads
+			_, err := gate.wait(t.Context(), "a block at the head")
+			if err != nil {
+				said.WriteString(err.Error())
+			}
+			if quiet := c.after > 0; quiet != (err == nil) || quiet && gate.waits[0].Reads != c.after || !strings.Contains(said.String(), c.want) {
+				t.Errorf("the wait ended with %v after %d reads and said:\n%s\nwant quiet %t after %d reads, and %q", err, gate.waits[0].Reads, &said, quiet, c.after, c.want)
+			}
+		})
+	}
+}
+
 func TestAskComparisonRefusesADatabaseThatIsNotReady(t *testing.T) {
 	t.Parallel()
 	f := seedAskComparison(t)
