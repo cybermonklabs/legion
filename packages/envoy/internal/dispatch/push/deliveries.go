@@ -20,12 +20,13 @@ import (
 
 const freshSubscriptionGrace = 2 * time.Minute
 
-func (s *Sender) reconcile(ctx context.Context, now time.Time) ([]WaitingPair, error) {
+func (s *Sender) reconcile(ctx context.Context) ([]WaitingPair, error) {
 	var pairs []WaitingPair
 	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := pushstore.LockWaits(ctx, tx); err != nil {
 			return err
 		}
+		now := s.cfg.Clock.Now()
 		logins, err := pushstore.Logins(ctx, tx)
 		if err != nil {
 			return err
@@ -207,18 +208,22 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 			where s.endpoint = $1 and s.login = $2
 			for no key update of s
 		`, d.endpoint, d.login).Scan(&registered.keys.p256dh, &registered.keys.auth, &origin, &registered.generation, &created, &lastSuccess, &lastRequest)
-		if err == nil {
-			err = tx.QueryRow(ctx, `
-				select attempts from push_deliveries
-				where `+oneDelivery+` and sent_at is null and next_attempt_at <= $5
-				for no key update
-			`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now()).Scan(&attempts)
-		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read push delivery's subscription: %w", err)
+		}
+		err = tx.QueryRow(ctx, `
+			select attempts from push_deliveries
+			where `+oneDelivery+` and sent_at is null and next_attempt_at <= $5
+			for no key update
+		`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now()).Scan(&attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read push delivery: %w", err)
 		}
 		err = tx.QueryRow(ctx, `select generation from user_sessions where login = $1 for share`, d.login).Scan(&current)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
