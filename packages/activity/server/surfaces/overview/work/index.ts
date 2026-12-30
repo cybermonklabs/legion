@@ -267,7 +267,6 @@ export function workRoutes({
       path: apiRoutes.overviewWorkPage,
       summary: "Read the next page of open issues.",
       schema: workPageSchema,
-      experiments: true,
       parameters: [
         {
           ...cursorParameter,
@@ -332,7 +331,6 @@ export function workRoutes({
       path: apiRoutes.overviewShouldMovePage,
       summary: "Read the next page of the issues that should move and do not.",
       schema: shouldMovePageSchema,
-      experiments: true,
       parameters: [
         {
           ...cursorParameter,

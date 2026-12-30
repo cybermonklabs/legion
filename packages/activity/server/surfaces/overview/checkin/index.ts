@@ -817,7 +817,6 @@ export function checkinRoutes({
     {
       path: apiRoutes.overviewCheckinPage,
       schema: checkinPageSchema,
-      experiments: true,
       summary:
         "Read the next page of one check-in section, or the rest of one Not merged group, with the claim of its figure.",
       parameters: [

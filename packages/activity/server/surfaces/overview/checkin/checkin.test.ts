@@ -333,7 +333,7 @@ test("a change page continues once, and a continuation repeats the first page's 
   }
 });
 
-test("an experiment selection has no issue-record figures, says why for each, and keeps each agent host's read time", async () => {
+test("an experiment selection has no issue-record figures, says why for each, keeps each agent host's read time, and has no section to continue", async () => {
   const f = await fixture([
     dispatch("1", "comment.created", 20, { id: "issue-comment", body: "On an issue" }),
   ]);
@@ -360,7 +360,7 @@ test("an experiment selection has no issue-record figures, says why for each, an
     params.set("cursor", "not-a-cursor");
     expect(await failure(await f.get(apiRoutes.overviewCheckinPage, params))).toEqual({
       status: 400,
-      code: "invalid_cursor",
+      code: "invalid_selection",
     });
   } finally {
     f.close();

@@ -145,4 +145,5 @@ Read later pages of "Should move, does not" from `/api/overview/work/should-move
 Continue a Not merged group with `section=notMerged` and its `reason`, and Done by issue with `section=doneByIssue`; a later page of either holds the rest of that list.
 A cursor carries the rank and key of the last row shown, and its list, selection, checkpoint and cutoffs.
 A cursor from another generation answers 409 `stale_generation`; one from another selection, list or group answers 400 `invalid_cursor`.
+An experiment selection has no issue rows, so its lists never give a cursor, and these three routes refuse it with 400 `invalid_selection`.
 The OpenAPI document at `/api/openapi.json` describes these routes.

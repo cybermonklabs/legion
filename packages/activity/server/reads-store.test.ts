@@ -36,6 +36,7 @@ const host = "host-a";
 const project = "DEMO";
 const root = "DEMO-1";
 const experiment = "observed-trial";
+const secondExperiment = "observed-trial-b";
 const repo = "owner/name";
 const pad = (index: number) => String(index).padStart(2, "0");
 const pageAndOne = Array.from({ length: pageSize + 1 }, (_, index) => index);
@@ -47,6 +48,12 @@ const scopes = {
   roots: { kind: "roots", roots: [root] },
   experiments: { kind: "experiments", ids: [experiment] },
 } satisfies { [Kind in Scope["kind"]]: Extract<Scope, { kind: Kind }> };
+const selections = {
+  ...scopes,
+  twoExperiments: { kind: "experiments", ids: [experiment, secondExperiment] },
+} satisfies Record<string, Scope>;
+type SelectionName = keyof typeof selections;
+const selectionNames = Object.keys(selections) as SelectionName[];
 
 const issues = [root, ...pageAndOne.map((index) => `DEMO-${index + 2}`)];
 const workers = pageAndOne.map((index) => `worker-${pad(index)}`);
@@ -61,7 +68,11 @@ const members = [
     .slice(1)
     .map((issueKey) => ({ issueKey, sessionId: `${issueKey}-worker`, role: "worker" })),
 ];
-const experimentSessions = new Set([...workers, ...leads.map(({ sessionId }) => sessionId)]);
+const leadSessions = new Set(leads.map(({ sessionId }) => sessionId));
+const experimentMembers = new Map([
+  [experiment, new Set([...workers, ...leadSessions])],
+  [secondExperiment, leadSessions],
+]);
 const session = workers[0] ?? "";
 const parent = workers[1] ?? "";
 
@@ -91,18 +102,19 @@ const sources: Sources = {
   },
   experimentHosts: { modern: host, legacy: null },
   async *experiments() {
-    for (const { sessionId, role } of members)
-      if (experimentSessions.has(sessionId))
-        yield {
-          experimentId: experiment,
-          host,
-          sessionId,
-          title: null,
-          role,
-          startedAt: from,
-          endedAt: to,
-          evidence: "experiment_path",
-        };
+    for (const [experimentId, sessions] of experimentMembers)
+      for (const { sessionId, role } of members)
+        if (sessions.has(sessionId))
+          yield {
+            experimentId,
+            host,
+            sessionId,
+            title: null,
+            role,
+            startedAt: from,
+            endedAt: to,
+            evidence: "experiment_path",
+          };
   },
   async *activity() {
     for (const { sessionId } of members) yield { host, sessionId, at: from + minute, count: 1 };
@@ -302,7 +314,7 @@ type Sample = ((kind: Scope["kind"]) => string | undefined) | typeof fromAnswer;
 
 interface Asked {
   route: string;
-  scope: Scope["kind"];
+  scope: SelectionName;
   page: "first" | "next";
   status: number;
   code: string | null;
@@ -408,10 +420,11 @@ async function observe() {
     const problems: string[] = [];
     const ask = async (
       route: Route,
-      scope: Scope,
+      selected: SelectionName,
       page: Asked["page"],
       given: Record<string, string> = {}
     ) => {
+      const scope: Scope = selections[selected];
       const method = route.method ?? "GET";
       const name = `${method} ${route.path}`;
       const query =
@@ -440,7 +453,7 @@ async function observe() {
       const body: unknown = await response.json();
       asked.push({
         route: name,
-        scope: scope.kind,
+        scope: selected,
         page,
         status: response.status,
         code: errorSchema.safeParse(body).data?.error.code ?? null,
@@ -451,13 +464,15 @@ async function observe() {
       current = null;
       return body;
     };
+    const accepts = (route: Route, selected: SelectionName) =>
+      selections[selected].kind !== "experiments" || route.experiments === true;
     for (const route of routes) {
       if (route.parameters?.some(({ name, required }) => name === "cursor" && required)) continue;
-      for (const scope of Object.values(scopes)) {
-        if (scope.kind === "experiments" && !route.experiments) continue;
-        for (const next of nextPages(route.path, await ask(route, scope, "first"))) {
+      for (const selected of selectionNames) {
+        if (!accepts(route, selected)) continue;
+        for (const next of nextPages(route.path, await ask(route, selected, "first"))) {
           const target = byPath.get(next.path);
-          if (target) await ask(target, scope, "next", next.fields);
+          if (target) await ask(target, selected, "next", next.fields);
           else
             problems.push(
               `${route.path} answered a next cursor for ${next.path}, which no route serves`
@@ -468,7 +483,9 @@ async function observe() {
     for (const route of routes) {
       const name = `${route.method ?? "GET"} ${route.path}`;
       const own = asked.filter((entry) => entry.route === name);
-      if (own.length === 0) problems.push(`${name} was never asked`);
+      for (const selected of selectionNames)
+        if (accepts(route, selected) && !own.some(({ scope }) => scope === selected))
+          problems.push(`${name} was never asked in the ${selected} scope`);
       for (const { name: field } of route.parameters ?? [])
         if (own.length > 0 && !own.some(({ sent }) => sent.includes(field)))
           problems.push(`${name} declares ${field} and no request sent it`);
@@ -481,7 +498,7 @@ async function observe() {
 
 interface Refusal {
   route: string;
-  scopes: readonly Scope["kind"][];
+  scopes: readonly SelectionName[];
   status: number;
   code: string;
   reason: string;
@@ -504,14 +521,14 @@ const reviewedRefusals: readonly Refusal[] = [
   },
   {
     route: `GET ${apiRoutes.timelineMarkers}`,
-    scopes: ["experiments"],
+    scopes: ["experiments", "twoExperiments"],
     status: 404,
     code: "markers_unavailable",
     reason: "an experiment has no issue markers; it refuses before any data read",
   },
 ];
 
-test("the routes that read the transcript store are the routes that declare readsStore, asked in each scope kind and on a next page; each answer is 200 or a reviewed refusal, as a refusal before a store read hides that read", async () => {
+test("the routes that read the transcript store are the routes that declare readsStore, asked in each selection they accept (one experiment and two among them) and on a next page; each answer is 200 or a reviewed refusal, as a refusal before a store read hides that read", async () => {
   const { asked, problems } = await observe();
   const met = new Set<Refusal>();
   for (const entry of asked) {
