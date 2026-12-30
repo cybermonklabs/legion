@@ -22,6 +22,8 @@ var streamedArtifactNewestVersions = `
 	select artifacts.id::text, greatest(0, (` + newestListedVersionNumber + `))
 	from artifacts where artifacts.id = any($1::uuid[])`
 
+// QueueArtifactVersionStream reads approval heads before yielding the version pages.
+// A block may need to return its approval before the cursor has reached the end of a history.
 func QueueArtifactVersionStream(ctx context.Context, b *pgx.Batch, artifacts []model.Artifact, firstBlock bool) func() {
 	pointers := ArtifactPointers(artifacts)
 	if !firstBlock {
@@ -31,7 +33,6 @@ func QueueArtifactVersionStream(ctx context.Context, b *pgx.Batch, artifacts []m
 	ids := approvalTargets(pointers)
 	newest := make(map[string]int, len(ids))
 	if len(ids) != 0 {
-		// Read approval heads before returning any version rows, including for histories that span pages.
 		b.Queue(streamedArtifactNewestVersions, ids).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var id string

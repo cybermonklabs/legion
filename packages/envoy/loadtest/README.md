@@ -5074,7 +5074,7 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -v1-forms -log <dispatch.log>
   It prints `-` without a summary, without a mix, or when any mix line of the route lacks a count; an explicit 0 is known.
   `completed` is the route's lines.
   `p50 ms`, `p95 ms` and `p99 ms` use nearest rank over each line's judged time: `first_byte_ms` for a stream that sent bytes before reading its last row, otherwise `elapsed_ms`.
-  Whole-read forms use `elapsed_ms` even when the line carries `first_byte_ms`.
+  Whole-read forms and `GET /api/v1/projects/{key}/artifacts` use `elapsed_ms` even when the line carries `first_byte_ms`.
   `≥ 1 s` counts judged times of at least 1,000 ms.
   `5xx` includes status 500 or higher and `aborted=true`, an answer cut before its last byte whatever its status.
   `4xx` counts refusals other than 499; `499` counts clients that left.
