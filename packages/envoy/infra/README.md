@@ -23,7 +23,7 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 - <a name="envoy-infra-buckets"></a>`envoy-infra buckets`: create copied key-value buckets, diagnose missing buckets, and prepare a restore.
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
-- `envoy-infra barrier-read` and `step-read`: check a clustered hub stack, read-only, before a barrier capture or a layout step.
+- `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
 - <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
