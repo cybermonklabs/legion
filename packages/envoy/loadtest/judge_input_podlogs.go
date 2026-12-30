@@ -17,7 +17,7 @@ const (
 const compactionSweepMessage = "dispatch: document compaction sweep"
 
 var (
-	compactionSweepCounts   = []string{"candidates", "compacted", "rows_deleted", "left_to_queue", "forgotten"}
+	compactionSweepCounts   = []string{"candidates", "compacted", "rows_deleted", "left_to_queue", "left_to_owner", "forgotten"}
 	compactionSweepMsgField = "msg=" + strconv.Quote(compactionSweepMessage)
 )
 
@@ -27,8 +27,11 @@ type compactionSweepPass struct {
 	Compacted   int64     `json:"compacted"`
 	RowsDeleted int64     `json:"rows_deleted"`
 	LeftToQueue int64     `json:"left_to_queue"`
-	Forgotten   int64     `json:"forgotten"`
-	Error       string    `json:"error,omitempty"`
+	// LeftToOwner counts the documents that another server process owns. It is 0 for a server built
+	// before documents had owners, whose line lacks the count.
+	LeftToOwner int64  `json:"left_to_owner"`
+	Forgotten   int64  `json:"forgotten"`
+	Error       string `json:"error,omitempty"`
 }
 
 type compactionSweepReading struct {
@@ -111,7 +114,10 @@ func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error
 		return pass, true, nil
 	}
 	into := map[string]*int64{"candidates": &pass.Candidates, "compacted": &pass.Compacted, "rows_deleted": &pass.RowsDeleted,
-		"left_to_queue": &pass.LeftToQueue, "forgotten": &pass.Forgotten}
+		"left_to_queue": &pass.LeftToQueue, "left_to_owner": &pass.LeftToOwner, "forgotten": &pass.Forgotten}
+	if _, logged := values["left_to_owner"]; !logged {
+		values["left_to_owner"] = "0"
+	}
 	for _, key := range compactionSweepCounts {
 		if *into[key], err = strconv.ParseInt(values[key], 10, 64); err != nil {
 			return pass, true, fmt.Errorf("it has no whole %s: %w", key, err)
