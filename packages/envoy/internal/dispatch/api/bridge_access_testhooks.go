@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,9 +50,13 @@ func PremortemCheckNodeOfForTest(v premortemCheck) model.GraphNode { return v.no
 
 var PremortemChecksForTest = premortemChecks
 
-var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
+func RefuseRetractionOfUncoveredCheckForTest(ctx context.Context, q core.Queryer, caller, checkIssue string) error {
+	return refuseRetractionOfUncoveredCheck(ctx, q, core.TiedTo(caller), checkIssue)
+}
 
-var RefuseUncoveredCheckForTest = refuseUncoveredCheck
+func RefuseUncoveredCheckForTest(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
+	return refuseUncoveredCheck(ctx, q, core.TiedTo(caller), checkIssue, check)
+}
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
 

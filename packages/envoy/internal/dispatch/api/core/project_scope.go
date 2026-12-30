@@ -30,15 +30,42 @@ func (s *Server) BrokerCredentialActor(r *http.Request) (model.Actor, bool, erro
 	return actor, true, nil
 }
 
-func (s *Server) CallerProject(r *http.Request) (string, bool, error) {
+// ProjectTie is the one project that a credential is bound to. The zero value binds it to none.
+type ProjectTie struct{ project string }
+
+// TiedTo binds a credential to project, and to none where project is empty.
+func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
+
+// Tied reports whether the credential is bound at all.
+func (tie ProjectTie) Tied() bool { return tie.project != "" }
+
+// Is reports whether the credential is bound to exactly this project. One that is bound to none
+// meets the empty project of a record that names none.
+func (tie ProjectTie) Is(project string) bool { return tie.project == project }
+
+// Allows reports whether the binding leaves this project open, as it does for a credential that is
+// bound to none.
+func (tie ProjectTie) Allows(project string) bool { return !tie.Tied() || tie.Is(project) }
+
+// Key is the bound project's key, empty where there is none to name.
+func (tie ProjectTie) Key() string { return tie.project }
+
+// Credential is what the binding covers, for a caller who is or is not held to it alone.
+func (tie ProjectTie) Credential(restricted bool) access.Credential {
+	return access.Credential{Listed: []string{tie.project}, Restricted: restricted}
+}
+
+// TieOf is the project that an admitted caller's credential is bound to.
+func TieOf(actor model.Actor) ProjectTie { return TiedTo(Deref(actor.Project)) }
+
+// CallerProject is the project that the request's broker token is bound to. Every other
+// credential is bound to none.
+func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
 	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil {
-		return "", false, err
+	if err != nil || !broker {
+		return ProjectTie{}, err
 	}
-	if !broker || actor.Project == nil || *actor.Project == "" {
-		return "", false, nil
-	}
-	return *actor.Project, true, nil
+	return TieOf(actor), nil
 }
 
 func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
@@ -104,14 +131,14 @@ func isRowID(value string) bool {
 	return err == nil && stored
 }
 
-func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string) (string, bool, error) {
+func CheckIssueProject(ctx context.Context, q Queryer, caller ProjectTie, checkIssue string) (string, bool, error) {
 	project, private, err := IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return "", false, err
 	}
 	if project == "" {
 		return "", false, Errorf(apicode.ProjectScope,
-			"this request's credential names project %s, and the check's issue %s belongs to no project", caller, checkIssue)
+			"this request's credential names project %s, and the check's issue %s belongs to no project", caller.Key(), checkIssue)
 	}
 	return project, private, nil
 }
@@ -147,9 +174,9 @@ func Unaddressed(err error) bool {
 // name and an invented one would say something about what exists. withinProjectScope answers it
 // (refuseRetractionOfUncoveredCheck), and planStatusChangeOn answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
-func OutsideProjectScopeError(covers string) *apicode.Refused {
+func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,
-		"this request's credential names project %s, and this write resolves to no project", covers)
+		"this request's credential names project %s, and this write resolves to no project", covers.Key())
 }
 
 func AddressesOneSession(route ApiRoute) bool {
