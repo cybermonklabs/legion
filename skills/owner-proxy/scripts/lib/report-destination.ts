@@ -1,0 +1,52 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import type { ProxyConfig } from "./config.ts";
+
+function loopbackOrigin(input: string | undefined): string | undefined {
+  const url = input ? URL.parse(input) : null;
+  if (
+    url?.protocol === "http:" &&
+    url.hostname === "127.0.0.1" &&
+    url.port &&
+    (input === url.origin || input === `${url.origin}/`)
+  ) {
+    return url.origin;
+  }
+}
+
+function launchOrigin(path: string | undefined): string | undefined {
+  if (!path || !isAbsolute(path)) return;
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o777) !== 0o600 ||
+        stat.nlink !== 1 ||
+        stat.size > 128
+      )
+        return;
+      return loopbackOrigin(readFileSync(fd, "utf8").trimEnd());
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export function assertReportDestination(
+  config: Pick<ProxyConfig, "report_to" | "report_project">,
+  env: Readonly<Record<string, string | undefined>> = process.env
+): void {
+  const destination =
+    config.report_to ?? (config.report_project && `dispatch://${config.report_project}`);
+  if (!destination) return;
+  const dispatch = loopbackOrigin(env.DISPATCH_URL);
+  if (dispatch && dispatch === launchOrigin(env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION)) return;
+  throw new Error(
+    `Report destination ${destination} requires the attested isolated Dispatch origin. Reports remain in the local file.`
+  );
+}

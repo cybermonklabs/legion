@@ -1,5 +1,6 @@
 import type { Mode, ProxyConfig } from "../lib/config.ts";
 import type { ProxyEntry } from "../lib/entry.ts";
+import type { ShadowDispatchFallback } from "./dispatch/shadow-compat.ts";
 
 export type JsonValue =
   | null
@@ -13,6 +14,7 @@ export interface SourceScope {
   config: ProxyConfig;
   mode?(project?: string): Mode;
   claimedGraphAsks?(): Promise<ReadonlySet<string>>;
+  dispatchFallback?: ShadowDispatchFallback;
   projects?: readonly string[];
   excludeProjects?: readonly string[];
 }
@@ -38,8 +40,21 @@ export interface SourceItem {
   ownerWait?: boolean;
 }
 
+export interface SourcePartial {
+  unread: string[];
+  continuation: JsonValue;
+}
+
 export type SourceResult =
-  | { ok: true; count: number; items: SourceItem[]; emptyConfirmed?: true; [key: string]: unknown }
+  | {
+      ok: true;
+      count: number;
+      items: SourceItem[];
+      emptyConfirmed?: true;
+      partial?: SourcePartial;
+      population_count?: number;
+      [key: string]: unknown;
+    }
   | { ok: false; error: string; [key: string]: unknown };
 
 export interface EventIndexRow {
@@ -47,6 +62,7 @@ export interface EventIndexRow {
   type: string;
   kind?: string;
   project?: string;
+  shadowDetail?: { row: Record<string, unknown>; pageUrl: string };
 }
 
 export interface SourceEvent {
@@ -56,6 +72,7 @@ export interface SourceEvent {
   state: "waiting" | "closed" | "agent";
   ownerAnswer?: unknown;
   previousAnswer?: unknown;
+  closureRead?: { event_url: string; event_id: number; pre_close_url?: string };
   answer?: {
     at: string;
     receipt: string;
@@ -77,8 +94,9 @@ export interface GitHubReviewEventResult {
 
 export interface Source {
   kind: string;
-  readWaiting(scope: SourceScope): Promise<SourceResult>;
-  readFull(scope: SourceScope): Promise<SourceResult>;
+  readWaiting(scope: SourceScope, continuation?: unknown): Promise<SourceResult>;
+  readFull(scope: SourceScope, continuation?: unknown): Promise<SourceResult>;
+  fullFromWaiting?: true;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
   readGitHubEvent?(
     scope: SourceScope,

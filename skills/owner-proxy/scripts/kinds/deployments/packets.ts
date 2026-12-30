@@ -130,7 +130,7 @@ export async function prepareDeploymentPackets(
           readErrors.push(reason);
           comparison = { status: "incomplete", reason, evidence: [] };
         }
-        if (comparison.status === "covered" || comparison.status === "not_merged") {
+        if (comparison.status !== "unreviewed") {
           order = await readOrder(api, run, { ...bound.environment, job: gate.job }, artifact);
         }
       }

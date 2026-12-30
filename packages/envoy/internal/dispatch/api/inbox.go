@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -20,45 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type inboxIssue struct {
-	Key      string  `json:"key"`
-	Title    string  `json:"title"`
-	Assignee *string `json:"assignee"`
-}
-
-type inboxDocument struct {
-	Project string `json:"project"`
-	Slug    string `json:"slug"`
-	Name    string `json:"name"`
-}
-
-type askThread struct {
-	Replies   []shapedComment                  `json:"replies"`
-	Edits     []askEditRead                    `json:"edits"`
-	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower              `json:"followers"`
-	askReach
-}
-
-type askReach struct {
-	Claimant *string `json:"claimant"`
-	Route    *string `json:"route"`
-	model.IssueRouteReach
-}
-
-type inboxAsk struct {
-	shapedAsk
-	Issue            *inboxIssue                     `json:"issue,omitempty"`
-	Document         *inboxDocument                  `json:"document,omitempty"`
-	Priority         *int                            `json:"priority"`
-	ResolvedPriority *int                            `json:"resolved_priority"`
-	PriorityFrom     *string                         `json:"priority_from"`
-	LastReply        *model.AskLastReply             `json:"last_reply"`
-	ApprovalGate     []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
-	SnoozedUntil     *string                         `json:"snoozed_until"`
-	Thread           askThread                       `json:"thread"`
-}
 
 type inboxAskKey struct {
 	ID           string            `json:"id"`
@@ -133,7 +95,7 @@ func inboxAskKind(kind string) (string, error) {
 	case "ask":
 		return "question", nil
 	default:
-		return "", errorf(apicode.InvalidQuery, "kind must be approval or ask")
+		return "", core.Errorf(apicode.InvalidQuery, "kind must be approval or ask")
 	}
 }
 
@@ -159,47 +121,28 @@ func (s *server) inboxFilters(r *http.Request, query url.Values, caller model.Ac
 		filters.keys = true
 	case "":
 	default:
-		return filters, errorf(apicode.InvalidQuery, "view must be keys")
+		return filters, core.Errorf(apicode.InvalidQuery, "view must be keys")
 	}
 	switch query.Get("confirm_empty") {
 	case "true":
 		filters.confirmEmpty = true
 	case "", "false":
 	default:
-		return filters, errorf(apicode.InvalidQuery, "confirm_empty must be true or false")
+		return filters, core.Errorf(apicode.InvalidQuery, "confirm_empty must be true or false")
 	}
 	switch filters.waitingOn {
 	case "", "human", "agent":
 	default:
-		return filters, errorf(apicode.InvalidQuery, "waiting_on must be human or agent")
+		return filters, core.Errorf(apicode.InvalidQuery, "waiting_on must be human or agent")
 	}
 	var err error
 	filters.kind, err = inboxAskKind(query.Get("kind"))
 	if err != nil {
 		return filters, err
 	}
-	filters.assigneeMode, filters.assigneeLogin, err = s.inboxAssigneeFilter(r.Context(), query.Get("assignee"), caller)
+	filters.assigneeMode, filters.assigneeLogin, err = s.InboxAssigneeFilter(r.Context(), query.Get("assignee"), caller)
 	return filters, err
 }
-
-func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller model.Actor) (mode, login string, err error) {
-	switch value := strings.TrimSpace(raw); value {
-	case "":
-		return "", "", nil
-	case "unassigned":
-		return "unassigned", "", nil
-	case "me":
-		return "login", model.CanonicalLogin(caller.ID), nil
-	default:
-		login, err := s.allowedLogin(ctx, value)
-		if err != nil {
-			return "", "", err
-		}
-		return "login", login, nil
-	}
-}
-
-const inboxViewer = "(select arg from ask_visibility)"
 
 func inboxRowsQuery(atCut bool) string {
 	return inboxListStatement(atCut, false, false)
@@ -216,7 +159,7 @@ func inboxListStatement(atCut, keys, narrowed bool) string {
 	if keys {
 		scopeParam = 4
 	}
-	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	listed := inboxsql.InboxListedAsks("$1", core.InboxViewer)
 	waitingFilter := ""
 	if narrowed {
 		included := "$" + strconv.Itoa(scopeParam+1)
@@ -231,8 +174,8 @@ func inboxListStatement(atCut, keys, narrowed bool) string {
 	}
 	orderTurn := "waiting_on"
 	columns := inboxsql.AskReadColumns + `,
-		i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
-		ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `, ` + askReaderScopeColumn(scopeParam)
+		i.key, i.title, i.status::text, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+		ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `, ` + core.AskReaderScopeColumn(scopeParam)
 	from := inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin + snoozeJoin
 	if keys {
 		orderTurn = inboxsql.WaitingOnExpression
@@ -269,43 +212,43 @@ func inboxListStatement(atCut, keys, narrowed bool) string {
 }
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	filters, err := s.inboxFilters(r, r.URL.Query(), caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := s.requestCredentialArgument(r)
+	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
 	if filters.keys {
 		asks, err := s.readInboxKeys(ctx, caller, credential, filters)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		writeInboxResult(w, asks, filters.confirmEmpty)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(ctx, trees)
+	trees := core.WantsDisplayTrees(r)
+	reader := s.ReadDisplayTrees(ctx, trees)
 	reads, err := s.readInboxAsks(ctx, caller, credential, filters, trees, reader)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, func(*askReach) {}, reader)
-	reader.resolve()
+	asks := core.ShapeInboxAsks(reads, func(*core.AskReach) {}, reader)
+	reader.Resolve()
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		at := elementsOf("")
+		at := core.ElementsOf("")
 		for index := range asks {
-			leaveOutInboxEntryAtTheCut(ctx, asks[index].ApprovalGate, at(index))
+			core.LeaveOutInboxEntryAtTheCut(ctx, asks[index].ApprovalGate, at(index))
 		}
 	}
 	gated := 0
@@ -321,28 +264,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 
 func writeInboxResult[T any](w http.ResponseWriter, asks []T, confirmEmpty bool) {
 	if confirmEmpty && len(asks) == 0 {
-		WriteJSON(w, http.StatusOK, inboxEmpty{Status: "none_waiting"})
+		core.WriteJSON(w, http.StatusOK, inboxEmpty{Status: "none_waiting"})
 		return
 	}
-	WriteJSON(w, http.StatusOK, asks)
-}
-
-type inboxAskRead struct {
-	ask    inboxAsk
-	thread askThreadParts
-}
-
-func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
-	asks := make([]inboxAsk, len(reads))
-	for index := range reads {
-		asks[index] = reads[index].ask
-		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
-		resolveRoute(&asks[index].Thread.askReach)
-	}
-	for index := range asks {
-		asks[index].shape(reader)
-	}
-	return asks
+	core.WriteJSON(w, http.StatusOK, asks)
 }
 
 func inboxArguments(atCut, keys bool, caller model.Actor, credential []byte, filters inboxFilters) []any {
@@ -365,7 +290,7 @@ func inboxArguments(atCut, keys bool, caller model.Actor, credential []byte, fil
 
 func (s *server) readInboxKeys(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters) ([]inboxAskKey, error) {
 	_, atCut := asof.CutFrom(ctx)
-	rows, err := s.deps.Store.Pool.Query(ctx, inboxListStatement(atCut, true, filters.narrowed()), inboxArguments(atCut, true, caller, credential, filters)...)
+	rows, err := s.Deps.Store.Pool.Query(ctx, inboxListStatement(atCut, true, filters.narrowed()), inboxArguments(atCut, true, caller, credential, filters)...)
 	if err != nil {
 		return nil, err
 	}
@@ -378,30 +303,30 @@ func (s *server) readInboxKeys(ctx context.Context, caller model.Actor, credenti
 		}
 		ask.CreatedAt = ask.CreatedAt.UTC()
 		if editedAt != nil {
-			ask.EditedAt = new(timestampValue(*editedAt))
+			ask.EditedAt = new(core.TimestampValue(*editedAt))
 		}
 		return ask, nil
 	})
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters, trees bool, reader *displayTreeReader) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters, trees bool, reader *core.DisplayTreeReader) ([]core.InboxAskRead, error) {
 	_, atCut := asof.CutFrom(ctx)
 	args := inboxArguments(atCut, false, caller, credential, filters)
 	statement := inboxRowsQuery(atCut)
 	if filters.narrowed() {
 		statement = inboxListStatement(atCut, false, true)
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var b pgx.Batch
-	asks := []inboxAsk{}
+	asks := []core.InboxAsk{}
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var scope *string
-			ask, err := scanInboxAsk(rows, &scope)
+			ask, err := core.ScanInboxAsk(rows, &scope)
 			if err != nil {
 				return err
 			}
@@ -413,7 +338,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		}
 		return rows.Err()
 	})
-	if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
+	if err := s.SendStage(ctx, tx, &b).Close(); err != nil {
 		return nil, err
 	}
 	askPointers := make([]*model.Ask, len(asks))
@@ -424,62 +349,38 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 			issueKeys = append(issueKeys, issue.Key)
 		}
 	}
-	var threads listedAskThreadRows
+	var threads core.ListedAskThreadRows
 	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(asks) != 0 {
-		ids := distinctAskIDs(askPointers)
+		ids := core.DistinctAskIDs(askPointers)
 		var details pgx.Batch
-		apply := queueAskListDetails(ctx, &details, caller, ids, &threads, trees)
+		apply := core.QueueAskListDetails(ctx, &details, caller, ids, &threads, trees)
 		if !filters.narrowed() {
-			gates = queueApprovalGates(ctx, &details, issueKeys)
+			gates = core.QueueApprovalGates(ctx, &details, issueKeys)
 		}
-		if err := s.sendStage(ctx, tx, &details).Close(); err != nil {
+		if err := s.SendStage(ctx, tx, &details).Close(); err != nil {
 			return nil, err
 		}
 		if err := apply(askPointers); err != nil {
 			return nil, err
 		}
-		if err := s.completeListedAskThreads(ctx, tx, caller, ids, &threads, trees); err != nil {
+		if err := s.CompleteListedAskThreads(ctx, tx, caller, ids, &threads, trees); err != nil {
 			return nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil && !threads.routes.failed() {
+	if err := tx.Commit(ctx); err != nil && !threads.Routes.Failed() {
 		return nil, err
 	}
-	threads.routes.resolve(ctx, s)
+	threads.Routes.Resolve(ctx, s.Server)
 	for _, gate := range gates {
-		registerApprovalGateTrees(reader, gate)
+		core.RegisterApprovalGateTrees(reader, gate)
 	}
-	reads := make([]inboxAskRead, len(asks))
+	reads := make([]core.InboxAskRead, len(asks))
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
 			asks[index].ApprovalGate = gates[issue.Key]
 		}
-		reads[index] = inboxAskRead{ask: asks[index], thread: threads.parts(asks[index].ID)}
+		reads[index] = core.InboxAskRead{Ask: asks[index], Thread: threads.Parts(asks[index].ID)}
 	}
 	return reads, nil
-}
-
-func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
-	var ask inboxAsk
-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
-	var snoozedUntil *time.Time
-	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority,
-		&ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, extra...)...)
-	if err != nil {
-		return inboxAsk{}, err
-	}
-	ask.Ask = row
-	ask.LastReply = reply
-	if snoozedUntil != nil {
-		stamp := timestampValue(*snoozedUntil)
-		ask.SnoozedUntil = &stamp
-	}
-	if issueKey != nil {
-		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
-	}
-	if documentProject != nil {
-		ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
-	}
-	return ask, nil
 }

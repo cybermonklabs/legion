@@ -2,11 +2,10 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  dispatchKindSources,
-  EVENT_PAGE_SIZE,
-  readDispatchEventHead,
-  readDispatchEventIndex,
-} from "../kinds/dispatch/source.ts";
+  configuredShadowDispatchFallback,
+  type ShadowDispatchFallback,
+} from "../kinds/dispatch/shadow-compat.ts";
+import { dispatchKindSources, dispatchReplaySource } from "../kinds/dispatch/source.ts";
 import {
   type GitHubReviewDelivery,
   registeredKind,
@@ -18,12 +17,12 @@ import {
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { sendFailure } from "./failure-delivery.ts";
-import { deliverFailure, reportParent } from "./failure-report.ts";
+import { deliverFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
 import { readGrantProjectRepositories, stopForConfigError } from "./lifecycle.ts";
-import { requireCurrentLedger } from "./lifecycle-location.ts";
+import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
 import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
@@ -34,7 +33,8 @@ function scopeSource(
   source: Source,
   config: ProxyConfig,
   records: () => readonly ProxyEntry[],
-  claimedGraphAsks: () => Promise<ReadonlySet<string>>
+  claimedGraphAsks: () => Promise<ReadonlySet<string>>,
+  dispatchFallback: ShadowDispatchFallback | undefined
 ): WakeScope | undefined {
   const kind = KINDS.find((candidate) => candidate === source.kind);
   const registration = registeredKind(source.kind);
@@ -42,6 +42,8 @@ function scopeSource(
     ? (project) => effectiveMode(config, records(), kind, project)
     : () => (source.kind === "graph_items" ? config.graph.mode : "off");
   const scope = sourceScopeForMode(config, mode);
+  if (source.kind === "approvals" || source.kind === "questions")
+    scope.dispatchFallback = dispatchFallback;
   if (source.kind === "questions") scope.claimedGraphAsks = claimedGraphAsks;
   if (scope.projects?.length === 0) return undefined;
   const fromEvent = source.fromEvents;
@@ -52,8 +54,9 @@ function scopeSource(
     mode,
     cap: registration?.cap,
     verdictDueMs: typeof due === "function" ? due(config) : due,
-    waiting: () => source.readWaiting(scope),
-    full: () => source.readFull(scope),
+    waiting: (continuation) => source.readWaiting(scope, continuation),
+    full: (continuation) => source.readFull(scope, continuation),
+    fullFromWaiting: source.fullFromWaiting,
     fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
     readGitHubEvent: readGitHubEvent ? (delivery) => readGitHubEvent(scope, delivery) : undefined,
     allowsWork: source.scopeWork?.(scope),
@@ -104,6 +107,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     await stopForConfigError(configPath, error);
     return { stopped: true, error: error.message };
   }
+  await requireReportDestination(config);
   const ledger = openLedger(requireCurrentLedger(config));
   let records = await ledger.readDays();
   const now = new Date();
@@ -113,11 +117,24 @@ export async function wakeCommand(args: string[], configPath?: string) {
     process.env.CLAUDE_CODE_SESSION_ID;
   const active = session ? { config, ledger, now, session } : undefined;
   const claimedGraphAsks = graphClaims(config, registeredKind("graph_items")?.source);
+  let writes: Promise<unknown> = Promise.resolve();
+  const append: WakeRuntime["append"] = (fields, ifLatest) => {
+    if (!session) throw new Error("The owner proxy has no parent session ID");
+    const entry = newEntry({
+      ...JSON.parse(JSON.stringify(fields)),
+      session,
+      actor: fields.actor ?? `agent:${session}`,
+    });
+    const write = writes.then(() => ledger.append(entry, { ifLatest }));
+    writes = write.catch(() => {});
+    return write;
+  };
+  const dispatchFallback = configuredShadowDispatchFallback(config, () => records, append);
   const scopedSources = () =>
     registeredSources().flatMap((source) => {
       if (githubDelivery && (source.kind !== "code_owner_reviews" || !source.readGitHubEvent))
         return [];
-      const scope = scopeSource(source, config, () => records, claimedGraphAsks);
+      const scope = scopeSource(source, config, () => records, claimedGraphAsks, dispatchFallback);
       return scope ? [scope] : [];
     });
   let sources = scopedSources();
@@ -129,7 +146,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     active &&
     !githubDelivery &&
     sources.length > 0 &&
-    lifecycle?.type !== "stop" &&
+    lifecycle?.type === "start" &&
     wakeHooks.some(({ beforeModes }) => beforeModes)
   ) {
     for (const hook of wakeHooks) await hook.beforeModes?.(active);
@@ -139,6 +156,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
   const dispatchActive = sources.some(({ kind }) => DISPATCH_KINDS.some((name) => name === kind));
   const runtime: WakeRuntime = {
     now,
+    clock: () => new Date(),
     config,
     githubDelivery,
     judgeRunning,
@@ -161,26 +179,11 @@ export async function wakeCommand(args: string[], configPath?: string) {
     records,
     sources,
     alwaysAsk: config.always_ask,
-    append(fields, ifLatest) {
-      if (!session) throw new Error("The owner proxy has no parent session ID");
-      const persisted = JSON.parse(JSON.stringify(fields));
-      return ledger.append(
-        newEntry({ ...persisted, session, actor: fields.actor ?? `agent:${session}` }),
-        { ifLatest }
-      );
-    },
+    append,
     session,
-    async report(failure, previous) {
-      const parent = await reportParent(config, ledger);
-      return deliverFailure(config, failure, parent, sendFailure, previous);
-    },
-    dispatch: dispatchActive
-      ? {
-          pageSize: EVENT_PAGE_SIZE,
-          head: () => readDispatchEventHead(config),
-          events: (cursor) => readDispatchEventIndex(config, cursor),
-        }
-      : undefined,
+    report: (failure, previous) =>
+      deliverFailure(config, failure, undefined, sendFailure, previous),
+    dispatch: dispatchActive ? dispatchReplaySource(config, dispatchFallback) : undefined,
   };
   const result = await runWake(runtime);
   if (active && result.wake && !githubDelivery && !result.stopped) {

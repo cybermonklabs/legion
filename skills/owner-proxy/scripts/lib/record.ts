@@ -5,7 +5,7 @@ import { type ProxyEntry, parseEntry } from "./entry.ts";
 import { type Ledger, type LedgerAppendOptions, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
-export function firstVerdict(records: ProxyEntry[], project: ProxyEntry["project"]) {
+function firstVerdict(records: ProxyEntry[], project: ProxyEntry["project"], session: unknown) {
   const boundary = records.findLastIndex(
     (record) =>
       (typeof record.project === "string" && record.project !== project) ||
@@ -13,7 +13,12 @@ export function firstVerdict(records: ProxyEntry[], project: ProxyEntry["project
   );
   return records
     .slice(boundary + 1)
-    .find((record) => record.project === project && record.type === "verdict_before");
+    .findLast(
+      (record) =>
+        record.project === project &&
+        record.type === "verdict_before" &&
+        (record.judge_session ?? record.session) === session
+    );
 }
 
 export function appendVerdict(
@@ -31,7 +36,8 @@ export function appendVerdict(
       record.kind === entry.kind &&
       isDeepStrictEqual(record.revision, entry.revision)
   );
-  const first = firstVerdict(matching, entry.project);
+  const session = entry.judge_session ?? entry.session;
+  const first = firstVerdict(matching, entry.project, session);
   if (
     !first ||
     !entry.verdict_before ||
@@ -43,7 +49,13 @@ export function appendVerdict(
     throw new Error("The final verdict needs its persisted first verdict and hash");
   }
   const latest = matching.at(-1);
-  if (latest?.id !== entry.id && !["judging", "verdict_before"].includes(latest?.type ?? "")) {
+  if (
+    latest?.id !== entry.id &&
+    (!latest ||
+      !["judging", "verdict_before"].includes(latest.type) ||
+      latest.project !== entry.project ||
+      (latest.judge_session ?? latest.session) !== session)
+  ) {
     throw new Error("The item has no current judgement claim for this verdict");
   }
   return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true, validateSnapshot });

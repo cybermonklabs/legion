@@ -66,24 +66,43 @@ async function finishReview(
     const reportAt = new Date(Date.parse(config.changed_at) - 1000).toISOString();
     const ledger = openLedger(ledgerPath);
     const common = { kind, at, session, actor: session };
-    const round = await ledger.append(
-      newEntry({
-        ...common,
-        at: reportAt,
-        type: "round",
-        state: "met",
-        owner_answers: config.shadow_minimum_answers[kind],
-      })
-    );
+    const start = await ledger.append(newEntry({ ...common, kind: "proxy", type: "start" }));
     await ledger.append(
       newEntry({
         ...common,
-        at: reportAt,
-        type: "shadow_report",
-        round_id: round.id,
-        answered_at: reportAt,
+        kind: "proxy",
+        type: "grant_status",
+        start_id: start.id,
+        config_at: config.changed_at,
+        write_holds: {},
       })
     );
+    for (const project of ["FIRST", "SECOND"]) {
+      const report = `dispatch://EXAMPLE/artifact/${project.toLowerCase()}-report`;
+      const round = await ledger.append(
+        newEntry({
+          ...common,
+          project,
+          at: reportAt,
+          type: "round",
+          measurement: "shadow",
+          state: "met",
+          report,
+          owner_answers: config.shadow_minimum_answers[kind],
+        })
+      );
+      await ledger.append(
+        newEntry({
+          ...common,
+          project,
+          at: reportAt,
+          type: "shadow_report",
+          round_id: round.id,
+          report,
+          answered_at: reportAt,
+        })
+      );
+    }
     if (otherMode === "decide") {
       const oldSession = randomUUID();
       const old = {

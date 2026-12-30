@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
+import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   readLedgerLocation,
@@ -22,7 +23,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
   const to = join(dir, "new.md");
-  const config = (report = true) =>
+  const config = (report = false) =>
     writeFileSync(
       path,
       JSON.stringify({
@@ -68,7 +69,13 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
     }
     async function invoke(command: string) {
       const child = Bun.spawn([process.execPath, cli, command, "--config", path], {
-        env: { ...process.env, OMP_SESSION_ID: session, DISPATCH_URL: "http://127.0.0.1:1" },
+        env: {
+          ...process.env,
+          OMP_SESSION_ID: session,
+          DISPATCH_URL: "http://127.0.0.1:1",
+          OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
+          XDG_STATE_HOME: dir,
+        },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -156,13 +163,13 @@ test("refuses cutover while a writer holds the selection lock and keeps the acti
   }
 }, 30_000);
 
-test("requires a report destination and refuses a conflicting target before moving the pointer", async () => {
+test("refuses an unchecked report destination and preserves a conflicting target", async () => {
   const rig = await fixture();
   try {
-    rig.config(false);
+    rig.config(true);
     expect(await rig.invoke("switch-ledger")).toMatchObject({
       code: 1,
-      answer: { error: expect.stringContaining("report_to") },
+      answer: { error: expect.stringContaining(reportTo) },
     });
     rig.config();
     const unrelated = await rig.target.append(
@@ -253,7 +260,7 @@ test.each(["current", "retired", "historical"] as const)(
         join(packetDir, "facts.json"),
         JSON.stringify({
           item: principles === "historical" ? { ...work, evidence_at: at } : work,
-          facts: { evidence: [] },
+          facts: { subject: DISPATCH_QUESTION_SUBJECT, evidence: [] },
           withheld: [],
         })
       );
@@ -273,7 +280,10 @@ test.each(["current", "retired", "historical"] as const)(
 import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
-  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: ${JSON.stringify(revised)} }] } }));
+  const text = process.argv.includes("--no-tools")
+    ? ${JSON.stringify(JSON.stringify({ span: argument, supported: true, novel: true, explains_revision: true }))}
+    : ${JSON.stringify(revised)};
+  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
   console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
 }`,
         { mode: 0o700 }
@@ -293,11 +303,23 @@ for await (const line of createInterface({ input: process.stdin })) {
         );
       const { changed_at } = loadConfig(rig.path);
       const configuredAt = Date.parse(changed_at);
+      await rig.target.append(
+        newEntry({
+          type: "round",
+          kind: "questions",
+          measurement: "historical",
+          session,
+          actor: session,
+          state: "met",
+          at: new Date(configuredAt - 3000).toISOString(),
+        })
+      );
       const round = await rig.target.append(
         newEntry({
           type: "round",
           kind: "questions",
-          project: work.project,
+          measurement: "shadow",
+          report: "dispatch://EXAMPLE-1/artifact/question-measurement",
           session,
           actor: session,
           state: "met",
@@ -310,10 +332,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         newEntry({
           type: "shadow_report",
           kind: "questions",
-          project: work.project,
           session,
           actor: session,
           round_id: round.id,
+          report: "dispatch://EXAMPLE-1/artifact/question-measurement",
           answered_at: answeredAt,
           at: answeredAt,
         })
@@ -368,9 +390,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         },
       ]);
       expect(await Bun.file(join(directory, "omp.jsonl")).exists()).toBe(principles !== "retired");
+      expect(await Bun.file(join(directory, "fact-verification", "omp.jsonl")).exists()).toBe(
+        principles !== "retired"
+      );
     } finally {
       rmSync(rig.dir, { recursive: true, force: true });
     }
   },
-  30_000
+  90_000
 );

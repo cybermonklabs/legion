@@ -15,6 +15,8 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import type { ReportConfig } from "./failure-report.ts";
 import { asObject, field } from "./json.ts";
+import { assertReportDestination } from "./report-destination.ts";
+import { appendRunReport } from "./run-report-file.ts";
 
 function locationPath(configPath?: string): string {
   const config =
@@ -27,9 +29,19 @@ export function ledgerRef(ref: string): string {
   return ref.startsWith("dispatch://") ? ref : resolve(ref);
 }
 
-export function requireReportDestination(config: ProxyConfig): void {
-  if (!config.ledger.startsWith("dispatch://") && !config.report_to && !config.report_project)
-    throw new Error("A file ledger needs report_to or report_project for off-machine notices");
+export async function requireReportDestination(config: ProxyConfig): Promise<void> {
+  try {
+    assertReportDestination(config);
+  } catch (error) {
+    await appendRunReport({
+      type: "destination_refused",
+      owner: config.owner.github,
+      destination: config.report_to ?? config.report_project,
+      at: new Date().toISOString(),
+      error: String(error),
+    });
+    throw error;
+  }
 }
 
 export function requireCurrentLedger(config: ProxyConfig): string {

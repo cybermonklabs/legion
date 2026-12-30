@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import "../kinds/follow/entry-types.ts";
 import {
@@ -47,6 +48,10 @@ export interface Ledger {
 
 export class LedgerConflictError extends Error {
   override name = "LedgerConflictError";
+}
+
+export function normalizeLedgerRef(ref: string): string {
+  return ref.startsWith("dispatch://") ? ref : resolve(ref);
 }
 
 function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string): ProxyEntry[] {
@@ -124,8 +129,10 @@ export function createLedger(backend: LedgerBackend): Ledger {
 
   async function append(input: ProxyEntry, options?: LedgerAppendOptions) {
     const entry = parseEntry(input);
-    const history = entry.item ? await readDays() : [];
-    const first = history.find((record) => sameItem(record, entry));
+    const first =
+      entry.item && entry.arrived == null
+        ? (await readDays()).find((record) => sameItem(record, entry))
+        : undefined;
     const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
     for (let attempt = 0; attempt < 5; attempt++) {
       const snapshot = await backend.read(day);
