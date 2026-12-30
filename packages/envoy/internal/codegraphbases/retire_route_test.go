@@ -604,6 +604,179 @@ func TestRetirementRouteSandboxUnknownIsUnknown(t *testing.T) {
 	}
 }
 
+func retirementRouteSavedCheckpoint(t *testing.T, c Consumer, checkout string) *retirementCheckpoint {
+	t.Helper()
+	record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record.VerificationCheckpoint
+}
+
+func retirementRouteSavedFirstPass(t *testing.T, saved *retirementCheckpoint, phase, cursor string) {
+	t.Helper()
+	if saved == nil || saved.Phase != phase || saved.Cursor != cursor || saved.First == nil ||
+		len(saved.First.Records) != 1 || string(saved.First.Records[0]) != retirementRouteRecord ||
+		!slices.Equal(saved.First.SandboxOnly, []string{"linked/outside.go"}) ||
+		saved.First.Publication == nil || saved.First.Publication.OverlayRevision != 7 {
+		t.Fatalf("saved checkpoint = %+v, want phase %q at cursor %q with the native first pass", saved, phase, cursor)
+	}
+}
+
+func TestRetirementRouteResumesTheInSandboxReaderAtItsCheckpoint(t *testing.T) {
+	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	c, checkout, index, evidence, native := retirementRouteWithNative(t, "pending",
+		publication+`,"verificationCheckpoint":{"cursor":"sandbox-c1","checkedFiles":1,"reason":"time-cap"}`, nil)
+	retirementRouteRetire(t, c, checkout)
+	assertLegacyIndex(t, index, true)
+	retirementRouteSavedFirstPass(t, retirementRouteSavedCheckpoint(t, c, checkout), "sandbox", "sandbox-c1")
+	if len(native.requests) != 1 || native.requests[0].FinalPass {
+		t.Fatalf("native requests before the resume = %+v, want one first pass", native.requests)
+	}
+
+	t.Setenv("ROUTE_CHECK", "match")
+	t.Setenv("ROUTE_EXTRA", publication)
+	retirementRouteRetire(t, c, checkout)
+	if len(native.requests) != 2 {
+		t.Fatalf("native requests = %+v, want the first pass and one final pass, no second first pass", native.requests)
+	}
+	final := native.requests[1]
+	if final.Route != "native-runc" || !final.FinalPass || final.Cursor != "" || len(final.Records) != 1 ||
+		string(final.Records[0]) != retirementRouteRecord || final.Publication == nil || final.Publication.OverlayRevision != 7 {
+		t.Fatalf("native final pass after the resume = %+v, want the saved records and publication", final)
+	}
+	requests := retirementRouteRequests(t, evidence)
+	if len(requests) != 2 || requests[0].Cursor != "" || requests[1].Cursor != "sandbox-c1" || requests[1].Route != "sandbox" ||
+		!slices.Equal(requests[1].Paths, []string{"linked/outside.go"}) || requests[1].FinalPass {
+		t.Fatalf("in-sandbox requests = %+v, want the second to resume at cursor sandbox-c1 over linked/outside.go", requests)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}
+
+func TestRetirementRouteResumesTheNativeFinalPassAtItsCheckpoint(t *testing.T) {
+	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	c, checkout, index, evidence, native := retirementRouteWithNative(t, "match", publication, func(_, final *retirementStatus) {
+		final.ContentCheck = "pending"
+		final.VerificationCheckpoint = &retirementCheckpoint{Cursor: "final-c1", CheckedFiles: 1, Reason: "time-cap"}
+	})
+	retirementRouteRetire(t, c, checkout)
+	assertLegacyIndex(t, index, true)
+	retirementRouteSavedFirstPass(t, retirementRouteSavedCheckpoint(t, c, checkout), "native-final", "final-c1")
+
+	native.mu.Lock()
+	native.final.ContentCheck = "match"
+	native.final.VerificationCheckpoint = nil
+	native.mu.Unlock()
+	retirementRouteRetire(t, c, checkout)
+	if len(native.requests) != 3 || native.requests[0].FinalPass || !native.requests[1].FinalPass {
+		t.Fatalf("native requests = %+v, want a first pass, a capped final pass and one resumed final pass", native.requests)
+	}
+	resumed := native.requests[2]
+	if resumed.Route != "native-runc" || !resumed.FinalPass || resumed.Cursor != "final-c1" || len(resumed.Records) != 1 ||
+		string(resumed.Records[0]) != retirementRouteRecord || resumed.Publication == nil || resumed.Publication.OverlayRevision != 7 {
+		t.Fatalf("resumed native final pass = %+v, want cursor final-c1 with the saved records and publication", resumed)
+	}
+	if requests := retirementRouteRequests(t, evidence); len(requests) != 1 {
+		t.Fatalf("in-sandbox requests = %+v, want none after the native final pass resumed", requests)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}
+
+func TestRetirementRouteStartsAgainWhenTheSavedFirstPassIsStale(t *testing.T) {
+	first := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	next := retirementRoutePublicationJSON(t, retirementRoutePublication(8, retirementRouteScope))
+	for _, tc := range []struct {
+		name, check, extra, phase, cursor string
+		capFinal                          bool
+		wantSandbox                       []string
+	}{
+		{name: "in-sandbox", check: "pending", extra: first + `,"verificationCheckpoint":{"cursor":"sandbox-c1","checkedFiles":1,"reason":"time-cap"}`,
+			phase: "sandbox", cursor: "sandbox-c1", wantSandbox: []string{"", "sandbox-c1", ""}},
+		{name: "native-final", check: "match", extra: first, phase: "native-final", cursor: "final-c1", capFinal: true,
+			wantSandbox: []string{"", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, evidence, native := retirementRouteWithNative(t, tc.check, tc.extra, func(_, final *retirementStatus) {
+				if tc.capFinal {
+					final.ContentCheck = "pending"
+					final.VerificationCheckpoint = &retirementCheckpoint{Cursor: "final-c1", CheckedFiles: 1, Reason: "time-cap"}
+				}
+			})
+			retirementRouteRetire(t, c, checkout)
+			retirementRouteSavedFirstPass(t, retirementRouteSavedCheckpoint(t, c, checkout), tc.phase, tc.cursor)
+
+			native.mu.Lock()
+			native.first.Publication = retirementRoutePublication(8, retirementRouteScope)
+			native.final = retirementStatus{IndexPath: index, Mode: "shared", State: "ready", ContentCheck: "match",
+				Publication: retirementRoutePublication(8, retirementRouteScope)}
+			native.mu.Unlock()
+			t.Setenv("ROUTE_CHECK", "match")
+			t.Setenv("ROUTE_EXTRA", next)
+			retirementRouteRetire(t, c, checkout)
+
+			var kinds []string
+			for _, request := range native.requests {
+				kind := "first"
+				if request.FinalPass {
+					kind = "final:" + request.Cursor
+				}
+				kinds = append(kinds, kind)
+			}
+			wantNative := []string{"first", "first", "final:"}
+			if tc.capFinal {
+				wantNative = []string{"first", "final:", "final:final-c1", "first", "final:"}
+			}
+			if !slices.Equal(kinds, wantNative) {
+				t.Fatalf("native requests = %q, want %q", kinds, wantNative)
+			}
+			last := native.requests[len(native.requests)-1]
+			if last.Publication == nil || last.Publication.OverlayRevision != 8 {
+				t.Fatalf("final pass after the fresh first pass = %+v, want publication revision 8", last)
+			}
+			var cursors []string
+			for _, request := range retirementRouteRequests(t, evidence) {
+				cursors = append(cursors, request.Cursor)
+			}
+			if !slices.Equal(cursors, tc.wantSandbox) {
+				t.Fatalf("in-sandbox cursors = %q, want %q", cursors, tc.wantSandbox)
+			}
+			assertLegacyIndex(t, index, false)
+			lifecycleExists(t, retirePendingFile(c, checkout), false)
+		})
+	}
+}
+
+func TestRetirementRouteRefusesAReaderCheckpointThatNamesAPhase(t *testing.T) {
+	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+	for _, tc := range []struct {
+		name, checkpoint string
+		combined         bool
+	}{
+		{name: "in-sandbox-phase", checkpoint: `{"cursor":"c1","checkedFiles":1,"reason":"time-cap","phase":"native-final"}`, combined: true},
+		{name: "in-sandbox-first-pass", checkpoint: `{"cursor":"c1","checkedFiles":1,"reason":"time-cap","first":{"indexPath":"x"}}`, combined: true},
+		{name: "single-reader-phase", checkpoint: `{"cursor":"c1","checkedFiles":1,"reason":"time-cap","phase":"sandbox"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := publication + `,"verificationCheckpoint":` + tc.checkpoint
+			var c Consumer
+			var checkout, index, evidence string
+			native := &retirementRouteNative{}
+			if tc.combined {
+				c, checkout, index, evidence, native = retirementRouteWithNative(t, "pending", extra, nil)
+			} else {
+				c, checkout, index, evidence = retirementRouteFixture(t, "pending", extra)
+			}
+			retirementRouteRetire(t, c, checkout)
+			retirementRouteKept(t, c, checkout, index, evidence, native, "contract fault")
+			if saved := retirementRouteSavedCheckpoint(t, c, checkout); saved != nil {
+				t.Fatalf("a reader checkpoint that names a phase was saved: %+v", saved)
+			}
+		})
+	}
+}
+
 // Ruling 189 item 4: each final pass comes after the last group of both readers.
 // A native first-pass reply that names sandbox-only paths with a terminal
 // verdict ran its final pass before the in-sandbox reader read anything.
