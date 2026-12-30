@@ -1,7 +1,10 @@
 // Package mailrules decides session-mail changes from facts supplied by its caller.
 package mailrules
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 const (
 	openGapsMax    = 32
@@ -10,6 +13,7 @@ const (
 )
 
 // Gap describes a loss under a caller-supplied fresh 32-digit lowercase hexadecimal ID.
+// Reason is the word of the gap entry from which the gap was made, and empty for every other gap.
 type Gap struct {
 	ID        string
 	Kind      string
@@ -19,6 +23,7 @@ type Gap struct {
 	Since     int64
 	To        string
 	OpenStart bool
+	Reason    string
 }
 
 // GapReceipt names a saved gap; Session is a routing hint, not a matching condition.
@@ -147,6 +152,7 @@ func joinLostGaps(older, newer Gap, id string) Gap {
 	newer.Since = min(older.Since, newer.Since)
 	newer.LastLost = max(older.LastLost, newer.LastLost)
 	newer.OpenStart = older.OpenStart || newer.OpenStart
+	newer.Reason = cmp.Or(newer.Reason, older.Reason)
 	return newer
 }
 

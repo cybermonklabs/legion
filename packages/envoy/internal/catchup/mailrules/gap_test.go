@@ -163,6 +163,22 @@ func TestAJoinedGapKeepsEitherOpenStartAndItsKnownLostNumber(t *testing.T) {
 	}
 }
 
+func TestAJoinedGapKeepsTheNewestReasonThatOneOfThemHas(t *testing.T) {
+	for _, tc := range []struct{ older, newer, want string }{
+		{"stood_still", "row_lost", "row_lost"},
+		{"stood_still", "", "stood_still"},
+		{"", "row_lost", "row_lost"},
+		{"", "", ""},
+	} {
+		older := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100, Reason: tc.older}
+		newer := Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m", Since: 200, Reason: tc.newer}
+		got := AddListBaseGap([]Gap{older}, newer, gapThree)
+		if !got.Write || len(got.Gaps) != 1 || got.Gaps[0].ID != gapThree || got.Gaps[0].Reason != tc.want {
+			t.Errorf("%q joined with %q: got %+v, want the reason %q", tc.older, tc.newer, got, tc.want)
+		}
+	}
+}
+
 func TestPersistedLossEvidencePreventsAnotherGapAfterRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
