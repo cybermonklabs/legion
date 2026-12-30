@@ -389,7 +389,12 @@ type settledAttempt struct {
 func (s *server) settleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if !in.updateAttempt {
+			return nil
+		}
+		return s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvent())
+	})
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -399,9 +404,6 @@ func (s *server) settleRelayIntent(
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
-		if err := s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvent()); err != nil {
-			return model.IntentOutcome{}, err
-		}
 		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in); err != nil {
 			return model.IntentOutcome{}, err
 		}
