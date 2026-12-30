@@ -1433,7 +1433,7 @@ test.each([
         box.compareDocumentPosition(passedTo as Node) & Node.DOCUMENT_POSITION_PRECEDING
       ).toBeGreaterThan(0);
       await view.user.tab();
-      expect(save).toHaveFocus();
+      expect(view.q.getByRole("button", { name: "Cancel" })).toHaveFocus();
     } finally {
       await view.finish();
     }
