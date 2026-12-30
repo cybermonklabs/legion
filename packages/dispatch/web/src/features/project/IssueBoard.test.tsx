@@ -1958,6 +1958,54 @@ test.each(lanePicks)(
   }
 );
 
+test.each([
+  ["the reader's own pick lands", "3"],
+  ["another person changes it", ""],
+])(
+  "with lanes on, a card that leaves its lane under its open priority list, as %s, takes the focus to its own Priority trigger in the lane it ends in",
+  async (_how, pick) => {
+    const user = userEvent.setup();
+    const save = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+    const list = [ownP0];
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      list,
+      "/projects/CORE",
+      true
+    );
+    try {
+      const before = await screen.findByRole("region", { name: "P0 lane" });
+      const trigger = within(before).getByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+      act(() => trigger.focus());
+      await user.keyboard("{Enter}");
+      if (pick !== "") await user.keyboard(`${pick}{Enter}`);
+      const box = screen.getByRole("combobox", { name: "Search priorities" });
+      expect(box).toHaveFocus();
+      const moved = { ...ownP0, last_seq: 2, priority: 3, resolved_priority: 3 } as const;
+      listIssues.mockResolvedValue([moved]);
+      await act(async () => {
+        if (pick === "") await queryClient.invalidateQueries();
+        else save.resolve({ ...patched, ...moved });
+      });
+      const after = await screen.findByRole("region", { name: "P3 lane" });
+      const landed = await within(after).findByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+      expect(trigger).not.toBeInTheDocument();
+      await waitFor(() => expect(landed, `Focus was ${boardFocus()}`).toHaveFocus());
+      expect(landed).toHaveAttribute("aria-expanded", "false");
+      expect(patchIssue).toHaveBeenCalledTimes(pick === "" ? 0 : 1);
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
 test("a resolved-priority event moves the board card to P1 with its source and sends no write", async () => {
   const patchIssue = answerIssuePatches();
   const list = [priorityChild];
