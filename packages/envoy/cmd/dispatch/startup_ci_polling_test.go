@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			leases:              leases,
 			boot:                boot,
 			serving:             make(chan struct{}),
+			log:                 &switchedLines{direct: os.Stderr},
 		}
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
@@ -220,6 +222,7 @@ func startLegacyReconcileForTest(t *testing.T, database *store.Store, apiBase st
 			VerdictAppID:            ciReconcileVerdictApp,
 		},
 		wakes: startupWakes{ciReconcile: wake},
+		log:   &switchedLines{direct: os.Stderr},
 	}
 	startLegacyPollingForTest(t, s)
 	waitForIdleLegacyReconcile(t, database, time.Unix(0, 0))

@@ -2,8 +2,10 @@
 title: Legacy CI reconcile
 ---
 
-In legacy serving, Dispatch uses its first leased pass to check known pull request heads at startup. Once a pass lists the heads successfully, Dispatch checks again on PostgreSQL reconnects, head changes, record expiry, and retry deadlines.
-The verify loop answers the webhook listener's requests for CI evidence. With `ENVOY_CI_VERIFY` off, a head that other webhooks recorded can settle without a run that GitHub never delivered.
+In legacy serving, Dispatch uses its first leased pass to check known pull request heads at startup.
+Once a pass lists the heads successfully, Dispatch checks again on PostgreSQL reconnects, head changes, record expiry, and retry deadlines.
+The verify loop answers the webhook listener's requests for CI evidence.
+With `ENVOY_CI_VERIFY` off, a head that other webhooks recorded can settle without a run that GitHub never delivered.
 
 - **A stopped head that is current again.**
   Dispatch's stored pull request row does not prove that a commit is still the pull request's head, because the row can lag GitHub.
@@ -99,11 +101,13 @@ The verify loop answers the webhook listener's requests for CI evidence. With `E
   A head's own listings need no such request, because growth changes the page's `total_count` or its newest-first body.
   The read of a pull request that a verify stop rests on is never conditional (`githubapp.Unconditional`), so each is GitHub's whole answer of that moment.
 
-- A stale or unavailable listener mark leaves stamped heads alone until a new read is requested or their records are due. The pass still reads known heads that have no current stamp.
+- A stale or unavailable listener mark leaves stamped heads alone until a new read is requested or their records are due.
+  The pass still reads known heads that have no current stamp.
   A failed GitHub head read or a failed workflow listing for a requested whole read records a retry deadline for that head version in PostgreSQL, so a successor waits for the same deadline.
   A new head version clears that retry state.
   CI record expiry is handled at the record's deadline.
-  If the NATS stream leader cannot read some records, the pass logs a warning and sets `marks_read` to `false`. It still uses the marks it read.
+  If the NATS stream leader cannot read some records, the pass logs a warning and sets `marks_read` to `false`.
+  It still uses the marks it read.
 
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.
   Otherwise nats.go can create the consumer of a stalled read again before the watcher retires it, and a consumer that delivered nothing starts again at the stream's first sequence.
@@ -145,6 +149,7 @@ The verify loop answers the webhook listener's requests for CI evidence. With `E
 - A pass also records in that row what it owed before it read any head: the event time of the oldest pull request head that still needed a CI read, and the number of such heads with no event time.
   That read has no limit, so the pass's bounded selection cannot hide the oldest head.
   `owed_read_at` stays null where a rate limit, an unbound CI record writer or a failed read prevented the measurement, so that such a pass never reads as one that owed nothing.
-  The pass log includes the owed-head read window and the number of heads enumerated. It reports `owed_status=UNKNOWN` when the scan enumerates zero heads or could not read them.
+  The pass log includes the owed-head read window and the number of heads enumerated.
+  It reports `owed_status=UNKNOWN` when the scan enumerates zero heads or could not read them.
   While the legacy readers answer, `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads` come from the newest row that has it.
   [Missing and stale samples](/legion/dispatch/server/metrics/#missing-and-stale-samples) says when each has no sample.

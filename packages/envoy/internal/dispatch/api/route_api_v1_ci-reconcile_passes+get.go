@@ -4,13 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/ci-reconcile/passes",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/ci-reconcile/passes",
+	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:      core.SightUntilPrivateForAPI,
+	OwnerRules: []store.OwnerRule{store.OwnerReadsCIReconcilePasses},
 	Description: "The CI reconcile passes of the last 24 hours, newest first. " +
 		"Each row has id, instance, started_at, ended_at, state, and counts. instance is the " +
 		"server_processes ID of the process that ran the pass. Pass rows stay for 48 hours, even after that " +
