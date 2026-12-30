@@ -394,7 +394,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				t.Fatal(err)
 			}
 			requireReading(t, "record_gaps_tails.sql", in, span{kind: "unproven_tail", replica: recordsReplica, lifetime: lifetime,
-				from: recordTime(t, firstRecords[at], "time"), to: restartStart})
+				from: recordTime(t, firstRecords[at], "time"), to: restartStart.Add(time.Second)})
 		})
 	})
 

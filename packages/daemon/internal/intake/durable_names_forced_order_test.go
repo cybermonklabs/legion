@@ -163,7 +163,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		cutover(t, pool, consumernames.CutoverDone)
 	}
 	spec := specFor(js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	current := func(pool *pgxpool.Pool) string {
 		if fresh {
 			return currentName(t, pool, wake)
@@ -477,7 +477,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	cutover(t, pool, consumernames.CutoverDone)
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	calls := watchConsumerCalls(t, js.Conn())
 	createPrefix := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + wake + "~"
 

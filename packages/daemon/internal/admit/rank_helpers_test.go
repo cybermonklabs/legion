@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 	t.Helper()
 	pool = testpg.ForProject(pool)
 	applied, through := asTheDaemon(t, ctx, pool, id, fact, handlers)
-	result, err := intake.ApplyFact(ctx, pool, source, id, applied, through...)
+	result, err := intake.ApplyFact(ctx, pool, source, id, applied, append(slices.Clone(through), &lateAdmission{t: t})...)
 	if err == nil && !pg.CommitScoped(ctx) {
 		for _, h := range handlers {
 			if a, ok := h.(*Admission); ok {
@@ -41,7 +42,7 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 	t.Helper()
 	pool = testpg.ForProject(pool)
 	applied, through := asTheDaemon(t, context.Background(), pool, id, fact, handlers)
-	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, through...); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), pool, source, id, applied, append(slices.Clone(through), &lateAdmission{t: t})...); err != nil {
 		t.Fatalf("apply %s/%s: %v", source, id, err)
 	}
 }

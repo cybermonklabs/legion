@@ -13,7 +13,7 @@ import (
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
 // sweep that succeeds after one that failed, followed by sweep=<the sweep's name in sweeps>. One
-// message names the recovery of all nine sweeps, the sweep field saying which, so one text finds
+// message names the recovery of each sweep, the sweep field saying which, so one text finds
 // every recovery in the log. No broker metric counts a sweep or its outcome, and no alert this
 // repository describes reads these lines: a sweep's failures and recoveries are read in the log.
 //
@@ -23,7 +23,7 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the nine sweeps Tick runs, in Tick's order: an index into sweeps and into
+// sweep is one of the sweeps Tick runs, in Tick's order: an index into sweeps and into
 // Sweeper.failing.
 type sweep int
 
@@ -36,6 +36,7 @@ const (
 	sweepRetireIssuerKeys
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
+	sweepExpiredGoogleTokens
 	sweepOwedWakes
 )
 
@@ -50,6 +51,7 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepRetireIssuerKeys:       {"retire-issuer-keys", "broker sweeper: retire unused issuer keys"},
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
+	sweepExpiredGoogleTokens:    {"expired-google-tokens", "broker sweeper: delete expired Google service account token records"},
 	sweepOwedWakes:              {"owed-wakes", "broker sweeper: send the wakes that sessions are owed"},
 }
 
@@ -60,9 +62,9 @@ var sweeps = [...]struct{ name, failed string }{
 // BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
 // policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
 // deletes spent OAuth state (oauthstore.Store.Sweep), retires unused issuer keys
-// (oauthstore.Store.RetireIssuerKeys), deletes expired browser sessions, and
-// deletes the airlock placeholders of grants that have ended, and sends each session the wake it is
-// owed for a request that expired or was denied so (Machine.Wakes) — all
+// (oauthstore.Store.RetireIssuerKeys), deletes expired browser sessions, airlock placeholders
+// of ended grants, and expired Google service account token records, and sends each session the
+// wake it is owed for a request that expired or was denied so (Machine.Wakes), all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
 // first sweep after an outage never ends it for that: the broker's serving clock
@@ -98,8 +100,9 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then unused issuer keys, then expired browser sessions, then the airlock
-// placeholders of grants that have ended, then the wakes that sessions are owed, last since a hub or
-// a listener that does not answer holds that sweep for its whole bound. Each
+// placeholders of ended grants, then expired Google service account token records, then the wakes
+// that sessions are owed, last since a hub or a listener that does not answer holds that sweep for
+// its whole bound. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -138,6 +141,11 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
+	_, err = s.Machine.Store.Pool.Exec(ctx, `delete from google_account_live_tokens where account in (
+			select account from google_account_live_tokens
+			where expires_at <= statement_timestamp()
+			for update skip locked)`)
+	s.settle(ctx, sweepExpiredGoogleTokens, err)
 	if s.Machine.Wakes != nil {
 		s.settle(ctx, sweepOwedWakes, s.Machine.Wakes.SendOwed(ctx, now))
 	}

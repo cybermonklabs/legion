@@ -518,13 +518,13 @@ func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start
 }
 
 func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
-	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n\n" +
+	const src = "package model\n\n// The codes.\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n\n" +
 		"\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"
 	splitsAndJoins(t, "a.go A\nb.go C\n", src, []record{
-		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n"},
+		{"pkg/model/a.go", "package model\n\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n)\n"},
 		{"pkg/model/b.go", "package model\n\nvar (\n\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"},
 		{shared, "package model\n\n// The codes.\nvar (\n//carry:part a.go\n\n//carry:part b.go\n)\n"},
-	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 8}})
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 10}})
 }
 
 func TestARunEndsAtItsBlock(t *testing.T) {
@@ -569,6 +569,15 @@ func TestDoclessWholeConstKeepsIota(t *testing.T) {
 		{"pkg/model/b.go", "package model\n\nconst (\n\tB = 2\n)\n"},
 		{shared, "package model\n\nconst (\n//carry:part a.go\n//carry:part b.go\n)\n\nconst (\n//carry:part a.go\n)\n"},
 	}, []start{{"pkg/model/a.go", 4}, {"pkg/model/a.go", 9}, {"pkg/model/b.go", 5}})
+}
+
+func TestAnEmptyBlockBesideACutRun(t *testing.T) {
+	const src = "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n\nvar ()\n\n// F is f.\nfunc F() {}\n"
+	splitsAndJoins(t, "a.go A\nb.go B\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n\nvar ()\n\n// F is f.\nfunc F() {}\n"},
+		{shared, "package model\n\nvar (\n//carry:part a.go\n//carry:part b.go\n)\n\n//carry:part b.go\n"},
+	}, []start{{"pkg/model/a.go", 4}, {"pkg/model/b.go", 5}, {"pkg/model/b.go", 8}})
 }
 
 func TestDoclessWholeBlockTakesItsImports(t *testing.T) {
@@ -767,6 +776,10 @@ func TestSplitRefuses(t *testing.T) {
 		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use", src: namedEmbed,
 			table: "v.go Files\n- Version",
 			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
+		{name: "a //go:embed line apart from its variable", src: "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\n\n// Version is the version file's text.\nvar Version string\n", table: "v.go Version",
+			says: []string{"pkg/model/model.go:7: a //go:embed directive with no variable right below it"}},
+		{name: "a blank line that go/format adds to the skeleton", src: "package model\n\n// The codes.\nvar (\n\tA = 1\n//line codes.y:1\n\n\tB = 2\n)\n", table: "- A\nb.go B",
+			says: []string{"pkg/model/model.go: go/format adds or drops a blank line at line 6 of the file it would write at pkg/model/model.go"}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",
 			says: []string{`pkg/model/model.go: the import declaration is not the canonical one (-local "example.com/m"): line 4 holds "\t\"os\"", and the canonical form holds "\t\"fmt\"" there`}},
 		{name: "an import with no parentheses", src: "package model\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint()\n", table: "a.go A",
