@@ -3420,7 +3420,7 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
 	if err := roleframe.DecodeEnvelope(data, item); err != nil {
-		return contracts.DecodeFault(err)
+		return err
 	}
 	if err := contracts.ValidateWire(data); err != nil {
 		return err

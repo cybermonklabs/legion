@@ -188,7 +188,7 @@ func (cfg listenerDeliveryHandlerConfig) reportSourceRefusal(path, session, role
 	}
 	attrs := []slog.Attr{
 		slog.String("session_id", session), slog.String("role", role), slog.String("subject", subject),
-		slog.String("source", judged.source), slog.String("source_session", noticeField(judged.sender)), slog.String("publication_id", publication),
+		slog.String("source", noticeField(judged.source)), slog.String("source_session", noticeField(judged.sender)), slog.String("publication_id", publication),
 		slog.String("event_id", judged.event), slog.String("reason", judged.reason), slog.String("path", path),
 	}
 	cfg.logger.LogEvent(slog.LevelInfo, sourceRefusedLine, attrs...)
