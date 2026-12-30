@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 12
+const RendererVersion = 14
 
 type renderer struct {
 	b                                  bytes.Buffer
@@ -761,6 +761,9 @@ func titleSuffix(title string, escapePipes bool) string {
 			}
 		case char == '\r':
 			written.WriteString("&#13;")
+			continue
+		case char == '\n':
+			written.WriteString("&#10;")
 			continue
 		}
 		written.WriteByte(char)
