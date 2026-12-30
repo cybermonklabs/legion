@@ -159,6 +159,10 @@ type Service struct {
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
 	issueSettleBudget           time.Duration
+	settlementLimits            settlementLimits
+	settlementSlots             *settlementSlots
+	accepting                   context.Context
+	endAccepting                context.CancelFunc
 	leaveOwedOnStop             bool
 	clock                       clock.Clock
 	excerptClock                clock.Clock
@@ -224,6 +228,7 @@ type Service struct {
 	beforeParkedAppend          func(room string)
 	awaitingParkedAppends       func()
 	whileComputing              func()
+	awaitingSettlement          func(room string)
 	settlementWoke              func(room string)
 	admissionRendered           func(room string)
 	afterSocketIssueRead        func(room string)
@@ -357,7 +362,7 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 			exists (select 1 from artifact_retirements r where r.artifact_id = $2)
 		from issues where key = $1
 	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed, &owner.Retired); err != nil {
-		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
+		return owner, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
 	ledger.holdOwner(artifactID, owner, open)
 	return owner, open, nil
@@ -667,6 +672,8 @@ func New(deps Deps) *Service {
 		excerptClock:      deps.Clock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
 		issueSettleBudget: cmp.Or(deps.IssueSettleBudget, issueSettleBudget),
+		settlementLimits:  defaultSettlementLimits,
+		settlementSlots:   newSettlementSlots(settlementSlotCount),
 		leaveOwedOnStop:   deps.ShutdownLeavesOwedSettlements,
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
@@ -681,6 +688,7 @@ func New(deps Deps) *Service {
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
+	service.accepting, service.endAccepting = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
@@ -1096,6 +1104,9 @@ func (s *Service) scheduleSettle(room string) {
 }
 
 func (s *Service) scheduleSettleLocked(room string, state *roomState) {
+	if state.unsettledSince.IsZero() {
+		state.unsettledSince = s.clock.Now()
+	}
 	s.scheduleSettleAfterLocked(room, state, s.settle)
 }
 
@@ -1111,14 +1122,22 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	if !admitted {
 		return
 	}
-	state.roomGeneration = s.nextRoomGeneration()
+	state.raiseByEditLocked(s.nextRoomGeneration())
 	generation := state.roomGeneration
 	s.stopSettleTimer(state.settle)
 	timerID := s.nextSettleTimer.Add(1)
 	s.registerSettleTimer(timerID)
 	owner, record := weak.Make(s), weak.Make(state)
-	state.settleDue.arm(s.clock, delay)
-	timer := s.clock.AfterFunc(delay, func() {
+	now := s.clock.Now()
+	due := now.Add(delay)
+	if latest, limited := s.latestDueLocked(state); limited && latest.Before(due) {
+		due = latest
+	}
+	if due.Before(state.settleNotBefore) {
+		due = state.settleNotBefore
+	}
+	state.settleDue.arm(s.clock, due.Sub(now))
+	timer := s.clock.AfterFunc(due.Sub(now), func() {
 		s := owner.Value()
 		if s == nil {
 			return
@@ -1280,6 +1299,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	} else {
 		s.log().Error("dispatch: settle document", "room", room, "error", LoggedError(err))
 	}
+	state.unsettledSince = time.Time{}
 	if state.roomGeneration != generation {
 		return
 	}
@@ -1419,12 +1439,24 @@ const (
 	settleRefusedInShutdown
 	settleRoomFailed
 	settleReloaded
+	settleStopped
+	settleLater
 )
+
+func (next settleNext) runsAgainUnsettled() bool {
+	switch next {
+	case settleStopped, settleLater, settleOutOfBudget, settleRefusedInShutdown:
+		return true
+	default:
+		return false
+	}
+}
 
 type settleOutcome struct {
 	next       settleNext
 	err        error
 	generation uint64
+	at         time.Time
 }
 
 func (s *Service) settleRoom(room string, generation uint64) {
@@ -1436,7 +1468,13 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	case settleRetry:
 		s.retrySettle(room, outcome.generation, outcome.err)
 	case settleOutOfBudget:
-		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
+		message := "dispatch: document settlement ended with its caller; it runs again later"
+		if s.shuttingDown(room) {
+			message = "dispatch: document settlement stopped at the shutdown budget"
+		}
+		s.log().Warn(message, "room", room, "error", outcome.err)
+	case settleStopped, settleLater:
+		s.settleAt(room, outcome.at)
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
 	case settleEnded, settleRoomFailed, settleReloaded:
@@ -1834,6 +1872,9 @@ func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)
+	if s.endAccepting != nil {
+		s.endAccepting()
+	}
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
@@ -1885,8 +1926,10 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 		return
 	}
 	for _, state := range states {
-		s.setRoomIssueOpen(ctx, state.room, issueRead{open: state.open, at: started}, true)
-		s.hooks.countNotifiedIssueClose(state.room)
+		s.besideSettlement(ctx, state.room, func(ctx context.Context) {
+			s.setRoomIssueOpen(ctx, state.room, issueRead{open: state.open, at: started}, true)
+			s.hooks.countNotifiedIssueClose(state.room)
+		})
 	}
 }
 
@@ -2126,22 +2169,6 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 	change.cancel()
 	if !notified {
 		s.hooks.countRecheckedIssueClose(room)
-	}
-}
-
-func (s *Service) awaitSettlement(ctx context.Context, room string) {
-	state := s.lockExistingState(room)
-	if state == nil {
-		return
-	}
-	settling := state.settling > 0
-	s.unlockState(room, state)
-	if !settling {
-		return
-	}
-	err := s.waitRoomSettlement(ctx, room)
-	if err != nil {
-		s.log().Warn("dispatch: wait for a document's settlement before its room closes", "room", room, "error", err)
 	}
 }
 
