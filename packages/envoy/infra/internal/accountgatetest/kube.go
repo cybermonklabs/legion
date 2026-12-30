@@ -53,6 +53,7 @@ type Kube struct {
 	requests []string
 	refused  map[string]int
 	early    int
+	raced    int
 }
 
 // NewKube is an API that holds no object. Kubeconfig is the deploy's.
@@ -127,6 +128,14 @@ func (k *Kube) Refuse(method, resource, namespace, name string, code int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.refused[method+" "+pathOf(resource, namespace, name)] = code
+}
+
+// RaceProofs has another program write natsproof.ProofsConfigMap just before each of its next writes
+// through this API.
+func (k *Kube) RaceProofs(writes int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.raced = writes
 }
 
 // EndJobsLate shows each Job that starts from now on as running in its first reads.
@@ -281,6 +290,11 @@ func (k *Kube) update(out http.ResponseWriter, r *http.Request, held *corev1.Con
 	var given corev1.ConfigMap
 	if !k.decode(out, r, &given) {
 		return
+	}
+	if k.raced > 0 && held.Name == natsproof.ProofsConfigMap {
+		k.raced--
+		held = held.DeepCopy()
+		k.put(held)
 	}
 	if given.ResourceVersion != held.ResourceVersion {
 		k.fail(out, http.StatusConflict, "the object has been modified")

@@ -208,6 +208,26 @@ func TestAccountGateCompareCountsAServerWithoutAPod(t *testing.T) {
 	<-seen
 }
 
+// Until the controller has seen the last write of the StatefulSet, its status names the revision of before,
+// which each pod still has. So a deploy waits for it, and then finds that no server has the template.
+func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
+	seen := make(chan struct{})
+	go func() {
+		defer close(seen)
+		testwait.Pause(300 * time.Millisecond)
+		s.ChangeSet(func(set *appsv1.StatefulSet) {
+			set.Status.ObservedGeneration, set.Status.UpdateRevision = set.Generation, "another"
+		})
+	}()
+	s.requireRefused(text, accountgatetest.Members...)
+	<-seen
+	require.Zero(t, s.Jobs())
+}
+
 // On a hub whose file declares no accounts, a deploy takes both proofs away where one still stands, and
 // reads no more than that one ConfigMap. It passes where the hub never had one.
 func TestAccountGateCompareAsksNothingOfAHubWithoutAccounts(t *testing.T) {

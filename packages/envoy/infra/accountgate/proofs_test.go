@@ -44,6 +44,16 @@ func TestAccountGateCompareWithdrawsBothProofsOfAHub(t *testing.T) {
 	require.Nil(t, s.Proofs(accountgatetest.Namespace))
 }
 
+// Another program that writes the ConfigMap at the same time does not keep the proofs there.
+func TestAccountGateCompareWithdrawalOutlastsAnotherWriter(t *testing.T) {
+	t.Parallel()
+	kube := accountgatetest.NewKube(t)
+	kube.SetProofs(accountgatetest.Namespace, map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"})
+	kube.RaceProofs(2)
+	require.NoError(t, accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+	require.Equal(t, map[string]string{"other": "kept"}, kube.Proofs(accountgatetest.Namespace))
+}
+
 // A cluster that does not answer ends the withdrawal at its own limit, with an error that names no address.
 func TestAccountGateCompareWithdrawalEndsWhereTheClusterDoesNotAnswer(t *testing.T) {
 	t.Parallel()

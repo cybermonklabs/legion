@@ -2221,6 +2221,10 @@ It depends on the hub component, and the Job that makes the stores depends on it
 Give the pod template of that Job the annotation `envoy-infra.sjawhar.dev/stores-hash` with the value of `storesJob.hash`.
 Without it, each deploy compares.
 
+**The stack makes the ConfigMap `envoy-deny-proofs` in the hub's namespace, empty, before its first deploy with accounts.**
+The hub component does not make it, and an update that has to compare fails without it.
+The stack's declaration of it never changes the live data: else a later deploy takes the keys away, or brings an old one back.
+
 **It asks in each update,** and in a preview it reads and starts nothing.
 It compares where one of these holds, and else reads some objects and changes none:
 

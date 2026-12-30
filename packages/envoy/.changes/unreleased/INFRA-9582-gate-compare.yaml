@@ -10,7 +10,8 @@ body: |-
   that wait. The Job that makes the stores still runs then. The comparison's Job runs the new command
   `envoy-infra accounts-compare`, which reads the servers' monitoring ports and signs in nowhere. Give
   `AccountGate` the new output `accounts` of `gcp:ClusteredNatsHub`: it is `none` for a hub whose file
-  declares no accounts, and else the digest of the accounts.
+  declares no accounts, and else the digest of the accounts. Your stack makes the ConfigMap
+  `envoy-deny-proofs`, empty, before its first deploy with accounts.
   **`gcp:ClusteredNatsHub` now takes the keys `layout` and `apart` out of the ConfigMap
   `envoy-deny-proofs` before each write of its StatefulSet,** with a Pulumi resource hook. A hub without
   that ConfigMap is not touched. A deploy stops before the write where its account may not `get` that

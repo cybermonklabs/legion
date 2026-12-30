@@ -8,11 +8,13 @@ import (
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -85,6 +87,27 @@ func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *te
 			})
 		})
 	}
+}
+
+// Pulumi runs the hook in an update and not in a preview, and an update ends where the hook fails.
+func TestAccountGateCompareRegistersAHookThatEndsAnUpdate(t *testing.T) {
+	t.Parallel()
+	engine, wait := newProdRenderEngine(), testwait.Context(t)
+	var hook *pulumirpc.RegisterResourceHookRequest
+	engine.mocks.RegistrationError = func(registered pulumi.MockResourceArgs) error {
+		if registered.TypeToken == chartType {
+			select {
+			case hook = <-engine.hooks:
+			case <-wait.Done():
+			}
+		}
+		return nil
+	}
+	_, err := prodRenderConstruct(t, engine, prodRenderShape{typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub", inputs: prodRenderClusteredInputs()})
+	require.NoError(t, err)
+	require.NotNil(t, hook)
+	require.False(t, hook.GetOnDryRun())
+	require.False(t, hook.GetIgnoreErrors())
 }
 
 // The hub says itself which accounts its file declares: none where the file names none, with a login level

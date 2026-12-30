@@ -1,0 +1,14 @@
+# nats-account-gate-asks-before-the-controller-has-seen-a-write: the revision that each pod must have is read from a status of before the last write of the StatefulSet.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -38,7 +38,7 @@
+ 	defer cancel()
+ 	err = g.until(bounded, func() (_ bool, err error) {
+ 		hub, err = g.hub(bounded)
+-		return err == nil && hub.Status.ObservedGeneration == hub.Generation, err
++		return err == nil, err
+ 	})
+ 	return hub, err
+ }
