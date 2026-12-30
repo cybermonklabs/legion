@@ -57,6 +57,9 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		if err == nil {
 			err = reader.ReleaseForAPI(ctx, plan)
 		}
+		if err == nil {
+			err = reader.TellForAPI(ctx, plan)
+		}
 		var refused goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):

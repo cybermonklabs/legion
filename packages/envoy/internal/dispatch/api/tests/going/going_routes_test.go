@@ -470,7 +470,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	for path, want := range map[string]string{
-		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""}}`,
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""},"can_change":false}`,
 		"/api/v2/settings/text-model": `{"model_configured":false}`,
 	} {
 		if response := apitest.SessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
@@ -479,7 +479,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	}
 	configured, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{}, AnswerModel: "claude-opus-5-5"})
 	for path, want := range map[string]string{
-		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"}}`,
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"},"can_change":false}`,
 		"/api/v2/settings/text-model": `{"model_configured":true}`,
 	} {
 		if response := apitest.SessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
