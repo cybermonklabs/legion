@@ -61,19 +61,27 @@ type IssueWriter struct {
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
+	writer, noted, err := s.ResolveRequestWriter(r, supplied)
+	if err == nil {
+		NoteActorSession(r, noted, supplied)
+	}
+	return writer, err
+}
+
+func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
 	caller, human, ok := AdmittedCallerOf(r)
 	if !ok {
-		return IssueWriter{}, ErrNoAdmittedCaller
+		return IssueWriter{}, "", ErrNoAdmittedCaller
 	}
-	actor, err := s.RecordedActor(r, caller, human, supplied)
+	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
-		return IssueWriter{}, err
+		return IssueWriter{}, "", err
 	}
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
-		return IssueWriter{}, err
+		return IssueWriter{}, "", err
 	}
-	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
+	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, noted, nil
 }
 
 type statusChangeOptions struct {

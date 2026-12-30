@@ -158,11 +158,11 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     dates the new ask's node and is the default its row's created_at takes, with the spec of the
 //     document's issue, the question map its events name (requestApproval);
 //  15. the open approval ask naming this document, which there is none of
-//     (docs.OpenApprovalAskForDocuments);
+//     (asks.OpenRequest);
 //  16. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
 //     every read of that person shares), read over the owner before the ask's row is queued;
 //  17. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's
-//     id is drawn in the process (openApprovalAsk) and its time was read in 14, so neither costs
+//     id is drawn in the process (asks.NewFor) and its time was read in 14, so neither costs
 //     a round trip;
 //  18. the question's references as they stand, which the replacement is planned against
 //     (queueNewAskReferences, through refs.PlanReplace);
@@ -184,7 +184,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     the parts; the ask's authored_by and the base attributes the node write stated - its
 //     visibility, its state and its project - appended under that event (graphstore.QueueCaused);
 //     and the author's follow, its follower row marked for the ask's node in one statement, and
-//     its followed_by stated under that ask.opened in the statement after it (asks.PlanFollowNewAsk,
+//     its followed_by stated under that ask.opened in the statement after it (asks.planFollowNewAsk,
 //     which reads nothing for an ask this request creates);
 //  21. commit;
 //  22. the display trees of the texts the ask.opened event carries - its question and both option
