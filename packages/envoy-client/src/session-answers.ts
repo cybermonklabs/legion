@@ -6,8 +6,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  statSync,
-  unlinkSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -352,40 +350,48 @@ const OMITTED_FILE = "answers.omitted";
 function readCacheFile(directory: string, url: string): SessionAnswersCache | undefined {
   try {
     const filePath = join(directory, CACHE_FILE);
-    const value: unknown = JSON.parse(readFileSync(filePath, "utf-8"));
-    if (
-      typeof value === "object" &&
-      value !== null &&
-      "dispatch_url" in value &&
-      typeof value.dispatch_url === "string" &&
-      value.dispatch_url === url &&
-      "read_at" in value &&
-      typeof value.read_at === "string" &&
-      "total" in value &&
-      typeof value.total === "number" &&
-      "items" in value &&
-      Array.isArray(value.items)
-    ) {
-      try {
-        const record: unknown = JSON.parse(
-          readFileSync(join(directory, OMITTED_FILE), "utf-8")
-        );
-        if (
-          typeof record === "object" &&
-          record !== null &&
-          "ino" in record &&
-          String(statSync(filePath).ino) === record.ino
-        ) {
-          return undefined;
-        }
-      } catch {}
-      return {
-        dispatch_url: value.dispatch_url,
-        read_at: value.read_at,
-        total: value.total,
-        items: value.items as SessionAnswer[],
-        ...("as_of" in value && typeof value.as_of === "string" ? { as_of: value.as_of } : {}),
-      };
+    const fd = openSync(filePath, constants.O_RDONLY);
+    try {
+      const value: unknown = JSON.parse(readFileSync(fd, "utf-8"));
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "dispatch_url" in value &&
+        typeof value.dispatch_url === "string" &&
+        value.dispatch_url === url &&
+        "read_at" in value &&
+        typeof value.read_at === "string" &&
+        "total" in value &&
+        typeof value.total === "number" &&
+        "items" in value &&
+        Array.isArray(value.items)
+      ) {
+        try {
+          const record: unknown = JSON.parse(
+            readFileSync(join(directory, OMITTED_FILE), "utf-8")
+          );
+          const { ino, size } = fstatSync(fd);
+          if (
+            typeof record === "object" &&
+            record !== null &&
+            "ino" in record &&
+            String(ino) === record.ino &&
+            "size" in record &&
+            size === record.size
+          ) {
+            return undefined;
+          }
+        } catch {}
+        return {
+          dispatch_url: value.dispatch_url,
+          read_at: value.read_at,
+          total: value.total,
+          items: value.items as SessionAnswer[],
+          ...("as_of" in value && typeof value.as_of === "string" ? { as_of: value.as_of } : {}),
+        };
+      }
+    } finally {
+      closeSync(fd);
     }
   } catch {}
   return undefined;
@@ -724,9 +730,12 @@ export async function readSessionAnswers(
                 try {
                   const parsed = JSON.parse(readFileSync(fd, "utf-8"));
                   if (parsed?.dispatch_url === url) {
-                    ftruncateSync(fd, 0);
-                    writeSync(fd, "{}", 0, "utf-8");
-                    cleared = true;
+                    const st = fstatSync(fd);
+                    if (st.isFile() && st.nlink === 1) {
+                      ftruncateSync(fd, 0);
+                      writeSync(fd, "{}", 0, "utf-8");
+                      cleared = true;
+                    }
                   }
                 } finally {
                   closeSync(fd);
@@ -738,10 +747,10 @@ export async function readSessionAnswers(
                   try {
                     const parsed = JSON.parse(readFileSync(fd, "utf-8"));
                     if (parsed?.dispatch_url === url) {
-                      const { ino } = fstatSync(fd);
+                      const { ino, size } = fstatSync(fd);
                       writeAtomically(
                         join(directory, OMITTED_FILE),
-                        JSON.stringify({ ino: String(ino) })
+                        JSON.stringify({ ino: String(ino), size })
                       );
                     }
                   } finally {
@@ -770,9 +779,6 @@ export async function readSessionAnswers(
             try {
               mkdirSync(directory, { recursive: true, mode: 0o700 });
               writeAtomically(join(directory, CACHE_FILE), JSON.stringify(cache));
-              try {
-                unlinkSync(join(directory, OMITTED_FILE));
-              } catch {}
             } catch {}
           }
           return { cache };

@@ -3,10 +3,8 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   readFileSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -60,8 +58,8 @@ const recent: SessionAnswer[] = [
   },
 ];
 
-const listed = (items: readonly SessionAnswer[], total = items.length) =>
-  json({ session_id: "ses", since: "2026-10-24T12:00:00Z", total, items });
+const listed = (session: string, items: readonly SessionAnswer[], total = items.length) =>
+  json({ session_id: session, since: "2026-10-24T12:00:00Z", total, items });
 
 const STATE_KEY = Symbol.for("legion.pi-envoy.session-answers.v4");
 const clearSessionState = (session: string) => {
@@ -88,7 +86,7 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
-    let respond: () => Response = () => listed(recent);
+    let respond: () => Response = () => listed(session, recent);
     const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
 
@@ -105,9 +103,10 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
       expect(JSON.parse(readFileSync(file, "utf8")).items).toBeDefined();
       const record = omittedFile(root, session);
       expect(existsSync(record)).toBe(true);
-      expect(JSON.parse(readFileSync(record, "utf8")).ino).toBe(
-        String(statSync(file).ino)
-      );
+      const recordData = JSON.parse(readFileSync(record, "utf8"));
+      const fileStat = statSync(file);
+      expect(recordData.ino).toBe(String(fileStat.ino));
+      expect(recordData.size).toBe(fileStat.size);
 
       respond = failure;
       const inProcess = await readSessionAnswers(options);
@@ -137,7 +136,7 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
-    let respond: () => Response = () => listed(recent);
+    let respond: () => Response = () => listed(session, recent);
     const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
 
@@ -152,10 +151,9 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
       chmodSync(file, 0o600);
     }
 
-    respond = () => listed(recent);
+    respond = () => listed(session, recent);
     clearSessionState(session);
     await readSessionAnswers(options);
-    expect(existsSync(omittedFile(root, session))).toBe(false);
 
     clearSessionState(session);
     respond = failure;
@@ -174,7 +172,7 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
       handler: () => {
         if (mode === "failure") return failure();
         if (mode === "omission") return omissionFor(session)();
-        return listed(recent);
+        return listed(session, recent);
       },
     });
     const env = envAt(root);
