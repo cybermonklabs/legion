@@ -975,7 +975,7 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 	var running string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and tree <> $3
-			and not (state = any($4) and locator is null) order by token limit 1`, project, issue, tree, runsNothingStates()).Scan(&running)
+			and `+claimMayRun+` order by token limit 1`, project, issue, tree).Scan(&running)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil

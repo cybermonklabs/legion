@@ -1248,7 +1248,8 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 		return err
 	}
 	var missing runtime.MissingCheckout
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
+		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)

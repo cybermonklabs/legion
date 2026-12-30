@@ -2370,7 +2370,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
   it at any time; a message from you is always handled first.
 - **The cluster** shows each issue as a Sandbox and a pod labelled with its tree and issue, with one
-  container, `roles`, whose log prefixes every line with its role:
+  container, `roles`, whose log prefixes every line with its role. When an issue's Sandbox moves to
+  another tree and its pod stays, the pod keeps the old `legion.dev/tree`: list that pod by
+  `legion.dev/issue`.
 
   ```sh
   kubectl -n legion get sandboxes,pods -l legion.dev/tree=WIDGETS-12

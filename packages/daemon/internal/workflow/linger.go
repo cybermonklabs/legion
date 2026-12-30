@@ -807,7 +807,7 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, re
 			join issues i on i.key = team.issue
 			join claims c on c.token = l.claim_token and c.issue = i.key
 			left join pending_task_deliveries d on d.claim_token = c.token
-			where l.issue = $1 and c.tree = i.tree and c.project = $2
+			where l.issue = $1 and c.tree in (i.tree, i.key) and c.project = $2
 			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
 			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
 			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')

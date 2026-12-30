@@ -111,11 +111,14 @@ func TestTheOrphanSweepDeletesAChildsSandboxThatNoLiveTreeHolds(t *testing.T) {
 func TestALaunchInTheChildsTreeKeepsThePodOfASandboxUnderTheChildsOwnKey(t *testing.T) {
 	t.Parallel()
 	tester := claim.Token("legion-legion-legion-209-tester")
-	launch := func(g *rig) error {
+	launchIn := func(g *rig, tree string) error {
 		g.launcher(tester)
-		_, err := g.r.Spawn(g.ctx, testSpec(g.t, tester, claim.RoleTester, labelledChild))
+		spec := testSpec(g.t, tester, claim.RoleTester, labelledChild)
+		spec.Tree = tree
+		_, err := g.r.Spawn(g.ctx, spec)
 		return err
 	}
+	launch := func(g *rig) error { return launchIn(g, testTree) }
 	t.Run("no tree of that key is live", func(t *testing.T) {
 		t.Parallel()
 		g := newRig(t, nil)
@@ -136,6 +139,16 @@ func TestALaunchInTheChildsTreeKeepsThePodOfASandboxUnderTheChildsOwnKey(t *test
 		g.store.running[labelledChild] = runningClaim{tree: labelledChild, claim: string(childToken) + ":working"}
 		if err := launch(g); err == nil || !strings.Contains(err.Error(), "still runs roles") {
 			t.Fatalf("a launch over the pod of a tree that still runs = %v, want it to wait for that tree's roles", err)
+		}
+		g.requireTheChildsPod(sandboxUID, podUID, labelledChild)
+	})
+	t.Run("the launch names another tree than the child's", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil)
+		sandboxUID, podUID := g.childUnder(labelledChild)
+		g.store.running[labelledChild] = runningClaim{tree: labelledChild, claim: string(childToken) + ":working"}
+		if err := launchIn(g, "LEGION-300"); err == nil || !strings.Contains(err.Error(), "still runs roles") {
+			t.Fatalf("a launch in a tree that the child is not in = %v, want it refused while the child's role runs", err)
 		}
 		g.requireTheChildsPod(sandboxUID, podUID, labelledChild)
 	})

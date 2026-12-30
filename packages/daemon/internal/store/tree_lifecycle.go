@@ -297,6 +297,10 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 // PutTaskClaimsIntoTheirIssuesTree moves the claims that an earlier release stored under a child's own key as
 // their tree when a task started them. The change of the column alone leaves a turn in progress as it is. A
 // claim of a tree that is still live under that key stays there, since that tree's own stops end it.
+//
+// This move, the issue's own key in GrantClaim and the correction of a Sandbox's label in ensureSandbox and
+// sweep are for claims and Sandboxes of such a release. They can go once every daemon has started on a
+// release that holds them.
 func (s *Store) PutTaskClaimsIntoTheirIssuesTree(ctx context.Context, project string) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
@@ -319,10 +323,10 @@ const taskClaimsJoinTheirIssuesTree = `update claims c set tree = i.tree, tree_e
 			where t.project = c.project and t.tree = c.tree and t.cleanup_confirmed_at is null)`
 
 // IssueTree reads the key of the root whose tree holds the issue, which is the issue's own key for a root.
-func (s *Store) IssueTree(ctx context.Context, project, issue string) (string, error) {
+func (s *Store) IssueTree(ctx context.Context, issue string) (string, error) {
 	tree, err := ReadOnly(ctx, s.pool, "read the issue's tree", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var tree string
-		err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = lower($2)`, issue, project).Scan(&tree)
+		err := tx.QueryRow(ctx, `select tree from issues where key = $1`, issue).Scan(&tree)
 		return tree, err
 	})
 	if err != nil {

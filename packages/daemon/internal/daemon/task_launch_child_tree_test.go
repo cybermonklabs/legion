@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -77,6 +79,38 @@ func TestATaskWorkerStartsInTheTreeOfItsIssue(t *testing.T) {
 		p.nextPacedRead(1)
 		p.startsInTree(custodyTestIssue)
 	})
+}
+
+func TestAWorkerWaitsUnchargedWhileItsIssuesPreviousTreeHoldsTheSandbox(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	held := fake.SpawnResult{Err: fmt.Errorf("launch the worker: %w", runtime.ErrPreviousTreeInUse)}
+	const waits = 4
+	p.rt.ScriptSpawn(held, held, held, held)
+	stored := func() supervise.Claim {
+		t.Helper()
+		c, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
+		if err != nil || !found {
+			t.Fatalf("read the worker's claim: found %t, %v", found, err)
+		}
+		return c
+	}
+	p.deliverSettled()
+	for tries := 1; tries <= waits; tries++ {
+		c, warnings := stored(), loggedLines(t, p.logs.String(), "task launch: its issue's previous tree still holds the Sandbox")
+		if c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
+			len(p.rt.CallsOf("Spawn")) != tries || len(warnings) != tries {
+			t.Fatalf("after %d tries the worker's claim = %+v with %d spawns and %d warnings, want it queued with none charged and a warning each",
+				tries, c, len(p.rt.CallsOf("Spawn")), len(warnings))
+		}
+		p.nextPacedRead(p.dispatch.asked())
+	}
+	c, launch := stored(), p.launch()
+	if c.Locator == nil || c.Budgets.LaunchFailures != 0 || launch.EndedAt != nil || launch.ProcessGeneration != c.Generation ||
+		len(p.rt.CallsOf("Spawn")) != waits+1 || p.w.taskIssues.owesRetry() {
+		t.Fatalf("once the previous tree let the Sandbox go, the claim = %+v and its launch = %+v after %d spawns, want the worker started once",
+			c, launch, len(p.rt.CallsOf("Spawn")))
+	}
 }
 
 type sandboxTaskSpecs struct{ prompt string }

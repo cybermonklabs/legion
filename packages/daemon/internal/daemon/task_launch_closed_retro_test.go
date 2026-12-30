@@ -554,6 +554,41 @@ func TestTheRetroOfAClosedChildOutlivesItsRoot(t *testing.T) {
 	}
 }
 
+func TestTheCloseSparesARunningRetroStoredUnderEitherKeyOfAChild(t *testing.T) {
+	t.Parallel()
+	for name, tree := range map[string]string{"its root's": closedRetroRoot, "its own": custodyTestIssue} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newRetroRig(t)
+			p.asChildOf(closedRetroRoot)
+			p.deliverSettled()
+			launch := p.launch()
+			for statement, args := range map[string][]any{
+				`update claims set state = 'idle', session = 'ses-retro', tree = $2 where token = $1`: {launch.Claim, tree},
+				`update task_agent_launches set session = 'ses-retro', process_locator = (select locator from claims where token = $1)
+					where claim_token = $1`: {launch.Claim},
+			} {
+				if _, err := p.st.Pool().Exec(p.ctx, statement, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.dispatch.change(func() {
+				p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, BindingID: launch.BindingID,
+					Placement: &report.Placement{}, Session: "ses-retro"}}
+			})
+			p.takeTheVerifiedClose()
+			var stops int
+			if err := p.st.Pool().QueryRow(p.ctx, `select count(*) from outbox where issue = $1 and (kind = 'issue_suspend'
+				or kind = 'supervise' and payload->>'op' = 'end_session')`, p.issue).Scan(&stops); err != nil {
+				t.Fatal(err)
+			}
+			if stops != 0 {
+				t.Fatalf("the close queued %d stops of the running retro or of its pod, want none", stops)
+			}
+		})
+	}
+}
+
 func (p *pacedLaunchRig) secondLaunchWaits() {
 	p.t.Helper()
 	launch, at := p.launch(), time.Now().UTC()
