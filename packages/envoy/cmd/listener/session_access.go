@@ -37,6 +37,7 @@ const (
 )
 
 type receivingReports struct {
+	access   *bus.DispatchSessionAccess
 	mu       sync.Mutex
 	lifetime context.Context
 	cancel   context.CancelFunc
@@ -47,20 +48,15 @@ type receivingReports struct {
 	stopped  bool
 }
 
-func (d *listenerDeps) initReceivingReports(logger *logging.Logger) {
-	if d.receivingReports != nil {
-		return
-	}
+func newReceivingReports(client *bus.Client, access *bus.DispatchSessionAccess, logger *logging.Logger) *receivingReports {
 	lifetime, cancel := context.WithCancel(context.Background())
 	reports := &receivingReports{
-		lifetime: lifetime, cancel: cancel, logger: logger,
+		access: access, lifetime: lifetime, cancel: cancel, logger: logger,
 		pending: make(map[string][]bus.SessionCredential),
 		settled: make(map[string]bus.SessionCredential),
 	}
-	d.receivingReports = reports
-	if d.client != nil {
-		d.client.AddDrainHook(func(context.Context) { reports.stop() })
-	}
+	client.AddDrainHook(func(context.Context) { reports.stop() })
+	return reports
 }
 
 func (r *receivingReports) stop() {
@@ -71,13 +67,13 @@ func (r *receivingReports) stop() {
 	r.cancel()
 }
 
-func (r *receivingReports) report(access *bus.DispatchSessionAccess, sessionID string, credential bus.SessionCredential, settled bool) bool {
+func (r *receivingReports) report(sessionID string, credential bus.SessionCredential, settled bool) bool {
 	r.mu.Lock()
 	if prior, found := r.settled[sessionID]; found {
 		delete(r.settled, sessionID)
 		settled = settled || prior.Equal(credential)
 	}
-	if settled || access == nil || r.stopped {
+	if settled || r.stopped {
 		r.mu.Unlock()
 		return settled
 	}
@@ -95,18 +91,18 @@ func (r *receivingReports) report(access *bus.DispatchSessionAccess, sessionID s
 	r.pending[sessionID] = append(queue, credential.Clone())
 	r.queued++
 	if len(queue) == 0 {
-		go r.run(access, sessionID)
+		go r.run(sessionID)
 	}
 	r.mu.Unlock()
 	return false
 }
 
-func (r *receivingReports) run(access *bus.DispatchSessionAccess, sessionID string) {
+func (r *receivingReports) run(sessionID string) {
 	for {
 		r.mu.Lock()
 		credential := r.pending[sessionID][0]
 		r.mu.Unlock()
-		answer, err := access.Request(r.lifetime, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: &credential})
+		answer, err := r.access.Request(r.lifetime, bus.DispatchSessionAccessRequest{Session: sessionID, Credential: &credential})
 		if (err != nil || !answer.Allowed) && r.lifetime.Err() == nil {
 			level := slog.LevelWarn
 			if errors.Is(err, nats.ErrNoResponders) {
@@ -160,11 +156,9 @@ func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, cr
 	if held, known := prior.ReceivingCredential(); known && prior.Receiving.Settled && held.Equal(credential) {
 		reported.credential.Settled = true
 	}
-	access := d.sessionAccess
-	if !d.privacy.everStored() {
-		access = nil
+	if d.receivingReports != nil && d.privacy.everStored() {
+		reported.credential.Settled = d.receivingReports.report(sessionID, credential, reported.credential.Settled)
 	}
-	reported.credential.Settled = d.receivingReports.report(access, sessionID, credential, reported.credential.Settled)
 	return context.WithValue(ctx, reportedReceivingKey{}, reported)
 }
 

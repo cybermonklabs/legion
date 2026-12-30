@@ -69,7 +69,7 @@ func TestAStaleUseReportCannotReplaceANewerReceivingRegistration(t *testing.T) {
 			requireStatus(t, rig.subscribe(t, first, privIntruder), http.StatusOK, "registration before its report finishes")
 			testwait.Receive(t, "the first replica's delayed report", firstArrived)
 			second := *rig.deps
-			second.receivingReports = nil
+			second.receivingReports = newReceivingReports(rig.harness.client, rig.deps.receivingReports.access, rig.harness.config.logger)
 			routes := http.NewServeMux()
 			registerV1Routes(routes, &second, "test-machine", rig.harness.config.logger)
 			handler := apiAuth(listenerAPIAuth{brokers: rig.brokers, logger: rig.harness.config.logger}, routes)
@@ -605,7 +605,8 @@ func newEdgeAccessRig(t *testing.T) *privateRig {
 		outcomes.follow(relays)
 	})
 	access := bus.NewEdgeDispatchSessionAccess(edge.harness.client, "test-machine")
-	edge.deps.sessionAccess, edge.deps.delivery.sessionAccess, edge.relays.cfg.sessionAccess = access, access, access
+	edge.deps.receivingReports = newReceivingReports(edge.harness.client, access, edge.harness.config.logger)
+	edge.deps.delivery.sessionAccess, edge.relays.cfg.sessionAccess = access, access
 	answer := listenerPrivacyAnswer(t, edge.harness.client, bus.PrivacyAnswerRestricted)
 	pollPrivacyAnswer(t, answer)
 	edge.deps.privacy, edge.deps.delivery.privacy, edge.relays.cfg.privacy = answer, answer, answer

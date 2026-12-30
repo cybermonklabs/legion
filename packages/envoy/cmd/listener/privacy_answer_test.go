@@ -376,7 +376,8 @@ func TestPublicRequestsAndDurableFramesContinueAcrossPrivacyReadOutagesUntilExpi
 			answer.refresh(t.Context())
 			attachPrivacyAnswer(rig, answer)
 			access := bus.NewDispatchSessionAccess(rig.harness.client)
-			rig.deps.sessionAccess, rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access, access
+			rig.deps.receivingReports = newReceivingReports(rig.harness.client, access, rig.harness.config.logger)
+			rig.deps.delivery.sessionAccess, rig.relays.cfg.sessionAccess = access, access
 			var itemChecks atomic.Int32
 			service := setupPublishTestClientOn(t, hub)
 			stop, err := bus.ServeDispatchSessionAccess(t.Context(), service, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {

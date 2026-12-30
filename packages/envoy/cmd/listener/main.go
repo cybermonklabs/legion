@@ -72,7 +72,6 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
-	sessionAccess                *bus.DispatchSessionAccess
 	privacy                      *privacyAnswer
 	receivingReports             *receivingReports
 	registrationBudget           time.Duration
@@ -1422,24 +1421,24 @@ func main() {
 	brokerTokenAuth.follow(movesCtx, client, logger)
 
 	ready := &listenerDeps{
-		client:        client,
-		sessionAccess: sessionAccess,
-		privacy:       privacy,
-		roleLane:      lane.client,
-		consumers:     delivery,
-		registry:      registry,
-		sessions:      sessions,
-		known:         known,
-		checkCounters: checkCounters,
-		legionAgents:  legionAgents,
-		handoff:       handoff,
-		ciStore:       ciStore,
-		caches:        caches,
-		receiver:      receiver,
-		streamName:    bus.Stream,
-		wakes:         wakes,
-		delivery:      &deliveryConfig,
-		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
+		client:           client,
+		receivingReports: newReceivingReports(client, sessionAccess, logger),
+		privacy:          privacy,
+		roleLane:         lane.client,
+		consumers:        delivery,
+		registry:         registry,
+		sessions:         sessions,
+		known:            known,
+		checkCounters:    checkCounters,
+		legionAgents:     legionAgents,
+		handoff:          handoff,
+		ciStore:          ciStore,
+		caches:           caches,
+		receiver:         receiver,
+		streamName:       bus.Stream,
+		wakes:            wakes,
+		delivery:         &deliveryConfig,
+		confirmed:        dedupe.New[bus.MsgKey](10 * time.Minute),
 
 		sendsToUnresponsive:  sendsToUnresponsive,
 		registrationRefusals: registrationRefusals,

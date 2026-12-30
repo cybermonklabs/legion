@@ -32,7 +32,7 @@ func listenerAccessService(t *testing.T, rig *privateRig, handle func(context.Co
 	}
 	t.Cleanup(stop)
 	access := bus.NewDispatchSessionAccess(rig.harness.client)
-	rig.deps.sessionAccess = access
+	rig.deps.receivingReports = newReceivingReports(rig.harness.client, access, rig.harness.config.logger)
 	rig.deps.delivery.sessionAccess = access
 	rig.relays.cfg.sessionAccess = access
 	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
@@ -159,8 +159,7 @@ func TestAnUnsettledReportLeavesTheNextListenerToReportTheCredential(t *testing.
 				awaitReceivingReports(t, rig)
 			}
 			rig.deps.receivingReports.stop()
-			rig.deps.receivingReports = nil
-			rig.deps.initReceivingReports(rig.harness.config.logger)
+			rig.deps.receivingReports = newReceivingReports(rig.harness.client, rig.deps.receivingReports.access, rig.harness.config.logger)
 			reports.Store(0)
 			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the registration at a listener that shares only the stores")
 			awaitReceivingReports(t, rig)
@@ -564,7 +563,7 @@ func TestReceivingRegistrationKeepsCredentialWithoutDispatch(t *testing.T) {
 		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
 			rig := newPrivateRig(t)
 			if configured {
-				rig.deps.sessionAccess = bus.NewDispatchSessionAccess(rig.harness.client)
+				rig.deps.receivingReports = newReceivingReports(rig.harness.client, bus.NewDispatchSessionAccess(rig.harness.client), rig.harness.config.logger)
 			}
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the standalone registration")
