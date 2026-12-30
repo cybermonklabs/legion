@@ -120,7 +120,6 @@ export class EditorMenu {
     this.dom.classList.add("proof-editor-menu");
     box.append(this.dom);
     trigger.setAttribute("aria-expanded", "true");
-    box.ownerDocument.addEventListener("focusin", this.closeOnFocusElsewhere);
     menus.set(view, this);
   }
 
@@ -154,10 +153,6 @@ export class EditorMenu {
     this.dom.style.left = `${Math.max(0, Math.min(x, box.clientWidth - this.dom.offsetWidth))}px`;
     this.dom.style.top = `${bottom - bounds.top - box.clientTop + box.scrollTop + 4}px`;
   }
-
-  private readonly closeOnFocusElsewhere = ({ target }: FocusEvent): void => {
-    if (!this.dom.parentElement?.contains(target as Node)) this.close();
-  };
 
   private activate(index: number): void {
     const prior = this.buttons[this.active];
@@ -198,7 +193,6 @@ export class EditorMenu {
     if (!this.isOpen) return;
     menus.delete(this.view);
     this.trigger.setAttribute("aria-expanded", "false");
-    this.dom.ownerDocument.removeEventListener("focusin", this.closeOnFocusElsewhere);
     this.dom.remove();
   }
 }

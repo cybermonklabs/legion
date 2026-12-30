@@ -33,7 +33,7 @@
 
 .proof-editor-menu {
   position: absolute;
-  z-index: var(--layer-popup);
+  z-index: 6;
   width: max-content;
   max-width: 100%;
 }
