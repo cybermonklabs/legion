@@ -170,7 +170,7 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 		}
 		select {
 		case reason = <-ended:
-		case <-c.conn.Delivered():
+		case <-c.conn.Drained():
 			close(ended)
 			reason = <-ended
 		case <-reply.Done():
@@ -421,6 +421,7 @@ func (c *client) picture(ctx context.Context, at place, answer *historyPage) err
 type view struct {
 	source    *Source
 	sessionID string
+	sending   sync.Mutex
 
 	mu      sync.Mutex
 	pages   map[int]func(agentstream.Frame)
@@ -599,7 +600,7 @@ func (v *view) joinAgain() bool {
 }
 
 func (v *view) waitForLoss(c *client) {
-	<-c.conn.Delivered()
+	<-c.conn.Drained()
 	v.send()
 	if v.joinAgain() {
 		return
@@ -642,6 +643,8 @@ func (v *view) sendSoon() {
 }
 
 func (v *view) send() {
+	v.sending.Lock()
+	defer v.sending.Unlock()
 	v.mu.Lock()
 	v.timer = nil
 	if v.closed || v.fold == nil {

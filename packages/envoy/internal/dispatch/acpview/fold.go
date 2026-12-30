@@ -747,7 +747,7 @@ func (f *fold) forget(rows int) {
 		case c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first):
 		case c.ended < place:
 			c.row, c.title, c.args, c.shown = nil, "", "", 0
-			if text += len(c.output) + c.streamed.units; text > forgottenText {
+			if text += len(c.output) + c.streamed.text.Len(); text > forgottenText {
 				c.output, c.streamed, c.cut = "", capped{}, true
 			}
 		default:

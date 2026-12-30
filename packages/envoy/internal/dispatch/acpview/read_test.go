@@ -384,8 +384,12 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 		}
 		return len(all), size
 	}
-	for name, row := range map[string]struct{ calls, bytes, rows, later int }{
-		"many small outputs": {150, 10, 20, 150}, "large outputs": {400, 7000, 2000, 60}, "a page of one row": {60, 10, 1, 120},
+	for name, row := range map[string]struct {
+		letter                      string
+		calls, letters, rows, later int
+	}{
+		"many small outputs": {"x", 150, 10, 20, 150}, "large outputs": {"x", 400, 7000, 2000, 60}, "a page of one row": {"x", 60, 10, 1, 120},
+		"letters of three bytes": {"界", 100, 7000, 1, 60},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
@@ -409,19 +413,22 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			for i := range row.calls {
 				call := fmt.Sprint("c", i)
 				add(asked(call))
-				add(printed(call, strings.Repeat("x", row.bytes)))
+				add(printed(call, strings.Repeat(row.letter, row.letters)))
 				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call))
 				count()
 			}
-			withRow, text := 0, 0
+			withRow, text, forgotten := 0, 0, 0
 			for _, c := range f.calls {
-				text += len(c.output) + len(c.args) + c.streamed.units
+				said := len(c.output) + len(c.args) + c.streamed.text.Len()
+				text += said
 				if c.row != nil {
 					withRow++
+				} else {
+					forgotten += said
 				}
 			}
-			if withRow > most+1 || text > 2<<20 {
-				t.Errorf("the view kept the rows of %d calls for %d records, and %d bytes of what the calls said", withRow, most, text)
+			if withRow > most+1 || text > 2<<20 || forgotten > 512<<10 {
+				t.Errorf("the view kept the rows of %d calls for %d records, and %d bytes of what the calls said, %d of them of forgotten ones", withRow, most, text, forgotten)
 			}
 			if page := f.page(row.rows, 1<<19); !page.full || page.start {
 				t.Error("the newest page is not full")
@@ -446,7 +453,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				turn := fmt.Sprint("later", i)
 				add(turnStarted(turn))
 				add(asked(turn))
-				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":%q}`, turn, strings.Repeat("x", row.bytes)))
+				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":%q}`, turn, strings.Repeat(row.letter, row.letters)))
 				add(turnEnded(turn, "end_turn"))
 				count()
 			}
@@ -741,6 +748,49 @@ func TestAPlaceThatAPersonWroteIsReadLikeAnother(t *testing.T) {
 	if after, _ := l.counted(); err == nil || after != reads+1 {
 		t.Errorf("a place after the newest line gave the error %v after %d reads, want one and one", err, after-reads)
 	}
+}
+
+func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"))
+	source := newSource(t, l, agentstream.NewMemory())
+	came, arrived, taken := make(chan string, 8), make(chan struct{}), make(chan struct{})
+	hold := sync.OnceFunc(func() { close(arrived); <-taken })
+	stop, err := source.Subscribe(dispatchSession, func(frame agentstream.Frame) {
+		switch {
+		case frame == nil:
+			came <- "the end"
+		case strings.Contains(string(frame), "Goodbye."):
+			hold()
+			came <- "the words"
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if _, err := source.Replay(t.Context(), dispatchSession); err != nil {
+		t.Fatal(err)
+	}
+	view := source.view(dispatchSession)
+	conn := view.joined().conn
+	l.say(programSession, said("m1", "Goodbye."))
+	testwait.Eventually(t, "the last words are read", func() bool {
+		view.mu.Lock()
+		defer view.mu.Unlock()
+		return view.fold.last == 2
+	})
+	go view.send()
+	testwait.Receive(t, "the last words are on their way", arrived)
+	l.dropClients()
+	testwait.Receive(t, "the end of the connection", conn.Drained())
+	time.Sleep(100 * time.Millisecond)
+	close(taken)
+	if first := testwait.Receive(t, "a frame", came); first != "the words" {
+		t.Errorf("%s came before the last words", first)
+	}
+	testwait.Receive(t, "the end", came)
 }
 
 func TestTheLastWordsBeforeTheConnectionEndsAreShown(t *testing.T) {
