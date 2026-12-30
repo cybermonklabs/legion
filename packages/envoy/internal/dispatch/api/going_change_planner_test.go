@@ -187,7 +187,7 @@ func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
 	create := -1
 	for _, row := range plan.Rows {
 		tick := commandTick{Row: row.Number, Tick: true}
-		if row.Tool == "dispatch_issue" {
+		if row.Class == "create_plain" {
 			create = row.Number
 			tick.Values = map[string]string{"title": "Test the harbour beacon"}
 		}

@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 
@@ -172,7 +173,7 @@ func (p *planner) fieldValues(asked intent) error {
 		return err
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.freed)) {
-		if err := p.change("dispatch_issue_blocker_remove", map[string]any{"issue": key, "blocked_by": p.freed[key]}); err != nil {
+		if err := p.update(key, map[string]any{"needs_remove": p.freed[key]}); err != nil {
 			return err
 		}
 	}
@@ -260,7 +261,7 @@ func (p *planner) newStatus(found answers, key string) (string, bool) {
 func (p *planner) statusRows(found answers, keys []string, when func(from, to string) bool) error {
 	for _, key := range keys {
 		if status, moved := p.newStatus(found, key); moved && when(p.issues[key].Status, status) {
-			if err := p.change("dispatch_issue_update", map[string]any{"issue": key, "status": status}); err != nil {
+			if err := p.update(key, map[string]any{"status": status}); err != nil {
 				return err
 			}
 		}
@@ -271,7 +272,7 @@ func (p *planner) statusRows(found answers, keys []string, when func(from, to st
 func (p *planner) fieldChanges(found answers, key string, words []string) error {
 	issue := p.issues[key]
 	update := func(field string, value any, needs ...int) error {
-		return p.change("dispatch_issue_update", map[string]any{"issue": key, field: value}, needs...)
+		return p.update(key, map[string]any{field: value}, needs...)
 	}
 	noChange := onlyNamed(found, key)
 	picked := func(field string) (string, bool) { return p.picked(found, key, field) }
@@ -283,12 +284,12 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 		}
 	}
 	if p.released(found, key) {
-		if err := p.change("dispatch_claim", map[string]any{"issue": key, "release": true}); err != nil {
+		if err := p.call(http.MethodDelete, issuesPath+"/"+key+"/claim", nil); err != nil {
 			return err
 		}
 	}
 	if found.yes("claim:" + key) {
-		if err := p.change("dispatch_claim", map[string]any{"issue": key}); err != nil {
+		if err := p.call(http.MethodPut, issuesPath+"/"+key+"/claim", map[string]any{}); err != nil {
 			return err
 		}
 	}

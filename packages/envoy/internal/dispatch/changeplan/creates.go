@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 
@@ -137,7 +138,7 @@ func (p *planner) createValues() error {
 		if len(carried) != 0 {
 			arguments["labels"] = carried
 		}
-		if err := p.change("dispatch_issue", arguments, needs...); err != nil {
+		if err := p.call(http.MethodPost, issuesPath, arguments, needs...); err != nil {
 			return err
 		}
 	}

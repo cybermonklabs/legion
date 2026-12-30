@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -326,33 +327,54 @@ func misanswered(questions map[string]agentloop.Question, found answers) string 
 	return ""
 }
 
-func (p *planner) change(tool string, arguments map[string]any, needs ...int) error {
+const issuesPath = "/api/v2/issues"
+
+func (p *planner) update(key string, body map[string]any, needs ...int) error {
+	return p.call(http.MethodPatch, issuesPath+"/"+key, body, needs...)
+}
+
+func (p *planner) call(method, path string, body map[string]any, needs ...int) error {
+	arguments := map[string]any{"method": method, "path": path}
+	if body != nil {
+		arguments["body"] = body
+	}
 	raw, err := json.Marshal(arguments)
 	if err != nil {
 		return err
 	}
-	p.changes = append(p.changes, agentwire.PlanChange{Tool: tool, Arguments: raw, Needs: needs})
-	p.planned[tool] = true
-	for name := range arguments {
-		if tool != "dispatch_issue" || name != "title" {
+	p.changes = append(p.changes, agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: raw, Needs: needs})
+	if strings.HasSuffix(path, "/claim") {
+		p.planned["claim"] = true
+	}
+	for name := range body {
+		if method != http.MethodPost || name != "title" {
 			p.planned[name] = true
 		}
 	}
 	return nil
 }
 
+func changedIssue(change agentwire.PlanChange) string {
+	var call struct {
+		Method string `json:"method"`
+		Path   string `json:"path"`
+	}
+	_ = json.Unmarshal(change.Arguments, &call)
+	if call.Method == http.MethodPost && call.Path == issuesPath {
+		return ""
+	}
+	key, _, _ := strings.Cut(strings.TrimPrefix(call.Path, issuesPath+"/"), "/")
+	return key
+}
+
 func (p *planner) summary() string {
 	touched := map[string]bool{}
 	created := 0
 	for _, change := range p.changes {
-		var arguments struct {
-			Issue string `json:"issue"`
-		}
-		_ = json.Unmarshal(change.Arguments, &arguments)
-		if arguments.Issue == "" {
+		if key := changedIssue(change); key == "" {
 			created++
 		} else {
-			touched[arguments.Issue] = true
+			touched[key] = true
 		}
 	}
 	var parts []string

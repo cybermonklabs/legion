@@ -18,11 +18,11 @@ var operations = []operation{
 	{"label_remove", "Does `request` ask to take a label or tag off an existing issue?", "a label to remove", []string{"labels"}},
 	{"parent", "Does `request` ask to move or put existing issues or sub-issues under another issue, existing or new, or to take them out from under their parent?", "the parent", []string{"parent"}},
 	{"block", "Does `request` say that one issue is, or should be marked as, blocked by, waiting for or dependent on another issue, or that one issue blocks or is to block another, such as: make this block A-1, this blocks A-1, A-1 is stuck on this?", "", nil},
-	{"unblock", "Does `request` ask to remove a blocker or a dependency between two issues, so that one no longer waits for the other?", "a blocker to remove", []string{"dispatch_issue_blocker_remove"}},
+	{"unblock", "Does `request` ask to remove a blocker or a dependency between two issues, so that one no longer waits for the other?", "a blocker to remove", []string{"needs_remove"}},
 	{"title", "Does `request` ask to rename an existing issue or change its title?", "the title", []string{"title"}},
 	{"due", "Does `request` ask to set, move or clear the due date or deadline of an existing issue?", "the due date", []string{"due_date"}},
-	{"release", "Does `request` ask to release, drop or clear the claim that someone holds on an existing issue, such as: release A-1?", "the claim", []string{"dispatch_claim"}},
-	{"claim", "Does `request` ask to claim an existing issue for the person who writes?", "the claim", []string{"dispatch_claim"}},
+	{"release", "Does `request` ask to release, drop or clear the claim that someone holds on an existing issue, such as: release A-1?", "the claim", []string{"claim"}},
+	{"claim", "Does `request` ask to claim an existing issue for the person who writes?", "the claim", []string{"claim"}},
 }
 
 type intent struct {

@@ -129,7 +129,7 @@ func (p *planner) addBlockers(key string) error {
 	if len(blockers) == 0 {
 		return nil
 	}
-	return p.change("dispatch_issue_blocker_add", map[string]any{"issue": key, "blocked_by": blockers}, needs...)
+	return p.update(key, map[string]any{"needs_add": blockers}, needs...)
 }
 
 func needed(reference string) []int {
