@@ -415,7 +415,9 @@ func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoR
 			rig.mirrored = true
 			rig.personMove(ownerRoot, "backlog", true)
 			stopped := issue(t, rig.pool, key)
-			seq := stopped.LastDispatchSeq + 1
+			// The todo comes after Dispatch's notice of the root's stop, which Dispatch writes into the
+			// child's own log at the child's next sequence when the stop reaches it (ownerRig.nextSeq).
+			seq := rig.nextSeq(key)
 			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{intake.ListedIssue(dispatch.IssueSummary{Key: key, Title: stopped.Title,
 				Status: "todo", Rank: stopped.Rank, Parent: stopped.Parent, HandedOver: stopped.HandedOver, LastSeq: seq, ResolvedRepo: stopped.Repo})}, 1, 1, true)
 			if listed := issue(t, rig.pool, key); listed.StoppedBy != ownerRoot || listed.DispatchStatus != "todo" || listed.LastDispatchSeq != seq {
