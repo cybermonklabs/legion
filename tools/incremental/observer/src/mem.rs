@@ -120,6 +120,21 @@ pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }
 
+/// The real path of the program that this thread runs, or nothing where the kernel does not say it.
+pub fn exe(tid: i32) -> Vec<u8> {
+    link(&format!("/proc/{tid}/exe")).unwrap_or_default()
+}
+
+/// Whether this process was forked and has not started a program since (`PF_FORKNOEXEC` of the kernel), or nothing where
+/// the kernel does not say it.
+pub fn is_forked_without_exec(tid: i32) -> Option<bool> {
+    const PF_FORKNOEXEC: u64 = 0x40;
+    let text = std::fs::read_to_string(format!("/proc/{tid}/stat")).ok()?;
+    // The name of its program comes second, and can hold anything. The flags are the ninth field.
+    let flags: u64 = text[text.rfind(')')? + 1..].split_ascii_whitespace().nth(6)?.parse().ok()?;
+    Some(flags & PF_FORKNOEXEC != 0)
+}
+
 /// How long a look at what is held waits for the calls of other threads.
 const DONE_WITHIN: Duration = Duration::from_millis(20);
 const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_open_by_handle_at];
