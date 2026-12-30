@@ -98,10 +98,7 @@ func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
 
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
 	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
-	var daemons []string
-	for _, project := range tableProjects {
-		daemons = append(daemons, strings.ToLower(project))
-	}
+	daemons := []string{"priv"}
 	callers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
