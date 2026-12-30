@@ -180,6 +180,9 @@ func (s *Server) createIssueOnce(w http.ResponseWriter, r *http.Request, input C
 			}
 			ancestors = append([]string{parentKey}, chain...)
 		}
+		if plan := GoingMutation(r.Context()); plan != nil {
+			ancestors = append(ancestors, plan.made...)
+		}
 		rowID := s.newNearCopyRowID()
 		gate = func() {
 			gateSchema = pmdoc.ServedSchema()
