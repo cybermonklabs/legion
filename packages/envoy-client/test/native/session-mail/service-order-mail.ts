@@ -1,6 +1,6 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { SESSION } from "./bench";
-import { listsIn, RETAIN_MS, type Reader, renewedAt, unreadLists } from "./service-order-reader";
+import { listAt, listsIn, RETAIN_MS, type Reader, renewedAt } from "./service-order-reader";
 import type { Message, Moment } from "./types";
 
 interface Owed {
@@ -15,13 +15,8 @@ function messageIn({ log }: Moment, id: string): Message | undefined {
   return undefined;
 }
 
-/** @internal Whether fan-out, which reads the log in its order, comes to this message with a list that was renewed in the 72 hours
- * before it. */
 function isWanted(moment: Moment, reader: Reader, log_seq: bigint, at: number): boolean {
-  const list =
-    unreadLists(reader, moment)
-      .filter((entry) => entry.log_seq < log_seq)
-      .at(-1) ?? reader.row;
+  const list = listAt(moment, reader, log_seq);
   return list !== undefined && !list.ended && at - renewedAt(list, moment, reader) < RETAIN_MS;
 }
 
@@ -76,7 +71,8 @@ export class OwedMail {
     }
   }
 
-  /** @internal The first new copy that was made by a list which is younger than its message. */
+  /** @internal The first new copy that was made by a list which is younger than its message, or that names another list than the one
+   * by which fan-out came to the message. */
   copiedLate(moment: Moment, copiedTo: bigint, reader: Reader): string | undefined {
     const saved = moment.records.lists.get(SESSION);
     for (const { list } of [...listsIn(moment), ...(saved === undefined ? [] : [saved])])
@@ -84,12 +80,11 @@ export class OwedMail {
     for (const entry of moment.mailboxes.entries.get(SESSION) ?? []) {
       if (entry.type !== "copy" || entry.seq <= copiedTo) continue;
       const before = this.#listsBefore.get(entry.message.id);
-      const by =
-        unreadLists(reader, moment)
-          .filter((list) => list.log_seq < entry.log_seq)
-          .at(-1) ?? reader.row;
+      const by = listAt(moment, reader, entry.log_seq);
       if (before !== undefined && (by === undefined || !before.has(by.list.write)))
         return `message ${entry.log_seq} was copied by the later list ${by?.list.write}`;
+      if (before !== undefined && by?.list.list_seq !== entry.copy.list_seq)
+        return `message ${entry.log_seq} was copied by list ${entry.copy.list_seq}, but fan-out came to it by ${by?.list.list_seq}`;
     }
   }
 
