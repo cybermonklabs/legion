@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -303,9 +304,26 @@ func (r *leftIssueRig) keptTheActiveLaunch(client *dispatch.HTTPClient, attempt 
 	}
 	if r.left.place > 1 && (launch.Placement == nil || launch.Placement.Revision != r.implementationHead ||
 		launch.Placement.Repository != liveRepo || launch.Placement.PullRequest != r.number) {
-		r.t.Fatalf("the reviewer lost its original placement at %s in %s#%d: %+v",
-			r.implementationHead, liveRepo, r.number, launch.Placement)
+		r.t.Fatalf("the %s lost its placement at %s in %s#%d: %+v",
+			role, r.implementationHead, liveRepo, r.number, launch.Placement)
 	}
+	worker := r.claims[r.token(role)]
+	request := api.OwedRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}
+	current := r.d.claim(worker.token)
+	want := fmt.Sprintf("task:%s:%s:%d:%d:%s", r.key, attempt.ID, launch.Number, current.Generation, key.Task)
+	var owed api.OwedResponse
+	var status int
+	if !testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+		var body []byte
+		status, body = r.d.request(http.MethodPost, "/legion/v1/claims/owed", request, false)
+		if err := json.Unmarshal(body, &owed); err != nil {
+			r.t.Fatalf("read %s's owed work: HTTP %d %q (%v)", role, status, body, err)
+		}
+		return status == http.StatusOK && owed.Owes && owed.WorkID == want
+	}) {
+		r.t.Fatalf("%s's owed work = HTTP %d %+v, want %s", role, status, owed, want)
+	}
+	r.t.Logf("%s owes %s", role, owed.WorkID)
 }
 
 func (r *leftIssueRig) keptTheImplementationResult(view dispatch.WorkflowSnapshot, continued dispatch.WorkflowAttempt) {
