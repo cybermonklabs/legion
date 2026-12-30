@@ -82,8 +82,9 @@ func (r awaitedRig) lose(phase, reason string) {
 
 func (r awaitedRig) loseOf(epoch int64, phase, reason string) {
 	r.t.Helper()
-	r.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
-		values ($1, 40, 60, $2, now() - interval '1 day', now(), $3, $4)`, epoch, awaitedRead, phase, reason)
+	r.exec(`insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,unknown_reason,request_retained_through,request_earliest_at)
+		values ($1,40,60,$2,now() - interval '1 day',now(),$3,$4,$2,now() - interval '1 day')`, epoch, awaitedRead, phase, reason)
 }
 
 func (r awaitedRig) park(guid string, reason string) {

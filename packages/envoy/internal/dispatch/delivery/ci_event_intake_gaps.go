@@ -795,7 +795,8 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 					finding.incomplete = append(finding.incomplete, ciLossWindow{gap.epoch, gap.firstSeq, gap.lastSeq})
 				}
 			}
-		} else {
+		}
+		if !copyLane || stored.epoch == reading.epoch {
 			finding.recoveryUnknown, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
 				stored.lastAppliedSeq, stored.lastAppliedPublishedAt, !stored.publishedKnown, bus.NotificationStreamState{
 					Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,

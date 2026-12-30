@@ -24,7 +24,7 @@ var copyDeliveryColumns = []struct {
 	columns []string
 }{
 	{"ci_event_positions", []string{"delivered_seq", "delivered_consumer_seq", "delivered_at", "delivered_epoch", "delivered_consumer_created", "held_jumps"}},
-	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid"}},
+	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid", "request_retained_through", "request_earliest_at"}},
 }
 
 // copyDeliveryColumnsPresent is each column of copyDeliveryColumns the schema has, as table.column.
@@ -61,7 +61,7 @@ func copyDeliveryWorkState(t *testing.T, ctx context.Context, database *Store) s
 	t.Helper()
 	var rows string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(
-			(to_jsonb(l) - '{proved_after_raw,proved_after_receipt,proved_after_guid}'::text[])::text, '; ' order by l.id), '')
+			(to_jsonb(l) - '{proved_after_raw,proved_after_receipt,proved_after_guid,request_retained_through,request_earliest_at}'::text[])::text, '; ' order by l.id), '')
 		from ci_loss_recovery l`).Scan(&rows); err != nil {
 		t.Fatalf("read the work rows: %v", err)
 	}
@@ -306,6 +306,46 @@ func TestTheCopyDeliveryMigrationKeepsLaneEvidenceRowsAndADeliveryProofReleasesO
 	}
 	if after := copyDeliveryWorkState(t, ctx, database); after != work {
 		t.Errorf("the work rows PR-α wrote changed after the delivery proof:\nbefore %s\nafter  %s", work, after)
+	}
+}
+
+func TestTheCopyDeliveryMigrationPreservesOnlyRecordedRequestAuthority(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, laneEvidenceVersion)
+	at := laneEvidenceAt
+	for _, g := range []laneEvidenceRow{
+		{first: 6, last: 8, from: at(10), to: at(20), reason: "metadata_prefix"},
+		{first: 16, last: 17, from: at(10), to: at(25), reason: "consumer_recreated", unmeasured: true},
+		{first: 26, last: 28, from: at(5), to: at(30), reason: "consumer_recreated", unmeasured: true},
+		{first: 26, last: 28, from: at(15), to: at(35), reason: "operator_purge", operator: true},
+		{first: 26, last: 28, from: at(12), to: at(40), reason: "operator_purge", operator: true},
+		{first: 35, last: 39, from: at(15), to: at(40), reason: "operator_purge", operator: true},
+	} {
+		insertEvidenceGap(t, ctx, database, g)
+	}
+	execFixture(t, ctx, database, "record the prefixes and both guarded replacements",
+		`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
+		values (1, 6, 8, 20, $1, $4, 'waiting'), (1, 16, 17, 17, $2, $4, 'waiting'),
+			(1, 26, 28, 28, $3, $4, 'waiting'), (1, 36, 38, 40, $5, $6, 'waiting')`,
+		at(10), at(10), at(5), at(30), at(25), at(50))
+	if err := database.MigrateThrough(ctx, copyDeliveryVersion); err != nil {
+		t.Fatalf("migrate through %d: %v", copyDeliveryVersion, err)
+	}
+	for _, want := range []struct {
+		first, watermark int64
+		earliest         *time.Time
+	}{{6, 20, new(at(10))}, {16, 0, nil}, {26, 0, new(at(15))}, {36, 40, new(at(25))}} {
+		var watermark int64
+		var earliest *time.Time
+		if err := database.Pool.QueryRow(ctx, `select coalesce(request_retained_through,0), request_earliest_at
+			from ci_loss_recovery where stream_epoch=1 and first_seq=$1`, want.first).Scan(&watermark, &earliest); err != nil {
+			t.Fatalf("read request authority for range starting at %d: %v", want.first, err)
+		}
+		if watermark != want.watermark || !sameLaneHold(earliest, want.earliest) {
+			t.Errorf("request authority for range starting at %d = %d, %s, want %d, %s",
+				want.first, watermark, laneEvidenceHoldText(earliest), want.watermark, laneEvidenceHoldText(want.earliest))
+		}
 	}
 }
 

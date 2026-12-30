@@ -365,6 +365,52 @@ func TestStatusWarningWaitsForExactAbsenceAndReceiptCoverage(t *testing.T) {
 	}
 }
 
+func TestOnlyAMainStyleCheckpointPrefixAuthorizesAProvedRange(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name              string
+		applyBeforePrefix bool
+		wantWatermark     int64
+	}{
+		{"checkpoint passed the hole", true, 0},
+		{"checkpoint before the prefix", false, 20},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			const epoch = 101
+			l := newLaneObservations(t, bus.DispatchCICopiesPosition, ciStreamReading{
+				epoch: epoch, consumerCreated: 7, metadataOnly: true, proveLoss: true, filterCovers: true,
+				firstSeq: 1, lastSeq: 15, ackFloor: 15, quiet: true,
+			})
+			l.watch(base, time.Time{})
+			l.apply(15, base)
+			l.reading.firstSeq, l.reading.lastSeq, l.reading.quiet = 15, 18, false
+			l.reading.deliveries = []ciDelivery{
+				{seq: 15, consumerSeq: 1, published: base},
+				{seq: 18, consumerSeq: 2, published: base.Add(time.Minute)},
+			}
+			l.reading.confirmedAbsent = []uint64{16, 17}
+			l.watch(base.Add(time.Minute), time.Time{})
+			if got := workExtents(l.work(epoch)); got != "16..17" {
+				t.Fatalf("control: work ranges = %q, want only the proof of 16..17", got)
+			}
+			if row.applyBeforePrefix {
+				l.apply(18, base.Add(time.Minute))
+			}
+			l.reading.firstSeq, l.reading.lastSeq = 18, 20
+			l.reading.deliveries, l.reading.confirmedAbsent = nil, nil
+			l.watch(base.Add(2*time.Minute), time.Time{})
+			var watermark int64
+			err := l.pool.QueryRow(t.Context(), `select coalesce(request_retained_through, 0)
+				from ci_loss_recovery where stream_epoch=$1 and first_seq=16 and last_seq=17`, epoch).Scan(&watermark)
+			if err != nil || watermark != row.wantWatermark {
+				t.Fatalf("proof of copies 16..17 has request watermark %d (%v), want %d", watermark, err, row.wantWatermark)
+			}
+		})
+	}
+}
+
 // BND-1 (design r8 4.8), with this release's reading of the copy lane: a replaced durable's guarded
 // span ends at the stream's second read (ruleNow), taken after the durable's, also when the reading
 // proves loss from deliveries. The lane hold is ruleNow, a status of an open head known between the

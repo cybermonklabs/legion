@@ -46,11 +46,14 @@ The lane forgets a copy it handed back only once a recorded row of the epoch nam
 On this stream the first retained sequence proves nothing by itself, since a replica reports its own retention, and neither does elapsed time, since a lane that was behind longer than the copies' age limit lost nothing while its durable delivered every copy.
 So the copy lane records no lost prefix from the stream's first sequence and no age finding: the rows of those reasons (`metadata_prefix`, `oldest_uncommitted`) come from an earlier release.
 
-Each observation of the copy lane that names copies the repair can work, a loss the durable proved, a quiet tail, a jump's span or the guarded span of a replaced `dispatch-ci`, gets a loss range of exactly its extent (`ci_loss_recovery`), in the same transaction as its gap row.
+Each delivery proof, quiet tail, jump or guarded replacement with a known extent gets a loss range for receipt coverage (`ci_loss_recovery`), in the same transaction as its gap row.
 A loss the copy durable's deliveries proved is retained through its own last copy (`retained_through`), since the stream no longer holds its copies and none of them can still be applied.
 A quiet tail and a jump's span prove nothing and another reader may still hold their copies, so they, like a replaced consumer's span, are retained through the stream's last sequence at the watch, and the applied gate waits for them.
-The intake only inserts loss ranges: an observation of an extent that already has a range writes no second one and changes nothing of it, and two observations of different extents keep two ranges.
-An operator purge's gap row of the copy position's stream epoch gets a range at the repair's next pass, one for each extent, from the newest lower bound the purges of that extent recorded.
+Repeat observations reuse the loss range of the same extent.
+The intake records permission to read GitHub for copies between the persisted applied position and the first retained sequence.
+The repair also records that permission for an operator purge once the copy stream's first sequence has passed the entire purge.
+It records the request watermark from the stream's last sequence at that check.
+Receipt coverage and exact proof can narrow a warning before either observation permits a request.
 Recovery waits for the receipt intake to catch up to the retained boundary.
 A range starts `unknown` with reason `publish_bound_unknown` when its copies' lower publish bound is unknown ([CI intake](/legion/dispatch/server/ci-intake/)): it stores the stream's creation time as its earliest copy, which no receipt coverage proves.
 Each pass first moves back to `waiting` every range that a gap row of the same extent bounds with a later sound `gap_from` than the range was judged under, from that bound, with its receipt coverage cleared and its cursor kept; a range that was covered marks every open head owed.
@@ -135,8 +138,8 @@ It sends object requests one at a time under the existing reconcile lease.
 Before it reads or writes the copy lane, the pass takes the lane as its writer ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane"), and while a writer of a later release holds the lane the pass ends with an error and writes nothing.
 A pass takes at most 8 loss ranges, the least recently checked first, and moves each range it visits to the back of that order, also one it passes by because the stream still holds its copies or its receipts are not ready, so such ranges keep no later range out of a pass.
 The durable cursor of each range resumes unfinished work; it stays open for late receipts during the coverage window.
-Before sending a GitHub request, the pass waits for the copy stream's first sequence to pass the range and for the last sequence to reach the range's `retained_through`.
-It can record receipt coverage for a proved range while those requests wait.
+Before sending a GitHub request, the pass requires a range with recorded permission, the copy stream's first sequence past the range, and its last sequence at or beyond both the range's watermark and the request watermark.
+The pass can record receipt coverage for a proved range while a request is ineligible.
 The ordinary scan waits for the copy intake to apply through `retained_through`, or for the stream to pass that sequence too.
 While the applied position is short, a range wholly contained in the durable's proofs can read its own receipts in stage 1.
 Stage 1 keeps a cursor of its own for each range (`proved_after_raw`, `proved_after_receipt`, `proved_after_guid`), so receipts declined early in a range never keep a later one from its read, and at the range's end it starts again from the range's first copy.
