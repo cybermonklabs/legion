@@ -3,7 +3,7 @@
 # must fail: TestAnEndThatCannotBeStoredLeavesTheOthersStoredAndTheCommandUnfinished
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -65,7 +65,7 @@
+@@ -69,7 +69,7 @@
  	}
  	if len(failed) != 0 {
  		fmt.Fprintf(stderr, "%s: not finished: run it again\n", reconcileServiceEndsCommand)

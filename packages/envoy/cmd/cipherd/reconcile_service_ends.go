@@ -30,13 +30,17 @@ func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int 
 	st, err := openStore(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: the broker's database: %v\n", reconcileServiceEndsCommand, err)
-		return 1
+		return exitUnknown
 	}
 	defer st.Close()
 	login, err := openLoginDatabase(ctx, cfg, st, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
-		return 1
+		// A login's database of its own is not connected to before the first read, so only its setting is refused here.
+		if cfg.NATS.LoginDatabaseURL != "" {
+			return 2
+		}
+		return exitUnknown
 	}
 	defer login.Close()
 	// This command verifies no token, so it asks no issuer for its keys.
@@ -50,13 +54,13 @@ func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int 
 	}, requests.PendingEnder{})
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
-		return 1
+		return 2
 	}
 	r := reconciler{login: ends.Store{Pool: login.Pool, Schema: login.Schema}, broker: serviceends.Store{Pool: st.Pool}, enrollments: enrollments}
 	changed, failed, err := r.run(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: changed nothing: %v\n", reconcileServiceEndsCommand, err)
-		return 1
+		return exitUnknown
 	}
 	fmt.Fprintf(stdout, "ends stored in the login's database: %d\nends stored in the broker's database: %d\nmachine logins ended: %d\nenrollments ended: %d\n",
 		changed.login, changed.broker, changed.logins, changed.enrollments)
