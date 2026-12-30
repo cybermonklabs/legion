@@ -62,10 +62,12 @@ func (b *planBackend) namesHidden(ctx context.Context, typed string, texts []str
 	return hides, nil
 }
 
+const goingReadNames = "read"
+
 const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
 	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
-	join going_run_steps s on s.run_id = r.id and s.kind = $2
-	cross join lateral regexp_matches(coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', ''),
+	join going_run_steps s on s.run_id = r.id and (s.kind = $2 or s.body->>'` + goingReadNames + `' is not null)
+	cross join lateral regexp_matches(coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', '') || ' ' || coalesce(s.body->>'` + goingReadNames + `', ''),
 		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
 

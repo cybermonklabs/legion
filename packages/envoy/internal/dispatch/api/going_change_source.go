@@ -53,10 +53,38 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
+	w.noteRead(string(answer.Body))
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
 	}
 	return true, nil
+}
+
+func (w *changeWork) noteRead(read string) {
+	names := append(goingWordsKey.FindAllString(strings.ToUpper(read), -1), goingWordsProject.FindAllString(read, -1)...)
+	w.reading.Lock()
+	defer w.reading.Unlock()
+	w.unkept = append(w.unkept, names...)
+}
+
+func (w *changeWork) keepReads(ctx context.Context) *agentwire.Error {
+	w.reading.Lock()
+	defer w.reading.Unlock()
+	if len(w.unkept) == 0 {
+		return nil
+	}
+	slices.Sort(w.unkept)
+	body, err := json.Marshal(map[string]string{goingReadNames: strings.Join(slices.Compact(w.unkept), " ")})
+	if err != nil {
+		return goingAgentFailed(agentwire.CallStep, err)
+	}
+	w.step++
+	if _, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
+		Kind: agentwire.StepModel, Body: body, Note: "Noted what it read"}); refusal != nil {
+		return refusal
+	}
+	w.unkept = nil
+	return nil
 }
 
 type changeIssue struct {
@@ -287,6 +315,9 @@ func (w *changeWork) show(ctx context.Context, note, frame string, data map[stri
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return err
+	}
+	if refusal := w.keepReads(ctx); refusal != nil {
+		return refusal
 	}
 	w.step++
 	_, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,

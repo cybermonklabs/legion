@@ -118,6 +118,8 @@ type changeWork struct {
 	step    int
 	tokens  int
 	lastTry bool
+	reading sync.Mutex
+	unkept  []string
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -186,6 +188,9 @@ func (w *changeWork) request(kind string) agentwire.CallRequest {
 }
 
 func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	if refusal := w.keepReads(ctx); refusal != nil {
+		return agentwire.CallAnswer{}, refusal
+	}
 	for try := 1; ; try++ {
 		answer, refusal := w.a.call(ctx, request)
 		if refusal == nil || refusal.Code != agentwire.CodeCallFailed || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
