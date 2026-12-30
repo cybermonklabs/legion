@@ -1,0 +1,5 @@
+kind: Fixed
+body: A document no longer waits up to 30 seconds for its block index when two background passes meet at it. The pass that brings references to the current rules marked a document as owing its index even when the block index pass had just indexed it, and only the next block index pass, 30 seconds later, cleared the mark. Until then, reads took the document as not indexed. The mark is now undone when the document has left the queue.
+time: 2026-12-30T22:45:00Z
+custom:
+  Issue: INFRA-7369
