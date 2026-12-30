@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -133,7 +132,7 @@ func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	item, _, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: model.StepRecordedEventType,
+	item, _, err := telemetrytest.OutboxEnvelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: model.StepRecordedEventType,
 		Actor: daemon, CreatedAt: f.at(when), Payload: stored}, "")
 	if err != nil {
 		f.t.Fatal(err)
