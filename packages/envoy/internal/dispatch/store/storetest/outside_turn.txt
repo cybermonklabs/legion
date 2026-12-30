@@ -67,6 +67,7 @@ internal/dispatch/api/core.(*Server).NameVersion
 internal/dispatch/api/core.(*Server).SweepClosedIssueAsksTx
 internal/dispatch/api/core.(*Server).UnsubscribeSession
 internal/dispatch/api/core.(*Server).WriteDecisionKeep
+internal/dispatch/api/core.(*Server).beginCommentWrite
 internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/core.(*Server).storeArtifact
