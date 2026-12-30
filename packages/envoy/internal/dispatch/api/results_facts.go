@@ -1,0 +1,1029 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+type checkFacts interface {
+	Discovers() bool
+	Prepare(ctx context.Context, checks []displaymodel.CheckBlock) bool
+	KeepFetched(ctx context.Context)
+	Heads(ctx context.Context, issue string) ([]delivery.AttributedHead, error)
+	NewestHead(ctx context.Context, issue string) (delivery.NewestHead, bool, error)
+	Predicate(ctx context.Context, repo, sha, issue string) predicateAnswer
+	IssueRepository(ctx context.Context, issue string) repositoryAnswer
+	OnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer
+	ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer
+	PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison)
+	Merges(ctx context.Context, issue string) ([]delivery.MergedPullRequest, error)
+	MergesIn(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, error)
+	LinkedRepositories(ctx context.Context, issue string) ([]linkedRepository, error)
+	Landings(ctx context.Context, repo, branch string) ([]delivery.MergedPullRequest, error)
+	MergedPull(ctx context.Context, repo string, number int) (learned refreshedMerge, refreshed bool)
+	MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error)
+	ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error)
+	Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error)
+	Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer
+	DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead)
+	CISource(ctx context.Context, proved []provedCI) *ciSource
+	Deploys(ctx context.Context, repo string) currentDeploysAnswer
+}
+
+type predicateAnswer struct {
+	learned, failed bool
+}
+
+var errCloseFactMissing = errors.New("the close's snapshot holds no answer of a fact its decision reads")
+
+type closeKeySet struct {
+	heads      map[delivery.CloseHeadQuery]bool
+	branches   map[delivery.CloseBranchQuery]bool
+	landings   map[delivery.CloseLandingQuery]bool
+	merged     map[delivery.CloseMergedQuery]bool
+	holds      map[delivery.CloseHoldQuery]bool
+	ciHeads    map[ciHeadKey]bool
+	ciRepos    map[string]bool
+	ciPulls    map[checkStateOpenPull]bool
+	ciAsks     map[ciFallbackAsk]bool
+	containing map[[2]string]bool
+	deploys    map[string]bool
+}
+
+func addKey[K comparable](set *map[K]bool, key K) {
+	if *set == nil {
+		*set = map[K]bool{}
+	}
+	(*set)[key] = true
+}
+
+func (k *closeKeySet) head(repo, sha string) {
+	if k != nil {
+		addKey(&k.heads, delivery.CloseHeadQuery{Repo: strings.ToLower(repo), Commit: sha})
+	}
+}
+
+func (k *closeKeySet) branch(repo, branch, sha string) {
+	if k != nil {
+		addKey(&k.branches, delivery.CloseBranchQuery{Repo: strings.ToLower(repo), Branch: branch, Commit: sha})
+	}
+}
+
+func (k *closeKeySet) landing(repo, branch, merge string) {
+	if k != nil {
+		addKey(&k.landings, delivery.CloseLandingQuery{Repo: strings.ToLower(repo), Branch: branch, Merge: merge})
+	}
+}
+
+func (k *closeKeySet) merge(repo string, number int) {
+	if k != nil {
+		addKey(&k.merged, delivery.CloseMergedQuery{Repo: strings.ToLower(repo), Number: number})
+	}
+}
+
+func (k *closeKeySet) hold(repo, commit, merge string) {
+	if k != nil {
+		addKey(&k.holds, delivery.CloseHoldQuery{Repo: strings.ToLower(repo), Commit: commit, Merge: merge})
+	}
+}
+
+func (k *closeKeySet) contained(repo string, pulls []delivery.MergedPullRequest) {
+	if k == nil || len(pulls) < 2 {
+		return
+	}
+	for _, contains := range pulls {
+		for _, contained := range pulls {
+			if contains.MergeCommitSHA != "" && contained.MergeCommitSHA != "" && contains.MergeCommitSHA != contained.MergeCommitSHA {
+				k.hold(repo, contains.MergeCommitSHA, contained.MergeCommitSHA)
+			}
+		}
+	}
+}
+
+func (k *closeKeySet) ciHead(key ciHeadKey) {
+	if k != nil {
+		addKey(&k.ciHeads, key)
+	}
+}
+
+func (k *closeKeySet) ciRepo(repo string) {
+	if k != nil {
+		addKey(&k.ciRepos, strings.ToLower(repo))
+	}
+}
+
+func (k *closeKeySet) ciPull(pull checkStateOpenPull) {
+	if k != nil {
+		addKey(&k.ciPulls, pull)
+	}
+}
+
+func (k *closeKeySet) ciAsk(ask ciFallbackAsk) {
+	if k != nil {
+		addKey(&k.ciAsks, ask)
+	}
+}
+
+func (k *closeKeySet) containingIn(issue, repo string) {
+	if k != nil {
+		addKey(&k.containing, [2]string{issue, repo})
+	}
+}
+
+func (k *closeKeySet) deploy(repo string) {
+	if k != nil {
+		addKey(&k.deploys, repo)
+	}
+}
+
+func (k closeKeySet) size() int {
+	return len(k.heads) + len(k.branches) + len(k.landings) + len(k.merged) + len(k.holds) +
+		len(k.ciHeads) + len(k.ciRepos) + len(k.ciPulls) + len(k.ciAsks) + len(k.containing) + len(k.deploys)
+}
+
+func addKeys[K comparable](set *map[K]bool, other map[K]bool) {
+	for key := range other {
+		addKey(set, key)
+	}
+}
+
+func (k *closeKeySet) add(other closeKeySet) {
+	addKeys(&k.heads, other.heads)
+	addKeys(&k.branches, other.branches)
+	addKeys(&k.landings, other.landings)
+	addKeys(&k.merged, other.merged)
+	addKeys(&k.holds, other.holds)
+	addKeys(&k.ciHeads, other.ciHeads)
+	addKeys(&k.ciRepos, other.ciRepos)
+	addKeys(&k.ciPulls, other.ciPulls)
+	addKeys(&k.ciAsks, other.ciAsks)
+	addKeys(&k.containing, other.containing)
+	addKeys(&k.deploys, other.deploys)
+}
+
+func (k closeKeySet) clone() closeKeySet {
+	var cloned closeKeySet
+	cloned.add(k)
+	return cloned
+}
+
+func (k closeKeySet) queries(edit *delivery.CloseBasisEdit) delivery.CloseFactQueries {
+	return delivery.CloseFactQueries{
+		Heads:    slices.Collect(maps.Keys(k.heads)),
+		Branches: slices.Collect(maps.Keys(k.branches)),
+		Landings: slices.Collect(maps.Keys(k.landings)),
+		Merged:   slices.Collect(maps.Keys(k.merged)),
+		Holds:    slices.Collect(maps.Keys(k.holds)),
+		Edit:     edit,
+	}
+}
+
+type factTrace struct {
+	blocks []displaymodel.CheckBlock
+}
+
+func cloneCheckBlocks(blocks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
+	cloned := slices.Clone(blocks)
+	for index := range cloned {
+		cloned[index].Results = slices.Clone(cloned[index].Results)
+	}
+	return cloned
+}
+
+type liveFacts struct {
+	server            *server
+	reader            *comparisonReader
+	trace             *factTrace
+	readOnly          bool
+	answers           delivery.HeadAnswers
+	messages          delivery.CommitMessageReads
+	askedPulls        map[[2]string]bool
+	completionMark    uint64
+	answeredElsewhere map[[2]string]bool
+	eventsArrive      *bool
+	storedShared      bool
+	observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	predicates        map[[2]string]predicateAnswer
+	unstored          map[[2]string]bool
+	fetched           map[[2]string]commitPullRead
+	request           *closeRequest
+	gateHeads         *gateOpenHeads
+}
+
+func (f *liveFacts) requestOf(ctx context.Context) *closeRequest {
+	if f.request == nil {
+		f.request = closeRequestOf(ctx)
+	}
+	return f.request
+}
+
+func (f *liveFacts) branchCarry(ctx context.Context) *delivery.BranchCarry {
+	if f.readOnly {
+		return &f.requestOf(ctx).carried
+	}
+	return nil
+}
+
+func (f *liveFacts) branchWrite() *delivery.BranchWrite {
+	if f.readOnly {
+		return nil
+	}
+	return f.server.branchWrite()
+}
+
+func (f *liveFacts) Discovers() bool {
+	return f.server.deps.resultsGitHub() != nil
+}
+
+func (f *liveFacts) Prepare(ctx context.Context, checks []displaymodel.CheckBlock) bool {
+	f.fetched = f.prefetchCommitPulls(ctx, checks)
+	if f.server.resultsPrefetched != nil {
+		f.server.resultsPrefetched()
+	}
+	return len(f.fetched) > 0
+}
+
+func (f *liveFacts) KeepFetched(ctx context.Context) {
+	f.keepFetched(ctx, f.fetched)
+}
+
+func (f *liveFacts) Heads(ctx context.Context, issue string) ([]delivery.AttributedHead, error) {
+	s := f.server
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issue, f.answers, nil, nil)
+	if err == nil && f.gateHeads != nil {
+		heads, err = f.gateHeads.heads(ctx, s, issue, heads)
+	}
+	return heads, err
+}
+
+func (f *liveFacts) NewestHead(ctx context.Context, issue string) (delivery.NewestHead, bool, error) {
+	return delivery.NewestPullRequestHead(ctx, f.server.deps.Store.Pool, issue, f.answers)
+}
+
+func (f *liveFacts) Predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
+	return keepAnswer(&f.predicates, [2]string{strings.ToLower(repo), sha}, f.predicate(ctx, repo, sha, issue))
+}
+
+func (f *liveFacts) unstore(repo, sha string, pulls delivery.CommitPulls) {
+	if len(pulls.Heads) > 0 {
+		keepAnswer(&f.unstored, [2]string{strings.ToLower(repo), sha}, true)
+	}
+}
+
+func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
+	s := f.server
+	if s.resultsReadingThrough != nil {
+		s.resultsReadingThrough(ctx, repo, sha)
+	}
+	stored, unattributed, err := f.headStoredAt(ctx, repo, sha, issue)
+	switch {
+	case err != nil:
+		return predicateAnswer{failed: true}
+	case stored && !unattributed:
+		return predicateAnswer{learned: true}
+	}
+	pair := [2]string{repo, sha}
+	if failed, asked := f.askedPulls[pair]; asked {
+		return predicateAnswer{failed: failed || unattributed}
+	}
+	if s.resultsClaiming != nil {
+		s.resultsClaiming(ctx, repo, sha)
+	}
+	discovered := f.discover(ctx, repo, sha, issue, f.fetched[pair])
+	if discovered.cancelled {
+		return predicateAnswer{}
+	}
+	f.askedPulls[pair] = discovered.failed
+	failed := discovered.failed
+	if !failed && (unattributed || discovered.recheck) {
+		_, unattributed, err = f.headStoredAt(ctx, repo, sha, issue)
+		failed = err != nil || unattributed
+	}
+	return predicateAnswer{learned: discovered.learned || failed, failed: failed}
+}
+
+func (f *liveFacts) IssueRepository(ctx context.Context, issue string) repositoryAnswer {
+	return checkIssueRepository(ctx, f.server.deps.Store.Pool, issue)
+}
+
+func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	s := f.server
+	request := f.requestOf(ctx)
+	key := [3]string{strings.ToLower(repo), branch, sha}
+	answer, asked, observed := s.branches.ApplyCommitOnBranch(
+		ctx, f.branchWrite(), s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
+		f.branchCarry(ctx), repo, branch, sha, s.resultsNow(), request.branches[key])
+	if asked != nil && ctx.Err() == nil {
+		keepAnswer(&request.branches, key, asked)
+	}
+	if observed.Read {
+		if f.observed == nil {
+			f.observed = map[delivery.CloseBranchQuery]delivery.BranchAnswer{}
+		}
+		f.observed[delivery.CloseBranchQuery{Repo: key[0], Branch: branch, Commit: sha}] = observed.Answer
+	}
+	if observed.Stored {
+		f.storedShared = true
+	}
+	return answer
+}
+
+func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) (delivery.BranchAnswer, bool) {
+	s := f.server
+	request := f.requestOf(ctx)
+	key := [3]string{strings.ToLower(repo), branch, sha}
+	answer, asked, observed := s.branches.StoreCommitOnBranch(
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), f.answers,
+		f.branchCarry(ctx), repo, branch, sha, s.resultsNow(), request.branches[key])
+	if asked != nil && ctx.Err() == nil {
+		keepAnswer(&request.branches, key, asked)
+	}
+	if observed.Stored {
+		f.storedShared = true
+	}
+	return answer, observed.Stored
+}
+
+func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	return f.server.exactBranchAnswer(ctx, repo, branch, sha)
+}
+
+func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
+	c := f.reader
+	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
+		compared.unread != "" || compared.mergeUnread != "" ||
+		len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
+		return
+	}
+	own := c.repos[check.IssueKey]
+	if !own.answered || own.repo == nil {
+		return
+	}
+	repo := *own.repo
+	basis := compared.bases[0]
+	if named := c.defaults[strings.ToLower(repo)]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
+		return
+	}
+	request := f.requestOf(ctx)
+	var keys [][3]string
+	planned := map[[3]string]bool{}
+	for _, result := range check.Results {
+		key := [3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}
+		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] || compared.exactRefs[key] {
+			continue
+		}
+		if _, answered := c.commits[key]; answered {
+			continue
+		}
+		if _, held := request.branches[key]; held {
+			continue
+		}
+		planned[key] = true
+		keys = append(keys, key)
+	}
+	if len(keys) < 2 {
+		return
+	}
+	s := f.server
+	carry := f.branchCarry(ctx)
+	reads := make([]*delivery.BranchComparison, len(keys))
+	fetchSideBySide(ctx, len(keys), func(fetchCtx context.Context, index int) {
+		key := keys[index]
+		read := s.branches.PrefetchDefaultBranchCommit(
+			fetchCtx, s.deps.Store.Pool, s.deps.resultsGitHub(),
+			f.answers, carry, repo, key[1], key[2], s.resultsNow())
+		if fetchCtx.Err() == nil {
+			reads[index] = read
+		}
+	})
+	for index, key := range keys {
+		if reads[index] != nil {
+			keepAnswer(&request.branches, key, reads[index])
+		}
+	}
+}
+
+func (f *liveFacts) Merges(ctx context.Context, issue string) ([]delivery.MergedPullRequest, error) {
+	return f.server.deps.Attributor.MergeOfIssue(ctx, f.server.deps.Store.Pool, issue, f.answers)
+}
+
+func (f *liveFacts) MergesIn(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, error) {
+	return f.server.deps.Attributor.MergeIn(ctx, f.server.deps.Store.Pool, issue, repo, f.answers)
+}
+
+func (f *liveFacts) LinkedRepositories(ctx context.Context, issue string) ([]linkedRepository, error) {
+	return f.server.linkedRepositories(ctx, f.server.deps.Store.Pool, issue)
+}
+
+func (f *liveFacts) Landings(ctx context.Context, repo, branch string) ([]delivery.MergedPullRequest, error) {
+	return delivery.LandingOf(ctx, f.server.deps.Store.Pool, repo, branch, f.answers)
+}
+
+func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (refreshedMerge, bool) {
+	s := f.server
+	if refresh := f.refreshMerge(ctx, repo, number, false); refresh.outcome != mergeStored {
+		f.answers.Add(refresh.pulls)
+	}
+	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, f.answers)
+	if err != nil {
+		slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
+		return refreshedMerge{}, true
+	}
+	return refreshedMerge{pull: pull, found: found}, true
+}
+
+func (f *liveFacts) fillMergedPull(ctx context.Context, repo string, number int) bool {
+	return f.refreshMerge(ctx, repo, number, true).outcome != mergeUnstored
+}
+
+func (f *liveFacts) refreshMerge(ctx context.Context, repo string, number int, fill bool) mergeRefresh {
+	request := f.requestOf(ctx)
+	row := mergeRowOf(repo, number)
+	refresh, asked := request.merges[row]
+	if asked && refresh.outcome != mergeUnstored {
+		return refresh
+	}
+	if !asked {
+		refresh = f.fetchMerge(ctx, repo, number)
+	}
+	if refresh.outcome == mergeUnstored && (f.readOnly && fill || !f.readOnly && asked) {
+		switch stored, err := f.storeFetched(ctx, refresh.pulls); {
+		case err != nil:
+			slog.Warn("dispatch: store the merged pull request a close request read", "repo", repo, "number", number, "error", err)
+		case stored:
+			refresh.outcome = mergeStored
+		}
+	}
+	if ctx.Err() == nil {
+		keepAnswer(&request.merges, row, refresh)
+	}
+	return refresh
+}
+
+func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mergeRefresh {
+	s := f.server
+	if f.readOnly {
+		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, number, s.resultsNow(), f.answers)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: read a merged pull request a results read orders", "repo", repo, "number", number, "error", err)
+			return mergeRefresh{outcome: mergeLookupFailed}
+		case len(pulls.Heads) == 0 || pulls.Refused():
+			return mergeRefresh{outcome: mergeLookupFailed, pulls: pulls}
+		}
+		return mergeRefresh{outcome: mergeUnstored, pulls: pulls}
+	}
+	err := s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, s.resultsNow())
+	if err != nil {
+		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", err)
+	}
+	var unstored *delivery.UnstoredHead
+	switch {
+	case errors.As(err, &unstored):
+		return mergeRefresh{outcome: mergeUnstored, pulls: unstored.Pulls}
+	case err != nil:
+		return mergeRefresh{outcome: mergeLookupFailed}
+	}
+	f.storedShared = true
+	return mergeRefresh{outcome: mergeStored}
+}
+
+func (f *liveFacts) storeFetched(ctx context.Context, pulls delivery.CommitPulls) (stored bool, err error) {
+	s := f.server
+	var written int
+	if f.readOnly {
+		written, err = delivery.StoreHeadEvidence(ctx, s.deps.Store.Pool, pulls)
+	} else {
+		written, err = delivery.StoreAcceptedCommitPulls(ctx, s.deps.Store.Pool, s.deps.Events, pulls)
+	}
+	if written > 0 {
+		f.storedShared = true
+	}
+	return err == nil && written == len(pulls.Heads), err
+}
+
+func (f *liveFacts) fillPredicate(ctx context.Context, repo, sha string) bool {
+	pair := [2]string{strings.ToLower(repo), sha}
+	if !f.readOnly || !f.unstored[pair] {
+		return false
+	}
+	held, answered := f.requestOf(ctx).pullsAt(repo, sha)
+	if !answered || held.err != nil {
+		return false
+	}
+	claims := &f.server.commitPulls
+	claimed := f.server.resultsNow()
+	if !claims.Claim(repo, sha, claimed) {
+		return false
+	}
+	defer claims.Release(repo, sha, claimed)
+	stored, err := f.storeFetched(ctx, held.pulls)
+	if err != nil {
+		slog.Warn("dispatch: store the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
+	}
+	if !stored {
+		return false
+	}
+	delete(f.unstored, pair)
+	return true
+}
+
+func (f *liveFacts) MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
+	return delivery.MergedPullRequestOf(ctx, f.server.deps.Store.Pool, repo, number, f.answers)
+}
+
+func (f *liveFacts) ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error) {
+	return childContainingMerges(ctx, f.server.deps.Store.Pool, issue, repo)
+}
+
+func (f *liveFacts) Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error) {
+	return delivery.WithoutContainedMerges(ctx, f.server.deps.Store.Pool, repo, pulls)
+}
+
+func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
+	request := f.requestOf(ctx)
+	key := [3]string{strings.ToLower(repo), commit, merge}
+	s := f.server
+	if answer, held := request.holds[key]; held {
+		if answer != delivery.HoldUnknown {
+			return answer
+		}
+		stored, err := delivery.StoredCommitHold(ctx, s.deps.Store.Pool, repo, commit, merge)
+		if err != nil {
+			slog.Warn("dispatch: read whether a commit holds a merge", "repo", repo, "commit", commit, "merge", merge, "error", err)
+		}
+		return stored
+	}
+	answer, stored := s.branches.CommitHolds(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), repo, commit, merge, s.resultsNow(), f.readOnly)
+	if stored {
+		f.storedShared = true
+	}
+	return keepAnswer(&request.holds, key, answer)
+}
+
+func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	return f.defaultBranch(ctx, repo, f.branchWrite())
+}
+
+func (f *liveFacts) fillDefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
+	return f.defaultBranch(ctx, repo, nil)
+}
+
+func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *delivery.BranchWrite) (string, delivery.RepositoryRead) {
+	s := f.server
+	if f.readOnly {
+		return s.branches.ReadDefaultBranchOf(ctx, s.deps.resultsGitHub(), f.branchCarry(ctx), repo, s.resultsNow())
+	}
+	request := f.requestOf(ctx)
+	key := strings.ToLower(repo)
+	if answer, held := request.defaults[key]; held {
+		if answer.read != delivery.RepositoryReadFailed {
+			return answer.branch, answer.read
+		}
+		branch, read, fresh := s.branches.FreshDefaultBranch(repo, s.resultsNow())
+		if !fresh || read == delivery.RepositoryReadFailed {
+			return answer.branch, answer.read
+		}
+		keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
+		return branch, read
+	}
+	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), write, repo, s.resultsNow())
+	keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
+	return branch, read
+}
+
+func (f *liveFacts) CISource(ctx context.Context, _ []provedCI) *ciSource {
+	return f.liveCI(ctx)
+}
+
+func (f *liveFacts) liveCI(ctx context.Context) *ciSource {
+	source := f.server.ciSourceOf(f.server.deps.Store.Pool, f.requestOf(ctx))
+	source.requests = !f.readOnly
+	if f.reader != nil {
+		source.asked = f.reader.asked
+	}
+	return source
+}
+
+func (f *liveFacts) readMissedCI(ctx context.Context, issue string, misses []missedCI) bool {
+	before := f.requestOf(ctx).ciAnswers()
+	for _, miss := range misses {
+		if _, err := f.server.answerCI(ctx, f.liveCI(ctx), noCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
+			return miss.attributed, nil
+		}, issue, miss.proved, nil); err != nil {
+			slog.Warn("dispatch: read the CI the close's stored view reads", "issue", issue, "error", err)
+		}
+	}
+	return f.requestOf(ctx).ciAnswers() > before
+}
+
+func (f *liveFacts) Deploys(ctx context.Context, repo string) currentDeploysAnswer {
+	var answer currentDeploysAnswer
+	answer.deploys, answer.err = delivery.CurrentDeploys(ctx, f.server.deps.Store.Pool, repo)
+	return answer
+}
+
+func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(resultsReadConcurrency)
+	for index := range count {
+		if groupCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
+				fetch(fetchCtx, index)
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+}
+
+const keepFetchedBound = 30 * time.Second
+
+func (f *liveFacts) keepFetched(ctx context.Context, reads map[[2]string]commitPullRead) {
+	if f.readOnly || len(reads) == 0 {
+		return
+	}
+	keeping, cancel := f.server.clock().WithTimeout(context.WithoutCancel(ctx), keepFetchedBound)
+	defer cancel()
+	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
+		return cmp.Compare(reads[a].order, reads[b].order)
+	})
+	for _, pair := range pairs {
+		read := reads[pair]
+		if _, asked := f.askedPulls[pair]; asked || !read.whole {
+			continue
+		}
+		if keeping.Err() != nil {
+			return
+		}
+		stored, unattributed, err := f.headStoredAt(keeping, pair[0], pair[1], read.issue)
+		if err != nil || (stored && !unattributed) {
+			continue
+		}
+		claimed := f.server.resultsNow()
+		if !f.server.commitPulls.Claim(pair[0], pair[1], claimed) {
+			continue
+		}
+		if f.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, read).cancelled {
+			return
+		}
+	}
+}
+
+type commitPullRead struct {
+	repo, sha, issue string
+	order            int
+	pulls            delivery.CommitPulls
+	err              error
+	fetched, whole   bool
+}
+
+func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) map[[2]string]commitPullRead {
+	s := f.server
+	if s.deps.resultsGitHub() == nil {
+		return nil
+	}
+	c := f.reader
+	f.readAnsweredElsewhere(ctx, checks)
+	var reads []commitPullRead
+	planned := map[[2]string]bool{}
+	walked := map[[3]string]bool{}
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		compared := c.comparedWith(ctx, check)
+		for _, result := range check.Results {
+			if outside, _ := c.outsideScope(ctx, check, result); outside {
+				continue
+			}
+			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
+				continue
+			}
+			walk := c.readThroughKey(ctx, result)
+			if walked[walk] {
+				continue
+			}
+			walked[walk] = true
+			repo, read := c.readThroughRepository(ctx, result)
+			key := [2]string{repo, result.CommitSHA}
+			if read != delivery.RepositoryReadable || planned[key] {
+				continue
+			}
+			planned[key] = true
+			if s.commitPulls.Refuses(repo, result.CommitSHA, s.resultsNow()) || f.answeredElsewhereHolds(ctx, repo, result.CommitSHA) {
+				continue
+			}
+			stored, unattributed, err := delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+				s.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, f.answers)
+			if err == nil && (!stored || unattributed) {
+				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
+			}
+		}
+	}
+	if len(reads) == 0 {
+		return nil
+	}
+	request := f.requestOf(ctx)
+	var fetch []int
+	for index := range reads {
+		read := &reads[index]
+		if held, answered := request.pullsAt(read.repo, read.sha); answered {
+			read.pulls, read.err, read.fetched, read.whole = held.pulls, held.err, true, true
+			continue
+		}
+		fetch = append(fetch, index)
+	}
+	fetchSideBySide(ctx, len(fetch), func(fetchCtx context.Context, at int) {
+		read := &reads[fetch[at]]
+		read.pulls, read.err = s.deps.Attributor.ReadCommitPulls(
+			fetchCtx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, read.repo, read.sha, s.resultsNow())
+		read.fetched, read.whole = true, fetchCtx.Err() == nil
+	})
+	for _, index := range fetch {
+		if read := reads[index]; read.whole {
+			request.keepPulls(read.repo, read.sha, commitPullsAnswer{pulls: read.pulls, err: read.err})
+		}
+	}
+	fetched := make(map[[2]string]commitPullRead, len(reads))
+	for _, read := range reads {
+		if read.fetched {
+			fetched[[2]string{read.repo, read.sha}] = read
+		}
+	}
+	return fetched
+}
+
+func (f *liveFacts) readAnsweredElsewhere(ctx context.Context, checks []displaymodel.CheckBlock) {
+	var shas []string
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		for _, result := range check.Results {
+			shas = append(shas, result.CommitSHA)
+		}
+	}
+	if len(shas) == 0 {
+		return
+	}
+	slices.Sort(shas)
+	answered, err := delivery.AnsweredCommitPulls(ctx, f.server.deps.Store.Pool, slices.Compact(shas), f.server.resultsNow())
+	if err != nil {
+		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
+		return
+	}
+	f.answeredElsewhere = answered
+}
+
+func (f *liveFacts) answeredElsewhereHolds(ctx context.Context, repo, sha string) bool {
+	held, answered := f.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
+	if !answered {
+		return false
+	}
+	return !held || !f.server.branches.RepositoryFacts(f.branchCarry(ctx), repo).Renamed
+}
+
+type commitDiscovery struct {
+	learned, failed, cancelled, recheck bool
+}
+
+func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read commitPullRead) commitDiscovery {
+	if f.answeredElsewhereHolds(ctx, repo, sha) {
+		return commitDiscovery{}
+	}
+	s := f.server
+	now := s.resultsNow()
+	if !f.readOnly && s.commitPulls.Claim(repo, sha, now) {
+		if s.resultsClaimed != nil {
+			s.resultsClaimed(ctx, repo, sha)
+		}
+		return f.storeClaimed(ctx, nil, repo, sha, issue, now, read)
+	}
+	switch s.commitPulls.Held(repo, sha, now) {
+	case delivery.CommitPullCompleted:
+		if !s.commitPulls.CompletedSince(repo, sha, now, f.completionMark) {
+			return commitDiscovery{}
+		}
+		return commitDiscovery{learned: true, recheck: true}
+	case delivery.CommitPullFailed:
+		return commitDiscovery{failed: true}
+	}
+	return f.answerAlone(ctx, repo, sha, issue, now, read)
+}
+
+func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
+	if !read.fetched {
+		request := f.requestOf(ctx)
+		held, answered := request.pullsAt(repo, sha)
+		if !answered {
+			s := f.server
+			held.pulls, held.err = s.deps.Attributor.ReadCommitPulls(
+				ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, sha, now)
+			request.keepPulls(repo, sha, held)
+		}
+		read.pulls, read.err = held.pulls, held.err
+	}
+	for index := range read.pulls.Heads {
+		if read.pulls.Heads[index].CheckedAt != nil {
+			read.pulls.Heads[index].CheckedAt = &now
+		}
+	}
+	return read.pulls, read.err
+}
+
+func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
+	s := f.server
+	claims := &s.commitPulls
+	pulls, readErr := f.pullsOf(ctx, repo, sha, claimed, read)
+	if ctx.Err() != nil {
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{cancelled: true}
+	}
+	written, storeErr := delivery.StoreCommitPulls(ctx, s.deps.Store.Pool, s.deps.Events, pulls)
+	if written > 0 {
+		f.storedShared = true
+	}
+	if storeErr != nil && ctx.Err() != nil {
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{cancelled: true}
+	}
+	if storeErr == nil && s.resultsStored != nil {
+		s.resultsStored(ctx, repo, sha)
+	}
+	if readErr != nil {
+		logFailedDiscovery(repo, sha, readErr)
+	}
+	failed := readErr != nil || unattributedPast(pulls, sha, issue)
+	switch {
+	case storeErr != nil:
+		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
+			"repo", repo, "commit", sha, "error", storeErr)
+		f.answers.Add(pulls)
+		f.unstore(repo, sha, pulls)
+		if failed {
+			claims.Fail(repo, sha, claimed)
+			return commitDiscovery{learned: true, failed: true}
+		}
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha)}
+	case failed:
+		claims.Fail(repo, sha, claimed)
+		return commitDiscovery{learned: written > 0, failed: true}
+	case !pulls.AtHead && f.holdsUntilHeadMoves(ctx, repo, pulls):
+		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
+			f.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
+		}
+	case written > 0 && !pulls.AtHead:
+		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
+			f.recordAnswered(ctx, recordOn, repo, sha, until)
+		}
+	default:
+		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
+			f.recordAnswered(ctx, recordOn, repo, sha, until)
+		}
+	}
+	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha)}
+}
+
+func (f *liveFacts) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
+	if pulls.OtherBase {
+		return false
+	}
+	if facts := f.server.branches.RepositoryFacts(f.branchCarry(ctx), repo); facts.Fork || facts.Renamed {
+		return false
+	}
+	if f.eventsArrive == nil {
+		arrive, err := delivery.PullRequestEventsArrive(ctx, f.server.deps.Store.Pool)
+		if err != nil {
+			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			if ctx.Err() != nil {
+				return false
+			}
+		}
+		f.eventsArrive = &arrive
+	}
+	return *f.eventsArrive
+}
+
+const recordAnsweredBound = 5 * time.Second
+
+func (f *liveFacts) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
+	s := f.server
+	if recordOn == nil {
+		var cancel context.CancelFunc
+		recordOn, cancel = s.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
+		defer cancel()
+	}
+	renamed := s.branches.RepositoryFacts(f.branchCarry(ctx), repo).Renamed
+	if err := delivery.RecordCommitPullAnswered(recordOn, s.deps.Store.Pool, repo, sha, notBefore, s.resultsNow(), renamed); err != nil {
+		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
+			"repo", repo, "commit", sha, "error", err)
+	}
+}
+
+func (f *liveFacts) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead) commitDiscovery {
+	pulls, readErr := f.pullsOf(ctx, repo, sha, now, read)
+	if ctx.Err() != nil {
+		return commitDiscovery{cancelled: true}
+	}
+	f.answers.Add(pulls)
+	f.unstore(repo, sha, pulls)
+	learned := len(pulls.Heads) > 0
+	if readErr != nil {
+		logFailedDiscovery(repo, sha, readErr)
+		return commitDiscovery{learned: learned, failed: true}
+	}
+	if unattributedPast(pulls, sha, issue) {
+		return commitDiscovery{learned: learned, failed: true}
+	}
+	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
+}
+
+func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
+	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
+		return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
+	})
+}
+
+func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
+	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
+		return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
+			!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
+	})
+}
+
+func logFailedDiscovery(repo, sha string, err error) {
+	slog.Info("dispatch: GitHub did not answer the pull requests of a result's commit",
+		"repo", repo, "commit", sha, "error", err)
+}
+
+func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
+	s := f.server
+	stored, unattributed, err = delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, sha), s.deps.Store.Pool, repo, sha, issueKey, f.answers)
+	if err != nil {
+		slog.Warn("dispatch: read the stored pull request heads of a commit",
+			"repo", repo, "commit", sha, "error", err)
+	}
+	return stored, unattributed, err
+}
+
+type closeCopies struct {
+	holds      map[[3]string]delivery.HoldAnswer
+	branches   map[[3]string]delivery.BranchAnswer
+	defaults   map[string]defaultBranchAnswer
+	deploys    map[string]currentDeploysAnswer
+	exact      map[[3]string]delivery.BranchAnswer
+	containing map[[2]string][]workflowstore.ContainingMerge
+}
+
+type closeMisses struct {
+	keys       closeKeySet
+	holds      []delivery.CloseHoldQuery
+	branches   []delivery.CloseBranchQuery
+	merged     []delivery.CloseMergedQuery
+	defaults   []string
+	exact      [][3]string
+	ci         []missedCI
+	predicates []delivery.CloseHeadQuery
+	other      bool
+}
+
+type missedCI struct {
+	proved     []provedCI
+	attributed []delivery.AttributedHead
+}
+
+func (m closeMisses) any() bool {
+	return m.keys.size() > 0 || len(m.holds) > 0 || len(m.branches) > 0 || len(m.merged) > 0 ||
+		len(m.defaults) > 0 || len(m.exact) > 0 || len(m.ci) > 0 || len(m.predicates) > 0 || m.other
+}
+
+func (m *closeMisses) add(other closeMisses) {
+	m.keys.add(other.keys)
+	m.holds = append(m.holds, other.holds...)
+	m.branches = append(m.branches, other.branches...)
+	m.merged = append(m.merged, other.merged...)
+	m.defaults = append(m.defaults, other.defaults...)
+	m.exact = append(m.exact, other.exact...)
+	m.ci = append(m.ci, other.ci...)
+	m.predicates = append(m.predicates, other.predicates...)
+	m.other = m.other || other.other
+}

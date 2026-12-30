@@ -428,6 +428,10 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	return writePullRequestHead(ctx, pool, broker, head, true)
+}
+
+func writePullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead, keepRejected bool) (headWritten, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return headWritten{}, fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -445,6 +449,9 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
 	if err != nil {
 		return headWritten{}, err
+	}
+	if !written.applied && !keepRejected {
+		return headWritten{repo: written.repo}, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return headWritten{}, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
@@ -2648,12 +2655,40 @@ func heldHeadRepository(payload pullRequestPayload, heldTo, pullRepo string) str
 // messages is the results read's memo of its commit-message reads, so a merge-time refresh and a
 // discovery of the same read page one pull request's commits once (CommitMessageReads), and nil
 // for every other caller.
+//
+// A read whose write of the head row fails answers an UnstoredHead, which holds the row the read
+// built.
 func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, headReadMode{})
+	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, headReadMode{})
+	switch {
+	case err != nil && read.row != nil:
+		return &UnstoredHead{Pulls: CommitPulls{Heads: []PullRequestHead{*read.row}}, err: err}
+	case err == nil && read.answered && !read.applied:
+		return &UnstoredHead{Pulls: CommitPulls{Heads: []PullRequestHead{*read.row}}, err: errHeadNotApplied}
+	}
 	return err
+}
+
+// UnstoredHead is the error of a read of GitHub whose answer its write did not store: Pulls holds the
+// row the read built, so its caller can store that answer again (StoreCommitPulls) without reading
+// GitHub again. It wraps the write's error, or, where the guard kept a stored row's newer facts
+// over the answer's (upsertHeadGuard), an error that says so; both are ErrHeadNotStored.
+type UnstoredHead struct {
+	Pulls CommitPulls
+	err   error
+}
+
+var errHeadNotApplied = fmt.Errorf("%w: the stored row keeps facts newer than the read's", ErrHeadNotStored)
+
+func (e *UnstoredHead) Error() string {
+	return e.err.Error()
+}
+
+func (e *UnstoredHead) Unwrap() error {
+	return e.err
 }
 
 // FreshHead is one pull request as a read of GitHub answered it a moment ago, after its row was
@@ -2697,7 +2732,9 @@ func (a *Attributor) refreshPullRequestHead(
 
 type headRefresh struct {
 	head     FreshHead
+	row      *PullRequestHead
 	answered bool
+	applied  bool
 	refusal  error
 }
 
@@ -2728,12 +2765,10 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !mode.owedRead && head.State == "open" && !head.AttributionComplete &&
 		!refusalStands(read) && a.servesWindow(head.Repo)
-	head.attributionCheck = &headAttributionCheck{
-		attributor: a, facts: read.facts, headRepo: read.headRepo, readVia: read.readVia, commitReadRefused: read.commitReadRefused,
-	}
+	head.attributionCheck = a.attributionCheckOf(read)
 	written, err := upsertPullRequestHead(store.WithoutBeforeCommit(ctx), pool, broker, *head)
 	if err != nil {
-		return headRefresh{}, err
+		return headRefresh{row: head}, err
 	}
 	return headRefresh{
 		head: FreshHead{
@@ -2746,8 +2781,16 @@ func (a *Attributor) freshPullRequestHead(
 			CommitReadUnanswered: read.commitReadUnanswered ||
 				(read.closeCommitReadErr != nil && !commitReadRefusedForGood(read.closeCommitReadErr)),
 		},
+		row:      head,
 		answered: true,
+		applied:  written.applied,
 	}, nil
+}
+
+func (a *Attributor) attributionCheckOf(read headRead) *headAttributionCheck {
+	return &headAttributionCheck{
+		attributor: a, facts: read.facts, headRepo: read.headRepo, readVia: read.readVia, commitReadRefused: read.commitReadRefused,
+	}
 }
 
 type headRead struct {
@@ -2879,6 +2922,9 @@ func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, cli
 // Its caller adds the answer to its request's HeadAnswers instead of the shared store. Its reads
 // wait between their tries on the Attributor's page clock, as RefreshPullRequestHead's do, and its
 // commit-message read goes through messages, the results read's memo, as RefreshPullRequestHead's.
+// The head it answers keeps the read's attribution check, so a later store of that head
+// (StoreHeadEvidence) judges the attribution again in its own transaction, as RefreshPullRequestHead's
+// write does.
 func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
@@ -2888,7 +2934,9 @@ func (a *Attributor) ReadPullRequestHead(
 		if err != nil {
 			return CommitPulls{}, err
 		}
-		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
+		head := read.head
+		head.attributionCheck = a.attributionCheckOf(read)
+		return CommitPulls{Heads: []PullRequestHead{head}}, nil
 	}
 	head, found, readErr := headForRefresh(ctx, pool, repoFull, number, answers)
 	if readErr != nil || !found {
@@ -2967,6 +3015,12 @@ type CommitPulls struct {
 	AtHead    bool
 	OtherBase bool
 	stamped   bool
+}
+
+// Refused reports whether GitHub refused the read of a pull request (ReadPullRequestHead): Heads
+// then hold the stored row as it stands, which answers nothing new.
+func (p CommitPulls) Refused() bool {
+	return p.stamped
 }
 
 // ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub
@@ -3083,15 +3137,50 @@ func (a *Attributor) ReadCommitPulls(
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+	written, _, err := storeHeads(ctx, pool, broker, pulls, true)
+	return written, err
+}
+
+// StoreAcceptedCommitPulls writes each head row pulls holds as StoreCommitPulls does, and answers
+// how many of them its guard applied (upsertHeadGuard): a stored row whose newer facts the guard
+// keeps over the answer's answers no error, so a caller that must know whether the answer is
+// stored reads this count.
+func StoreAcceptedCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+	_, applied, err := storeHeads(ctx, pool, broker, pulls, true)
+	return applied, err
+}
+
+// StoreHeadEvidence writes each head row pulls holds, in order, as StoreCommitPulls does, under
+// the same fence, locks and guards, and appends no event: no attribution move and no
+// pull_request.finalized, so the write leaves every issue at its revision. A verified close stores
+// its evidence so, since it fixed its issue's revision when it was asked. A merge whose
+// protection the write changes stays owed its finalized event, which the next write of the head
+// that records events appends (finalizedWrittenHeads). It answers how many rows its write applied:
+// where the guard keeps a stored row's newer facts over the answer's (upsertHeadGuard), the write
+// of that row stores nothing at all, neither the row nor the branch answer or lifetime it would
+// seed, so a stale answer leaves no fact behind. A refused read (CommitPulls.Refused) holds no new
+// answer, so it writes nothing.
+func StoreHeadEvidence(ctx context.Context, pool *store.Pool, pulls CommitPulls) (int, error) {
+	if pulls.stamped {
+		return 0, nil
+	}
+	_, applied, err := storeHeads(ctx, pool, nil, pulls, false)
+	return applied, err
+}
+
+func storeHeads(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, keepRejected bool) (written, applied int, err error) {
 	ctx = store.WithoutBeforeCommit(ctx)
-	written := 0
 	for _, head := range pulls.Heads {
-		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-			return written, err
+		write, err := writePullRequestHead(ctx, pool, broker, head, keepRejected)
+		if err != nil {
+			return written, applied, err
 		}
 		written++
+		if write.applied {
+			applied++
+		}
 	}
-	return written, nil
+	return written, applied, nil
 }
 
 func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) bool {

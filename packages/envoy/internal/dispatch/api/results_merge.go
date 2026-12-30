@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -29,9 +30,6 @@ type mergeAnswer struct {
 
 type mergeTimeFills struct {
 	refreshed  map[mergeRow]refreshedMerge
-	readOnly   bool
-	answers    *delivery.HeadAnswers
-	messages   *delivery.CommitMessageReads
 	generation uint64
 }
 
@@ -45,15 +43,15 @@ type refreshedMerge struct {
 	found bool
 }
 
-func (s *server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows []delivery.MergeTime) (ordered bool) {
+func (c *comparisonReader) fillMergeTimes(ctx context.Context, rows []delivery.MergeTime) (ordered bool) {
 	if len(rows) < 2 {
 		return true
 	}
 	for index := range rows {
 		row := &rows[index]
 		if row.MergedAt == nil {
-			if _, refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]; refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
-				row.MergedAt = s.refreshMerge(ctx, fills, row.Repo, row.Number).pull.MergedAt
+			if _, refreshed := c.fills.refreshed[mergeRowOf(row.Repo, row.Number)]; refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
+				row.MergedAt = c.mergedPull(ctx, row.Repo, row.Number).pull.MergedAt
 			}
 		}
 		if row.MergedAt == nil {
@@ -67,34 +65,20 @@ func mergeRowOf(repo string, number int) mergeRow {
 	return mergeRow{repo: strings.ToLower(repo), number: number}
 }
 
-func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
+func (c *comparisonReader) mergedPull(ctx context.Context, repo string, number int) refreshedMerge {
+	c.asked.merge(repo, number)
 	key := mergeRowOf(repo, number)
-	if learned, refreshed := fills.refreshed[key]; refreshed {
+	if learned, refreshed := c.fills.refreshed[key]; refreshed {
 		return learned
 	}
-	var refreshErr error
-	if fills.readOnly {
-		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), fills.messages, repo, number, s.resultsNow(), *fills.answers)
-		fills.answers.Add(pulls)
-		refreshErr = err
-	} else {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, fills.messages, repo, number, s.resultsNow())
+	learned, refreshed := c.facts.MergedPull(ctx, repo, number)
+	if c.fills.refreshed == nil {
+		c.fills.refreshed = map[mergeRow]refreshedMerge{}
 	}
-	if refreshErr != nil {
-		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
+	c.fills.refreshed[key] = learned
+	if refreshed {
+		c.fills.generation++
 	}
-	var learned refreshedMerge
-	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
-	if err != nil {
-		slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
-	} else {
-		learned = refreshedMerge{pull: pull, found: found}
-	}
-	if fills.refreshed == nil {
-		fills.refreshed = map[mergeRow]refreshedMerge{}
-	}
-	fills.refreshed[key] = learned
-	fills.generation++
 	return learned
 }
 
@@ -118,7 +102,7 @@ func (c *comparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 	for index, pull := range pulls {
 		times[index] = pull.MergeTime()
 	}
-	if !c.server.fillMergeTimes(ctx, c.fills, times) {
+	if !c.fillMergeTimes(ctx, times) {
 		return false
 	}
 	for index := range pulls {
@@ -148,9 +132,9 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 	var pulls []delivery.MergedPullRequest
 	var err error
 	if linked {
-		pulls, err = c.server.deps.Attributor.MergeIn(ctx, c.server.deps.Store.Pool, issueKey, repo, c.answers)
+		pulls, err = c.facts.MergesIn(ctx, issueKey, repo)
 	} else {
-		pulls, err = c.server.deps.Attributor.MergeOfIssue(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+		pulls, err = c.facts.Merges(ctx, issueKey)
 	}
 	set := mergeSet{read: err == nil}
 	if err != nil {
@@ -211,10 +195,12 @@ func childContainingMerges(ctx context.Context, q queryer, issue, repository str
 }
 
 func (c *comparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, bool) {
-	q := c.server.deps.Store.Pool
-	candidates, err := childContainingMerges(ctx, q, issue, repo)
+	c.asked.containingIn(issue, repo)
+	candidates, err := c.facts.ContainingMerges(ctx, issue, repo)
 	if err != nil {
-		slog.WarnContext(ctx, "dispatch: read protected containing merges", "issue", issue, "error", err)
+		if !errors.Is(err, errCloseFactMissing) {
+			slog.WarnContext(ctx, "dispatch: read protected containing merges", "issue", issue, "error", err)
+		}
 		return nil, false
 	}
 	if len(candidates) == 0 {
@@ -222,7 +208,8 @@ func (c *comparisonReader) childContainingPulls(ctx context.Context, issue, repo
 	}
 	var pulls []delivery.MergedPullRequest
 	for _, candidate := range candidates {
-		pull, held, err := delivery.MergedPullRequestOf(ctx, q, repo, candidate.Pull, c.answers)
+		c.asked.merge(repo, candidate.Pull)
+		pull, held, err := c.facts.MergedRow(ctx, repo, candidate.Pull)
 		if err != nil || !held || pull.HeadSHA != candidate.Head || pull.MergeCommitSHA != candidate.Finalized.Revision {
 			return nil, false
 		}
@@ -307,9 +294,12 @@ func (c *comparisonReader) selectMergeCandidate(ctx context.Context, repo string
 			candidates = append(candidates, landed)
 		}
 	}
-	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.deps.Store.Pool, repo, candidates)
+	c.asked.contained(repo, candidates)
+	candidates, err := c.facts.Uncontained(ctx, repo, candidates)
 	if err != nil {
-		slog.Warn("dispatch: read stored containment of branch merge candidates", "repo", repo, "error", err)
+		if !errors.Is(err, errCloseFactMissing) {
+			slog.Warn("dispatch: read stored containment of branch merge candidates", "repo", repo, "error", err)
+		}
 		return delivery.MergedPullRequest{}, mergeUnknown
 	}
 	if len(candidates) == 0 {
@@ -325,7 +315,7 @@ func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 	if pull.BaseRef != noMergedBranch {
 		return pull, true
 	}
-	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+	learned := c.mergedPull(ctx, pull.Repo, pull.Number)
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
@@ -339,7 +329,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 	}
 	for index := 0; index < len(queue); index++ {
 		step := &queue[index]
-		set := c.landingsFrom(ctx, repo, step.pull.BaseRef)
+		set := c.landingsFrom(ctx, repo, step.pull.BaseRef, landedCommit(step.pull))
 		if !set.read {
 			return nil, false
 		}
@@ -433,7 +423,7 @@ func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string,
 }
 
 func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge string) (delivery.MergedPullRequest, mergeState) {
-	set := c.landingsFrom(ctx, repo, branch)
+	set := c.landingsFrom(ctx, repo, branch, merge)
 	pulls := set.pulls
 	if !set.read || !c.inMergeOrder(ctx, pulls) {
 		return delivery.MergedPullRequest{}, mergeUnknown
@@ -449,13 +439,14 @@ func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge st
 	return delivery.MergedPullRequest{}, mergeAbsent
 }
 
-func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string) mergeSet {
+func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch, merge string) mergeSet {
+	c.asked.landing(repo, branch, merge)
 	key := [2]string{strings.ToLower(repo), branch}
 	if set, ok := c.landingSets[key]; ok {
 		return set
 	}
-	pulls, err := delivery.LandingOf(ctx, c.server.deps.Store.Pool, repo, branch, c.answers)
-	if err != nil {
+	pulls, err := c.facts.Landings(ctx, repo, branch)
+	if err != nil && !errors.Is(err, errCloseFactMissing) {
 		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
 	}
 	set := mergeSet{pulls: pulls, read: err == nil}
@@ -465,7 +456,7 @@ func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch string
 
 func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
 	if pull.MergeCommitSHA == "" {
-		learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+		learned := c.mergedPull(ctx, pull.Repo, pull.Number)
 		if !learned.found || learned.pull.MergeCommitSHA == "" {
 			return delivery.MergedPullRequest{}, false
 		}
@@ -474,15 +465,20 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 	return pull.LandedMerge()
 }
 
+func landedCommit(pull delivery.MergedPullRequest) string {
+	landed, _ := pull.LandedMerge()
+	return landed.MergeCommitSHA
+}
+
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
-	if commit == merge {
-		return delivery.Holds
-	}
-	key := [3]string{strings.ToLower(repo), commit, merge}
-	if answer, memoized := c.holdAnswers[key]; memoized {
+	return delivery.LandingHolds(commit, merge, func() delivery.HoldAnswer {
+		c.asked.hold(repo, commit, merge)
+		key := [3]string{strings.ToLower(repo), commit, merge}
+		if answer, memoized := c.holdAnswers[key]; memoized {
+			return answer
+		}
+		answer := c.facts.Holds(ctx, repo, commit, merge)
+		c.holdAnswers[key] = answer
 		return answer
-	}
-	answer := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), repo, commit, merge, c.server.resultsNow(), c.readOnly)
-	c.holdAnswers[key] = answer
-	return answer
+	})
 }

@@ -16,16 +16,17 @@ const OwnerLockLegacyWindow = 10 * time.Minute
 
 const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
 
-// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
-// commit. Acquire it after the existing graph lock and before taking issue owner locks.
-func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
+// LockDeliveryEvidenceForCheckedCommit excludes concurrent evidence writes through the commit of a
+// checked write: an admission, or a close that confirms its checks. Acquire it after the existing
+// graph lock and before taking issue owner locks.
+func LockDeliveryEvidenceForCheckedCommit(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
-		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
+		return fmt.Errorf("lock delivery evidence for a checked commit: %w", err)
 	}
 	return nil
 }
 
-// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
+// LockDeliveryEvidence lets evidence writers run together and excludes a checked commit until
 // their writes commit. Take it before repository, pull request or owner locks. A transaction
 // that already takes the graph lock exclusively has the required hold.
 func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -933,5 +934,52 @@ func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T
 				t.Fatalf("after the stored pass the delivery row of (%s, %d) credits %q, want %q", forkRepo, number, creditedTo(stored), want)
 			}
 		})
+	}
+}
+
+func TestAParentRowMoveWaitsUntilACheckedCommitCommits(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 9)
+	storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "merged", issue, time.Now().Add(-48*time.Hour))
+	checked, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the checked commit: %v", err)
+	}
+	defer checked.Rollback(context.WithoutCancel(ctx))
+	if err := store.LockDeliveryEvidenceForCheckedCommit(ctx, checked); err != nil {
+		t.Fatalf("take the checked commit's lock: %v", err)
+	}
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	moved := make(chan error, 1)
+	go func() {
+		_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo})
+		moved <- err
+	}()
+	waited := testwait.Until(t, "the move to land or to wait on the checked commit", func() (bool, bool) {
+		select {
+		case err := <-moved:
+			moved <- err
+			return false, true
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and query like '%dispatch-delivery-evidence-deployment%')`).Scan(&waiting); err != nil {
+			t.Fatalf("read the lock waits: %v", err)
+		}
+		return true, waiting
+	})
+	if !waited {
+		t.Fatalf("the move of (%s, 93) landed while a checked commit held the delivery evidence lock", forkRepo)
+	}
+	if err := checked.Commit(ctx); err != nil {
+		t.Fatalf("commit the checked commit: %v", err)
+	}
+	if err := testwait.Receive(t, "the move after the checked commit", moved); err != nil {
+		t.Fatalf("move (%s, 93): %v", forkRepo, err)
+	}
+	if _, held := readParentRow(t, ctx, pool, parentRepo, 93); !held {
+		t.Fatalf("after the checked commit (%s, 93) did not move to %s", forkRepo, parentRepo)
 	}
 }

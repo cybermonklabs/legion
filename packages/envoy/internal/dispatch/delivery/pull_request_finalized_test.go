@@ -305,3 +305,91 @@ func TestAPullRequestFinalizedEventReachesTheIssueAStoredPassMovesAMergedRowTo(t
 		t.Fatalf("%s, which held the merge first, holds %d finalized events, want its 1", m.issues.bystander, len(bystander))
 	}
 }
+
+// A head evidence write stores the merge GitHub answered and appends nothing to any issue, so the
+// issue keeps its revision; the merge stays owed its finalized event, which the next write that
+// records events appends. A refused read's stored row is no evidence and is not written.
+func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDefaultBranch(t, ctx, pool)
+	issue := seedHeadIssue(t, ctx, pool, 87)
+	revision := func() (lastSeq, appended int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `
+			select i.last_seq, (select count(*) from events e where e.issue_key = i.key) from issues i where i.key = $1
+		`, issue).Scan(&lastSeq, &appended); err != nil {
+			t.Fatalf("read the revision of %s: %v", issue, err)
+		}
+		return lastSeq, appended
+	}
+	beforeSeq, beforeEvents := revision()
+	merged := attributedHeadRow(187, &issue, sourceBranch)
+	merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
+
+	if written, err := StoreHeadEvidence(ctx, pool, CommitPulls{Heads: []PullRequestHead{merged}}); err != nil || written != 1 {
+		t.Fatalf("store the merge as evidence = %d, %v; want 1 row written", written, err)
+	}
+	var commit string
+	var credited *string
+	if err := pool.QueryRow(ctx, `select coalesce(merge_commit_sha, ''), issue_key from pull_request_heads where repo = $1 and number = 187`,
+		merged.Repo).Scan(&commit, &credited); err != nil || commit != finalizedMerge || credited == nil || *credited != issue {
+		t.Fatalf("the evidence write stored merge %q credited to %v (%v), want %s credited to %s", commit, credited, err, finalizedMerge, issue)
+	}
+	if seq, appended := revision(); seq != beforeSeq || appended != beforeEvents {
+		t.Fatalf("the evidence write moved %s from revision %d with %d events to %d with %d, want it unchanged", issue, beforeSeq, beforeEvents, seq, appended)
+	}
+
+	if _, err := StoreCommitPulls(ctx, pool, events.NewBroker(), CommitPulls{Heads: []PullRequestHead{merged}}); err != nil {
+		t.Fatalf("write the merged head again with a broker: %v", err)
+	}
+	want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number, Head: merged.HeadSHA, Merge: finalizedMerge,
+		State: "merged", Base: "main", Protected: true}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
+		t.Fatalf("the next write that records events appended %+v, want the one %+v the evidence write left owed", found, want)
+	}
+
+	refused := attributedHeadRow(188, &issue, sourceBranch)
+	if written, err := StoreHeadEvidence(ctx, pool, CommitPulls{Heads: []PullRequestHead{refused}, stamped: true}); err != nil || written != 0 {
+		t.Fatalf("store a refused read as evidence = %d, %v; want nothing written", written, err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = 188`, refused.Repo).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the refused read left %d rows of #188 (%v), want none", rows, err)
+	}
+}
+
+// An answer older than the stored row is no stored answer: the guard keeps the newer row, an
+// evidence write leaves nothing behind, not even the branch answer its merge would seed, and the
+// accepted count of a writer's store says that the answer is not stored, where its count of
+// writes does not.
+func TestAHeadEvidenceWriteCountsNoRowWhoseGuardRejectedItsAnswer(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 88)
+	newer, older := time.Now(), time.Now().Add(-time.Hour)
+	head := attributedHeadRow(189, &issue, sourceBranch)
+	head.State, head.EventAt = "merged", &newer
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatalf("store the newer merged row without its merge commit: %v", err)
+	}
+	head.EventAt, head.MergeCommitSHA, head.MergedAt = &older, finalizedMerge, &older
+	stale := CommitPulls{Heads: []PullRequestHead{head}}
+	if written, err := StoreHeadEvidence(ctx, pool, stale); err != nil || written != 0 {
+		t.Fatalf("store the older answer as evidence = %d, %v; want no row counted: the guard keeps the newer row", written, err)
+	}
+	var merge string
+	var seeded int
+	if err := pool.QueryRow(ctx, `
+		select coalesce((select merge_commit_sha from pull_request_heads where repo = $1 and number = 189), ''),
+			(select count(*) from branch_commits where sha = $2)
+	`, head.Repo, finalizedMerge).Scan(&merge, &seeded); err != nil || merge != "" || seeded != 0 {
+		t.Fatalf("the rejected evidence write left merge %q and %d branch answers of it (%v), want the newer row's empty merge and none", merge, seeded, err)
+	}
+	if accepted, err := StoreAcceptedCommitPulls(ctx, pool, nil, stale); err != nil || accepted != 0 {
+		t.Fatalf("the accepted count of a writer's store of the older answer = %d, %v; want 0", accepted, err)
+	}
+	if written, err := StoreCommitPulls(ctx, pool, nil, stale); err != nil || written != 1 {
+		t.Fatalf("the write count of a writer's store of the older answer = %d, %v; want its one write", written, err)
+	}
+}
