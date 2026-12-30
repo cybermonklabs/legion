@@ -3815,7 +3815,6 @@ impl<'a> Engine<'a> {
                     && let Some(at) = self.world.places().at(path)
                     && let Ok(there) = fs::symlink_metadata(&at)
                     && there.is_file()
-                    && said.is_before(&there)
                 {
                     self.world.kept(&at, &there, content);
                 }
