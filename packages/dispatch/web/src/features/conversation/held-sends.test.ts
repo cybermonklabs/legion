@@ -1912,6 +1912,14 @@ for (const stopper of ["composer", "session turn"] as const) {
           ],
           sendingNow: false,
         });
+        const stopped = writes.rows().find((row) => row.id === rowB);
+        expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
+        const posted = calls;
+        await act(async () => {
+          jest.advanceTimersByTime(120_000);
+          await settle();
+        });
+        expect(calls).toBe(posted);
       } finally {
         turns.unmount();
         composer.unmount();
@@ -1992,6 +2000,12 @@ for (const how of ["Stop", "Discard"] as const) {
           await act(settle);
           const stopped = writes.rows().find((row) => row.id === rowB);
           expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
+          const posted = bodies.length;
+          await act(async () => {
+            jest.advanceTimersByTime(120_000);
+            await settle();
+          });
+          expect(bodies.slice(posted)).not.toContain("B text");
         } else {
           await pastDeadline();
           act(() => {
