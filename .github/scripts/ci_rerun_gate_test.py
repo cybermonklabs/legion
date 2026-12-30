@@ -1108,20 +1108,21 @@ class EvidenceTest(harness.LocalBuildStep):
                 self.assertEqual(step.returncode, code if outside else 124, step.stderr)
                 self.assertEqual(gate.ending(log, seconds).expired, not outside)
 
-    def test_tests_that_the_budget_gave_no_time_print_the_budget_line_after_bazel_s(self):
-        # The first build printed timeout's line as an action's output, then lost its remote cache, and used the budget.
+    def test_tests_that_the_budget_gave_no_time_count_every_line(self):
+        # The first build lost its remote cache and used the budget, so the tests got no time. ci-build-and-test.sh then
+        # prints no budget line, and every line of the log counts.
         printer = self.temp / "remote"
         printer.mkdir()
         (printer / "bazel").write_text(
             "#!/usr/bin/env bash\n"
-            f"if [[ ${{ci_bazel_phase:-$1}} == test-build ]]; then printf '%s\\n' {TERM!r} {REMOTE!r} >&2; fi\n"
+            f"if [[ ${{ci_bazel_phase:-$1}} == test-build ]]; then printf '%s\\n' {REMOTE!r} >&2; fi\n"
             f'exec {self.temp}/bin/bazel "$@"\n')
         (printer / "bazel").chmod(0o755)
         no_time = '[[ ${ci_bazel_phase:-$1} != test ]] || ci_bazel_deadline=$SECONDS; '
         ran, seconds, log = self.build("no time for the tests", 3590, before=no_time,
                                        PATH=f"{printer}:{self.environment['PATH']}")
         self.assertEqual(ran.returncode, 124, ran.stderr)
-        self.assertIn("::error::Bazel build budget expired with no tests judged", ran.stderr)
+        self.assertNotIn("timeout: sending signal", ran.stderr)
         self.assertEqual(gate.ending(log, seconds), gate.Ending(
             False, f"line {line_of(log, REMOTE)} of its log shows a failure outside the build, so the time may have gone "
                    "to that failure"))
