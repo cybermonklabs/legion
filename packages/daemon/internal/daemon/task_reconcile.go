@@ -33,6 +33,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// slowMutantHeld is a planted fault (a control), never merged.
+var slowMutantHeld sync.Map
+
 type taskHintRead struct {
 	hint            intake.IssueHint
 	discoverOutside bool
@@ -85,6 +88,9 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
 	if q.life != nil {
 		ctx = q.life
+	}
+	if until, held := slowMutantHeld.Load(hint.Issue); held && !hint.Reload && time.Now().Before(until.(time.Time)) {
+		return false
 	}
 	q.mu.Lock()
 	pending := q.issues[hint.Issue]
@@ -197,6 +203,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		slowMutantHeld.Store(hint.Issue, time.Now().Add(30*time.Second))
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
 	if !snapshot.PositionalPlan() {
