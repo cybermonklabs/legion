@@ -178,7 +178,8 @@ Turn `writer_audience` on in this order:
    A pod shows it when its launcher container's command carries `--session-writer-audience`, and its proxy's start line ends `with the launcher's writer token`.
    Until that grant is gone, the pod's own credentials still impersonate the account, and every process that holds them can sign in as it.
 
-A pod created under the member keeps `--session-writer-audience` in its launcher's command for its whole life, and its launcher refuses every Oh My Pi start that names no `agentExecutable` (`newSessionPeer`, `internal/launcher/sessionpeer.go`).
+A pod created under the member keeps `--session-writer-audience` in its launcher's command for its whole life, and its launcher refuses every Oh My Pi start that does not name Oh My Pi's own file (`newSessionPeer`, `internal/launcher/sessionpeer.go`).
+A start through the shim names it as `agentExecutable`, and an order over the Agent Client Protocol as `agent.executable`.
 A daemon before the release that adds `writer_audience` sends no `agentExecutable`, and it refuses the member by name, as a key it does not know.
 So turn `writer_audience` off on this release first, and roll back below it only after that, in this order:
 
