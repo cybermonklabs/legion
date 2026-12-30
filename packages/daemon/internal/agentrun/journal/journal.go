@@ -310,12 +310,42 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in.
+// conversation that it started in. Another conversation drops what Hold recorded.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
+		if conversation.ID != s.Conversation.ID {
+			s.Held = nil
+		}
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Hold records that the launcher holds the result of the agent's background job with this ID, which is in
+// the conversation not yet. The journal keeps no text of it: after a restart, the launcher can only say
+// that the result may be lost. Release drops the record.
+func (j *Journal) Hold(id string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if !slices.Contains(s.Held, id) {
+			s.Held = append(s.Held, id)
+		}
+		return nil
+	})
+}
+
+// Release drops what Hold recorded for this ID.
+func (j *Journal) Release(id string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held string) bool { return held == id })
+		return nil
+	})
+}
+
+// Held gives the IDs that Hold recorded and Release did not drop, the oldest first.
+func (j *Journal) Held() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Held)
 }
 
 // Launch gives the launch that the agent has, or false when it has none.

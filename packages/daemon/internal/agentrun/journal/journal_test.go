@@ -158,6 +158,31 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	}
 }
 
+func TestAHeldResultStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want ...string) {
+		t.Helper()
+		if got := r.Held(); !slices.Equal(got, want) {
+			t.Errorf("%s: Held = %q, want %q", when, got, want)
+		}
+	}
+	r.must(r.Hold("job:call_1"))
+	r.must(r.Hold("job:call_2"))
+	r.must(r.Hold("job:call_1"))
+	r.reopen()
+	want("after a reopen", "job:call_1", "job:call_2")
+	r.Held()[0] = "changed"
+	want("after a change of an answer", "job:call_1", "job:call_2")
+	r.must(r.Release("job:call_1"))
+	r.reopen()
+	want("after a release", "job:call_2")
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	want("after the same conversation again", "job:call_2")
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	want("in a new conversation, where the job is not known")
+}
+
 func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

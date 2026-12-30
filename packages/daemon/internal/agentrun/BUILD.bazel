@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "clients.go",
         "edges.go",
+        "insert.go",
         "order.go",
         "prompts.go",
         "runner.go",
@@ -38,8 +39,10 @@ go_test(
         "ended_test.go",
         "export_test.go",
         "failure_test.go",
+        "insert_test.go",
         "kill_test.go",
         "late_test.go",
+        "live_test.go",
         "order_test.go",
         "restart_test.go",
         "rig_test.go",
@@ -57,6 +60,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

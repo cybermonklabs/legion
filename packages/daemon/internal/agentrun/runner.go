@@ -120,8 +120,12 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		changed:  make(chan struct{}),
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
+		inserted: make(map[string]bool),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
+	}
+	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.items = lostItems(kept.Held())
 	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
@@ -162,6 +166,8 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	untaken      map[string]bool
+	items        []*item
+	inserted     map[string]bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -187,6 +193,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.tell(telling) })
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
+	work.Go(func() { r.insert(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -313,9 +320,10 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	go func() { exited <- process.Wait() }()
 
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
-		Client:  acp.Implementation{Name: "legion", Version: "1"},
-		Handler: handler{r},
-		Log:     r.log,
+		Client:       acp.Implementation{Name: "legion", Version: "1"},
+		Capabilities: r.program.Capabilities(),
+		Handler:      handler{r},
+		Log:          r.log,
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)

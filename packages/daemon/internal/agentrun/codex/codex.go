@@ -43,10 +43,12 @@ type Settings struct {
 	ToolServers []acp.McpServer
 }
 
-// Codex is Codex behind its adapter, for one run.
+// Codex is Codex behind its adapter, for one run. The runner calls its Update and Nested one at a
+// time.
 type Codex struct {
 	settings Settings
 	roleText string
+	jobs     jobs
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -61,6 +63,12 @@ func Prepare(settings Settings) (*Codex, error) {
 // Skills names Codex's own directory of skills.
 func (c *Codex) Skills() (host, directory string) {
 	return "codex", filepath.Join(c.settings.Home, "skills")
+}
+
+// Capabilities ask codex-acp for the sessions of subagents, so that the end of a subagent that works
+// on after its turn comes.
+func (c *Codex) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
 }
 
 type config struct {
@@ -138,14 +146,17 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 	}
 }
 
-// Update has nothing to say, because no turn begins or ends with an update.
-func (c *Codex) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
+// Update gives the result of a background job that ended after the turn that started it. No turn
+// begins or ends with an update.
+func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
+	return agentrun.Signal{Ended: c.jobs.read(update)}
+}
 
-// Extension has nothing to say, for the same reason.
+// Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
-// Nested is false: the launcher does not ask the adapter for the updates of subagents.
-func (c *Codex) Nested(acpclient.Update) bool { return false }
+// Nested says whether the update is one of a subagent's own session.
+func (c *Codex) Nested(update acpclient.Update) bool { return c.jobs.nested(update) }
 
 type turnFailure struct {
 	Message     string          `json:"message"`
