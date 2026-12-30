@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	R13Cases    = 114
+	R13Cases    = 130
 	RightFloor  = 0.95
 	InTimeFloor = 0.95
 	LineTime    = 500 * time.Millisecond

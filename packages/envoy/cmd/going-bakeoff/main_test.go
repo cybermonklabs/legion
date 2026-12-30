@@ -141,8 +141,8 @@ func TestTheSameAnswersAgainstTenChangedLabelsReadUnderTheFloor(t *testing.T) {
 	}
 	calls := model.calls.Load()
 	code, out := runBakeoff(t, "--score", saved, "--cases", changedPath)
-	if code != 1 || !strings.Contains(out, "right action and line: 104 of 114 (91.2%)") {
-		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 104 of 114 right:\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "right action and line: 120 of 130 (92.3%)") {
+		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 120 of 130 right:\n%s", code, out)
 	}
 	if model.calls.Load() != calls {
 		t.Errorf("--score called the model")
@@ -154,7 +154,7 @@ func TestAModelThatReadsAllWordsAsAQuestionMissesTheLineFloor(t *testing.T) {
 		return question == "asks" || asLabelled(c, question)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right line on top: 105 of 114") {
+	if code != 1 || !strings.Contains(out, "right line on top: 105 of 130") {
 		t.Fatalf("every words read as a question: exit %d, want 1 with 105 lines right:\n%s", code, out)
 	}
 }

@@ -51,6 +51,9 @@ func TestTheCommittedCasesAreTheSetR13Names(t *testing.T) {
 			t.Errorf("no case has the line %s on top: %v", line, lines)
 		}
 	}
+	if lines[LineSearch] < len(cases)/10 {
+		t.Errorf("%d of %d cases have the first search hit on top, want at least a tenth, so that a decision that never searches misses the floor", lines[LineSearch], len(cases))
+	}
 }
 
 func TestACaseThatDoesNotSayWhetherItAsksIsRefused(t *testing.T) {
@@ -84,18 +87,19 @@ func TestAScoreMeetsTheFloorsOnlyAtNinetyFivePercentRightAndInTime(t *testing.T)
 	if report := score(rightAnswers(cases)); !report.Meets() || report.Right != len(cases) {
 		t.Fatalf("every answer right and fast: %+v, want the floors met", report)
 	}
+	most := len(cases) / 20
 	for _, row := range []struct {
 		name  string
 		bent  int
 		bend  func(*Answer)
 		meets bool
 	}{
-		{"five lines wrong", 5, func(a *Answer) { a.Line = LineSearch }, true},
-		{"six lines wrong", 6, func(a *Answer) { a.Line = LineSearch }, false},
-		{"six actions wrong with the right line", 6, func(a *Answer) { a.Writes = WritesCreate }, false},
-		{"five answers slow", 5, func(a *Answer) { a.Millis = 501 }, true},
-		{"six answers slow", 6, func(a *Answer) { a.Millis = 500 }, false},
-		{"six answers missing", 6, func(a *Answer) { *a = Answer{Case: a.Case, Words: a.Words, Error: "timeout"} }, false},
+		{"the most lines wrong that 95% allows", most, func(a *Answer) { a.Line = LineSearch }, true},
+		{"one line more wrong", most + 1, func(a *Answer) { a.Line = LineSearch }, false},
+		{"one action more wrong, with the right line", most + 1, func(a *Answer) { a.Writes = WritesCreate }, false},
+		{"the most answers slow that 95% allows", most, func(a *Answer) { a.Millis = 501 }, true},
+		{"one answer more slow", most + 1, func(a *Answer) { a.Millis = 500 }, false},
+		{"one answer more missing", most + 1, func(a *Answer) { *a = Answer{Case: a.Case, Words: a.Words, Error: "timeout"} }, false},
 	} {
 		answers := rightAnswers(cases)
 		bent := 0

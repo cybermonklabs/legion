@@ -112,5 +112,21 @@
   {"words": "how many checks passed and how many failed on each child of DEMO-3?", "context": {"path": "/issues/DEMO-3", "project": "DEMO", "issue": "DEMO-3"}, "action": "none", "asks": true},
   {"words": "messages sent by each agent session today", "context": {"path": "/agents"}, "action": "none", "asks": true},
   {"words": "how many issues sit on each component of DEMO's architecture?", "context": {"path": "/projects/DEMO", "project": "DEMO"}, "action": "none", "asks": true},
-  {"words": "show how the number of open asks in this project moved over the last month", "context": {"path": "/projects/SANDBOX", "project": "SANDBOX"}, "action": "none", "asks": true}
+  {"words": "show how the number of open asks in this project moved over the last month", "context": {"path": "/projects/SANDBOX", "project": "SANDBOX"}, "action": "none", "asks": true},
+  {"words": "dark mode contrast", "context": {"path": "/projects/DEMO", "project": "DEMO"}, "action": "none", "asks": false},
+  {"words": "flaky upload test", "context": {"path": "/projects/SANDBOX/issues", "project": "SANDBOX"}, "action": "none", "asks": false},
+  {"words": "retry backoff", "context": {"path": "/issues/DEMO-3", "project": "DEMO", "issue": "DEMO-3"}, "action": "none", "asks": false},
+  {"words": "cache region spec", "context": {"path": "/projects/DEMO", "project": "DEMO"}, "action": "none", "asks": false},
+  {"words": "board drag handle on narrow screens", "context": {"path": "/projects/DEMO/issues", "project": "DEMO"}, "action": "none", "asks": false},
+  {"words": "robin export csv", "context": {"path": "/"}, "action": "none", "asks": false},
+  {"words": "rollout.md", "context": {"path": "/issues/DEMO-40", "project": "DEMO", "issue": "DEMO-40"}, "action": "none", "asks": false},
+  {"words": "onboarding project", "context": {"path": "/"}, "action": "none", "asks": false},
+  {"words": "\"the cache lives in two regions\"", "context": {"path": "/projects/DEMO", "project": "DEMO"}, "action": "none", "asks": false},
+  {"words": "\"connection reset by peer\" export", "context": {"path": "/"}, "action": "none", "asks": false},
+  {"words": "close button misaligned on the board", "context": {"path": "/projects/DEMO/issues", "project": "DEMO"}, "action": "none", "asks": false},
+  {"words": "rename dialog crash", "context": {"path": "/projects/SANDBOX", "project": "SANDBOX"}, "action": "none", "asks": false},
+  {"words": "the issue about assigning reviewers automatically", "context": {"path": "/"}, "action": "none", "asks": false},
+  {"words": "design doc for the spec approval flow", "context": {"path": "/projects/DEMO", "project": "DEMO"}, "action": "none", "asks": false},
+  {"words": "kai arm build session", "context": {"path": "/agents"}, "action": "none", "asks": false},
+  {"words": "mobile layout feedback", "context": {"path": "/issues/DEMO-40/artifacts/spec-md", "project": "DEMO", "issue": "DEMO-40"}, "action": "none", "asks": false}
 ]
