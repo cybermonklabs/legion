@@ -284,7 +284,7 @@ func commentsShadow(cut string) string {
 // its column's default (api/broadcasts.go), the very value that transaction's event takes, so
 // the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
-//     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
+//     edited or deleted (beginMessageCorrection). Its events are read by the message's id in
 //     their payload, through events_message_state, as a comment's are through events_comment_state
 //     (postEvents).
 //   - edited_at: the newest payload at the cut; a payload written before the field existed

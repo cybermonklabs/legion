@@ -56,7 +56,7 @@ func TestAnUploadAfterACompactedHistoryOfRewritesKeepsTheIDAndTheCommentOfAnUnch
 	for _, row := range storedRows(t, database, artifactID) {
 		updates = append(updates, row.update)
 	}
-	unmerged, _, misread, err := fold(memoryUpdates(context.Background(), updates), maxUpdateItems)
+	unmerged, _, misread, err := fold(context.Background(), memoryUpdates(context.Background(), updates), maxUpdateItems)
 	if err != nil || misread != nil {
 		t.Fatalf("fold the stored rows: %v, misread %v", err, misread)
 	}

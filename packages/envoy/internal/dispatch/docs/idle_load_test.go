@@ -417,7 +417,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 		name, before string
 		reach        func(ctx context.Context, holder pgx.Tx)
 	}{
-		{"between two statements", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+		{"between two statements", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
 			testwait.Receive(t, "the read's own limit to end it", ctx.Done())
 		}},
 		{"in a statement", "from doc_guarded_ranges g", func(ctx context.Context, holder pgx.Tx) {
@@ -425,7 +425,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 				t.Fatalf("hold up the read: %v", err)
 			}
 		}},
-		{"after its last row", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+		{"after its last row", readsStoredUpdates, func(ctx context.Context, _ pgx.Tx) {
 			gate.hold(ctx, func(ctx context.Context, data pgx.TraceQueryEndData) {
 				if data.Err != nil || data.CommandTag.RowsAffected() == 0 || ctx.Err() != nil {
 					t.Fatalf("the read of the stored updates ended with %d rows, error %v and its limit %v, want every row in time",
