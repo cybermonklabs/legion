@@ -157,13 +157,13 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 			name:     "known claims do not imply every project",
 			projects: []string{"HIDE", "PUB"},
 			want: []PullRequestItemUse{
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 				{},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			},
 		},
 		{
@@ -171,13 +171,13 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 			projects:     []string{"HIDE", "PUB", "SEALED"},
 			everyProject: true,
 			want: []PullRequestItemUse{
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "HIDE", "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{store.EveryProjectTarget, "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{"PUB"}},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}},
 				{},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "HIDE", "PUB"}, Observed: true},
 			},
 		},
 	} {
@@ -375,7 +375,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 	}{
 		{
 			name: "a hidden files link counts beside the own branch", branch: "own", hiddenLink: "files",
-			source: sourceBranch, issue: "own", hidden: true, targets: []string{"GDGT", "HIDE"},
+			source: sourceBranch, issue: "own", hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
 		},
 		{
 			name: "a hidden exact link precedes the viewers own branch", branch: "own", hiddenLink: "exact",
@@ -582,7 +582,7 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 			if own {
 				branch = "legion/" + rig.own
 				rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
-				everyTargets = []string{"GDGT", "HIDE"}
+				everyTargets = append(everyTargets, "HIDE")
 			} else {
 				rig.link(t, rig.own, firstSourceURL(number))
 			}
