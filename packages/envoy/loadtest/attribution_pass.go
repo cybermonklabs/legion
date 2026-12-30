@@ -113,7 +113,7 @@ func parseAttributionRepos(text string) ([]string, error) {
 var attributionStageIssueQuery = `
 	with recursive subjects as (select key from issues), ` + refs.IssueRepoTerms + `
 	select i.key from issues i ` + refs.IssueRepoJoin + `
-	where not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is null
+	where not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is null and ` + outsideProbeProjects("i.project_key") + `
 	order by i.project_key, i.number
 	limit 1`
 
