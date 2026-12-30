@@ -50,7 +50,7 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
-    'legion', 'api', 'api/apicode', 'store', 'processes',
+    'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
 PUBLISH_ORDER = {
     'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
