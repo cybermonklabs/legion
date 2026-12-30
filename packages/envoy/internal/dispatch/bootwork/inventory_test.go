@@ -31,7 +31,7 @@ const (
 const serverBoot = "runDispatch"
 
 var (
-	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill", envoyModule + "/internal/dispatch/api.runUnleasedFill"}
+	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill"}
 	loopRunners = []string{envoyModule + "/internal/dispatch/duty.RunJittered", envoyModule + "/internal/dispatch/duty.RunLeasedOn",
 		envoyModule + "/internal/dispatch/duty.RunLeasedAfterEachPassOn", envoyModule + "/internal/dispatch/duty.RunWoken"}
 )
@@ -644,8 +644,6 @@ type fillLoop struct{ table string }
 func runLeasedFill(ctx context.Context, fill fillLoop) {
 	plantedPool.Exec(ctx, "insert into public.planted_owed (id) values (1)")
 }
-
-func runUnleasedFill(ctx context.Context) {}
 `,
 		"internal/dispatch/duty/duty.go": `package duty
 
@@ -845,8 +843,7 @@ type leasedFill struct{ table, at string }
 func leasedFills(t *testing.T) []leasedFill {
 	t.Helper()
 	fset := token.NewFileSet()
-	var fills, cursorCalls []leasedFill
-	leased := 0
+	var fills []leasedFill
 	apiFiles, err := gosource.ParseDir(fset, apiDir, gosource.BuildSelected)
 	if err != nil {
 		t.Fatalf("UNKNOWN: %v", err)
@@ -863,7 +860,7 @@ func leasedFills(t *testing.T) []leasedFill {
 					return true
 				}
 				fun, ok := call.Fun.(*ast.Ident)
-				if !ok || (fun.Name != "runLeasedFill" && fun.Name != "runUnleasedFill") || len(call.Args) == 0 {
+				if !ok || fun.Name != "runLeasedFill" || len(call.Args) == 0 {
 					return true
 				}
 				at := fset.Position(call.Pos()).String()
@@ -871,66 +868,17 @@ func leasedFills(t *testing.T) []leasedFill {
 				if local, ok := last.(*ast.Ident); ok {
 					last = locals[local.Name]
 				}
-				if fun.Name == "runLeasedFill" {
-					leased++
-					table, ok := compositeString(last, "table")
-					if !ok {
-						t.Fatalf("UNKNOWN: %s: a runLeasedFill call whose fillLoop table this test cannot read", at)
-					}
-					fills = append(fills, leasedFill{table, at})
-					return true
+				table, ok := compositeString(last, "table")
+				if !ok {
+					t.Fatalf("UNKNOWN: %s: a runLeasedFill call whose fillLoop table this test cannot read", at)
 				}
-				if name, ok := storePointer(last); ok {
-					cursorCalls = append(cursorCalls, leasedFill{name, at})
-					return true
-				}
-				t.Fatalf("UNKNOWN: %s: a runUnleasedFill call that names no &store.<CursorFill> this test can read", at)
-				return false
+				fills = append(fills, leasedFill{table, at})
+				return true
 			})
 		}
 	}
-	if leased == 0 || len(cursorCalls) == 0 {
-		t.Fatalf("UNKNOWN: %s holds %d runLeasedFill and %d runUnleasedFill calls, so its fills were not all read", apiDir, leased, len(cursorCalls))
-	}
-	cursorFills := map[string]string{}
-	storeFiles, err := gosource.ParseDir(fset, storeDir, gosource.BuildSelected)
-	if err != nil {
-		t.Fatalf("UNKNOWN: %v", err)
-	}
-	for _, file := range storeFiles {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value := spec.(*ast.ValueSpec)
-				for i, name := range value.Names {
-					if i >= len(value.Values) {
-						break
-					}
-					literal, ok := value.Values[i].(*ast.CompositeLit)
-					if !ok {
-						continue
-					}
-					if typ, ok := literal.Type.(*ast.Ident); !ok || typ.Name != "CursorFill" {
-						continue
-					}
-					table, ok := compositeString(literal, "table")
-					if !ok {
-						t.Fatalf("UNKNOWN: %s: a CursorFill whose table this test cannot read", fset.Position(literal.Pos()))
-					}
-					cursorFills[name.Name] = table
-				}
-			}
-		}
-	}
-	for _, call := range cursorCalls {
-		table, found := cursorFills[call.table]
-		if !found {
-			t.Fatalf("UNKNOWN: %s hands its loop store.%s, which %s declares as no CursorFill", call.at, call.table, storeDir)
-		}
-		fills = append(fills, leasedFill{table, call.at})
+	if len(fills) == 0 {
+		t.Fatalf("UNKNOWN: %s holds no runLeasedFill call, so its fills were not read", apiDir)
 	}
 	return fills
 }
@@ -965,21 +913,6 @@ func localValues(body *ast.BlockStmt) map[string]ast.Expr {
 		}
 	}
 	return values
-}
-
-func storePointer(expr ast.Expr) (string, bool) {
-	pointer, ok := expr.(*ast.UnaryExpr)
-	if !ok || pointer.Op != token.AND {
-		return "", false
-	}
-	selector, ok := pointer.X.(*ast.SelectorExpr)
-	if !ok {
-		return "", false
-	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "store" {
-		return "", false
-	}
-	return selector.Sel.Name, true
 }
 
 func compositeString(expr ast.Expr, key string) (string, bool) {

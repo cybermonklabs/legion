@@ -260,6 +260,8 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 			Reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{Name: "ask backfill", Site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", Route: "no HTTP route",
 			Reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
+		{Name: "comment with no event", Site: "refs/comment_insert.go#InsertComment insert comments", Route: "no HTTP route",
+			Reason: "the evaluation seed inserts generated history through it, and the failover match a comment that it rolls back; neither is a person's own write"},
 		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
 			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
