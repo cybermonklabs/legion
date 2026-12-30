@@ -60,10 +60,14 @@ type CoverScope = { kind: string; project: string };
 export function coverCutoff(records: readonly ProxyEntry[], scope: CoverScope): number | undefined {
   const projectKey = /^[A-Z][A-Z0-9]*$/;
   if (!projectKey.test(scope.project)) return;
+  const cutoffs = records
+    .filter((entry) => entry.type === "cover_cutoff" && entry.kind === scope.kind)
+    .sort(
+      (left, right) => Date.parse(left.at) - Date.parse(right.at) || left.id.localeCompare(right.id)
+    );
   const scopes = new Set<string | undefined>();
   let firstCutoff: number | undefined;
-  for (const entry of records) {
-    if (entry.type !== "cover_cutoff" || entry.kind !== scope.kind) continue;
+  for (const entry of cutoffs) {
     const { actor, project, session, retained_projects } = entry;
     const cutoff = Date.parse(entry.at);
     const retained = retained_projects === undefined ? [] : retained_projects;
@@ -75,10 +79,10 @@ export function coverCutoff(records: readonly ProxyEntry[], scope: CoverScope): 
       new Date(cutoff).toISOString() !== entry.at ||
       (project !== undefined && (!projectKey.test(project) || retained_projects !== undefined)) ||
       !Array.isArray(retained) ||
-      !retained.every((key) => typeof key === "string" && projectKey.test(key)) ||
-      scopes.has(project)
+      !retained.every((key) => typeof key === "string" && projectKey.test(key))
     )
       return;
+    if (scopes.has(project)) continue;
     scopes.add(project);
     if (project === scope.project || (project === undefined && !retained.includes(scope.project))) {
       firstCutoff = Math.min(firstCutoff ?? Infinity, cutoff);

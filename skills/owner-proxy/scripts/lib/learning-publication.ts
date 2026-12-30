@@ -68,11 +68,12 @@ export async function planPublication(
     let pending: string | undefined;
     const examined = new Set<string>();
     for (const entry of records.toReversed()) {
+      const replaces = entry.id === line.replaces;
       if (
         entry.type !== "principle_line" ||
         entry.id === line.id ||
         entry.project !== line.project ||
-        entry.answer_kind !== line.answer_kind
+        (!replaces && entry.answer_kind !== line.answer_kind)
       )
         continue;
       const planned = latestTarget(records, entry.id) ?? entry;
@@ -85,19 +86,19 @@ export async function planPublication(
         (principles?.path ? saved.path !== target.path : Boolean(entry.principles))
       )
         continue;
-      if (entry.id === line.replaces) {
+      if (replaces) {
         previousTarget = saved;
         previousLine ??= githubLessonLine({
           line: String(entry.line),
           answerLinks: stringsField(entry, "answer_links"),
         });
       }
-      if ((selected && entry.id !== line.replaces) || examined.has(id)) continue;
+      if ((selected && !replaces) || examined.has(id)) continue;
       examined.add(id);
       const pull = await findLearningPull(saved.repo, id, config.owner);
       if (pull?.state === "closed") {
         await recordClosedLessons(ledger, records, saved.repo, id, pull, config.owner, stop);
-      } else if (pull && !selected) {
+      } else if (pull && (!selected || replaces)) {
         selected = id;
       } else if (!pull && !pending && !latestPublication(records, entry.id)) {
         pending = id;

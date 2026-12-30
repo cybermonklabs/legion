@@ -13,7 +13,7 @@ import { learningWebLink } from "./learning-web-link.ts";
 import type { Ledger } from "./ledger.ts";
 
 function matchingLine(answer: ProxyEntry, line: ProxyEntry) {
-  return line.project === answer.project && line.answer_kind === answer.kind;
+  return line.project === answer.project;
 }
 
 async function recordLesson(
@@ -77,7 +77,9 @@ async function recordLesson(
         ? "file"
         : "github";
   const draft = await draftLearning(config, answer, active);
-  const previous = active.find((entry) => entry.id === draft.replaces || entry.line === draft.line);
+  const previous = draft.replaces
+    ? active.find((entry) => entry.id === draft.replaces)
+    : active.find((entry) => entry.line === draft.line);
   const earlierLinks = Array.isArray(previous?.answer_links) ? previous.answer_links : [];
   const answerLinks = [...new Set([...earlierLinks, answer.link])];
   await requireLearningLive(config, ledger, live);

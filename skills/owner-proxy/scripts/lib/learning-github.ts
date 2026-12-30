@@ -124,20 +124,20 @@ export async function publishGitHub(
         if (!(await github(refPath, true))) throw error;
       }
     }
-    const file = await githubFile(destination, branch);
-    if (!file) throw new Error(`GitHub did not read ${destination.path} before writing it`);
-    const lines = file.text.split(/\r?\n/);
+    const file = await githubFile(destination, branch, destination.path === "ARCHITECTURE.md");
+    const text = file?.text ?? "# Architecture\n\n## Design principles\n";
+    const lines = text.split(/\r?\n/);
     const previous =
       lesson.previousLine && lines.includes(lesson.previousLine) ? lesson.previousLine : undefined;
     const publishedLine = previous || lines.includes(withPrevious) ? withPrevious : ownLine;
-    const next = replacePrinciple(file.text, publishedLine, previous);
-    if (next !== file.text) {
+    const next = replacePrinciple(text, publishedLine, previous);
+    if (next !== text) {
       await githubWrite(
         fileEndpoint(destination),
         "PUT",
         {
           branch,
-          sha: file.sha,
+          sha: file?.sha,
           message: "Record an owner principle",
           content: Buffer.from(next).toString("base64"),
         },

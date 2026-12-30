@@ -52,12 +52,12 @@ export async function learningArtifact(ref: string) {
 }
 
 async function ensureSnapshot(
-  issue: string,
+  scope: string,
   name: string,
   content: string,
   stop: () => Promise<void>
 ) {
-  const ref = `dispatch://${issue}/artifact/${name.replace(/\.md$/, "-md")}`;
+  const ref = `dispatch://${scope}/artifact/${name.replace(/\.md$/, "-md")}`;
   const { path: route } = artifactLocation(ref);
   const first = await learningDispatchGet(route);
   if (first.status !== 200) {
@@ -69,7 +69,16 @@ async function ensureSnapshot(
     }
     await stop();
     await captureCommand(
-      ["dispatch", "artifact", "--issue", issue, "--name", name, "--content-file", "-"],
+      [
+        "dispatch",
+        "artifact",
+        scope.includes("-") ? "--issue" : "--project",
+        scope,
+        "--name",
+        name,
+        "--content-file",
+        "-",
+      ],
       {
         stdin: content,
         timeoutMs: 30_000,
@@ -84,7 +93,7 @@ async function ensureSnapshot(
   ) {
     throw new Error(`The review snapshot ${ref} did not read back`);
   }
-  return ref;
+  return { ref, id: document.id };
 }
 
 export async function publishDirect(
@@ -96,24 +105,22 @@ export async function publishDirect(
   const publishedLine = renderLesson(lesson);
   const previousLine = lesson.previousLine;
   if (destination.kind === "file") {
-    if (!/^[A-Z][A-Z0-9]*-\d+$/.test(lesson.issue))
-      throw new Error("An outside-checkout file review needs a Dispatch issue");
+    const issue = /^[A-Z][A-Z0-9]*-\d+$/.test(lesson.issue) ? lesson.issue : undefined;
+    if (!issue && !/^[A-Z][A-Z0-9]*$/.test(lesson.project))
+      throw new Error("An outside-checkout file review needs a Dispatch issue or project");
+    const scope = issue ?? lesson.project;
     const name = `owner-proxy-lesson-${lesson.id.toLowerCase()}`;
     const previous = await ensureSnapshot(
-      lesson.issue,
+      scope,
       `${name}-old.md`,
       previousLine ?? "No principle line was present.",
       stop
     );
-    const link = await ensureSnapshot(lesson.issue, `${name}-new.md`, publishedLine, stop);
-    await stop();
-    await updatePrinciplesFile(destination.path, publishedLine, previousLine);
-    if (!(await readFile(destination.path, "utf8")).split(/\r?\n/).includes(publishedLine))
-      throw new Error("The principles file did not read back");
+    const next = await ensureSnapshot(scope, `${name}-new.md`, publishedLine, stop);
     const reviewAsk = await publishReview(
-      `/api/v1/issues/${lesson.issue}/asks`,
-      `dispatch://${lesson.issue}`,
-      `Keep the learned principle in the principles file or restore the previous text?\n\n[Previous text](${previous}) · [New text](${link})`,
+      issue ? `/api/v1/issues/${issue}/asks` : `/api/v1/artifacts/${next.id}/asks`,
+      issue ? `dispatch://${issue}` : next.ref,
+      `Keep the learned principle in the principles file or restore the previous text?\n\n[Previous text](${previous.ref}) · [New text](${next.ref})`,
       lesson.owner,
       stop,
       [
@@ -121,7 +128,11 @@ export async function publishDirect(
         { label: "Revert", description: "Restore the previous text." },
       ]
     );
-    return { destination, publishedLine, previousLine, link, reviewAsk };
+    await stop();
+    await updatePrinciplesFile(destination.path, publishedLine, previousLine);
+    if (!(await readFile(destination.path, "utf8")).split(/\r?\n/).includes(publishedLine))
+      throw new Error("The principles file did not read back");
+    return { destination, publishedLine, previousLine, link: next.ref, reviewAsk };
   }
   const { ref } = destination;
   const before = await learningArtifact(ref);

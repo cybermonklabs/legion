@@ -156,7 +156,7 @@ export async function architecturePaths(repo: string): Promise<readonly string[]
   );
   if (tree?.truncated !== false || !Array.isArray(tree.tree))
     throw new Error(`GitHub did not return the full tree for ${repo}`);
-  return tree.tree.flatMap((value) => {
+  const paths = tree.tree.flatMap((value) => {
     const node = asObject(value);
     return node?.type === "blob" &&
       node.mode !== "120000" &&
@@ -165,4 +165,6 @@ export async function architecturePaths(repo: string): Promise<readonly string[]
       ? [node.path]
       : [];
   });
+  const root = "ARCHITECTURE.md";
+  return tree.tree.some((value) => asObject(value)?.path === root) ? paths : [root, ...paths];
 }

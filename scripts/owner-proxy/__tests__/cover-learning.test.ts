@@ -45,12 +45,27 @@ test("an owner-wide cutoff applies to a known project it did not retain, and bad
   expect(coverHadStopped([ownerCutoff], other)).toBe(true);
   expect(coverHadStopped([{ ...ownerCutoff, at: "yesterday" }], other)).toBe(false);
   expect(coverHadStopped([{ ...ownerCutoff, actor: "arbitrary-agent" }], other)).toBe(false);
-  expect(coverHadStopped([ownerCutoff, ownerCutoff], other)).toBe(false);
   expect(coverHadStopped([], other)).toBe(false);
   expect(coverHadStopped([ownerCutoff], { ...other, project: "github:example/unmapped" })).toBe(
     false
   );
   expect(coverHadStopped([ownerCutoff], { ...other, kind: "deployments" })).toBe(false);
+});
+
+test("replayed cover cutoffs keep the earliest receipt per scope in time and ID order", () => {
+  const later = {
+    ...retainedCutoff,
+    id: "01KDX2C4000000000000000004",
+    at: "2026-01-04T11:00:00.000Z",
+  };
+  const after = { ...decision, at: "2026-01-03T11:00:00.001Z" };
+  expect(coverHadStopped([later, ownerCutoff, retainedCutoff], after)).toBe(true);
+
+  const sameTime = { ...ownerCutoff, id: later.id, retained_projects: [] };
+  expect(coverHadStopped([sameTime, retainedCutoff, ownerCutoff], decision)).toBe(false);
+  expect(
+    coverHadStopped([sameTime, ownerCutoff, retainedCutoff], { ...decision, project: "OTHER" })
+  ).toBe(true);
 });
 
 test("GitHub learning gets its cover handoff from the configured ledger", () => {

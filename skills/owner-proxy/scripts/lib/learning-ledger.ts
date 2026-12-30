@@ -41,10 +41,8 @@ export async function reconcileLearning(
     if (project !== undefined && line.project !== project) continue;
     const publication = latestPublication(records, line.id);
     if (!publication?.receipt) continue;
-    const kind = KINDS.find((value) => value === line.answer_kind);
-    if (kind && effectiveMode(config, records, kind, line.project) === "off") continue;
     const stop = async () => {
-      await requireLearningLive(config, ledger, line);
+      await requireLearningLive(config, ledger);
     };
     let review: ReviewState;
     try {

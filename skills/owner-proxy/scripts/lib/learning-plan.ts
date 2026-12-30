@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { captureCommand } from "./commands.ts";
 import type { Principles, ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject } from "./json.ts";
+import { asObject, stringField } from "./json.ts";
 import { learningDispatchGet } from "./learning-direct.ts";
 import { githubRepo, resolveGitHubPath } from "./learning-github-api.ts";
 import { answerText } from "./learning-records.ts";
@@ -26,6 +26,14 @@ async function projectRepository(answer: ProxyEntry): Promise<string> {
     answer.item ?? ""
   )?.[1];
   if (fromItem && githubRepo(fromItem)) return fromItem;
+  const issue = dispatchItem.exec(answer.item ?? "")?.[1];
+  if (issue?.includes("-")) {
+    const response = await learningDispatchGet(`/api/v1/issues/${issue}`);
+    const repo = githubRepo(stringField(response.body, "resolved_repo"));
+    if (response.status !== 200 || !repo)
+      throw new Error(`Cannot resolve the GitHub repository of Dispatch issue ${issue}`);
+    return repo;
+  }
   if (!answer.project || !/^[A-Z][A-Z0-9]*$/.test(answer.project))
     throw new Error("The owner answer has no Dispatch project");
   const repo = (await readProjectRepositories())[answer.project];

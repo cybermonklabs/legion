@@ -14,6 +14,14 @@ const modulePath = new URL(
   "../../../skills/owner-proxy/scripts/lib/learning-github.ts",
   import.meta.url
 ).pathname;
+const planModule = new URL(
+  "../../../skills/owner-proxy/scripts/lib/learning-plan.ts",
+  import.meta.url
+).pathname;
+const apiModule = new URL(
+  "../../../skills/owner-proxy/scripts/lib/learning-github-api.ts",
+  import.meta.url
+).pathname;
 const base =
   "# Architecture\n\n## Design principles\n\n- Keep deployments reversible.\n\n## Components\n\nThe runner applies the plan.\n";
 const initial = { branches: {}, pulls: [], reviewers: {}, writes: 0, base };
@@ -40,11 +48,20 @@ if (options.cmd[0] === 'flock') {
     cmd: options.cmd.toSpliced(child + 1, 0, '--preload', process.env.LEARNING_PRELOAD),
   });
 }
-if (!['gh', 'gh-app-token', 'omp'].includes(options.cmd[0]))
+if (!['gh', 'gh-app-token', 'omp', 'dispatch'].includes(options.cmd[0]))
   throw new Error('Unexpected local command ' + options.cmd[0]);
 const args = options.cmd.slice(1);
 const run = async () => {
 const state = await Bun.file(process.env.LEARNING_FIXTURE).json();
+if (options.cmd[0] === 'dispatch') {
+  const path = args[args.indexOf('--path') + 1];
+  if (path === '/api/v1/issues/SMOKE-297') {
+    if (state.issueUnreadable) return { code: 1, body: '{"error":"unreadable fixture issue"}' };
+    return { code: 0, body: JSON.stringify({ key: 'SMOKE-297', resolved_repo: 'example/override' }) };
+  }
+  assert.equal(path, '/api/v1/projects');
+  return { code: 0, body: JSON.stringify([{ key: 'SMOKE', default_repo: '${repo}' }]) };
+}
 if (options.cmd[0] === 'omp') {
   const [prompt, json] = (await options.stdin.text()).split('\\n');
   const input = JSON.parse(json);
@@ -86,7 +103,8 @@ let result;
 if (path === root && method === 'GET') result = { default_branch: 'main' };
 else if (path === root + '/git/trees/main' && method === 'GET') result = {
   truncated: false,
-  tree: ['ARCHITECTURE.md', 'runner/ARCHITECTURE.md'].map((path) => ({ path, type: 'blob', mode: '100644' })),
+  tree: (state.missingArchitecture ? [] : ['ARCHITECTURE.md', 'runner/ARCHITECTURE.md'])
+    .map((path) => ({ path, type: 'blob', mode: '100644' })),
 };
 else if (path === root + '/pulls' && method === 'GET') {
   assert.ok(head);
@@ -103,11 +121,12 @@ else if (path.startsWith(root + '/git/ref/heads/') && method === 'GET') {
     const snapshot = state.branches[ref] ?? state.snapshots?.[ref];
     if (snapshot || ref === 'main') {
       const file = snapshot?.files[filePath];
-      result = { encoding: 'base64', content: Buffer.from(file?.text ?? state.base).toString('base64'), sha: file?.sha ?? 'base' };
+      if (file || !state.missingArchitecture)
+        result = { encoding: 'base64', content: Buffer.from(file?.text ?? state.base).toString('base64'), sha: file?.sha ?? 'base' };
     }
   } else if (method === 'PUT') {
     const branch = state.branches[data.branch];
-    if (branch && data.sha === (branch.files[filePath]?.sha ?? 'base')) {
+    if (branch && data.sha === (branch.files[filePath]?.sha ?? (state.missingArchitecture ? undefined : 'base'))) {
       const sha = 'commit-' + ++state.writes;
       branch.sha = sha;
       branch.files[filePath] = { text: Buffer.from(data.content, 'base64').toString('utf8'), sha };
@@ -152,11 +171,52 @@ return {
 };
 `;
 
-test("repeated teaching changes one existing pull request, with both source links and an owner rejection", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-github-learning-"));
+test("a Dispatch issue's resolved repository takes precedence over its project default", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learning-repo-"));
   try {
     const fixture = join(dir, "github.json");
     await writeFile(fixture, JSON.stringify(initial));
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `import { learningDestination } from ${JSON.stringify(planModule)};
+        ${fakeGh}
+        const destination = (item) => learningDestination({}, { item, project: "SMOKE" });
+        const issue = "dispatch://SMOKE-297/ask/139736cc-b6cf-47b5-91b1-45792f5318fa";
+        const artifact = "dispatch://SMOKE/artifact/policy-md/ask/139736cc-b6cf-47b5-91b1-45792f5318fa";
+        const resolved = await destination(issue);
+        const fallback = await destination(artifact);
+        const fixture = process.env.LEARNING_FIXTURE;
+        const state = await Bun.file(fixture).json();
+        await Bun.write(fixture, JSON.stringify({ ...state, issueUnreadable: true }));
+        let refused;
+        try { await destination(issue); } catch (error) { refused = String(error); }
+        console.log(JSON.stringify({ resolved, fallback, refused }));`,
+      ],
+      { env: { ...process.env, LEARNING_FIXTURE: fixture }, stdout: "pipe", stderr: "pipe" }
+    );
+    const [exit, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(exit, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({
+      resolved: { kind: "github", repo: "example/override", path: "ARCHITECTURE.md" },
+      fallback: { kind: "github", repo, path: "ARCHITECTURE.md" },
+      refused: expect.stringContaining("SMOKE-297"),
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+async function verifyLearningPull(missingArchitecture: boolean) {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-github-learning-"));
+  try {
+    const fixture = join(dir, "github.json");
+    await writeFile(fixture, JSON.stringify({ ...initial, missingArchitecture }));
     const env = {
       ...process.env,
       LEARNING_FIXTURE: fixture,
@@ -168,7 +228,10 @@ test("repeated teaching changes one existing pull request, with both source link
         [
           process.execPath,
           "-e",
-          `import { publishGitHub, checkGitHub } from ${JSON.stringify(modulePath)};\n${fakeGh}\n${code}`,
+          `import { publishGitHub, checkGitHub } from ${JSON.stringify(modulePath)};
+          import { chooseArchitecture } from ${JSON.stringify(planModule)};
+          import { architecturePaths } from ${JSON.stringify(apiModule)};
+          ${fakeGh}\n${code}`,
         ],
         { env, stdout: "pipe", stderr: "pipe" }
       );
@@ -191,6 +254,8 @@ test("repeated teaching changes one existing pull request, with both source link
     };
     const result = await run(`
       const destination = ${JSON.stringify(destination)};
+      const paths = await architecturePaths(destination.repo);
+      destination.path = await chooseArchitecture({ model: "fixture/model" }, { item: "fixture/23" }, ${JSON.stringify(firstLine)}, paths);
       const lesson = ${JSON.stringify(lesson)};
       const publish = (value) => publishGitHub(destination, value, async () => {});
       const path = process.env.LEARNING_FIXTURE;
@@ -231,7 +296,8 @@ test("repeated teaching changes one existing pull request, with both source link
     });
     const state = result.state;
     const text = state.branches[state.pulls[0].head.ref].files["ARCHITECTURE.md"].text;
-    const learned = text.split("\n").filter((line: string) => !base.split("\n").includes(line));
+    const original = missingArchitecture ? "# Architecture\n\n## Design principles\n" : base;
+    const learned = text.split("\n").filter((line: string) => !original.split("\n").includes(line));
     expect(learned).toHaveLength(1);
     expect(learned[0]).toContain(
       "https://decisions.example.test/issues/SMOKE-297/comments/f581f933-7ae9-4515-99d7-bbe7d90edae9"
@@ -239,7 +305,7 @@ test("repeated teaching changes one existing pull request, with both source link
     expect(learned[0]).toContain(
       "https://decisions.example.test/issues/SMOKE-297/comments/b117bd3f-1981-4fb9-b2be-218c54932ad9"
     );
-    expect(text.replace(`${learned[0]}\n`, "")).toBe(base);
+    expect(text.replace(`${learned[0]}\n`, "")).toBe(original);
     expect(state.reviewers).toEqual({ 8: [lesson.owner.github] });
     expect(state.writes).toBe(2);
     expect(state.appWrites).toBe(5);
@@ -250,11 +316,18 @@ test("repeated teaching changes one existing pull request, with both source link
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 20_000);
+}
+
+test.each([false, true])(
+  "repeated teaching updates one reviewed pull request (no architecture file: %s)",
+  verifyLearningPull,
+  20_000
+);
 
 test.each([
   "open paraphrase",
   "open replacement",
+  "open cross-kind replacement without first receipt",
   "open across components",
   "open with an earlier owner review",
   "open without first receipt",
@@ -264,7 +337,7 @@ test.each([
   "closed after target",
   "closed after write",
 ])(
-  "learn publishes two same-kind owner corrections with %s",
+  "learn publishes two owner corrections with %s",
   async (scenario) => {
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-github-"));
     try {
@@ -274,7 +347,9 @@ test.each([
       const config = join(dir, "owner-proxy.yaml");
       const replayedFirst = scenario === "closed without first receipt, replayed first";
       const closedWithoutReceipt = scenario === "closed without first receipt" || replayedFirst;
-      const noFirstReceipt = scenario === "open without first receipt" || closedWithoutReceipt;
+      const crossKind = scenario === "open cross-kind replacement without first receipt";
+      const noFirstReceipt =
+        scenario === "open without first receipt" || crossKind || closedWithoutReceipt;
       const closedBeforeWrite =
         scenario === "closed before target" ||
         scenario === "closed after target" ||
@@ -291,15 +366,21 @@ test.each([
       await writeFile(preload, fakeGh);
       await writeFile(
         config,
-        `owner:\n  email: owner@example.test\n  github: test-owner\nmodel: example/model\nledger: ${path}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: shadow\n  deployments: off\n`
+        `owner:\n  email: owner@example.test\n  github: test-owner\nmodel: example/model\nledger: ${path}\nkinds:\n  approvals: off\n  questions: off\n  code_owner_reviews: shadow\n  deployments: ${crossKind ? "shadow" : "off"}\n`
       );
       const ledger = openLedger(path);
+      const item = (number: number) =>
+        crossKind && number === 25
+          ? `https://github.com/${repo}/actions/runs/${number}`
+          : `https://github.com/${repo}/pull/${number}`;
+      const source = (number: number) =>
+        crossKind && number === 25 ? item(number) : `${item(number)}#pullrequestreview-${number}`;
       const appendAnswer = (number: number, answer: string) =>
         ledger.append(
           newEntry({
             type: "owner_answer",
-            kind: "code_owner_reviews",
-            item: `https://github.com/${repo}/pull/${number}`,
+            kind: crossKind && number === 25 ? "deployments" : "code_owner_reviews",
+            item: item(number),
             project: "SMOKE",
             revision: "reviewed-head",
             mode: "shadow",
@@ -309,7 +390,7 @@ test.each([
             source: "github",
             answered_at: new Date().toISOString(),
             answer,
-            link: `https://github.com/${repo}/pull/${number}#pullrequestreview-${number}`,
+            link: source(number),
           })
         );
       const learn = (id: string) =>
@@ -394,7 +475,7 @@ test.each([
       const updated = files[expectedPath]?.text;
       expect(updated).toBeString();
       const link24 = `https://github.com/${repo}/pull/24#pullrequestreview-24`;
-      const link25 = `https://github.com/${repo}/pull/25#pullrequestreview-25`;
+      const link25 = source(25);
       const published = `- ${secondLine} [Owner answer](${closedBeforeWrite || !replacement ? link25 : `${link24}) [Owner answer](${link25}`})`;
       expect(updated.split("\n")).toContain(published);
       if (closedBeforeWrite) {
@@ -421,6 +502,16 @@ test.each([
       const learned = records.find(
         (row) => row.type === "principle_line" && row.answer_id === later.id
       );
+      if (crossKind) {
+        expect(learned).toMatchObject({ answer_kind: "deployments", replaces: prior?.id });
+        expect(records).toContainEqual(
+          expect.objectContaining({
+            type: "principle_retired",
+            principle_id: prior?.id,
+            replaced_by: learned?.id,
+          })
+        );
+      }
       const targets = records.filter(
         (row) => row.type === "principle_target" && row.principle_id === learned?.id
       );
