@@ -373,6 +373,95 @@ func testGitHubReadinessPushCensusKeepsKnownReleaseTip(t *testing.T, observedBef
 	}
 }
 
+// A listing that starts just after a push can still get the old commit from GitHub. The pulls of
+// that branch must then be read at the pushed commit within the push's five minutes, whether the
+// push stored the commit or another pull's read had stored it before the push arrived.
+func TestGitHubReadinessRereadsTargetBranchAfterStaleListingAtPush(t *testing.T) {
+	t.Parallel()
+	for _, branch := range []string{"main", "release"} {
+		for _, readBeforePush := range []bool{false, true} {
+			name := branch + "/the push stored the commit"
+			if readBeforePush {
+				name = branch + "/another pull's read stored the commit before the push"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				waited, requests := readAfterStaleListingAtPush(t, branch, readBeforePush)
+				t.Logf("pull #7 was read at the pushed commit %s after the push; %d GraphQL requests", waited, requests)
+				if waited > pushCensusBound+30*time.Second {
+					t.Fatalf("pull #7 waited %s after the push for a read at the pushed commit, want at most %s",
+						waited, pushCensusBound+30*time.Second)
+				}
+			})
+		}
+	}
+}
+
+func readAfterStaleListingAtPush(t *testing.T, branch string, readBeforePush bool) (time.Duration, int32) {
+	t.Helper()
+	ctx := t.Context()
+	f := newPushCensusFixture(t, branch, 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+		t.Fatal(err)
+	}
+	booted := f.clock.Now()
+	if readBeforePush {
+		f.advanceTo(t, booted.Add(50*time.Minute))
+		if _, err := f.r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at)
+			values ($1, 8, 'head-8', 'branch-8', $2, 'open', clock_timestamp())`, pushCensusRepo, branch); err != nil {
+			t.Fatal(err)
+		}
+		f.pulls = 2
+		f.answer("new-tip")
+		before := f.named.Load()
+		f.runTargeted(t)
+		if f.named.Load() == before || f.storedTip(t) != "new-tip" || f.evidenceBase(t, 8) != "new-tip" || f.evidenceBase(t, 7) != "base" {
+			t.Fatalf("control: the read of #8 should store the new commit and leave #7 at the old one: reads=%d tip=%q #8=%q #7=%q",
+				f.named.Load()-before, f.storedTip(t), f.evidenceBase(t, 8), f.evidenceBase(t, 7))
+		}
+		f.answer("base")
+	}
+	f.advanceTo(t, booted.Add(time.Hour+time.Second))
+	f.push(t, branch, "base", "new-tip")
+	pushed, before := f.clock.Now(), f.requests.Load()
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("control: the hourly listing did not start just after the push")
+	}
+	if got := f.evidenceBase(t, 7); got != "base" {
+		t.Fatalf("control: the stale listing left #7 at %q, want the old commit", got)
+	}
+	f.answer("new-tip")
+	for f.evidenceBase(t, 7) != "new-tip" {
+		if waited := f.clock.Now().Sub(pushed); waited > time.Hour+5*time.Minute {
+			t.Fatalf("pull #7 was not read at the pushed commit %s after the push", waited)
+		}
+		f.advanceTo(t, f.clock.Now().Add(10*time.Second))
+		f.runTargeted(t)
+		f.runDue(t)
+	}
+	return f.clock.Now().Sub(pushed), f.requests.Load() - before
+}
+
+func (f *pushCensusFixture) evidenceBase(t *testing.T, number int) string {
+	t.Helper()
+	var base string
+	if err := f.r.pool.QueryRow(t.Context(), `select coalesce((select github_readiness->>'base' from pull_request_window_facts
+		where repo = $1 and number = $2), '')`, pushCensusRepo, number).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	return base
+}
+
+func (f *pushCensusFixture) storedTip(t *testing.T) string {
+	t.Helper()
+	var sha string
+	if err := f.r.pool.QueryRow(t.Context(), `select coalesce((select sha from workflow_task_readiness_base_tips
+		where repo = $1 and base_ref = $2), '')`, pushCensusRepo, f.branch).Scan(&sha); err != nil {
+		t.Fatal(err)
+	}
+	return sha
+}
+
 func TestGitHubReadinessPendingPushCensusCandidateWaitsForCoverage(t *testing.T) {
 	t.Parallel()
 	testPendingPushCensusCandidateWaitsForCoverage(t, false)
