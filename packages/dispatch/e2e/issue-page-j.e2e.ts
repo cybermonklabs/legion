@@ -2172,7 +2172,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
       (preset) => preset !== "conversation" && preset !== "dashboard" && preset !== "threads"
     );
     const counts = presetRow(page).locator(
-      filters.map((preset) => `[data-preset-count="${preset}"]`).join(", ")
+      filters.map((preset) => `[data-signal-count="${preset}"]`).join(", ")
     );
     type ControlBox = { readonly width: number; readonly x: number };
     const boxesOf = async (
@@ -2276,7 +2276,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     letGoPhone();
     for (const preset of filters) {
       await expect(
-        openMenu(page).locator(`[data-preset-count="${preset}"]`),
+        openMenu(page).locator(`[data-signal-count="${preset}"]`),
         `the menu's ${PRESET_NAMES[preset]} draws no count once the reads answer at 390 px`
       ).toHaveText(/^\d+$/);
     }

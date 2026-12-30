@@ -21,6 +21,7 @@ const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 const SHORT_NAME = "Laptop";
 const WRAPPED_NAME = "observatory/telescope-dome-controller";
+const FILLED_NAME = "33% of the window";
 
 const textButtons = (page: Page) => page.getByRole("region", { name: "Text buttons" });
 
@@ -316,7 +317,7 @@ test.describe("with a touch screen", () => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME, FILLED_NAME]) {
       const target = await textButtons(page)
         .getByRole("button", { name, exact: true })
         .evaluate((button) => {
@@ -335,15 +336,24 @@ test.describe("with a touch screen", () => {
             bottom = Math.max(bottom, y + height / 2);
           }
           const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
+          const label = button.firstElementChild;
+          if (label === null) throw new Error("A text button needs its label");
+          const words = label.getBoundingClientRect();
+          const met = document.elementFromPoint(
+            words.left + words.width / 2,
+            words.top + words.height / 2
+          );
           return {
             width: right - left,
             height: bottom - top,
             hits: hit !== null && button.contains(hit),
+            meets: met !== null && label.contains(met),
           };
         });
       expect(target.width, `${name} target width`).toBeGreaterThanOrEqual(44);
       expect(target.height, `${name} target height`).toBeGreaterThanOrEqual(44);
       expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
+      expect(target.meets, `the pointer meets what ${name} draws, not its press area`).toBe(true);
     }
   });
 
@@ -636,6 +646,39 @@ test("a wrapped text button shows its whole label on more lines, beside its sibl
   expect(line.right).toBeLessThanOrEqual(line.siblingLeft + 0.5);
 });
 
+test("a link button that wraps stays as wide as its longest word in a row with no room left", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const link = await page
+    .getByRole("button", { name: "Show references", exact: true })
+    .evaluate((button) => {
+      const words = button.firstChild;
+      const before = button.previousElementSibling;
+      const row = button.parentElement;
+      if (!(words instanceof Text) || before === null || row === null) {
+        throw new Error("A link button needs its words, the text before it and a row");
+      }
+      const [first, last] = [...words.data.matchAll(/\S+/gu)].map((word) => {
+        const range = document.createRange();
+        range.setStart(words, word.index);
+        range.setEnd(words, word.index + word[0].length);
+        return { lines: range.getClientRects().length, width: range.getBoundingClientRect().width };
+      });
+      return {
+        first,
+        last,
+        room: row.getBoundingClientRect().right - before.getBoundingClientRect().right,
+        width: button.getBoundingClientRect().width,
+      };
+    });
+  expect(link.room, "the row has room left").toBeLessThanOrEqual(0);
+  expect([link.first?.lines, link.last?.lines], "a word stands on more than one line").toEqual([
+    1, 1,
+  ]);
+  expect(link.width).toBeGreaterThanOrEqual((link.last?.width ?? Number.POSITIVE_INFINITY) - 0.5);
+});
+
 test("a text button takes the rest of its line and cuts a long label with an ellipsis", async ({
   page,
 }) => {
@@ -678,6 +721,25 @@ test("a text button takes the rest of its line and cuts a long label with an ell
     expect(line.middle, `${name}'s sibling shares its line`).toBeGreaterThan(line.sibling.top);
     expect(line.middle, `${name}'s sibling shares its line`).toBeLessThan(line.sibling.bottom);
   }
+});
+
+test("a text button's focus ring is square, or has the corner the button is given", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const drawn: Record<string, { style: string; radius: string }> = {};
+  for (const name of [SHORT_NAME, FILLED_NAME]) {
+    const button = textButtons(page).getByRole("button", { name, exact: true });
+    await focusByKeyboard(page, button);
+    drawn[name] = await button.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { style: style.outlineStyle, radius: style.borderTopLeftRadius };
+    });
+  }
+  expect(drawn).toEqual({
+    [SHORT_NAME]: { style: "solid", radius: "0px" },
+    [FILLED_NAME]: { style: "solid", radius: "8px" },
+  });
 });
 
 test("the tooltip has its role and description link on hover and on keyboard focus", async ({

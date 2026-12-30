@@ -1,20 +1,25 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
 import { pageRowBorder } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
-import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
+import {
+  authorText,
+  MARGIN_SECTION_NAMES,
+  type MarginSection,
+  pageChrome,
+  pressLine,
+} from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
 
 export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
-
-export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
 
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
@@ -104,21 +109,23 @@ function ShowMore({
   onMore: () => void;
 }): ReactNode {
   return (
-    <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
-      </button>
+    <div className={`w-full ${className} ${pressLine}`}>
+      <PaletteScope name="page">
+        <Button
+          count={{
+            marks: authorText,
+            unit: CONTROL_LABELS.show_more_left,
+            value: `${left}`,
+          }}
+          onClick={onMore}
+          variant="link"
+          wrap
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.show_more}
+        </Button>
+      </PaletteScope>
     </div>
-  );
-}
-
-export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
-  return (
-    <span>
-      {CONTROL_LABELS.show_more}
-      {" ("}
-      {count} {CONTROL_LABELS.show_more_left})
-    </span>
   );
 }
 
