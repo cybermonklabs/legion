@@ -327,7 +327,7 @@ fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
         }
         assert_eq!(ends["u"], RESTORED, "{over}: {ends:?}");
         if over == "another link" {
-            assert!(ran_without(&ends["f"], "is a symbolic link now"), "{over}: {ends:?}");
+            assert!(ran_without(&ends["f"], "output/output_link", "is a symbolic link now"), "{over}: {ends:?}");
         } else {
             assert_eq!(ends["f"], RESTORED, "{over}: {ends:?}");
         }
@@ -370,7 +370,7 @@ fn an_output_is_put_back_over_a_checkout_of_the_host_whose_file_changed() {
         if checkouts {
             assert_eq!(ends["f"], RESTORED, "{ends:?}");
         } else {
-            assert!(ran_without(&ends["f"], "is a symbolic link now"), "{ends:?}");
+            assert!(ran_without(&ends["f"], "output/output_link", "is a symbolic link now"), "{ends:?}");
         }
         assert!(link_at(&scratch.path("f.txt")).is_err(), "{checkouts}");
         assert_eq!((scratch.read("f.txt"), scratch.read("cache/on/e")), ("one".to_owned(), "wrong".to_owned()));

@@ -7,6 +7,7 @@ use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
 use crate::hidden::{is_hidden, name_of};
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
+use crate::reason::{Gap, Missing};
 use crate::store::{Maker, Record, Sees};
 use crate::today::{Back, Found, Key, Layer};
 use crate::views::{Digest, Item, Pair, ViewNo, Views, Written, WrittenItem};
@@ -26,6 +27,8 @@ use std::rc::Rc;
 // - Version 6 has the views and these numbers. It has nothing of the answers that a record keeps from older runs
 //   (`Record::carried`), whose list is there where bit 1 of the byte before it is set, and none of its outputs is a link by
 //   its content. It is not read.
+// What a record may miss stands in it as 1 and the words, or as 2 and the JSON of [`Missing`]. The words alone are from version 7,
+// or from an engine of version 8 before the reasons had kinds.
 // Of the layers, version 6 is the one beside records 7, and version 5 the one beside records 6. They only save time, so no older
 // one is read.
 const RECORDS: &str = "incremental records 8";
@@ -86,6 +89,16 @@ impl Writer {
     fn bytes(&mut self, bytes: &[u8]) {
         self.count(bytes.len());
         self.0.extend_from_slice(bytes);
+    }
+
+    fn complete(&mut self, complete: &Complete) {
+        let missing = match complete {
+            Complete::Yes => return self.0.push(0),
+            Complete::No(missing) => serde_json::to_vec(missing),
+            Complete::Unsaid => serde_json::to_vec(&Missing::new(Gap::Unsaid, "nobody said that it is complete")),
+        };
+        self.0.push(2);
+        self.bytes(&missing.expect("a reason has only texts and questions"));
     }
 
     fn text(&mut self, text: &str) {
@@ -260,6 +273,15 @@ impl<'a> Reader<'a> {
 
     fn string(&mut self) -> Option<String> {
         self.text().map(str::to_owned)
+    }
+
+    fn complete(&mut self) -> Option<Complete> {
+        Some(match self.byte()? {
+            0 => Complete::Yes,
+            1 => Complete::No(Missing::new(Gap::Other, self.text()?)),
+            2 => Complete::No(serde_json::from_slice(self.bytes()?).ok()?),
+            _ => return None,
+        })
     }
 
     fn maybe<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<Option<T>> {
@@ -511,14 +533,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
             rest.count(record.carried.len());
             record.carried.iter().for_each(|runs| rest.count(*runs));
         }
-        rest.maybe(
-            match &record.complete {
-                Complete::Yes => None,
-                Complete::No(why) => Some(why.as_str()),
-                Complete::Unsaid => Some("nobody said that it is complete"),
-            },
-            |to, why| to.text(why),
-        );
+        rest.complete(&record.complete);
         rest.0.push(match record.observed_by {
             None => 0,
             Some(Observer::Engine) => 1,
@@ -664,7 +679,9 @@ impl Unread {
             if from.byte()? >= 2 {
                 from.pass(Reader::number)?;
             }
-            from.maybe(Reader::bytes)?;
+            if from.byte()? != 0 {
+                from.bytes()?;
+            }
             from.byte()?;
             made.entry(unit).or_default().push(self.bytes.len() - from.0.len());
             from.pass(|from| {
@@ -726,7 +743,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
             _ => return None,
         };
         let carried = if carries { from.all(|from| usize::try_from(from.number()?).ok())? } else { Vec::new() };
-        let complete = from.maybe(Reader::string)?.map_or(Complete::Yes, Complete::No);
+        let complete = from.complete()?;
         let observed_by = match from.byte()? {
             0 => None,
             1 => Some(Observer::Engine),

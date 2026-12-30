@@ -104,9 +104,11 @@ pub trait Plugin {
         Ok(())
     }
 
-    /// These units ran in this run and stay as they ended, and the next run starts them, as something is wrong with their
-    /// records. It comes once, with all of them, when the run ends, and not where there are none. True says that the plug-in
-    /// tells it to whoever has to know. Else the engine says a line of each.
+    /// These units ran in this run and stay as they ended, and the next run starts them: something that came after their end
+    /// speaks against their records, such as another unit that changed what they read. It comes once, with all of them, when
+    /// the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else the engine
+    /// says a line of each. The next run can start more than these: a unit that failed, and one whose own record misses
+    /// something as it ends, are not said here unless they were decided once more.
     fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
         Ok(false)
     }
@@ -720,7 +722,7 @@ pub fn watched(
     ran.complete = match (ran.complete, seen.missing) {
         // The plug-in knows of something that nobody can see.
         (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why),
+        (_, Some(why)) => Complete::No(why.into()),
         (_, None) => Complete::Yes,
     };
     // What was not seen can be another program that used the same files.
