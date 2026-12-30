@@ -1105,19 +1105,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
     },
     stepBegins: (): (() => void) => {
-      requested = true
       const prompts = [...storedPrompts]
-      const rows = [...watched].filter(([, row]) => {
-        if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
-        const misses = row.missesRequest === true
-        row.missesRequest = false
-        return !misses
-      })
+      const rows = [...watched].filter(
+        ([, row]) =>
+          !row.isHeld &&
+          row.missesRequest !== true &&
+          (row.turnId === turn || row.turnId === undefined),
+      )
       const begun = {
         uuids: new Set([...prompts, ...rows].map(([uuid]) => uuid)),
         read: (): void => {
           if (step !== begun) return
           step = undefined
+          requested = true
+          for (const row of watched.values()) row.missesRequest = false
           settlePrompts(prompts)
           for (const [uuid] of rows) watched.delete(uuid)
           settleRows(rows.map(([, row]) => row))

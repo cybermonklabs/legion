@@ -596,6 +596,22 @@ test("a row stored after its turn started is not in the turn's first request, an
   ])
 })
 
+test.each([
+  ["sent no request is not in the turn's first request, which the next step sends", []],
+  ["sends the turn's first request is in the next one", ["row-1"]],
+] as const)("a card that comes in a step that %s", async (_, read) => {
+  const { card, events, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  writer.turnStarted("turn")
+  const requested = writer.stepBegins()
+  await card("The build is green.")
+  if (read.length > 0) requested()
+  writer.stepRequested()
+  expect(ends()).toEqual([...read])
+  writer.stepRequested()
+  expect(ends()).toEqual(["row-1"])
+})
+
 test("a prompt for unread cards that another plugin refuses leaves them unread", async () => {
   const { card, events, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
@@ -795,7 +811,7 @@ test("a step that fails has read the rows it began with, and no prompt quotes th
   const { card, events, submits, writer } = running
   await startedPrompt(running, { kind: "person", messageId: "m1", text: "Ship it." }, "p1")
   writer.turnStarted("turn")
-  writer.stepBegins()
+  writer.stepRequested()
   await card("The build is green.")
   writer.stepBegins()
   await card("The deploy is out.")

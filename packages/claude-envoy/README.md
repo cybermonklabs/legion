@@ -1219,9 +1219,10 @@ row stands in the transcript already. The mod keeps each row until a request car
 that waited when a step began count once its first piece shows that a request went out (a failed
 request brings one too), once the step is still open after 0.25 seconds (`UNSENT_STEP_MS`), or once
 its turn ends without an abort. A step that an Escape during a compaction ends sends no request and
-brings no piece, so its rows go on waiting. A Stop before the first piece cannot tell the two apart,
-so the mod lets go of a person's message in that step: with host records its person hears that the
-outcome is not known, and without them the message counts as read.
+brings no piece, so its rows go on waiting, and the turn's first request is still to come. A Stop
+before the first piece cannot tell the two apart, so the mod lets go of a person's message in that
+step: with host records its person hears that the outcome is not known, and without them the message
+counts as read.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
 stands is delivered, in a session with host records once the next request carried it. The mod holds
