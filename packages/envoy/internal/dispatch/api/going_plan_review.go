@@ -264,6 +264,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := reader.ReleaseForAPI(ctx, &next); err != nil {
 		return nil, err
 	}
+	if err := reader.TellForAPI(ctx, &next); err != nil {
+		return nil, err
+	}
 	if err := core.CommitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err
 	}
