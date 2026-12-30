@@ -782,10 +782,26 @@ _LISTENER_TEST_ENV = {
     "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
 }
 
-_LISTENER_TEST_DATA = glob(
+_LISTENER_FIXTURES = glob(
     ["testdata/**"],
     exclude = ["testdata/README.md"],
 ) + [
+    "//packages/contracts:fixtures/dispatch-frame-property.json",
+    "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
+    "//packages/contracts:fixtures/envoy-session-no-interests.json",
+    "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
+    "//packages/contracts:fixtures/relay-too-large-notice.json",
+    "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
+    "//packages/contracts:fixtures/takeover-host-frames.json",
+    "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
+    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
+    "//packages/envoy/internal/dispatch/telemetry:testdata",
+    "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
+    "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    "//packages/envoy:docs/architecture.md",
+]
+
+_LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_notice_previous",
     ":listener_test_alone",
     ":listener_test_armed",
@@ -809,21 +825,11 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
     ":listener_test_store_wait",
-    "//packages/contracts:fixtures/dispatch-frame-property.json",
-    "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
-    "//packages/contracts:fixtures/envoy-session-no-interests.json",
-    "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
-    "//packages/contracts:fixtures/relay-too-large-notice.json",
-    "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
-    "//packages/contracts:fixtures/takeover-host-frames.json",
-    "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
-    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
-    "//packages/envoy/internal/dispatch/telemetry:testdata",
-    "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
-    "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    "//packages/envoy:docs/architecture.md",
     "//bazel/tools:duckdb",
 ]
+
+# The fan-out cases call the handlers in process. An empty list makes a case that starts a program fail.
+_FANOUT_ENV = {"ENVOY_TEST_BINARIES": "[]"}
 
 go_test(
     name = "listener_test",
@@ -2016,9 +2022,12 @@ go_test_part(
         "-test.run",
         anchored(_FANOUT_SIZE),
     ],
+    data = _LISTENER_FIXTURES,
     deadline = 60,
+    env = _FANOUT_ENV,
+    race = "on",
     services = [],
-    shared = True,
+    shared_inner = True,
     tags = [],
 )
 
@@ -2027,7 +2036,7 @@ go_test_part(
     name = "fanout_visibility_test",
     size = "small",
     timeout = "short",
-    of = "listener_test",
+    of = "fanout_size_test",
     args = [
         "-test.run",
         anchored(_FANOUT_VISIBILITY),
@@ -2240,7 +2249,7 @@ _FANOUT_CONTROLS = [
         size = "small",
         timeout = "short",
         deadline = 60,
-        env = _LISTENER_TEST_ENV,
+        env = _FANOUT_ENV,
         filter = case,
         library = ":listener_lib",
         message = message,
