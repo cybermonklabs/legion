@@ -57,6 +57,7 @@ export class MailboxIdentities {
       doubtful: this.#first(
         ({ id, isSure, isFree }) => !isFree && (!isSure || this.#isElsewhere(id))
       ),
+      missed: (number) => this.#unseen.missed(this.#store, number, isUnseen),
       ahead: this.#unseen.ahead(this.#store, isUnseen),
     };
   }

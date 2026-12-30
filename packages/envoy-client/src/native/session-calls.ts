@@ -24,7 +24,9 @@ import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { paced } from "./session-refusals";
 import { askSignIn, needsSignIn } from "./session-rights";
+import { elsewhereUntil } from "./session-elsewhere";
 import {
+  isHeldElsewhere,
   lane,
   later,
   newestHandled,
@@ -88,6 +90,8 @@ export function callRead(turn: Turn): void {
     return;
   }
   const { moment, isFirst, ...request } = demand;
+  const { mailbox_id: store } = request;
+  if (store !== undefined && isHeldElsewhere(turn, { kind: "mail", store })) return;
   update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
@@ -144,17 +148,20 @@ function hasReceipt(state: Session): boolean {
 
 /** Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the bound. */
 function owed(state: Session): boolean {
-  const { attempts, end, lanes, refusals } = state;
-  const goes = ({ wait }: Pace): boolean =>
-    wait === undefined || wait.until < (end?.last ?? Infinity);
+  const { attempts, elsewhere, end, lanes, mailbox, refusals } = state;
+  const { last = Infinity } = end ?? {};
+  const isHeld = (kind: "receipt" | "refuse", store = ""): boolean =>
+    elsewhereUntil(elsewhere, { kind, store }) >= last;
+  const goes = ({ wait }: Pace): boolean => wait === undefined || wait.until < last;
   return (
     [...refusals.pending].some(
       ([id, pace]) =>
-        goes(pace) || attempts.some((open) => open.kind === "refuse" && open.messageId === id)
+        (goes(pace) && !isHeld("refuse", pace.store)) ||
+        attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
     (hasReceipt(state) &&
-      (goes(lanes.receipt) ||
-        (lanes.receipt.isRepair === true && hasNews(state)) ||
+      ((!isHeld("receipt", mailbox.store) &&
+        (goes(lanes.receipt) || (lanes.receipt.isRepair === true && hasNews(state)))) ||
         attempts.some(({ kind }) => kind === "receipt")))
   );
 }
@@ -187,9 +194,10 @@ export function restLanes(turn: Turn): void {
 }
 
 export function callReceipt(turn: Turn): void {
-  if (turn.state.mailbox.reading === "none" || turn.state.mailbox.store === undefined) return;
+  const { reading, store } = turn.state.mailbox;
+  if (reading === "none" || store === undefined) return;
   const receipt = receiptOf(turn.state);
-  if (receipt === undefined) return;
+  if (receipt === undefined || isHeldElsewhere(turn, { kind: "receipt", store })) return;
   if (turn.state.lanes.receipt.isRepair && isPlaceNew(turn.state.mailbox))
     lane(turn, "receipt", {});
   const isNews = receipt.handled !== null || receipt.gaps.length > 0;
@@ -212,7 +220,7 @@ export function callReceipt(turn: Turn): void {
     return;
   }
   const request = {
-    mailbox_id: turn.state.mailbox.store,
+    mailbox_id: store,
     log_id: turn.state.follows.base?.log_id ?? turn.state.mailbox.number.log_id,
     places: new Map(receipt.spot === undefined ? [] : [[turn.state.name, receipt.spot]]),
     handled: receipt.handled,
@@ -227,7 +235,8 @@ export function callReceipt(turn: Turn): void {
 export function callRefusals(turn: Turn): void {
   if (turn.state.mailbox.reading === "none") return;
   const refusals = paced(turn.state.refusals, (value, messageId) => {
-    if (!can(turn, value)) return value;
+    const isHeld = isHeldElsewhere(turn, { kind: "refuse", store: value.store });
+    if (isHeld || !can(turn, value)) return value;
     const call = send(
       turn,
       {

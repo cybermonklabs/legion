@@ -14,6 +14,7 @@ export interface Word {
 export interface Words {
   readonly unseen: bigint | undefined;
   readonly doubtful: bigint | undefined;
+  readonly missed: (number: bigint) => bigint;
   readonly ahead: Duty;
 }
 
@@ -66,5 +67,11 @@ export class UnseenWords {
   first(store: string, holds: (word: Word) => boolean): bigint | undefined {
     const held = this.#words.filter((word) => word.store === store && holds(word));
     return lowest(held.map(({ seq }) => seq));
+  }
+
+  missed(store: string, number: bigint, isUnseen: (word: Word) => boolean): bigint {
+    return this.#words
+      .filter((word) => word.store === store && !word.isAway && isUnseen(word))
+      .reduce((highest, { seq }) => (seq > highest && seq <= number ? seq : highest), 0n);
   }
 }

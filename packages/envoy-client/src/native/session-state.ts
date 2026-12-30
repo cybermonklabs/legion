@@ -19,6 +19,7 @@ import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
 import { type Mailbox, type ReadCall, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
+import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
 import type { SessionUnder } from "./session-rights";
@@ -149,6 +150,7 @@ export type Lane = "list" | "mail" | "receipt" | "end";
 
 /** A try whose answer a newer one has made needless. It can still be the first to name another mailbox. */
 interface PastTry {
+  readonly naming: Naming | undefined;
   readonly pages: number;
   readonly until: number;
 }
@@ -168,6 +170,7 @@ export interface Session {
   readonly attempts: readonly Attempt[];
   readonly past: ReadonlyMap<number, PastTry>;
   readonly lanes: Readonly<Record<Lane, Pace>>;
+  readonly elsewhere: Elsewheres;
   readonly handledAnswered: SessionHandled | null;
   readonly listConfirmedAt?: number;
   readonly nothingMissingAt: ReadonlyMap<string, number>;
@@ -268,12 +271,28 @@ export function drop(turn: Turn, call: number): void {
   update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.call !== call) });
 }
 
+export function namingOf(attempt: Attempt): Naming | undefined {
+  const { kind } = attempt;
+  if (kind === "refuse") return { kind, store: attempt.store };
+  const { mailbox_id: store = undefined } =
+    kind === "receipt" ? attempt.request : kind === "mail" ? attempt.read : {};
+  return store === undefined || kind === "list" || kind === "end" ? undefined : { kind, store };
+}
+
+/** Whether a call that names this mailbox has to wait, because the last one heard of another mailbox. */
+export function isHeldElsewhere(turn: Turn, naming: Naming): boolean {
+  const until = elsewhereUntil(turn.state.elsewhere, naming);
+  later(turn, until);
+  return turn.now < until;
+}
+
 /** From now on only the word on the mailbox counts in the answers to these tries. */
 export function outdate(turn: Turn, which: (attempt: Attempt) => boolean): void {
   const until = turn.now + TRY_MS;
   const past = new Map([...turn.state.past].filter(([, one]) => turn.now < one.until));
   for (const attempt of turn.state.attempts)
-    if (which(attempt)) past.set(attempt.call, { pages: attempt.pages, until });
+    if (which(attempt))
+      past.set(attempt.call, { naming: namingOf(attempt), pages: attempt.pages, until });
   update(turn, { past, attempts: turn.state.attempts.filter((attempt) => !which(attempt)) });
 }
 

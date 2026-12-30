@@ -20,6 +20,7 @@ interface Dropped {
   readonly store: string;
   readonly seq: bigint;
   readonly since: number;
+  readonly isAway?: true;
 }
 
 interface PageWait {
@@ -261,9 +262,16 @@ function hear(
 
 function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
   const answered = state.store === store ? (state.answered?.seq ?? -1n) : -1n;
+  const isAway = state.store !== undefined && state.store !== store;
   const words = copies
     .filter(({ message_id: id, seq }) => seq > answered && !isComplete(state, id))
-    .map(({ message_id: id, seq }) => ({ id, store, seq, since: state.reads }));
+    .map(({ message_id: id, seq }) => ({
+      id,
+      store,
+      seq,
+      since: state.reads,
+      ...(isAway ? { isAway } : {}),
+    }));
   const isAgain = (one: Dropped): boolean =>
     words.some(({ id, seq }) => one.store === store && one.id === id && one.seq === seq);
   return {
@@ -302,12 +310,13 @@ function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
 const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
   lowest !== undefined && seq >= lowest;
 
-const isFromStartOwed = (state: Mailbox): boolean =>
-  state.reading !== "stands" ||
-  state.otherStores !== undefined ||
-  state.dropped.some(
+const passedOver = (state: Mailbox): readonly Dropped[] =>
+  state.dropped.filter(
     ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
   );
+
+const isFromStartOwed = (state: Mailbox): boolean =>
+  state.reading !== "stands" || state.otherStores !== undefined || passedOver(state).length > 0;
 
 export function readWanted(
   state: Mailbox,
@@ -331,12 +340,16 @@ export function readWanted(
     state.dropped.some(({ store, seq }) => store === state.store && seq > state.number.seq);
   const hasUnread = state.hasMore || isAhead || state.reach > state.number.seq;
   if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
+  const reach = passedOver(state).reduce(
+    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
+    state.reach
+  );
   return {
     moment: state.reads + 1,
     ...(state.store === undefined ? { isFirst: true } : {}),
-    ...(!checkingStore && (!fromPlace || state.reach > 0n) ? { mailbox_id: state.store } : {}),
+    ...(!checkingStore && (!fromPlace || reach > 0n) ? { mailbox_id: state.store } : {}),
     after: new Map(fromPlace ? [] : [[state.session, state.number.seq]]),
-    ...(!checkingStore && state.reach > 0n ? { reach: state.reach } : {}),
+    ...(!checkingStore && reach > 0n ? { reach } : {}),
   };
 }
 

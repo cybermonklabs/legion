@@ -7,8 +7,6 @@ export interface Pace {
   readonly closedUntil?: number;
   /** The last receipt is answered with a lower place than was ever sent, so the wait only spaces out its repeat. */
   readonly isRepair?: true;
-  /** The last receipt is answered with a mailbox that was left, so the wait ends with the page that says which one stands. */
-  readonly isElsewhere?: true;
   /** How many reads in a row have heard `no_list`. What sets the tries of the wait back sets this back too. */
   readonly refused?: number;
 }

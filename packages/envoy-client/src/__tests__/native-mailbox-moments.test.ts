@@ -569,6 +569,25 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(run.sends()?.place).toBe(2n);
   });
 
+  test("the read that it owes names the highest such number, and leaves the mailbox out of `after`", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [], 4);
+    run.isAnswered(first, [copy(2, "a"), copy(3, "b")], 3);
+    expect(run.asks()).toMatchObject({ mailbox_id: "m1", after: new Map(), reach: 3n });
+  });
+
+  test("it names no number that came while another mailbox was the present one", () => {
+    const run = twoMailboxes();
+    run.names("m1");
+    const read = run.asks();
+    run.hears(copy(1, "a"));
+    run.isAnswered(read, [], 1);
+    const { reach, ...rest } = run.asks();
+    expect(reach).toBeUndefined();
+    expect(rest).toMatchObject({ after: new Map() });
+  });
+
   test("a page that ends below it does not go over it", () => {
     const run = new MailboxRun();
     run.reads([], 0);

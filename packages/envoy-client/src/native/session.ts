@@ -33,6 +33,7 @@ import {
   takeCapabilities,
   word,
 } from "./session-delivery";
+import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
 import { type SessionUnder, signedIn } from "./session-rights";
 import {
@@ -81,6 +82,7 @@ export function newSession(inputs: {
     attempts: [],
     past: new Map(),
     lanes: { list: {}, mail: {}, receipt: {}, end: {} },
+    elsewhere: [],
     handledAnswered: null,
     putAside: new Map(),
     receipts: 0,
@@ -207,6 +209,7 @@ function reset(turn: Turn, rights: boolean): void {
       receipt: reconnect(state.lanes.receipt, turn.now),
       end: reconnect(state.lanes.end, turn.now),
     },
+    elsewhere: reconnectElsewhere(state.elsewhere, turn.now),
     refusals: reconnectRefusals(state.refusals, turn.now),
   });
 }

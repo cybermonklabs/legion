@@ -36,7 +36,7 @@ for (const kind of ["down", "rights"] as const)
     saveAll(rig);
     rig
       .advance(1_000)
-      .event({ kind })
+      .event(kind === "down" ? { kind } : { kind })
       .advance(2 * MINUTE + 999);
     expect(silentSince(rig)).toEqual([]);
     rig.advance(2 * MINUTE + 1_000);
