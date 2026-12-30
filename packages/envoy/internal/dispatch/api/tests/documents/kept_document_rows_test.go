@@ -11,15 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
@@ -35,17 +40,27 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			asked := newAgentDocumentTo(t, testserver.TestServerOptions{
-				DocumentClock: clocktest.New(time.Now()), DocumentTestHooks: true, BrowserPeers: true,
-			})
+			options := testserver.TestServerOptions{DocumentClock: clocktest.New(time.Now()), DocumentTestHooks: true, BrowserPeers: true}
+			var connect func(server string) roombus.Transport
+			if row.elsewhere {
+				connect = roomBus(t)
+				options.Rooms = connect("the asked server")
+				options.DocumentClock = clock.Real()
+				options.RoomQueryDeadline = clock.DeadlineAt(testwait.Context(t).Deadline())
+			}
+			asked := newAgentDocumentTo(t, options)
 			testwait.Eventually(t, "the document that its creation opened to close", func() bool {
 				return asked.documents.CloseUnusedAfter(time.Minute) == nil && !asked.isOpen()
 			})
 			edited := asked
 			if row.elsewhere {
-				edited = asked.onAnotherServer(t)
+				edited = asked.onAnotherServerOver(t, connect("the other server"))
 				asked.hears(t)
 				edited.hears(t)
+				asker := roombus.New(connect("the test"), "the test", roombus.Options{})
+				testwait.Eventually(t, "the other server to answer over the room bus", func() bool {
+					return asker.Probe(testwait.Context(t), edited.documents.ProcessID()) == nil
+				})
 			}
 			edited.mustEdit(t, agent, "One place is open.", "One place holds the first edit.")
 			testserver.AwaitSettledDocuments(t, asked.database)
@@ -80,10 +95,35 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 	}
 }
 
+func roomBus(t *testing.T) (connect func(server string) roombus.Transport) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	return func(server string) roombus.Transport {
+		t.Helper()
+		rooms, err := envoybus.ConnectRooms(t.Name()+"/"+server, []string{url}, func(string) (string, bool) { return "", false },
+			natscred.Credential{}, [][]byte{make([]byte, 32)})
+		if err != nil {
+			t.Fatalf("connect %s to the room bus: %v", server, err)
+		}
+		testcleanup.Add(t, func() {
+			if err := rooms.Close(); err != nil {
+				t.Errorf("close the room bus connection of %s: %v", server, err)
+			}
+		})
+		testwait.Eventually(t, server+" to connect to the room bus", rooms.Connected)
+		return roombus.Over(rooms)
+	}
+}
+
 func (d agentDocument) onAnotherServer(t *testing.T) agentDocument {
 	t.Helper()
+	return d.onAnotherServerOver(t, nil)
+}
+
+func (d agentDocument) onAnotherServerOver(t *testing.T, rooms roombus.Transport) agentDocument {
+	t.Helper()
 	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
-		Store: storetest.SecondProcess(t, d.database), TestHooks: true, DocumentClock: clocktest.New(time.Now()), DocumentTestHooks: true,
+		Store: storetest.SecondProcess(t, d.database), TestHooks: true, DocumentClock: clocktest.New(time.Now()), DocumentTestHooks: true, Rooms: rooms,
 	})
 	return agentDocument{handler: handler, database: d.database, documents: deps.Docs.(*docs.Service), artifactID: d.artifactID}
 }

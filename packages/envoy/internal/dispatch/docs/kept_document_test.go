@@ -230,9 +230,12 @@ func TestARebuildClosesADocumentWhoseAgentsEditWaitsForItsSave(t *testing.T) {
 	})
 	t.Run("a write at the cap on another server", func(t *testing.T) {
 		t.Parallel()
-		pair := newSeededProcessPair(t, "Text.\n")
-		pair.runRoomSync(t)
+		pair := newBusProcessPair(t)
 		id := pair.artifactID
+		if err := pair.taskA.Evict(testwait.Context(t), id); err != nil {
+			t.Fatal(err)
+		}
+		takeQueryOwner(t, pair.taskB, id)
 		openByRead(t, pair.taskB, id)
 		editWithVersion(t, pair.taskB, id, "An edit.")
 		settleCurrentGeneration(t, pair.taskB, id)
@@ -242,7 +245,7 @@ func TestARebuildClosesADocumentWhoseAgentsEditWaitsForItsSave(t *testing.T) {
 			t.Fatalf("rebuild the document that the other server keeps open: %v", err)
 		}
 		requireClosed(t, pair.taskB, id, "on the server that kept it, after the rebuild")
-		const want = "Text.\n\nAn edit.\n\nAnother edit.\n"
+		const want = "First.\n\nSecond.\n\nAn edit.\n\nAnother edit.\n"
 		if text, err := pair.taskB.Text(context.Background(), id); err != nil || text != want {
 			t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, want)
 		}

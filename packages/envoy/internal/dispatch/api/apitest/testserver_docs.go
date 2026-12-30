@@ -27,6 +27,7 @@ type DocsTestOptions struct {
 	RoomIdleClock         clock.Clock
 	OpenDocumentsLimit    int64
 	Rooms                 roombus.Transport
+	RoomQueryDeadline     clock.Deadline
 
 	AfterConditionalEditAdmission func(artifactID string)
 	AfterSettleVersionWrite       func(room string) error
@@ -55,6 +56,7 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.RoomIdleClock = options.RoomIdleClock
 	deps.OpenDocumentsLimit = options.OpenDocumentsLimit
 	deps.Rooms = options.Rooms
+	deps.RoomQueryDeadline = options.RoomQueryDeadline
 	return deps
 }
 

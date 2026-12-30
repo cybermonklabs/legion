@@ -659,8 +659,15 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		s.beforePublish(write)
 	}
 	var written *crdt.Doc
-	if write.cold && write.unsharedFork() {
+	if write.cold {
 		written = write.fork
+	}
+	shadow := write.shadow
+	recordLoss := func() {
+		if !shadow.unsharedFork() {
+			written = nil
+		}
+		s.recordPublishedLoss(write, written)
 	}
 	write.releaseFork()
 	if write.keepsOpen && len(write.updates) > 0 {
@@ -675,7 +682,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if len(write.updates) > 0 {
 			s.scheduleSettle(write.artifactID)
 		}
-		s.recordPublishedLoss(write, written)
+		recordLoss()
 		return
 	}
 	for index := write.rebuiltAt; index < len(write.updates); index++ {
@@ -697,7 +704,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		}
 		return
 	}
-	s.recordPublishedLoss(write, written)
+	recordLoss()
 }
 
 func (s *Service) publishLiveUpdate(room string, generation int64, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow) error {
