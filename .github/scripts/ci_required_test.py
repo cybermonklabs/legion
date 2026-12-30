@@ -318,6 +318,39 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', changed)
         self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
 
+    def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('biome.design.jsonc', '.gitignore', 'bun.lock', 'scripts/package.json',
+                         'scripts/biome-design/native-control.grit', 'scripts/check-biome-design.sh'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design_test'}, inputs(self.base, head)[-1])
+                    self.base = head
+
+    def test_design_lint_ignores_deleted_sources_and_excluded_files(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        web = 'packages/dispatch/web/src'
+        self.write('packages/dispatch/BUILD')
+        self.write('packages/proof-editor/BUILD')
+        self.write(web + '/panel.tsx')
+        self.write(web + '/panel.test.tsx')
+        base = self.commit()
+        self.write(web + '/panel.test.tsx', 'edited')
+        edited = self.commit()
+        (self.root / web / 'panel.tsx').unlink()
+        deleted = self.commit()
+        for path in ('__tests__/widget.ts', '__fixtures__/component.tsx', 'fixtures/site.css', 'tests/other.js',
+                     'panel.e2e.ts', 'panel.spec.mjs', 'readme.txt', 'panel.tsx.bak'):
+            self.write('packages/proof-editor/src/' + path)
+        excluded = self.commit()
+        with contextlib.chdir(self.root):
+            for start, end in ((base, edited), (edited, deleted), (deleted, excluded)):
+                with self.subTest(start=start):
+                    self.git('checkout', '-q', '--detach', end)
+                    self.assertEqual(set(), inputs(start, end)[-1])
+
     def test_design_sources_select_only_the_design_check_in_required_ci(self):
         design = '//scripts:check_biome_design'
         guides = '//scripts:bun_test_semantic_line_breaks_guides'

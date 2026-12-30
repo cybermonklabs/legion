@@ -196,4 +196,60 @@ run_design "$root"
 check_run "exits with the stand-in's status" "$(is "$status" 4)"
 check_run "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
 
+echo "case: the repository's design rules check both source roots"
+root=$(fixture rules)
+cp "$script_dir/../"{.gitignore,biome.design.jsonc} "$root/"
+cp -R "$script_dir/biome-design" "$root/scripts/"
+cd "$root"
+mkdir -p packages/proof-editor/src
+dirs=(packages/dispatch/web/src packages/proof-editor/src)
+for dir in "${dirs[@]}"; do
+  echo 'export const text = <span>Text</span>;' > "$dir/valid.tsx"
+  echo '.panel { padding: 8px; }' > "$dir/valid.css"
+done
+run_design "$root"
+check_run "valid sources pass" "$(is "$status" 0)"
+check_run "Biome checked all four files" "$(contains "$out" 'files=4$')"
+
+for dir in "${dirs[@]}"; do
+  echo 'export const control = <button>Submit</button>;' > "$dir/native-control.grit.tsx"
+  echo 'export type Props = { icon: React.ReactNode };' > "$dir/free-element-prop.grit.tsx"
+  cat > "$dir/literal-style.grit.tsx" <<'TSX'
+export const spacing = <div className="p-5" />;
+export const corner = <div className="rounded-xl" />;
+export const layer = <div className="z-10" />;
+export const size = <div className="text-lg" />;
+export const colour = <div className="bg-red-500" />;
+TSX
+  echo '.panel { padding: 17px; border-radius: 11px; z-index: 10; font-size: 19px; color: red; }' > "$dir/literal-css.grit.css"
+done
+bun - <<'JS'
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+
+const config = Bun.JSONC.parse(await Bun.file('biome.design.jsonc').text());
+const plugins = readdirSync('scripts/biome-design').filter(name => name.endsWith('.grit')).sort();
+assert.deepEqual(config.plugins.toSorted(), plugins.map(name => `./scripts/biome-design/${name}`));
+for (const directory of ['packages/dispatch/web/src', 'packages/proof-editor/src']) {
+  const fixtures = readdirSync(directory).filter(name => name.includes('.grit.'));
+  assert.deepEqual(fixtures.map(name => name.slice(0, name.lastIndexOf('.'))).sort(), plugins);
+}
+JS
+status=0
+out=$("$scripts_node_modules/@biomejs/biome/bin/biome" lint --config-path=biome.design.jsonc --only=plugin \
+  --colors=off --max-diagnostics=none --error-on-warnings --reporter=github -- \
+  packages/{dispatch/web,proof-editor}/src/*.grit.* 2>&1) || status=$?
+check_run "the real plugins reject the invalid fixtures" "$(is "$status" 1)"
+for dir in "${dirs[@]}"; do
+  for file in "$dir"/*.grit.*; do
+    rule=${file##*/}
+    rule=${rule%%.*}
+    rules=("$rule")
+    if [[ $rule == literal-* ]]; then rules=(spacing corner layer type colour); fi
+    for finding in "${rules[@]}"; do
+      check_run "$file rejects design/$finding" "$(contains "$out" "$file,.*::design/$finding:")"
+    done
+  done
+done
+
 summary "check-biome-design.sh"
