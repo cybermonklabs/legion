@@ -206,8 +206,7 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable, "A write the slow-write test hook delayed ended before the delay did: the handler never ran, and nothing is written.")
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 

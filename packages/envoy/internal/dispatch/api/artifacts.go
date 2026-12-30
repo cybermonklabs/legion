@@ -322,7 +322,3 @@ func artifactWriteRow(ctx context.Context, q core.Queryer, id string, markWrite 
 	}
 	return locked, core.ArtifactDeletedError(locked)
 }
-
-func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
-	s.RunTestHookEverywhere(w, r, core.TestHookCall{Hook: core.HookQuiesceDocuments})
-}
