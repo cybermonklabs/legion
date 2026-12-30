@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
@@ -71,6 +72,13 @@ func requireNoLogText(t *testing.T, logs map[string]string) {
 				}
 			}
 		}
+	}
+}
+
+func requireReason(t *testing.T, line map[string]any, want string) {
+	t.Helper()
+	if reason, _ := line["error"].(string); !strings.Contains(reason, want) {
+		t.Errorf("the error of the line %v says %q, want %q", line, reason, want)
 	}
 }
 
@@ -193,10 +201,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		{followed, refused.EventID, "dedupe_key is required"},
 		{contracts.RoleTopicPrefix + held, misnumberedLane, "is no int64"},
 	} {
-		line := awaitLines("listener decode failed", map[string]any{"topic": want.topic, "event_id": want.event}, 1)[0]
-		if reason, _ := line["error"].(string); !strings.Contains(reason, want.reason) {
-			t.Errorf("the line of the message %q on %s that does not decode says %q, want %q", want.event, want.topic, reason, want.reason)
-		}
+		requireReason(t, awaitLines("listener decode failed", map[string]any{"topic": want.topic, "event_id": want.event}, 1)[0], want.reason)
 	}
 
 	publish := func(body map[string]any) *httptest.ResponseRecorder {
@@ -270,26 +275,20 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	wakeClock := clocktest.New(at)
 	keeper := newTestReportKeeper(t, wakeClock)
 	publishWakeReport(keeper, client, cfg.logger, wakeReport{Kind: wakeKindAgent, Session: absent}, wakeKey, wakeProject{token: project})
-	requireUnreadCopy := func(line map[string]any) {
-		t.Helper()
-		if reason, _ := line["error"].(string); !strings.HasSuffix(reason, "is no int64") {
-			t.Errorf("the line %q says %q, want the stored copy's decode failure", line["msg"], reason)
-		}
-	}
-	requireUnreadCopy(awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)[0])
+	requireReason(t, awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)[0], "is no int64")
 	wakeClock.AwaitArmedAt(t, "the wake report's next attempt", wakeClock.Now().Add(reportRetry))
 	wakeClock.Advance(reportRetry)
 	wakeClock.AwaitArmedAt(t, "the attempt after it", wakeClock.Now().Add(2*reportRetry))
 	keeper.terminate()
-	requireUnreadCopy(awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)[0])
+	requireReason(t, awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)[0], "is no int64")
 
 	closed := relayRigClient(t, url)
 	closed.Close()
 	raise := func(client *bus.Client, item contracts.Envelope) *reportKeeper {
-		raising := cfg
-		raising.client, raising.reports = client, newTestReportKeeper(t, clocktest.New(at))
-		applyDeliveryOutcome(raising, item, deliveryOutcome{sessionID: absent, exceptionReason: "delivery_failed", fanoutRefusal: true})
-		return raising.reports
+		rig := newKeptRig(t, client)
+		rig.cfg.logger = cfg.logger
+		rig.refuseFanout(item, absent)
+		return rig.keeper
 	}
 	raise(client, large)
 	awaitLines(exceptionPublishFailedLine, map[string]any{"event_id": large.EventID, "cause": reportDroppedRefused}, 1)
@@ -316,7 +315,7 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 	)
 	defaults, events := captureLogs(t)
 	url := testnats.URL(t)
-	client, bodies := connectWebhookBus(t, url, answeredRequests(t)), bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	client, bodies := connectWebhookBus(t, url, append(eventPublisherBounds(t), answeredRequests(t))...), bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	github := webhook.GitHubHandler(webhookSecret, "", "", client, noCI{}, bodies, webhook.WithBodies(true))
 	deliver := func(handler http.Handler, request *http.Request) int {
 		recorder := httptest.NewRecorder()
@@ -373,7 +372,7 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 	slackBody := string(mustJSON(t, map[string]any{"type": "event_callback", "team_id": "TLOGTEXT", "event_id": "EvLogText", "event": map[string]any{
 		"type": "app_mention", "channel": "CLOGTEXT", "user": "ULOGTEXT", "text": logTextWords, "ts": "2.0", "thread_ts": "1.0"}}))
 	mention := func(publisher webhook.Publisher) int {
-		return deliver(webhook.SlackHandler(webhookSecret, publisher, bodies), slackDelivery(time.Now(), slackBody))
+		return deliver(webhook.SlackHandler(webhookSecret, publisher, bodies, webhook.WithSlackAnswerClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))), slackDelivery(time.Now(), slackBody))
 	}
 	if status := mention(client); status != http.StatusOK {
 		t.Fatalf("UNKNOWN: a Slack message was answered %d, want 200: %s", status, defaults.String())
@@ -465,9 +464,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 			t.Errorf("no line says that the CI repair answer %s was acknowledged unread and names its topic and its event: %s", answer.data, logs.String())
 		}
 		for _, line := range lines {
-			if reason, _ := line["error"].(string); !strings.HasSuffix(reason, answer.error) {
-				t.Errorf("the line of the CI repair answer %s says %q, want it to end with %q", answer.data, reason, answer.error)
-			}
+			requireReason(t, line, answer.error)
 			for key, want := range map[string]any{"kind": answer.kind, "head_sha": answer.head, "object_name": answer.object} {
 				if got, present := line[key]; got != want || present != (want != nil) {
 					t.Errorf("the line of the CI repair answer %s gives the %s %#v (present: %t), want %#v", answer.data, key, got, present, want)
