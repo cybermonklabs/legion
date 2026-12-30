@@ -9,7 +9,6 @@ import {
   giveNext,
   type HandOver,
   hold,
-  hostSince,
   lose,
   newHandOver,
   pushed,
@@ -18,7 +17,8 @@ import {
   takeAnswer,
   takePage,
 } from "../native/hand-over";
-import type { RoleWord } from "../native/host";
+import type { HostWord } from "../native/host";
+import { hostSince } from "../native/row";
 
 const PAGE = 100;
 const SECOND = 1_000;
@@ -126,7 +126,7 @@ class Row {
     return this.run();
   }
 
-  answer(name: string, word: RoleWord): this {
+  answer(name: string, word: HostWord): this {
     const call = this.#calls.get(name);
     if (call === undefined) throw new Error(`the host has no call for ${name}`);
     const taken = takeAnswer(this.state, call, word, this.now);
@@ -284,6 +284,18 @@ describe("a not now", () => {
       reason: { kind: "host_refused" },
     });
     expect(row.wait(10 * SECOND).given).toEqual(["m1", "m2", "m3"]);
+  });
+
+  test("R15: the case of a refusal goes out with it, also from a word that can be called", () => {
+    const never = "other_session" as const;
+    const words: readonly HostWord[] = [{ never }, Object.assign(() => {}, { never })];
+    for (const word of words) {
+      const row = new Row().store("m1").run();
+      row.answer("m1", word);
+      expect(row.state.endings).toMatchObject([
+        { kind: "refuse", reason: { kind: "agent_input_refused", case: "other_session" } },
+      ]);
+    }
   });
 
   test("R16: 16 are given before the first answer, and the next one starts with each answer", () => {

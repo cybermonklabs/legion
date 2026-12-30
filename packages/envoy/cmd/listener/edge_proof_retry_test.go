@@ -230,7 +230,7 @@ func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	}
 	const jti, htu = "jti-retry-over-a-stale-copy", listenerBrokerOrigin + "/v1/sessions"
 	first := &proofSpend{}
-	if spent, err := (spentProofs{kv: kv}).CheckAndSetDPoPProofUsed(withProofSpend(t.Context(), first), jti, "", "", http.MethodGet, htu, time.Time{}); err != nil || spent {
+	if spent, err := newSpentProofs(kv).CheckAndSetDPoPProofUsed(withProofSpend(t.Context(), first), jti, "", "", http.MethodGet, htu, time.Time{}); err != nil || spent {
 		t.Fatalf("the first presentation: spent %v, error %v; want it recorded", spent, err)
 	}
 	legacyRecord, err := kv.Legacy().Get(first.key)
@@ -251,7 +251,7 @@ func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the spent-proof handle: %v", err)
 		}
-		spent, err := spentProofs{kv: handle}.CheckAndSetDPoPProofUsed(withProofSpend(t.Context(), &proofSpend{}), jti, "", "", http.MethodGet, htu, time.Time{})
+		spent, err := newSpentProofs(handle).CheckAndSetDPoPProofUsed(withProofSpend(t.Context(), &proofSpend{}), jti, "", "", http.MethodGet, htu, time.Time{})
 		if err != nil {
 			t.Fatalf("present the proof again: %v", err)
 		}
@@ -305,7 +305,7 @@ func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 		if err := fmt.Errorf("record the proof: %w", &nats.APIError{Code: http.StatusBadRequest, ErrorCode: code}); !bus.IsCASConflict(err) {
 			t.Errorf("a create refused with error code %d reads as no replay", code)
 		}
-		store := spentProofs{kv: bus.NewKeyValue(lostCreate{code: code}, lostCreateJS{code: code}, nil)}
+		store := newSpentProofs(bus.NewKeyValue(lostCreate{code: code}, lostCreateJS{code: code}, nil))
 		if spent, err := store.CheckAndSetDPoPProofUsed(t.Context(), "jti-lost-create", "", "", http.MethodGet, listenerBrokerOrigin+"/v1/sessions", time.Time{}); err != nil || !spent {
 			t.Errorf("a create that lost over a released proof's marker (error code %d) = spent %v, error %v; want spent, no error", code, spent, err)
 		}
@@ -348,7 +348,7 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
-	store := spentProofs{kv: kv}
+	store := newSpentProofs(kv)
 	const jti, htu = "jti-release-own-record", listenerBrokerOrigin + "/v1/sessions"
 	present := func(ctx context.Context) bool {
 		t.Helper()
@@ -489,7 +489,7 @@ func TestAnEdgeGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testin
 			caller := ciphertokentest.NewCaller(t)
 			broker := edgeLBBroker(t, caller)
 			clock := &relaySocketClock{}
-			slow := &slowSpentProofs{store: spentProofs{kv: kv}, clock: clock}
+			slow := &slowSpentProofs{store: newSpentProofs(kv), clock: clock}
 			tokens := listenerBrokerTokensOver(t, broker.Server.URL, slow, func(o *ciphertoken.Options) { o.Now = clock.now })
 			logger := logging.NewWithWriter("test-machine", io.Discard)
 			auth := listenerAPIAuth{brokers: tokens, logger: logger}
