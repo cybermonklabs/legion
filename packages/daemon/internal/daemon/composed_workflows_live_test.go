@@ -194,8 +194,20 @@ func composedReaders(t *testing.T) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant(), Issue: parent.Key, ArtifactID: artifact, Version: 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), reference) {
-		t.Fatalf("unsupported declaration executed or disappeared: %d %s", status, answer)
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), "Give each runnable task one role") {
+		t.Fatalf("legacy declaration did not receive the new plan instruction: %d %s", status, answer)
+	}
+	composedCapture(t, "readers-legacy-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
+
+	nativePlan := ":::plan_task{#child role=\"implementer\" issue=\"" + reference + "\"}\nBuild the parser.\n:::\n"
+	nativeArtifact := r.uploadDocument(parent.Key, "native-binding.md", nativePlan)
+	status, answer = r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: parent.Key, ArtifactID: nativeArtifact, Version: 1,
+	}, false)
+	want := "task child can bind " + child.Key + " only if it is already a child of " + parent.Key
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") ||
+		!strings.Contains(string(answer), want) {
+		t.Fatalf("registration did not refuse the task binding an unrelated issue: %d %s", status, answer)
 	}
 	after := r.d.state()
 	if after.Issues[parent.Key].Phase != phase.Admitted {

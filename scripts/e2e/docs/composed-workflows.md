@@ -106,7 +106,9 @@ The reader case writes the new issue attribute with that build itself, through t
 The evidence records that writer beside the unchanged pinned producer's captures.
 The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.
 Public admission creates the owner.
-The real `register_plan` handler then refuses the retained declaration without starting the child.
+The real `register_plan` handler refuses the retained `steps` declaration and asks for role-based tasks.
+It also refuses a role-based task that binds an issue outside the parent's own children.
+Neither registration starts the other issue or advances the parent.
 
 The previous producer's unchanged `dispatch doc-read` reads that version from the current server.
 It reads both markdown and `--blocks`.

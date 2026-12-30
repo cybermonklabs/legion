@@ -18,4 +18,5 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 The script requires a PostgreSQL server supplied by the caller, git, jj, awk and Python 3.
 It builds the Go test driver, the scratch Dispatch server and `nats-server` if the caller supplies no binaries.
 Bazel supplies these executables through `//scripts:phase_entry_converge_test`.
+The wrapper gives the Go case 60 seconds.
 Set `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR` to keep the transcript, proof log and service logs in a named directory.
