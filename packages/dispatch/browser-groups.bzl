@@ -138,6 +138,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/create-issue-related.e2e.ts",
             "e2e/delivery-queued.e2e.ts",
             "e2e/going-agent-background.e2e.ts",
+            "e2e/going-agent-fast-tier.e2e.ts",
             "e2e/going-agent-place.e2e.ts",
             "e2e/going-first-line.e2e.ts",
             "e2e/going-new-issue.e2e.ts",
