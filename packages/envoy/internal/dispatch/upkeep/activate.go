@@ -3,8 +3,8 @@ package upkeep
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -151,10 +151,10 @@ select kind, id from (
 
 func (r *runner) reconcile(ctx context.Context) error {
 	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
-	waited := false
+	held := heldItems{}
 	for {
 		var last pendingKey
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcilePending, pending.at, pending.kind, pending.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -166,24 +166,17 @@ func (r *runner) reconcile(ctx context.Context) error {
 			if err != nil || len(items) == 0 {
 				return nil, err
 			}
-			slices.SortFunc(items, func(a, b item) int {
-				return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
-			})
+			slices.SortFunc(items, compareItems)
 			return items, nil
 		})
-		if errors.Is(err, errPageHeld) {
-			if err := r.waitForPage(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
 		if err != nil {
 			return err
 		}
-		if !found {
+		if len(page) == 0 {
 			break
 		}
-		pending, waited = last, false
+		pending = last
+		held.settle(page, left)
 		if r.afterPendingBatch != nil {
 			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
 				return err
@@ -192,7 +185,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 	}
 	for cursor := (item{}); ; {
 		var last item
-		found, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -203,32 +196,67 @@ func (r *runner) reconcile(ctx context.Context) error {
 			}
 			return items, err
 		})
-		if errors.Is(err, errPageHeld) {
-			if err := r.waitForPage(ctx, &waited); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil || !found {
+		if err != nil {
 			return err
 		}
-		cursor, waited = last, false
+		if len(page) == 0 {
+			return r.reconcileHeld(ctx, held)
+		}
+		cursor = last
+		held.settle(page, left)
 	}
+}
+
+func compareItems(a, b item) int {
+	return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
+}
+
+type heldItems map[item]struct{}
+
+func (h heldItems) settle(page, left []item) {
+	for _, item := range page {
+		delete(h, item)
+	}
+	for _, item := range left {
+		h[item] = struct{}{}
+	}
+}
+
+func (r *runner) reconcileHeld(ctx context.Context, held heldItems) error {
+	for logged := false; len(held) != 0; {
+		before := len(held)
+		for tried := range slices.Chunk(slices.SortedFunc(maps.Keys(held), compareItems), r.reconcileLimit()) {
+			page, left, err := r.reconcileBatch(ctx, func(pgx.Tx) ([]item, error) { return tried, nil })
+			if err != nil {
+				return err
+			}
+			if len(page) == 0 {
+				r.Logger.Warn("dispatch upkeep: the kept triggers are gone; the reconcile ends with items that other writers held", "items", len(held))
+				return nil
+			}
+			held.settle(page, left)
+		}
+		if len(held) < before {
+			continue
+		}
+		if !logged {
+			logged = true
+			r.Logger.Info("dispatch upkeep: other writers hold the last items of the reconcile; it tries them again each second until it has done each one", "items", len(held))
+		}
+		if err := r.waitForHeld(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *runner) reconcileLimit() int {
 	return cmp.Or(r.reconcileBatchSize, batchSize)
 }
 
-var errPageHeld = errors.New("another writer holds an item of the reconcile's page")
-
-func (r *runner) waitForPage(ctx context.Context, waited *bool) error {
-	if !*waited {
-		*waited = true
-		r.Logger.Info("dispatch upkeep: another writer holds an item of a reconcile page; the reconcile takes none of the page's items and reads the page again each second until it can take them all")
-	}
-	if r.metHeldPage != nil {
-		r.metHeldPage()
+func (r *runner) waitForHeld(ctx context.Context) error {
+	if r.beforeHeldRetry != nil {
+		r.beforeHeldRetry()
 	}
 	timer := time.NewTimer(pollInterval)
 	defer timer.Stop()
@@ -240,9 +268,8 @@ func (r *runner) waitForPage(ctx context.Context, waited *bool) error {
 	}
 }
 
-func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
-	var found bool
-	err := r.write(ctx, func(tx pgx.Tx) error {
+func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
+	err = r.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 			return err
 		}
@@ -256,29 +283,23 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err != nil || !kept {
 			return err
 		}
-		items, err := read(tx)
-		if err != nil || len(items) == 0 {
+		page, err = read(tx)
+		if err != nil || len(page) == 0 {
 			return err
-		}
-		found = true
-		kinds, ids := itemInputs(items)
-		taken, err := TakeItemOwners(ctx, tx, kinds, ids)
-		if err != nil {
-			return err
-		}
-		if len(taken) != len(items) {
-			return errPageHeld
 		}
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
 		}
-		taken, err = TrySlots(ctx, tx, kinds, ids)
+		kinds, ids := itemInputs(page)
+		taken, err := TakeItems(ctx, tx, kinds, ids)
 		if err != nil {
 			return err
 		}
-		if len(taken) != len(items) {
-			return errPageHeld
+		left = without(page, taken)
+		if len(taken) == 0 {
+			return nil
 		}
+		kinds, ids = pick(kinds, taken), pick(ids, taken)
 		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
 			return err
 		}
@@ -293,7 +314,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		_, err = tx.Exec(ctx, reconcileQueue, kinds, ids, OwnSources)
 		return err
 	})
-	return found, err
+	return page, left, err
 }
 
 func lockReconcileIssues(ctx context.Context, tx pgx.Tx) error {
