@@ -130,12 +130,20 @@ func holderOf(l Layout, stream string) string {
 	return ""
 }
 
-func everyKind() Kinds {
-	k := Kinds{}
-	for _, p := range reviewed.Placements(string(StepSession)) {
-		k.names = append(k.names, p.Kind)
+func changedOver(kinds ...string) Changed {
+	var k Kinds
+	for _, kind := range kinds {
+		k.words = append(k.words, kindWord{text: kind, kind: kind})
 	}
-	return k
+	return k.At(time.Now())
+}
+
+func everyKind() Changed {
+	var kinds []string
+	for _, p := range reviewed.Placements(string(StepSession)) {
+		kinds = append(kinds, p.Kind)
+	}
+	return changedOver(kinds...)
 }
 
 // Each step places every occupant where the reviewed list says once its kind has changed over, and
@@ -161,8 +169,8 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 				if p.Always {
 					before = p.Account
 				}
-				require.Equal(t, before, l.Place(occupant, Kinds{}), "Place(%s/%s) before its kind changes over", p.Kind, p.User)
-				require.Equal(t, p.Account, l.Place(occupant, Kinds{names: []string{p.Kind}}), "Place(%s/%s) once its kind has changed over", p.Kind, p.User)
+				require.Equal(t, before, l.Place(occupant, changedOver()), "Place(%s/%s) before its kind changes over", p.Kind, p.User)
+				require.Equal(t, p.Account, l.Place(occupant, changedOver(p.Kind)), "Place(%s/%s) once its kind has changed over", p.Kind, p.User)
 			}
 			require.Equal(t, "$G", l.CalloutAccount)
 			require.Equal(t, "$G", l.Place(Occupant{Kind: natsgrant.KindListener, User: "an-unlisted-user"}, everyKind()))
@@ -174,7 +182,7 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 func TestOneKindChangesOverAlone(t *testing.T) {
 	t.Parallel()
 	l := declared(t, StepSession, Inputs{})
-	changed := Kinds{names: []string{KindSession}}
+	changed := changedOver(KindSession)
 	require.Equal(t, "SESSION", l.Place(Occupant{Kind: KindSession}, changed))
 	for _, kind := range []string{natsgrant.KindDaemon, natsgrant.KindListener, natsgrant.KindDispatch, natsgrant.KindIntakeReceiver, natsgrant.KindTopology} {
 		require.Equal(t, "$G", l.Place(Occupant{Kind: kind, User: natscred.ServiceUser}, changed), kind)
@@ -331,7 +339,7 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 		l := declared(t, step, Inputs{})
 		for _, a := range l.StoreAccounts() {
 			user := OperatorUser(a.Name)
-			require.Equal(t, a.Name, l.Place(Occupant{Kind: natsgrant.KindOperator, User: user}, Kinds{}), "%s places %s", step, user)
+			require.Equal(t, a.Name, l.Place(Occupant{Kind: natsgrant.KindOperator, User: user}, changedOver()), "%s places %s", step, user)
 			require.Contains(t, l.Placements, Placement{Occupant: Occupant{Kind: natsgrant.KindOperator, User: user}, Account: a.Name, Always: true})
 			if !slices.Contains(users, user) {
 				users = append(users, user)
@@ -359,7 +367,7 @@ func TestEveryStoreAccountHasItsReader(t *testing.T) {
 	l := declared(t, StepSession, Inputs{})
 	for _, a := range l.StoreAccounts() {
 		reader := Occupant{Kind: natsgrant.KindJSRead, User: ReaderUser(a.Name)}
-		require.Equal(t, ReaderAccount(a.Name), l.Place(reader, Kinds{names: []string{natsgrant.KindJSRead}}), a.Name)
+		require.Equal(t, ReaderAccount(a.Name), l.Place(reader, changedOver(natsgrant.KindJSRead)), a.Name)
 	}
 }
 
