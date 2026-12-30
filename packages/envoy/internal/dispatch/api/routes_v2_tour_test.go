@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -166,6 +167,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
+		ensureRelayBeside(t, tour.database)
 		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
@@ -378,6 +380,57 @@ func TestV2RouteTour(t *testing.T) {
 		}
 		if held == 0 {
 			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
+		}
+	})
+}
+
+func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	held := createInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
+	holder := uuid.New()
+	var expires time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into duty_holds (name, holder, expires_at)
+		values ('dispatch-outbox', $1, clock_timestamp() + interval '6 seconds')
+		returning expires_at
+	`, holder).Scan(&expires); err != nil {
+		t.Fatalf("write an unowned publisher hold: %v", err)
+	}
+	if unpublishedEvents(t, database, held.Key) == 0 {
+		t.Fatal("the drain has no unpublished event, so the unowned hold would prove nothing")
+	}
+	ensureRelayBeside(t, database)
+	awaitRelayAndOutboxIdle(t, database)
+	var afterExpiry, replaced bool
+	var publisher uuid.UUID
+	if err := database.Pool.QueryRow(t.Context(), `
+		select clock_timestamp() >= $1, holder <> $2, holder
+		from duty_holds where name = 'dispatch-outbox'
+	`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
+		t.Fatalf("read the publisher's takeover: %v", err)
+	}
+	heldUnpublished := unpublishedEvents(t, database, held.Key)
+	t.Run("takes over after the unowned hold lapses", func(t *testing.T) {
+		if !afterExpiry || !replaced {
+			t.Fatalf("the drain ended after the hold lapsed=%t, with another publisher holding=%t, want both", afterExpiry, replaced)
+		}
+		if heldUnpublished != 0 {
+			t.Fatalf("%d events of %s stayed unpublished after the takeover, want 0", heldUnpublished, held.Key)
+		}
+	})
+	t.Run("publishes the next leaf's events on the same relay", func(t *testing.T) {
+		next := createInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
+		awaitRelayAndOutboxIdle(t, database)
+		if unpublished := unpublishedEvents(t, database, next.Key); unpublished != 0 {
+			t.Fatalf("%d events of %s stayed unpublished, want 0", unpublished, next.Key)
+		}
+		var current uuid.UUID
+		if err := database.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = 'dispatch-outbox'`).Scan(&current); err != nil {
+			t.Fatalf("read the next leaf's publisher: %v", err)
+		}
+		if current != publisher {
+			t.Fatalf("the next leaf's publisher is %s, want the same publisher %s", current, publisher)
 		}
 	})
 }
@@ -754,18 +807,21 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 
 func awaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
-	relayBesideOnce(t, database)
+	ensureRelayBeside(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
 		var intents, events int
+		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from delivery_intents where state = 'pending'),
 			       (select count(*) from events
 			        where published_at is null
 			          and (payload ->> 'pending') is distinct from 'true'
-			          and (next_attempt_at is null or next_attempt_at <= now()))
-		`).Scan(&intents, &events); err != nil {
+			          and (next_attempt_at is null or next_attempt_at <= now())),
+			       coalesce((select format('%s until %s (database now %s)', holder, expires_at, now())
+			                 from duty_holds where name = 'dispatch-outbox'), 'none')
+		`).Scan(&intents, &events, &hold); err != nil {
 			t.Fatalf("count the pending delivery intents and the unpublished events: %v", err)
 		}
-		return fmt.Sprintf("%d intents, %d events", intents, events), intents == 0 && events == 0
+		return fmt.Sprintf("%d intents, %d events, publisher hold %s", intents, events, hold), intents == 0 && events == 0
 	})
 }

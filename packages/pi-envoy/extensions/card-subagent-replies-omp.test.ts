@@ -9,7 +9,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { createCardDeliveryFixture, type Turn, text } from "../test/card-delivery-fixture";
+import { createCardDeliveryFixture, peerPhase, type Turn, text } from "../test/card-delivery-fixture";
 
 const { cleanupRow, skip, startSession } = createCardDeliveryFixture();
 afterEach(cleanupRow);
@@ -26,10 +26,12 @@ for (const scenario of [
   "[worker-thread] parked",
 ] as const) {
   test.skipIf(skip)(`task subagent direct reply: ${scenario}`, async () => {
+    peerPhase("row-begin", { scenario });
     const supported = scenario !== "legacy listener";
     const parkedWorker = scenario === "[worker-thread] parked";
     const parked = scenario === "parked" || parkedWorker;
     const workerThread = scenario === "[worker-thread]" || parkedWorker;
+    peerPhase("parent-start-begin", { scenario });
     const session = await startSession({
       answerNonToolCalls: true,
       subagentDirect: supported,
@@ -49,7 +51,10 @@ for (const scenario of [
           }
         : {}),
     });
+    peerPhase("parent-start-ready", { scenario, root: session.root, sid: session.sid });
+    peerPhase("peer-start-begin", { scenario });
     const peer = await startSession();
+    peerPhase("peer-start-ready", { scenario, root: peer.root, sid: peer.sid });
     const assignment = "Ask the peer a question.";
     const assignments = workerThread
       ? Array.from({ length: 9 }, (_, index) => `[task-thread ${index + 1}] ${assignment}`)
@@ -168,6 +173,7 @@ for (const scenario of [
         (turn) => !childTurn(turn)
       );
       parent.reply([text("Done.")]);
+      peerPhase("row-end", { scenario });
       return;
     }
     expect(identity.session_id).not.toBe(session.sid);
@@ -282,5 +288,6 @@ for (const scenario of [
         session.turns.filter((turn) => conversation(turn.request).includes(answer)).every(childTurn)
       ).toBe(true);
     }
+    peerPhase("row-end", { scenario });
   });
 }

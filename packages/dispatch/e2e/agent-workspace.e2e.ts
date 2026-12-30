@@ -1383,6 +1383,10 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
     expect(
       await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
     ).toBe(true);
+    const footer = left.locator("[data-agent-footer]");
+    const footerHeight = await settledValue("the split session footer's height", () =>
+      footer.evaluate((node) => node.getBoundingClientRect().height)
+    );
     const before = await settledValue("the wrapping draft's retained scroll offsets", offsets);
 
     await showInOther.click();
@@ -1400,6 +1404,9 @@ test("a wrapping draft keeps a populated transcript still when another tab remov
       await thread.evaluate((node, previous) => previous.isConnected && node === previous, retained)
     ).toBe(true);
     await expect(turns).toHaveCount(40);
+    await expect
+      .poll(() => footer.evaluate((node) => node.getBoundingClientRect().height))
+      .toBe(footerHeight);
     await expectStillOnBody(
       page,
       offsets,
@@ -1452,6 +1459,10 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const right = pane(page, "right");
     await expectPane(left, first);
     await expectPane(right, second);
+    const divider = paneDivider(page);
+    const middle = await centerOf(divider);
+    await dragPointer(page, divider, { x: middle.x - 300, y: middle.y });
+    await expectWidth(left, 390);
     const thread = left.getByTestId("agent-thread");
     await expect(thread.locator("[data-message-id]")).toHaveCount(40);
     await expect(right.locator("[data-message-id]")).toHaveCount(0);
@@ -1499,6 +1510,10 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await nextFrames(page);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
+    const footer = left.locator("[data-agent-footer]");
+    const footerHeight = await settledValue("the empty split's session footer height", () =>
+      footer.evaluate((node) => node.getBoundingClientRect().height)
+    );
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1517,6 +1532,9 @@ test("an empty composer keeps a populated transcript still when another tab remo
       "another tab removed the other pane beside the populated transcript"
     );
     await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect
+      .poll(() => footer.evaluate((node) => node.getBoundingClientRect().height))
+      .toBe(footerHeight);
     await expect
       .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
       .toBeLessThanOrEqual(0);

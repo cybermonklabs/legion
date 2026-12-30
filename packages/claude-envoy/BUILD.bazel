@@ -218,7 +218,6 @@ bun_test(
     data = _TEST_DATA + _PACKS + [":built"],
     env = _BUILT_ENV,
     script = "test:main",
-    store_in_copy = True,
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )

@@ -138,6 +138,7 @@ func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 func TestTheComponentDependsKindDownMigrationKeepsEveryEdge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	previous := openMigratedTestStore(t, componentDependsKindVersion-1)
 	store := openMigratedTestStore(t, componentDependsKindVersion)
 	seedTwoSourcesWithEdges(t, store)
 	if _, err := store.Pool.Exec(ctx, `
@@ -158,7 +159,6 @@ func TestTheComponentDependsKindDownMigrationKeepsEveryEdge(t *testing.T) {
 	if columns := relationColumnNames(t, store, "graph_edges"); !slices.Equal(columns, graphEdgesColumnsBefore) {
 		t.Fatalf("graph_edges declares %v after the down migration, want %v", columns, graphEdgesColumnsBefore)
 	}
-	previous := openMigratedTestStore(t, componentDependsKindVersion-1)
 	var restored, stated string
 	if err := store.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges'::regclass)`).Scan(&restored); err != nil {
 		t.Fatalf("read graph_edges after the down migration: %v", err)

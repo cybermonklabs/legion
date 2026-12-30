@@ -14,9 +14,10 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
-import { linkOmpNatives } from "./omp-natives";
+import { linkOmpNatives, nativePhase as ompPhase, startupStderr } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
+
 
 export interface Request {
   readonly path: string;
@@ -42,17 +43,32 @@ export async function ompRoot(
   readonly root: string;
 }> {
   const root = ompScratch(prefix);
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(async () => {
+    ompPhase("root-cleanup-begin", { root });
+    await rm(root, { recursive: true, force: true });
+    ompPhase("root-cleanup-end", { root });
+  });
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
   const sessions = path.join(root, "sessions");
+  ompPhase("root-directories-begin", { root });
   for (const directory of [path.join(home, ".omp", "agent"), workspace, sessions]) {
     await mkdir(directory, { recursive: true });
   }
+  ompPhase("root-directories-ready", { root });
   await linkOmpNatives(binary, home);
+  ompPhase("parse-lookup-begin", { root });
   const kept = await keptParseCache(binary);
+  ompPhase("parse-lookup-ready", { root });
+  ompPhase("parse-seed-begin", { root });
   await seedParseCache(kept, home);
-  cleanup.push(() => keepParseCache(kept, home));
+  ompPhase("parse-seed-presence", { root, seeded: existsSync(path.join(home, ".omp", "cache", "legacy-pi-extension-cache.db")) });
+  ompPhase("parse-seed-ready", { root });
+  cleanup.push(async () => {
+    ompPhase("parse-keep-begin", { root });
+    await keepParseCache(kept, home);
+    ompPhase("parse-keep-end", { root });
+  });
   return { root, home, workspace, sessions };
 }
 
@@ -453,22 +469,27 @@ export function spawnRpc(
   },
   cleanup: Cleanup
 ): Rpc {
+  ompPhase("rpc-spawn-begin", { home: options.home });
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
       cwd: options.workspace,
-      env: { ...ompEnv(options), ...options.env },
+      env: { ...ompEnv(options), ...options.env, PI_DEBUG_STARTUP: "1" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     }
   );
+  ompPhase("rpc-spawn-end", { home: options.home, child_pid: child.pid });
+  void child.exited.then((code) => ompPhase("rpc-child-exit", { home: options.home, child_pid: child.pid, code }));
   cleanup.push(async () => {
+    ompPhase("rpc-cleanup-begin", { home: options.home, child_pid: child.pid });
     child.kill("SIGKILL");
     await child.exited;
+    ompPhase("rpc-cleanup-end", { home: options.home, child_pid: child.pid });
   });
 
-  const stderr = new Response(child.stderr).text();
+  const stderr = startupStderr(child.stderr, { home: options.home, child_pid: child.pid, child: "rpc" });
   const closed = (async (): Promise<never> => {
     let buffered = "";
     for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
@@ -491,8 +512,10 @@ export function spawnRpc(
       child.stdin.flush();
     },
     async end() {
+      ompPhase("rpc-end-begin", { home: options.home, child_pid: child.pid });
       child.stdin.end();
       await child.exited;
+      ompPhase("rpc-end-ready", { home: options.home, child_pid: child.pid });
     },
     closed,
     exited: child.exited,

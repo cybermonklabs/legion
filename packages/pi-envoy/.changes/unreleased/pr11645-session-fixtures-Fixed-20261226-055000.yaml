@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Session-surface tests finish a context publisher's trailing callback before reading replayed
+  frames and release a held shared turn after a failed row, without changing the session's bounds.
+time: 2026-12-26T05:50:00Z
+custom:
+  Issue: pr11645

@@ -82,12 +82,18 @@ const (
 // name or status context it touches, "" where its names are not known; Reason one of the Gap
 // reasons. FromStatus says a commit status alone holds it: a status context's own gap, or the head
 // held as a whole by statuses alone. The check selection leaves such a gap out (Head.Checks), since
-// a commit status proves no check; the merge window and the backfill read it.
+// a commit status proves no check; the merge window and the backfill read it. ObjectKind, ObjectID,
+// Attempt and ObjectName identify the read behind GapGone or GapRepairGaveUp, independently of
+// Name, which controls which check-run names or status contexts the gap touches.
 type Gap struct {
 	SuiteID    int64
 	Name       string
 	Reason     string
 	FromStatus bool
+	ObjectKind string
+	ObjectID   int64
+	Attempt    int
+	ObjectName string
 }
 
 // Head is the CI record of one head (lower(repo), sha): every run the record holds a state of,
@@ -358,9 +364,9 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return head, nil
 }
 
-const headGaveUp = `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
+const headGaveUp = `select distinct kind, object_id, object_name, suite_id, attempt from ci_repair_needs
 	where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
-	order by kind, object_id, object_name`
+	order by kind, object_id, object_name, attempt, suite_id`
 
 func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string, held []runRow) error {
 	rows, err := q.Query(ctx, headGaveUp, repo, sha)
@@ -371,10 +377,14 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 	for rows.Next() {
 		var kind, name string
 		var id, suite int64
-		if err := rows.Scan(&kind, &id, &name, &suite); err != nil {
+		var attempt int
+		if err := rows.Scan(&kind, &id, &name, &suite, &attempt); err != nil {
 			return err
 		}
-		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: kind == contracts.GithubStatusKind}
+		gap := Gap{
+			SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: kind == contracts.GithubStatusKind,
+			ObjectKind: kind, ObjectID: id, Attempt: attempt, ObjectName: name,
+		}
 		if kind == contracts.GithubCheckRun {
 			if i := slices.IndexFunc(held, func(r runRow) bool { return r.ID == id && !r.Stub && r.Name != "" }); i >= 0 {
 				gap.SuiteID, gap.Name = held[i].CheckSuiteID, held[i].Name
@@ -416,7 +426,7 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		r := &suites[i]
 		if r.Stub {
 			if r.Gone {
-				marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone})
+				marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone, ObjectKind: contracts.GithubCheckSuite, ObjectID: r.ID})
 			}
 			continue
 		}
@@ -436,7 +446,7 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapBodyOmitted})
 		}
 		if r.Gone {
-			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone})
+			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapGone, ObjectKind: contracts.GithubCheckSuite, ObjectID: r.ID})
 		}
 		if r.Status != "" {
 			suite := r.suite(bySuite[r.ID])
@@ -665,7 +675,7 @@ func (p *position) see(epoch, seq int64) {
 
 func (h Head) goneGaps(r runRow) []Gap {
 	if r.Status == "" || r.CheckSuiteID == 0 {
-		return []Gap{{Reason: GapGone}}
+		return []Gap{{Reason: GapGone, ObjectKind: contracts.GithubCheckRun, ObjectID: r.ID}}
 	}
 	var names []string
 	for _, run := range h.Runs {
@@ -675,7 +685,7 @@ func (h Head) goneGaps(r runRow) []Gap {
 	}
 	gaps := make([]Gap, 0, len(names))
 	for _, name := range names {
-		gaps = append(gaps, Gap{SuiteID: r.CheckSuiteID, Name: name, Reason: GapGone})
+		gaps = append(gaps, Gap{SuiteID: r.CheckSuiteID, Name: name, Reason: GapGone, ObjectKind: contracts.GithubCheckRun, ObjectID: r.ID})
 	}
 	return gaps
 }
@@ -688,7 +698,7 @@ func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Gap{}, fmt.Errorf("read the suite of gone check run %d: %w", id, err)
 	}
-	return Gap{SuiteID: suite, Reason: GapGone}, nil
+	return Gap{SuiteID: suite, Reason: GapGone, ObjectKind: contracts.GithubCheckRun, ObjectID: id}, nil
 }
 
 // RecordParkedRead records a repair answer the intake parked, msg, as a read of the object it

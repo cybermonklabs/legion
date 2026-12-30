@@ -24,6 +24,7 @@ import {
   type SurfaceSession,
   settledReading,
   skip,
+  surfacePhase,
   text,
 } from "../test/session-surface-omp-fixture";
 
@@ -470,8 +471,11 @@ test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch message
 test.skipIf(skip)(
   "the brief a role message brings is in the live view's replay, saying who sent it, before the reply it started",
   async () => {
+    surfacePhase("brief-start-begin");
     const session = await startSession();
+    surfacePhase("brief-start-ready");
     await session.arm();
+    surfacePhase("brief-armed");
     const brief = [
       "alice started you with the session launcher; this is their request:",
       "",
@@ -493,13 +497,17 @@ test.skipIf(skip)(
       }),
       "the brief"
     );
+    surfacePhase("brief-relayed");
     const opening = brief.split(";")[0] ?? brief;
     const turn = await session.nextTurn("the turn the brief started");
+    surfacePhase("brief-model-request");
     expect(conversation(turn.request)).toContain(opening);
     turn.reply([text("ready")]);
     await session.settled();
+    surfacePhase("brief-settled");
 
     const replayed = await session.replay();
+    surfacePhase("brief-replayed");
     expect(JSON.stringify(replayed)).toContain(opening);
     const messages = replayed.frames
       .filter((frame) => frame.kind === "message")
@@ -510,14 +518,18 @@ test.skipIf(skip)(
     expect(frameText(messages[card] ?? {})).toBe(`Envoy message from envoy:\n\n${brief}`);
     const reply = messages.findIndex((message) => frameText(message) === "ready");
     expect(reply).toBeGreaterThan(card);
+    surfacePhase("brief-row-end");
   }
 );
 
 test.skipIf(skip)(
   "after omp restarts on the session it resumes, the live view's replay holds the turns it held before",
   async () => {
+    surfacePhase("restart-start-begin");
     const session = await startSession();
+    surfacePhase("restart-start-ready");
     await session.arm();
+    surfacePhase("restart-armed");
     await session.command({ type: "prompt", message: "What is the first question?" });
     (await session.nextTurn("the prompt's model request")).reply([text("The first answer.")]);
     await session.settled();
@@ -526,6 +538,7 @@ test.skipIf(skip)(
       text("The second answer."),
     ]);
     await session.settled();
+    surfacePhase("restart-two-turns-settled");
     const label = `card-${randomUUID()}`;
     const note = "Please check the second answer.";
     await session.relay(
@@ -545,6 +558,7 @@ test.skipIf(skip)(
     );
     (await session.nextTurn("the turn the card started")).reply([text("The card's answer.")]);
     await session.settled();
+    surfacePhase("restart-card-settled");
 
     const conversationOf = async () =>
       (await session.replay()).frames
@@ -603,9 +617,14 @@ test.skipIf(skip)(
       },
     ]);
 
+    surfacePhase("restart-process-begin");
     await session.restart();
+    surfacePhase("restart-process-ready");
     await session.arm();
+    surfacePhase("restart-rearmed");
+    surfacePhase("restart-replay-begin");
     const after = await conversationOf();
+    surfacePhase("restart-replayed");
     expect(after.slice(0, before.length)).toEqual(before);
     expect(after.filter(isInstructionsRow)).toEqual(instructions);
     expect(await instructionEntries()).toEqual(markers);
@@ -614,20 +633,27 @@ test.skipIf(skip)(
     await session.settled();
     expect((await conversationOf()).filter(isInstructionsRow)).toEqual(instructions);
     expect(await instructionEntries()).toEqual(markers);
+    surfacePhase("restart-row-end");
   }
 );
 
 test.skipIf(skip)(
   "after omp moves off the session and back onto it, the replay holds each turn once, the newest last",
   async () => {
+    surfacePhase("move-start-begin");
     const session = await startSession();
+    surfacePhase("move-start-ready");
     await session.arm();
+    surfacePhase("move-armed");
     await session.command({ type: "prompt", message: "What is the first question?" });
     (await session.nextTurn("the prompt's model request")).reply([text("The first answer.")]);
     await session.settled();
 
+    surfacePhase("move-restart-begin");
     await session.restart();
+    surfacePhase("move-restart-ready");
     await session.arm();
+    surfacePhase("move-rearmed");
     await session.command({ type: "prompt", message: "What is the second question?" });
     (await session.nextTurn("the resumed session's model request")).reply([
       text("The second answer."),
@@ -647,10 +673,15 @@ test.skipIf(skip)(
     const before = await conversationOf();
     expect(before.filter((said) => turns.includes(said))).toEqual(turns);
 
+    surfacePhase("move-away-back-begin");
     await session.moveAwayAndBack();
+    surfacePhase("move-away-back-ready");
     await session.arm();
+    surfacePhase("move-return-armed");
     const after = await conversationOf();
+    surfacePhase("move-replayed");
     expect(after.filter((said) => turns.includes(said))).toEqual(turns);
     expect(after.slice(0, before.length)).toEqual(before);
+    surfacePhase("move-row-end");
   }
 );

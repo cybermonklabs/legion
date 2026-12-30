@@ -20,13 +20,12 @@ out=$PWD
 work=${11}
 rm -rf -- "$work"
 mkdir -p -- "$work"
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+trap 'find "$work" -type d ! -perm -u=w -exec chmod u+w -- {} + 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
 export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 
-# Fetch the tree by its immutable commit, and check ancestry in a separate history-only clone.
 # Fetching history into the shallow repository can break Git's repack of its partial clone.
 git init -q --bare "$work/repo"
 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
@@ -107,9 +106,6 @@ def _dispatch_release_source_impl(rctx):
     rctx.delete("_fetch")
     rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit)), executable = False)
 
-    # The archive is by commit, the frozen install tar normalizes order, ownership and times,
-    # and module-proxy.sh verifies the pinned zips and normalizes proxy metadata. No output links
-    # to the checkout, the SDK, or the temporary directory.
     return rctx.repo_metadata(reproducible = True)
 
 _dispatch_release_source = repository_rule(

@@ -137,6 +137,7 @@ func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 		t.Fatalf("direct message to a stopped session: status=%d body=%s", created.Code, created.Body.String())
 	}
 	message := decodeBody[model.Message](t, created)
+	awaitIntentsSettled(t, database, message.ID)
 	if attempts := messageAttempts(t, database, message.ID); len(attempts) != 1 ||
 		attempts[0].State != model.DeliveryStateQueued || attempts[0].SessionID != "s1" {
 		t.Fatalf("the stored attempts = %#v, want one queued attempt pinned to s1", attempts)

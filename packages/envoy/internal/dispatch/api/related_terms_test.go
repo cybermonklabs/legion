@@ -27,7 +27,7 @@ func refreshTermStats(t *testing.T, database *store.Store, project string) int {
 	return refreshTermStatsPass(t, database, project).Items
 }
 
-func awaitTermStatsRefresh(t *testing.T, srv *server, project string) {
+func awaitTermStatsRefresh(t testing.TB, srv *server, project string) {
 	t.Helper()
 	testwait.Receive(t, fmt.Sprintf("the end of the refresh of %s's statistics", project), srv.termStats.DoChan(project, func() (any, error) { return nil, nil }))
 }

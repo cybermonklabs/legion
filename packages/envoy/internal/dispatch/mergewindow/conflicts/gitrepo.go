@@ -405,7 +405,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		stdin.WriteString("^{commit}\n")
 	}
 
-	var refspecs []string
 	var toFetch []string
 	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
 	if err == nil {
@@ -419,7 +418,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if strings.TrimSpace(lines[i]) == "commit" {
 					r.recordHaveCommit(sha)
 				} else {
-					refspecs = append(refspecs, sha+":"+stamp+sha)
 					toFetch = append(toFetch, sha)
 				}
 			}
@@ -436,17 +434,16 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				refspecs = append(refspecs, sha+":"+stamp+sha)
 				toFetch = append(toFetch, sha)
 			} else {
 				r.recordHaveCommit(sha)
 			}
 		}
 	}
-	if len(refspecs) == 0 {
+	if len(toFetch) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--refmap=*:" + stamp + "*", "--", "origin"}, toFetch...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)
@@ -874,7 +871,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
-		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
+		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, tree: l.tree, commit: l.commit})
 	}
 	if len(toCheck) == 0 {
 		return
@@ -886,7 +883,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
-		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
+		if cd, err := r.changeDiff(ctx, g, item.parent, item.tree); err == nil && cd.eligible {
 			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
 				finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
@@ -897,6 +894,12 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			finish(item.index, judgeResult{err: err})
 			continue
 		}
+		change, err := item.commit.materialize(ctx, g, item.parent, item.tree)
+		if err != nil {
+			finish(item.index, judgeResult{err: err})
+			continue
+		}
+		item.change = change
 		needMerge = append(needMerge, item)
 	}
 	if len(needMerge) == 0 {

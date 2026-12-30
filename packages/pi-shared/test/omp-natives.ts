@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -17,10 +18,101 @@ import {
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
+export function nativePhase(phase: string, fields: Record<string, unknown> = {}): void {
+  writeSync(2, `OMP_PHASE ${JSON.stringify({
+    utc: new Date().toISOString(),
+    clock: "process_hrtime",
+    monotonic_ns: process.hrtime.bigint().toString(),
+    pid: process.pid,
+    phase,
+    ...fields,
+  })}\n`);
+}
+
+const STARTUP_PHASES: Record<string, true> = {
+  "native:loadNative:start": true, "native:loadNative:done": true, "native:extractEmbeddedAddon:start": true,
+  "native:tokioRuntime:installed": true, "initTheme:initial": true, "applyStartupCwd": true, "injectPluginDirRoots": true,
+  "preloadPluginRoots": true, "settings:init": true, "discoverAuthStorage": true, "resolveSessionStorage": true,
+  "modelRegistry:init": true, "hydrateCredentialScopedModelCaches": true, "initializeWithSettings": true,
+  "initTheme:final": true, "resolveModelScope": true, "createSessionManager": true, "registerDaemonProjectPresence": true,
+  "buildSessionOptions": true, "initTelemetryExport": true, "createAgentSession": true, "settings": true, "discoverModels": true,
+  "buildWorkspaceTree": true, "discoverContextFiles": true, "resolveActiveRepoContext": true, "discoverWatchdogFiles": true,
+  "discoverAdvisorConfigs": true, "discoverPromptTemplates": true, "discoverSlashCommands": true, "discoverCustomCommands": true,
+  "discoverSkills": true, "sessionManager": true, "bindPreparedExtensions": true, "loadExtensions": true,
+  "discoverSessionExtensionPaths": true, "discoverCustomToolPaths": true, "loadSessionContext": true,
+  "resolveAllowedModels": true, "resolveDefaultModelRole": true, "restoreSessionModel": true, "resolveSettingsDefaultModel": true,
+  "resolveThinkingLevelForModel": true, "discoverTtsrRules": true, "createAllTools": true, "discoverAndLoadMCPTools": true,
+  "loadCustomTools": true, "refreshInitialModelMetadata": true, "buildSystemPrompt": true, "startMemoryStartupTask": true,
+  "loadDeferredExtensions": true,
+};
+
+export async function startupStderr(
+  stream: ReadableStream<Uint8Array>,
+  fields: Record<string, unknown>
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let pending = "";
+  let dropping = false;
+  let bytes = 0;
+  let chunks = 0;
+  let lines = 0;
+  let redacted = 0;
+  let markers = 0;
+  const retained: string[] = [];
+  const observe = (line: string): void => {
+    lines += 1;
+    const text = line.startsWith("[startup] ") ? line.slice(10) : "";
+    const operation = text.replace(/:(start|done|fail)$/, "");
+    const marker = Object.hasOwn(STARTUP_PHASES, text) || Object.hasOwn(STARTUP_PHASES, operation)
+      ? text
+      : /^native:require:pi_natives\.[a-zA-Z0-9_.-]+$/.test(text)
+        ? "native:require:[addon]"
+        : text.startsWith("native:tokioRuntime:failed:") ? "native:tokioRuntime:failed:[redacted]" : undefined;
+    if (marker === undefined) {
+      redacted += 1;
+      return;
+    }
+    markers += 1;
+    if (markers <= 128) {
+      retained.push(`[startup] ${marker}`);
+      nativePhase("stderr:startup", { ...fields, marker, sequence: markers });
+    }
+  };
+  nativePhase("stderr:begin", fields);
+  for await (const chunk of stream) {
+    bytes += chunk.byteLength;
+    chunks += 1;
+    if (chunks <= 16) nativePhase("stderr:chunk", { ...fields, bytes, chunk: chunks });
+    for (const part of decoder.decode(chunk, { stream: true }).split(/(?<=\n)/)) {
+      if (part.endsWith("\n")) {
+        if (!dropping) observe(pending + part.slice(0, -1).replace(/\r$/, ""));
+        else redacted += 1;
+        pending = "";
+        dropping = false;
+      } else if (!dropping && pending.length + part.length <= 4096) {
+        pending += part;
+      } else {
+        pending = "";
+        dropping = true;
+      }
+    }
+  }
+  const final = decoder.decode();
+  if (!dropping && pending.length + final.length <= 4096 && pending + final !== "") observe(pending + final);
+  else if (dropping || final !== "") redacted += 1;
+  nativePhase("stderr:end", { ...fields, bytes, chunks, lines, markers, redacted, omitted_markers: Math.max(0, markers - 128) });
+  return `${retained.join("\n")}\n[stderr: ${bytes} bytes; ${redacted} lines redacted; ${Math.max(0, markers - 128)} markers omitted]`;
+}
+
 const caches = new Map<string, Promise<string>>();
 
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
-  await linkTree(await nativesCache(binary), path.join(home, ".omp", "natives"));
+  nativePhase("native-cache-begin", { home });
+  const cache = await nativesCache(binary);
+  nativePhase("native-cache-ready", { home, cache });
+  nativePhase("native-link-begin", { home, cache });
+  await linkTree(cache, path.join(home, ".omp", "natives"));
+  nativePhase("native-link-ready", { home, cache });
 }
 
 export function nativesCache(binary: string): Promise<string> {
@@ -50,33 +142,49 @@ function nativesCacheRoot(): string {
 }
 
 export async function fillNativesCache(root: string, binary: string): Promise<string> {
+  nativePhase("fill:binary:begin", { root });
   const { digest, embedded } = await readBinary(binary);
+  nativePhase("fill:binary:end", { root, digest });
   const cache = path.join(root, digest);
+  nativePhase("fill:lock:begin", { root, digest });
   const release = await lockCache(root, digest);
+  nativePhase("fill:lock:end", { root, digest });
   try {
-    if (await exists(cache)) return cache;
+    if (await exists(cache)) {
+      nativePhase("fill:cache-hit", { root, digest });
+      return cache;
+    }
+    nativePhase("fill:staging:begin", { root, digest });
     for (const name of await readdir(root)) {
       if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
     }
     const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
     try {
       const home = path.join(staging, "home");
+      nativePhase("fill:spawn:begin", { root, digest });
       const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
         cwd: staging,
-        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
+        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin", PI_DEBUG_STARTUP: "1" },
         stdout: "pipe",
         stderr: "pipe",
       });
+      nativePhase("fill:spawn:end", { root, digest, child_pid: extract.pid });
+      nativePhase("fill:join:begin", { root, digest, child_pid: extract.pid });
       const [out, err, code] = await Promise.all([
         new Response(extract.stdout).text(),
-        new Response(extract.stderr).text(),
-        extract.exited,
+        startupStderr(extract.stderr, { root, digest, child_pid: extract.pid, child: "native-fill" }),
+        extract.exited.then((code) => {
+          nativePhase("fill:child:exit", { root, digest, child_pid: extract.pid, code });
+          return code;
+        }),
       ]);
+      nativePhase("fill:join:end", { root, digest, child_pid: extract.pid, code });
       if (code !== 0) {
         throw new Error(
-          `${binary} config get under the fresh HOME ${home} exited ${code}\n${out}${err}`
+          `${binary} config get under the fresh HOME ${home} exited ${code}\n[stdout: ${out.length} characters redacted]\n${err}`
         );
       }
+      nativePhase("fill:validate:begin", { root, digest });
       const natives = path.join(home, ".omp", "natives");
       const extracted = new Map<string, number>();
       for (const relative of await readdir(natives, { recursive: true })) {
@@ -107,13 +215,20 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
           );
         }
       }
+      nativePhase("fill:validate:end", { root, digest });
+      nativePhase("fill:publish:begin", { root, digest });
       await rename(natives, cache);
+      nativePhase("fill:publish:end", { root, digest });
       return cache;
     } finally {
+      nativePhase("fill:cleanup:begin", { root, digest });
       await rm(staging, { recursive: true, force: true });
+      nativePhase("fill:cleanup:end", { root, digest });
     }
   } finally {
+    nativePhase("fill:unlock:begin", { root, digest });
     await release();
+    nativePhase("fill:unlock:end", { root, digest });
   }
 }
 
@@ -222,7 +337,9 @@ async function readBinary(
       `${named} lists no embedded natives (${embeddedNative.source}), so no file it extracted could be checked`
     );
   }
-  const digest = new Bun.CryptoHasher("sha256").update(buffer).digest("hex").slice(0, 32);
+  const sha256 = new Bun.CryptoHasher("sha256").update(buffer).digest("hex");
+  nativePhase("binary-identity", { binary: file, sha256, bytes: buffer.byteLength });
+  const digest = sha256.slice(0, 32);
   return { digest, embedded };
 }
 

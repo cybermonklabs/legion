@@ -409,14 +409,12 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
   bun run e2e -- --workers 4
 ```
 
-`DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
-and start the server with that library preloaded: while `stalled` exists in the
-directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
-has stopped answering. The harness makes the directory readable by every user
-and mounts all of it into a container, so it refuses one that holds anything
-but an earlier build's files, and one whose path holds any whitespace or a
-colon: the loader's `LD_PRELOAD` splits on a space and a colon.
+`DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not exist yet, makes either provider prepare `fsync-stall.so` there and start the server with that library preloaded.
+Bazel's dashboard actions supply the library through `DISPATCH_E2E_PG_STALL_LIBRARY`; the provider copies those immutable bytes into its private directory.
+Without a supplied library, the provider builds `e2e/fsync-stall.c` there with `cc`.
+A supplied library that cannot be read fails setup rather than falling back to compilation.
+While `stalled` exists in the directory, every `fsync` and `fdatasync` of the server waits, as on a disk that has stopped answering.
+The harness makes the directory readable by every user and mounts all of it into a container, so it refuses one that holds anything but an earlier build's files, and one whose path holds any whitespace or a colon: the loader's `LD_PRELOAD` splits on a space and a colon.
 `e2e/read-marker-disk-stall.multiprocess.e2e.ts` stalls it so. Without the
 variable it is skipped, in an agent's shell too, which sets `CI`; on GitHub
 Actions (`GITHUB_ACTIONS=true`) it fails naming the variable
@@ -601,12 +599,16 @@ The `e2e_multiprocess_two_builds_*` targets use only the declared previous relea
 served by this tree's server. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
+The walks open Delivery's List as well as its Timeline and type a phrase into Search with the answer-card preference enabled.
+The two-builds targets set `DISPATCH_E2E_MODELS=fake` for the existing loopback command-bar model, which the answer-card interaction requires.
+An older web build without the answer-card chunk still opens Search but is not expected to draw a card.
+Every script and stylesheet in each supplied dist remains required; a chunk the walk never requests is a coverage failure, not evidence of an HTTP refusal.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 The Bazel shards require a lazy file unique to each build and fail before running Playwright if either is missing.
 Outside Bazel, where the pair lacks a witness in either direction, the retention rows use
@@ -680,7 +682,7 @@ Rows move authority through time with `ageGithubState` (`e2e/github-account.ts`)
 
 `DISPATCH_E2E_GITHUB_EVENTS=1` adds the real webhook listener for CACHE's event rows and the Verification CI rows. The pool gives the stack its bus (`e2e/harness-bus.ts`) and a throwaway webhook secret. Before Dispatch A and B start, `e2e/run-github-listener.sh` starts this head's `envoy-listener` with per-message expiry enabled on the fixture stream (`ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true`) and CI copies on (`ENVOY_GITHUB_CI_COPIES=on`).
 The Verification CI rows seed an already-serving CI generation, post signed deliveries to the listener, and wait until Dispatch's CI intake applies them (`waitForCIApplied`, `e2e/github-events.ts`). They check the results reader, not the operator switch or full backfill.
-No listener creates a key-value bucket it copies, so the script first provisions the stack's bus with the `fixturebuckets` that must stand beside that listener: the Bazel target below takes both from one directory, and a run outside Bazel builds it from packages/envoy with `go build -o <build>/ ./internal/testnats/cmd/fixturebuckets`.
+No listener creates a key-value bucket it copies or the dedicated CI copy and receipt streams it writes, so the script first provisions the stack's bus with the `fixturebuckets` that must stand beside that listener, with `-ci-evidence`: the Bazel target below takes both from one directory, and a run outside Bazel builds it from packages/envoy with `go build -o <build>/ ./internal/testnats/cmd/fixturebuckets`.
 The same run puts the Postgres notification relay (`e2e/pg-notify-relay.ts`) between both Dispatch processes and Postgres: it passes every byte, and while a row turns its blackout on it withholds each notification, so a row can guarantee that no process hears one while both still serve reads.
 The relay connects upstream to the TCP host or unix socket directory and port the stack's libpq URL names; each Dispatch process connects to the relay's loopback TCP port, with no query `host`, `port` or `hostaddr` left to override it.
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
@@ -808,6 +810,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
@@ -1727,11 +1730,14 @@ module doc of `web/src/components/focus-place.ts`.
 `agent-workspace`'s empty-composer row takes the focused right composer away through another tab's sidebar.
 It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
 The empty composer must keep its height.
+The row first narrows the left pane to its supported 390 px minimum with the pane divider, so the hint is clipped before the other pane goes.
 See the module doc of `web/src/components/focus-place.ts`.
 `agent-workspace`'s wrapping-draft row reads the same passive removal with a fresh pair of sessions and an explicitly empty right transcript.
 Its fixed left draft must wrap in the split and fit on one line after the pane widens.
 It checks unchanged draft text, body focus, and the window and retained scroll boxes, excluding the removed right pane's detached elements.
 Typing afterward must still shrink the composer, grow it for multiple lines, and shrink it when cleared.
+Both rows require the retained session footer to keep its measured height while another tab removes the pane.
+The footer and wrapping draft release their reserved room on the reader's next input or viewport resize, so their content can shrink naturally.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
@@ -2307,13 +2313,11 @@ stops them afterwards (e2e/global-teardown.ts). Both hooks are declared for ever
 including the two that start nothing - the stubbed layer alone, and a run against servers a
 person started - because that decision is the hook's own, which is where a reader now finds
 it. A deployed run starts a stack of the fakes alone, and the hook says why.
-Before any of that, in every run, it builds the library every Chromium preloads (`projects`
-below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
-which this user alone reads and no other run names; the teardown removes it. A machine without
-`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
-builds and removes nothing, and stops there only if it cannot read that file:
-`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only.
+Bazel supplies the library every Chromium preloads (`projects` below) as a declared shared-library input, built with the pinned C toolchain.
+The browser wrappers pass its runfiles path through `DISPATCH_E2E_CHROMIUM_NETLINK`, so global setup checks readability without compiling it in each test action.
+The teardown does not remove a supplied library.
+Without a supplied library, native runs build it with `cc` in a private temporary directory and remove it at teardown; a machine without `cc` fails there.
+`e2e/visual-run.sh` builds the library on the host for its Docker route, since the pinned Playwright image has no `cc`, and mounts it read-only.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the

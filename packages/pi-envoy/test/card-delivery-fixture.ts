@@ -27,12 +27,23 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { nativePhase } from "@legion/pi-shared/test/omp-natives";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
 import { readCardLines } from "./card-entries";
+
+let peerCase = "fixture";
+let peerWait = 0;
+
+export function peerPhase(phase: string, fields: Record<string, unknown> = {}): void {
+  if (phase === "row-begin" && typeof fields.scenario === "string") {
+    peerCase = `task subagent direct reply: ${fields.scenario}`;
+  }
+  nativePhase(`directreply:${phase}`, { case: peerCase, ...fields });
+}
 
 export function createCardDeliveryFixture() {
   const { skip, setup } = ompNatsGuard();
@@ -42,7 +53,15 @@ export function createCardDeliveryFixture() {
     cleanup,
     startSession: startSession.bind(undefined, setup, cleanup),
     async cleanupRow() {
-      for (const step of cleanup.splice(0).reverse()) await step();
+      peerPhase("cleanup-begin", { steps: cleanup.length });
+      let index = 0;
+      for (const step of cleanup.splice(0).reverse()) {
+        peerPhase("cleanup-step-begin", { index });
+        await step();
+        peerPhase("cleanup-step-end", { index });
+        index += 1;
+      }
+      peerPhase("cleanup-end");
     },
   };
 }
@@ -264,14 +283,22 @@ export interface CardSession {
 async function until<T>(
   what: string,
   probe: () => T | undefined | Promise<T | undefined>,
-  closed: { readonly error?: unknown }
+  closed: { readonly error?: unknown; readonly root?: string }
 ): Promise<T> {
-  const { value } = await waitUntil(what, async () => {
-    if (closed.error !== undefined) throw closed.error;
-    const read = await probe();
-    return read === undefined ? undefined : { value: read };
-  });
-  return value;
+  const wait = ++peerWait;
+  peerPhase("until-begin", { root: closed.root, what, wait });
+  try {
+    const { value } = await waitUntil(what, async () => {
+      if (closed.error !== undefined) throw closed.error;
+      const read = await probe();
+      return read === undefined ? undefined : { value: read };
+    });
+    peerPhase("until-end", { root: closed.root, what, wait });
+    return value;
+  } catch (error) {
+    peerPhase("until-fail", { root: closed.root, what, wait });
+    throw error;
+  }
 }
 
 async function startSession(
@@ -299,7 +326,9 @@ async function startSession(
     heldCommand = false,
   } = options;
   const { binary, nats } = setup();
+  peerPhase("root-begin");
   const { root, home, workspace, sessions } = await ompRoot(binary, "card-delivery-omp-", cleanup);
+  peerPhase("root-ready", { root });
 
   const startupHold = holdStartup ? Promise.withResolvers<void>() : undefined;
   let startupEnd: string | undefined;
@@ -319,6 +348,7 @@ async function startSession(
   const registrationsByTopic = new Map<string, Set<string>>();
   const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
+      peerPhase("model-request", { root, turn: turns.length, tools: Array.isArray(body.tools) ? body.tools.length : 0 });
       if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
         return new Response(messageStream([text("Watcher")], "msg_auxiliary"), {
           headers: { "content-type": "text/event-stream" },
@@ -334,8 +364,10 @@ async function startSession(
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
+        reply: (blocks, inputTokens) => {
+          peerPhase("model-reply", { root, turn: index, blocks: blocks.map((block) => block.type === "tool_use" ? block.name : block.type) });
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens));
+        },
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -383,6 +415,7 @@ async function startSession(
         expects_reply: body.expects_reply,
       });
       agentSends.push(envelope);
+      peerPhase("agent-send", { root, event: eventID, source: envelope.source_session, topic: envelope.topic, in_reply_to: envelope.in_reply_to });
       return Response.json({ ...envelope, recipient });
     }
     const id = typeof body.session_id === "string" ? body.session_id : "";
@@ -404,6 +437,7 @@ async function startSession(
       }
       const topics = z.array(z.string()).parse(body.topics ?? []);
       registrationsByTopic.set(id, new Set(topics));
+      peerPhase("registration", { root, session: id, topics });
       return Response.json({
         ...interest,
         topics,
@@ -429,7 +463,9 @@ async function startSession(
     releaseSetup();
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
+  peerPhase("profile-begin", { root });
   await writeStandinProfile(home, base, config);
+  peerPhase("profile-ready", { root });
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
@@ -502,11 +538,12 @@ export default function (pi) {
 
   const frames: object[] = [];
   const responses = new Map<string, HeldAnswer<Record<string, unknown>>>();
-  const closed: { error?: unknown } = {};
+  const closed: { error?: unknown; readonly root: string } = { root };
   let live: Rpc | undefined;
   let running = false;
   const start = async (args: readonly string[]): Promise<void> => {
     const extensions = await extensionsFor();
+    peerPhase("spawn-begin", { root, args });
     const life = spawnRpc(
       binary,
       {
@@ -533,6 +570,7 @@ export default function (pi) {
       cleanup
     );
     live = life;
+    peerPhase("spawned", { root, pid: life.pid });
     running = true;
     life.closed.catch((error: unknown) => {
       if (live === life) closed.error = error;
@@ -554,6 +592,7 @@ export default function (pi) {
     until("the session's registration with the listener", () => registrations()[seen], closed);
   await start([]);
   let sid = await registered(0);
+  peerPhase("registered", { root, sid });
 
   const connection: NatsConnection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
@@ -561,6 +600,7 @@ export default function (pi) {
   const codec = StringCodec();
   const stored = (): string => `notifications.agent.${sid}`;
 
+  peerPhase("session-ready", { root, sid });
   let streamSeq = 0;
   const relayFrame = async (
     what: string,
@@ -571,6 +611,7 @@ export default function (pi) {
     streamSeq += 1;
     const within = Math.floor(timeLeft());
     try {
+      peerPhase("relay-begin", { root, sid, subject, seq: streamSeq });
       await sendRelayFrame({
         connection,
         newHeaders: headers,
@@ -582,6 +623,7 @@ export default function (pi) {
         withinMs: within,
         stopped: closed,
       });
+      peerPhase("relay-taken", { root, sid, subject, seq: streamSeq });
     } catch (error) {
       throw new Error(
         `${what} failed (its sends were bounded by the row's deadline, ${within} ms after they ` +
@@ -600,12 +642,14 @@ export default function (pi) {
     frames,
     requests,
     async nextTurn(what, which = () => true) {
+      peerPhase("next-turn-begin", { root, what, turns: turns.length });
       const turn = await until(
         what,
         () => turns.find((each) => !claimed.has(each.index) && which(each)),
         closed
       );
       claimed.add(turn.index);
+      peerPhase("next-turn-ready", { root, what, turn: turn.index });
       return turn;
     },
     async card(label) {
@@ -742,11 +786,13 @@ export default function (pi) {
       const id = randomUUID();
       const waiting = Promise.withResolvers<Record<string, unknown>>();
       responses.set(id, waiting);
+      peerPhase("command-begin", { root, child_pid: rpc.pid, command: command.type, id });
       rpc.send({ ...command, id });
       const response = await settled(
         `omp's answer to ${String(command.type)}`,
         Promise.race([waiting.promise, rpc.closed])
       );
+      peerPhase("command-end", { root, child_pid: rpc.pid, command: command.type, id, success: response.success === true });
       if (response.success !== true) {
         throw new Error(`omp refused ${String(command.type)}: ${JSON.stringify(response)}`);
       }
@@ -757,11 +803,13 @@ export default function (pi) {
       return RpcStateSchema.parse(response.data);
     },
     async settled() {
+      peerPhase("settled-begin", { root });
       await until(
         "the session to settle",
         async () => ((await session.state()).isSettled ? true : undefined),
         closed
       );
+      peerPhase("settled-ready", { root });
     },
     async cardEntries() {
       const writer = running ? "alive" : "gone";
@@ -773,6 +821,8 @@ export default function (pi) {
       const writer = running ? "alive" : "gone";
       const file = (await session.state()).sessionFile;
       if (file === undefined) throw new Error("get_state named no session file");
+      const wait = ++peerWait;
+      peerPhase("until-begin", { root, what: `the session file ${file} to end on a finished line`, wait });
       const { read } = await waitUntil(
         `the session file ${file} to end on a finished line`,
         async () => {
@@ -780,6 +830,7 @@ export default function (pi) {
           return writer === "gone" || endsWhole(contents) ? { read: contents } : undefined;
         }
       );
+      peerPhase("until-end", { root, what: `the session file ${file} to end on a finished line`, wait });
       return writtenLines(read, writer)
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);

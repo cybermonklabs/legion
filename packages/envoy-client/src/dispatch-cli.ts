@@ -563,7 +563,15 @@ export async function runDispatchCli(
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
+    | "sleep"
   > => ({
     cwd: io.cwd,
     host,
@@ -574,6 +582,7 @@ export async function runDispatchCli(
     env,
     fetchImpl,
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
+    ...(io.sleep === undefined ? {} : { sleep: io.sleep }),
   });
 
   if (parsed.dryRun) {

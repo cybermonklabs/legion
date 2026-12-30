@@ -224,12 +224,16 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	rig := newRewriteRig(t, []string{"steer"})
 	id := rig.ask(rewriteQuestion)
 	rig.pressStopped(id)
-	rig.ageHeartbeat(id, 14*time.Second)
-	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
+	started := rig.runRow(id).startedAt
+	readAt := func(after time.Duration) *model.TextRewrite {
+		t.Helper()
+		reader, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, rig.database, started.Add(after))})
+		return rewriteOf(t, reader, "/api/v1/asks/"+id, "alice", id)
+	}
+	if rewrite := readAt(14 * time.Second); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("14 s after the commit the ask's read carries %+v, want rewriting", rewrite)
 	}
-	rig.ageHeartbeat(id, 6*time.Second)
-	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
+	if rewrite := readAt(20 * time.Second); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
 		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, askRewriteStopped)
 	}

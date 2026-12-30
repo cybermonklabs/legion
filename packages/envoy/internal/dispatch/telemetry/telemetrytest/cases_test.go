@@ -2,13 +2,16 @@ package telemetrytest
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSameCaseFollowsRunfilesSymlinksAndNoCopy(t *testing.T) {
@@ -134,4 +137,52 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 	if want := "github rate dispatch installation 171974194 seq 7: 2 calls, 1 hold"; item.PayloadSummary != want {
 		t.Errorf("the summary of a publish with a count that is no number is %q, want %q", item.PayloadSummary, want)
 	}
+}
+
+func TestAPrebuiltStoreRefusesAnOverlappingLease(t *testing.T) {
+	if !prebuiltStore.lease.TryLock() {
+		t.Fatal("the prebuilt fixture is already leased")
+	}
+	defer prebuiltStore.lease.Unlock()
+	for _, row := range []struct {
+		name  string
+		start func(testing.TB, Options) *Store
+	}{
+		{"direct", Start},
+		{"shared", new(SharedStore).Start},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			failed := make(chan string, 1)
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				row.start(storeLeaseTB{T: t, failed: failed}, Options{
+					ClickHouseURL: "http://127.0.0.1:1",
+					NATSURL:       "nats://127.0.0.1:1",
+					prebuilt:      true,
+				})
+				t.Error("an overlapping lease returned a store")
+			}()
+			message := testwait.Receive(t, "the overlapping store lease's refusal", failed)
+			testwait.Receive(t, "the refused store startup to return", returned)
+			if !strings.Contains(message, "prebuilt event store is already in use") {
+				t.Fatalf("the lease did not refuse before reaching its servers: %s", message)
+			}
+		})
+	}
+}
+
+type storeLeaseTB struct {
+	*testing.T
+	failed chan<- string
+}
+
+func (t storeLeaseTB) Fatal(args ...any) {
+	t.failed <- fmt.Sprint(args...)
+	runtime.Goexit()
+}
+
+func (t storeLeaseTB) Fatalf(format string, args ...any) {
+	t.failed <- fmt.Sprintf(format, args...)
+	runtime.Goexit()
 }

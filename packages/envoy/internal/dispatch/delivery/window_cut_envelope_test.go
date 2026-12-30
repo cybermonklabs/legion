@@ -240,7 +240,7 @@ func (w *cutWindow) clear(t *testing.T, columns string) {
 const noClaim = "(no claim)"
 
 const (
-	clearKeys          = "commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null"
+	clearKeys          = "commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null, attribution_commit_keys_head = null, attribution_commit_keys = null, attribution_commit_trailer_keys = null, attribution_history_decided = null"
 	clearKeysAndInputs = clearKeys + ", read_inputs_digest = null"
 )
 
@@ -383,7 +383,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			event:  &cutEvent{kind: "pr", action: "auto_merge_enabled", at: 1},
 			intake: []string{commits},
 			head:   cutHead{issue: "LINK-1", read: false, complete: false}, first: cutFree, writes: [2]int{1, 0},
-			reads:  []string{pulls, commits}},
+			reads: []string{pulls, commits}},
 		{name: "a cut auto-merge at a head whose push GitHub refused the commit list of", before: committed,
 			after: with(committed, func(p *cutPull) {
 				p.head, p.commits = "xb", []string{"feat: more of the work\n\nDispatch: LINK-3"}

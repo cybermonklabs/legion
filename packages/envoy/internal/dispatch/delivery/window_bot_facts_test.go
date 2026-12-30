@@ -114,7 +114,10 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {
 			t.Fatalf("upper layer at its current lower head = %q, want MERGEABLE", got)
 		}
-		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next' where repo = 'acme/widgets' and number = 7`); err != nil {
+		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next', attribution_whole_read_at = clock_timestamp(),
+				attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
+				attribution_history_decided = null
+			where repo = 'acme/widgets' and number = 7`); err != nil {
 			t.Fatal(err)
 		}
 		if got := windowSnapshotPull(t, t.Context(), r.pool, 8).Mergeable; got != mergewindow.MergeableYes {

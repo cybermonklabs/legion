@@ -14,10 +14,7 @@ import (
 // takes its base from the envelope, which no list names, so the write files no keys and stores no
 // digest (readCommitKeys, readInputsOf), and the next event has nothing to keep. The edit at the
 // unchanged head and base reads that list and nothing else, no pull request and no repository, and
-// the row keeps the issue its commit names; an edit that moves the base, and one at a head no read
-// saw, each read it again. Once an intake reads the head's own commits through GitHub's comparison
-// of the base and the head, which names both (dispatch://INFRA-10045), such a read files its keys,
-// and the counts here become none for the edit at the unchanged head and one in all.
+// the row keeps the issue its commit names; edits at another base or head each read it again.
 func TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

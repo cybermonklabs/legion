@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -236,7 +237,22 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
 	const lintRun, lintSuite, realRun, realSuite = 21, 201, 22, 202
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	options, github := resultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"number":70,"title":"Tidy the build","body":"","html_url":"https://github.com/acme/widgets/pull/70",
+				"state":"open","merged":false,"updated_at":%q,"commits":1,
+				"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":"acme/widgets"}},
+				"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/widgets"}}}`,
+				time.Now().UTC().Format(time.RFC3339Nano), headCommit, baseMergeCommit)
+		}},
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "commit history unavailable", http.StatusBadGateway)
+		}})
+	pageWaits := clocktest.New(time.Now())
+	pageWaits.MoveAtEachArm(t)
+	options.pageWaits = pageWaits
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	rig := newCIRecordRig(t)
 	rig.attach(database.Pool)
 	issue := issueInRepository(t, handler, "CIEVENT", repo, "Record the agent result only when the event record proves absence")
@@ -272,6 +288,89 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	if check.PassStands.Answer != model.PassStandsYes || len(check.Results) != 1 || check.Results[0].ID != id {
 		t.Fatalf("verified absence did not count the agent result: standing=%+v results=%+v", check.PassStands, check.Results)
 	}
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks}
+	if state, held := computedState(t, &settler, issue.Key, repo, headCommit, block); !held || state.state != model.PassStandsYes {
+		t.Fatalf("settler at the proven head: %+v, held=%t; want yes", state, held)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+		set attribution_source = 'commit_message', attribution_complete = false, attribution_whole_read_at = null
+		where repo = $1 and number = 70`, repo); err != nil {
+		t.Fatal(err)
+	}
+	before := len(github.Requests())
+	check = checkOf(t, readResults(t, handler, issue.Key), block)
+	if check.PassStands.Answer != model.PassStandsUnknown || len(check.PassStands.Subjects) != 1 {
+		t.Fatalf("fallback at the unproven head: %+v; want one unknown subject", check.PassStands)
+	}
+	subject := check.PassStands.Subjects[0]
+	if subject.Basis.Commit != headCommit || subject.Basis.PullRequest == nil || *subject.Basis.PullRequest != 70 ||
+		subject.Answer != model.PassStandsUnknown || subject.Reason != model.PassSubjectReasonReadFailed || len(subject.Results) != 0 {
+		t.Errorf("unproven fallback subject: %+v; want #70 unknown for read_failed with no standing result", subject)
+	}
+	if check.CI == nil || check.CI.State != model.CIStateUnread || check.CI.Case != ciCaseReadFailed {
+		t.Errorf("unproven fallback CI: %+v; want unread for read_failed", check.CI)
+	}
+	if len(check.Results) != 1 || check.Results[0].ID != id || check.Results[0].NotCounted == "" ||
+		check.Results[0].CommitStands == nil || check.Results[0].CommitStands.Answer != model.CommitUnknown ||
+		check.Results[0].CommitStands.Reason != model.ReasonReadFailed {
+		t.Errorf("stored fallback after the failed refresh: %+v; want the original result unknown for read_failed", check.Results)
+	}
+	historyRead := false
+	for _, request := range github.Requests()[before:] {
+		if request.Method == http.MethodGet && request.Path == "/repos/acme/widgets/pulls/70/commits" {
+			historyRead = true
+		}
+	}
+	if !historyRead {
+		t.Fatal("the unproven head was not refreshed through its failing commit history")
+	}
+	var credited, resultRepo string
+	var complete, whole, failed, ciAbsent bool
+	if err := database.Pool.QueryRow(t.Context(), `select head.issue_key, head.attribution_complete,
+		head.attribution_whole_read_at is not null, coalesce(head.attribution_incomplete_cause, '') <> '',
+		result.ci_absent, coalesce(result.commit_repo, '')
+		from pull_request_heads head cross join check_results result
+		where head.repo = $1 and head.number = 70 and result.id = $2::uuid`, repo, id).
+		Scan(&credited, &complete, &whole, &failed, &ciAbsent, &resultRepo); err != nil {
+		t.Fatal(err)
+	}
+	if credited != issue.Key || complete || whole || !failed || !ciAbsent || resultRepo != repo {
+		t.Errorf("head after failed history refresh: issue=%q complete=%t whole=%t failed=%t; fallback absent=%t repo=%q; want retained unproven credit, a failure stamp and the original repository-bound fallback",
+			credited, complete, whole, failed, ciAbsent, resultRepo)
+	}
+	if state, held := computedState(t, &settler, issue.Key, repo, headCommit, block); !held ||
+		state.state != model.PassStandsUnknown || state.reason != model.PassSubjectReasonReadFailed || len(state.results) != 0 {
+		t.Errorf("settler at the unproven head: %+v, held=%t; want unknown for read_failed with no standing result", state, held)
+	}
+	gate := &ciGate{}
+	gateRead, _, err := served.readIssueChecks(t.Context(), issue.Key, noCommitNamed, gate, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gateRead.Checks) != 1 || len(gateRead.Checks[0].PassStands.Subjects) != 1 {
+		t.Fatalf("default comparison with a CI gate: %+v; want the unproven subject", gateRead.Checks)
+	}
+	gated := gateRead.Checks[0].PassStands
+	if gated.Answer != model.PassStandsUnknown || gated.Subjects[0].Answer != model.PassStandsUnknown ||
+		gated.Subjects[0].Reason != model.PassSubjectReasonReadFailed {
+		t.Errorf("default comparison with a CI gate: %+v; want unknown for read_failed", gated)
+	}
+	if results, _ := gateResultsOf(gateRead.Checks, []string{block}, true, gate.ciOKAbsent); len(results.Failing) != 1 || results.Failing[0] != block {
+		t.Errorf("merge check selection accepted the unproven fallback: %+v; want %s failing", results, block)
+	}
+
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads
+		set attribution_complete = true, attribution_whole_read_at = clock_timestamp(),
+			attribution_incomplete_by = null, attribution_incomplete_cause = null, attribution_incomplete_at = null,
+			read_failed_at = null
+		where repo = $1 and number = 70`, repo); err != nil {
+		t.Fatal(err)
+	}
+	check = checkOf(t, readResults(t, handler, issue.Key), block)
+	if check.PassStands.Answer != model.PassStandsYes || len(check.Results) != 1 || check.Results[0].ID != id {
+		t.Fatalf("restoring proof did not restore the original fallback: standing=%+v results=%+v", check.PassStands, check.Results)
+	}
 
 	later := ciTime(t, ciRunCompletedAt).Add(time.Hour)
 	rig.w().Head(cieventstest.Run{Repo: repo, SHA: headCommit, Name: job, ID: realRun, SuiteID: realSuite,
@@ -280,13 +379,12 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	if check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:22" || check.PassStands.Answer != model.PassStandsNo {
 		t.Errorf("the later Actions failure did not supersede the agent result: CI=%+v standing=%+v", check.CI, check.PassStands)
 	}
-	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks}
 	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	var marked int16
 	var run int64
-	err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results
+	err = database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results
 		where id = $1::uuid and ci_absent and commit_repo = $2 and commit_sha = $3`, id, repo, headCommit).Scan(&marked, &run)
 	if err != nil || marked != int16(ciSupersededFailure) || run != realRun {
 		t.Errorf("stored fallback supersession: outcome=%d, run=%d, err=%v; want the later Actions failure", marked, run, err)

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -214,6 +215,65 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
 	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+}
+
+func TestTheRequestLineCountsHistoryCalls(t *testing.T) {
+	t.Parallel()
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))
+	t.Cleanup(github.Close)
+	client := &http.Client{Transport: GitHubTransport(nil)}
+	send := func(t *testing.T, ctx context.Context, kind string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(githubrate.WithCaller(ctx, kind), http.MethodGet, github.URL, nil)
+		if err != nil {
+			t.Fatalf("build the request: %v", err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("send the request: %v", err)
+		}
+		_ = response.Body.Close()
+	}
+	for _, row := range []struct {
+		name   string
+		serve  func(t *testing.T, ctx context.Context)
+		want   string
+		absent bool
+	}{
+		{name: "two history calls beside a call of another kind",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, ctx, HistoryCaller)
+				send(t, ctx, "api")
+				send(t, ctx, HistoryCaller)
+			},
+			want: ` roster_wait_ms=0 github_calls=3 github_history_calls=2 credential=shared-token`},
+		{name: "calls of another kind alone",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, ctx, "api")
+			},
+			want: ` roster_wait_ms=0 github_calls=1 credential=shared-token`, absent: true},
+		{name: "a history call on a context Detached masks",
+			serve: func(t *testing.T, ctx context.Context) {
+				send(t, Detached(ctx), HistoryCaller)
+			},
+			want: ` roster_wait_ms=0 github_calls=0 credential=shared-token`, absent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				row.serve(t, r.Context())
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			got := line(t, logged)
+			carries(t, got, row.want)
+			if row.absent && strings.Contains(got, "github_history_calls=") {
+				t.Errorf("access-log line %q names github_history_calls, want it left out where the request sent no history call", got)
+			}
+		})
+	}
 }
 
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
@@ -993,4 +1053,70 @@ func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/concrete-path?value=private", nil))
 		})
 	}
+}
+
+func TestALogIDIsMintedOnceAndWrittenOnTheRequestLine(t *testing.T) {
+	t.Parallel()
+	if got := LogID(context.Background()); got != "" {
+		t.Errorf("a context no request made answers the log id %q, want none", got)
+	}
+	serve := func(t *testing.T, handle func(ctx context.Context) []string) ([]string, map[string]any) {
+		t.Helper()
+		logged := &lockedBuffer{}
+		var asked []string
+		HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			asked = handle(r.Context())
+		}), nil, slog.New(slog.NewJSONHandler(logged, nil)), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		requestLine, found := logtest.LineWhere(logtest.JSONLines(t, logged.String()), func(line map[string]any) bool {
+			return line["msg"] == Message
+		})
+		if !found {
+			t.Fatalf("the request wrote no line %q:\n%s", Message, logged.String())
+		}
+		return asked, requestLine
+	}
+	t.Run("asked twice and from another goroutine", func(t *testing.T) {
+		t.Parallel()
+		asked, requestLine := serve(t, func(ctx context.Context) []string {
+			first := LogID(ctx)
+			fromAnother := make(chan string, 1)
+			go func() { fromAnother <- LogID(ctx) }()
+			return []string{first, LogID(ctx), <-fromAnother, LogID(Detached(ctx))}
+		})
+		id := asked[0]
+		if _, err := uuid.Parse(id); err != nil {
+			t.Fatalf("the first call answered %q, want a UUID: %v", id, err)
+		}
+		if asked[1] != id || asked[2] != id {
+			t.Errorf("the later calls answered %q and %q, want the first's %q", asked[1], asked[2], id)
+		}
+		if asked[3] != "" {
+			t.Errorf("a context Detached masks answered %q, want none", asked[3])
+		}
+		if requestLine["log_id"] != id {
+			t.Errorf("the request line names log_id %v, want %q: %v", requestLine["log_id"], id, requestLine)
+		}
+	})
+	t.Run("never asked", func(t *testing.T) {
+		t.Parallel()
+		_, requestLine := serve(t, func(ctx context.Context) []string {
+			return []string{LogID(Detached(ctx))}
+		})
+		if id, named := requestLine["log_id"]; named {
+			t.Errorf("a request that never asked for a log id names log_id %v: %v", id, requestLine)
+		}
+	})
+	t.Run("two requests", func(t *testing.T) {
+		t.Parallel()
+		mint := func(ctx context.Context) []string { return []string{LogID(ctx)} }
+		first, firstLine := serve(t, mint)
+		second, secondLine := serve(t, mint)
+		if first[0] == "" || first[0] == second[0] {
+			t.Errorf("two requests minted %q and %q, want two ids", first[0], second[0])
+		}
+		if firstLine["log_id"] != first[0] || secondLine["log_id"] != second[0] {
+			t.Errorf("the request lines name log_id %v and %v, want %q and %q", firstLine["log_id"], secondLine["log_id"], first[0], second[0])
+		}
+	})
 }

@@ -114,19 +114,43 @@ func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *stor
 		connection.Release()
 		return fmt.Errorf("configure the priorities corpus: %w", err)
 	}
-	if err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
+	phaseBegan := time.Now()
+	t.Log("priorities read corpus: SQL source seed began")
+	err = storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, prioritiesReadCorpusSQL)
 		return err
-	}); err != nil {
+	})
+	t.Logf("priorities read corpus: SQL source seed ended after %s", time.Since(phaseBegan).Round(time.Millisecond))
+	if err != nil {
 		connection.Release()
 		return fmt.Errorf("write the corpus (testdata/priorities-read-corpus.sql): %w", err)
 	}
 	connection.Release()
+	phaseBegan = time.Now()
+	t.Log("priorities read corpus: newest-event fill began")
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
+	t.Logf("priorities read corpus: newest-event fill ended after %s", time.Since(phaseBegan).Round(time.Millisecond))
+
+	phaseBegan = time.Now()
+	t.Log("priorities read corpus: membership, fields and order fills began")
 	fillPriorityMembers(t, database)
+	t.Logf("priorities read corpus: membership, fields and order fills ended after %s", time.Since(phaseBegan).Round(time.Millisecond))
+
+	phaseBegan = time.Now()
+	t.Log("priorities read corpus: issue_resolved fill began")
+	fillIssueResolved(t, database)
+	t.Logf("priorities read corpus: issue_resolved fill ended after %s", time.Since(phaseBegan).Round(time.Millisecond))
+
+	phaseBegan = time.Now()
+	t.Log("priorities read corpus: vacuum (analyze) began")
 	settleSpeedCorpus(t, database)
+	t.Logf("priorities read corpus: vacuum (analyze) ended after %s", time.Since(phaseBegan).Round(time.Millisecond))
+
+	phaseBegan = time.Now()
+	t.Log("priorities read corpus: census began")
 	readCorpusBuilt = readCorpusCensusOf(t, database)
+	t.Logf("priorities read corpus: census ended after %s", time.Since(phaseBegan).Round(time.Millisecond))
 	readCorpusBuilt.filled = owed
 	readCorpusBuilt.took = time.Since(began)
 	return nil

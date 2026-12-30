@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import type { Subprocess } from "bun";
 
 const CHILD = join(import.meta.dir, "..", "test", "stopping-session.ts");
@@ -233,6 +234,7 @@ async function startInstance(
   const child = Bun.spawn([process.execPath, "--preload", HOST_STUB, CHILD], {
     cwd: scratch,
     env: {
+      ...bunCacheOff,
       PATH: process.env.PATH ?? "",
       HOME: scratch,
       TMPDIR: scratch,

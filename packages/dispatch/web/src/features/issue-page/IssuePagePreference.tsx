@@ -8,7 +8,9 @@ export function IssuePagePreference(): ReactNode {
   const [choice, choose] = useIssuePageChoice();
   return (
     <>
-      <label className={`mt-3 flex items-center gap-2 text-sm font-medium ${textPrimaryOnCanvas}`}>
+      <label
+        className={`mt-3 flex min-h-11 items-center gap-2 text-sm font-medium ${textPrimaryOnCanvas}`}
+      >
         <input
           aria-describedby="issue-page-preview-note"
           checked={choice === "outline"}

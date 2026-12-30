@@ -164,7 +164,11 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await expect(preview.getByText(note, { exact: true })).toBeVisible();
   await expect(checkbox).toHaveAccessibleDescription(note);
   if (isPhone) {
-    const label = await preview.locator("label", { has: page.getByRole("checkbox") }).boundingBox();
+    const label = await preview
+      .locator("label", {
+        has: page.getByRole("checkbox", { exact: true, name: "New issue page" }),
+      })
+      .boundingBox();
     expect(label?.height ?? 0).toBeGreaterThanOrEqual(44);
   }
   const main = page.getByRole("main");

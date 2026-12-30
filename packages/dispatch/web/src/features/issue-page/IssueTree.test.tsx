@@ -19,7 +19,15 @@ import {
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
@@ -286,6 +294,7 @@ function EditedDocument({
 function renderTree(
   root: TreeNode,
   {
+    addressKey,
     artifacts = [],
     decisions,
     editor,
@@ -295,7 +304,9 @@ function renderTree(
     readsHeld = true,
     readsSettled = true,
     reveal,
+    wrap,
   }: {
+    addressKey?: string;
     artifacts?: Artifact[];
     decisions?: IssueDecisions;
     editor?: StandInEditor;
@@ -305,6 +316,7 @@ function renderTree(
     readsHeld?: boolean;
     readsSettled?: boolean;
     reveal?: readonly TreeNode[];
+    wrap?: (content: ReactNode) => ReactNode;
   } = {}
 ) {
   const client = new QueryClient({
@@ -317,52 +329,56 @@ function renderTree(
     follows: published === undefined,
     published: published ?? publishedTree(root),
   };
-  const tree = { root };
+  const tree = { addressKey, root };
   const editedDocument: { set?: OnEditing } = {};
   const seen: { path?: string } = {};
   const focused: { node?: FocusedNode } = {};
-  const draw = () => (
-    <MemoryRouter>
-      <AddressProbe seen={seen} />
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <MarginProvider>
-            <FocusedNodeProvider>
-              <DocumentAdmissionProvider>
-                <DocumentStages>
-                  <IssueScope />
-                  <FocusedNodeProbe seen={focused} />
-                  <Publisher published={names.published} />
-                  <IssueTree
-                    artifacts={new Map(artifacts.map((artifact) => [artifact.slug, artifact]))}
-                    context={new Set()}
-                    emptyLine={emptyLine}
-                    filtering={false}
-                    focusReveal={reveal !== undefined}
-                    holdsEscape={false}
-                    isClosed={isClosed}
-                    onEditing={(artifactId, handlers) => {
-                      edited.push(artifactId);
-                      editedDocument.set?.(artifactId, handlers);
-                    }}
-                    published={names.published}
-                    readsHeld={reads.held}
-                    readsSettled={reads.settled}
-                    reveal={reveal}
-                    root={tree.root}
-                    rootRow
-                  />
-                  {editor === undefined ? null : (
-                    <EditedDocument editor={editor} held={editedDocument} />
-                  )}
-                </DocumentStages>
-              </DocumentAdmissionProvider>
-            </FocusedNodeProvider>
-          </MarginProvider>
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const draw = () => {
+    const inner = (
+      <MemoryRouter>
+        <AddressProbe seen={seen} />
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <MarginProvider>
+              <FocusedNodeProvider>
+                <DocumentAdmissionProvider>
+                  <DocumentStages>
+                    <IssueScope />
+                    <FocusedNodeProbe seen={focused} />
+                    <Publisher published={names.published} />
+                    <IssueTree
+                      addressKey={tree.addressKey}
+                      artifacts={new Map(artifacts.map((artifact) => [artifact.slug, artifact]))}
+                      context={new Set()}
+                      emptyLine={emptyLine}
+                      filtering={false}
+                      focusReveal={reveal !== undefined}
+                      holdsEscape={false}
+                      isClosed={isClosed}
+                      onEditing={(artifactId, handlers) => {
+                        edited.push(artifactId);
+                        editedDocument.set?.(artifactId, handlers);
+                      }}
+                      published={names.published}
+                      readsHeld={reads.held}
+                      readsSettled={reads.settled}
+                      reveal={reveal}
+                      root={tree.root}
+                      rootRow
+                    />
+                    {editor === undefined ? null : (
+                      <EditedDocument editor={editor} held={editedDocument} />
+                    )}
+                  </DocumentStages>
+                </DocumentAdmissionProvider>
+              </FocusedNodeProvider>
+            </MarginProvider>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    return wrap === undefined ? inner : wrap(inner);
+  };
   const view = render(draw(), { wrapper: ReferenceNamesProvider });
   return {
     address: () => seen.path,
@@ -373,6 +389,10 @@ function renderTree(
       view.rerender(draw());
     },
     redraw: () => view.rerender(draw()),
+    follow: (next: string) => {
+      tree.addressKey = next;
+      view.rerender(draw());
+    },
     publish: (next: PublishedReferences) => {
       names.follows = false;
       names.published = next;
@@ -5898,6 +5918,97 @@ test("the outline draws no row of the issue, and opens with the focus on its fir
   expect(rows.map((row) => row.getAttribute("data-node-id"))).toEqual(["comment-1", "ask-1"]);
   expect(rows.map((row) => row.getAttribute("aria-level"))).toEqual(["1", "1"]);
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+});
+
+test("a retained outline starts a fresh opening for a new following, but not after that following's reader act", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const root = node({
+    children: [node({ id: "comment-1", text: "The first words.", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const view = renderTree(root, { addressKey: "first" });
+  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+  const frames = framesByHand();
+  try {
+    await user.keyboard("{Shift}");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    view.redraw();
+    await frames.run();
+    expect(document.activeElement, "the old following took focus after the reader acted").toBe(
+      document.body
+    );
+
+    view.follow("second");
+    await frames.run();
+    expect(focusedRow(view.container), "the new following inherited the old reader act").toBe(
+      "comment-1"
+    );
+
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    view.follow("third");
+    await user.keyboard("{Shift}");
+    await frames.run();
+    expect(document.activeElement, "the new following ignored its own reader act").toBe(
+      document.body
+    );
+  } finally {
+    view.unmount();
+    frames.restore();
+  }
+});
+
+test("a retained outline revealed after Suspense opens again and yields to the next reader act", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const held: { promise?: Promise<void> } = {};
+  function Pending(): null {
+    if (held.promise !== undefined) throw held.promise;
+    return null;
+  }
+  const root = node({
+    children: [node({ id: "comment-1", text: "The first words.", type: "comment" })],
+    id: KEY,
+    type: "issue",
+  });
+  const view = renderTree(root, {
+    addressKey: "entry",
+    wrap: (content) => (
+      <Suspense fallback={<p>Another page is loading.</p>}>
+        <Pending />
+        {content}
+      </Suspense>
+    ),
+  });
+  await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+  const first = rowsFor(view.container, "comment-1")[0];
+  try {
+    for (const intervene of [false, true]) {
+      await user.keyboard("{Shift}");
+      const code = Promise.withResolvers<void>();
+      held.promise = code.promise;
+      await act(async () => view.redraw());
+      expect(view.queryByText("Another page is loading.")).not.toBeNull();
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      const frames = framesByHand();
+      try {
+        held.promise = undefined;
+        await act(async () => {
+          code.resolve();
+          view.redraw();
+        });
+        expect(rowsFor(view.container, "comment-1")[0]).toBe(first);
+        if (intervene) await user.keyboard("{Shift}");
+        await frames.run();
+        expect(document.activeElement).toBe(intervene ? document.body : first);
+      } finally {
+        frames.restore();
+      }
+    }
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a focused row whose node has no words names it by its kind, not its id", async () => {

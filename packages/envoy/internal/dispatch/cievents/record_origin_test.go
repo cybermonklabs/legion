@@ -109,7 +109,8 @@ func TestTheRecordMarksEachGapACommitStatusAloneHolds(t *testing.T) {
 	w.openHead(testRepo, 76, gaveUp)
 	w.statusMarker(gaveUp, "ci/gave-up", mins(0))
 	w.readStatus(gaveUp, "ci/gave-up", mins(1), 502)
-	if gap := originOf(t, pool, gaveUp, GapRepairGaveUp, "ci/gave-up"); !gap.FromStatus {
-		t.Errorf("a status whose repair gave up is not marked a status's: %+v", gap)
+	if gap := originOf(t, pool, gaveUp, GapRepairGaveUp, "ci/gave-up"); !gap.FromStatus ||
+		gap.ObjectKind != contracts.GithubStatusKind || gap.ObjectName != "ci/gave-up" {
+		t.Errorf("a status whose repair gave up lost its source context identity: %+v", gap)
 	}
 }

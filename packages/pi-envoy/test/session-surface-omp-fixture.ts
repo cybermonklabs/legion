@@ -15,6 +15,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { nativePhase } from "@legion/pi-shared/test/omp-natives";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
@@ -32,6 +33,19 @@ function setup(): { readonly binary: string; readonly nats: string } {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   if (natsUrl === undefined) throw new Error("LEGION_TEST_NATS_URL is unset on GitHub Actions");
   return { binary: omp, nats: natsUrl };
+}
+
+let surfaceCase = "fixture";
+let surfaceWait = 0;
+const surfaceCases = new Map<string, string>();
+
+export function surfacePhase(phase: string, fields: Record<string, unknown> = {}): void {
+  if (phase === "brief-start-begin") surfaceCase = "the brief a role message brings is in the live view's replay, saying who sent it, before the reply it started";
+  if (phase === "restart-start-begin") surfaceCase = "after omp restarts on the session it resumes, the live view's replay holds the turns it held before";
+  if (phase === "move-start-begin") surfaceCase = "after omp moves off the session and back onto it, the replay holds each turn once, the newest last";
+  if (phase === "root-ready" && typeof fields.root === "string") surfaceCases.set(fields.root, surfaceCase);
+  const caseName = typeof fields.root === "string" ? surfaceCases.get(fields.root) ?? surfaceCase : phase.startsWith("cleanup-") ? "fixture-cleanup" : surfaceCase;
+  nativePhase(`replay:${phase}`, { case: caseName, ...fields });
 }
 
 export function createSurfaceFixture() {
@@ -59,14 +73,20 @@ export function createSurfaceFixture() {
 export const CONTEXT_INTERVAL_MS = 2_000;
 
 export async function runSteps(steps: Cleanup): Promise<void> {
+  surfacePhase("cleanup-begin", { steps: steps.length });
   const failures: unknown[] = [];
+  let index = 0;
   for (const step of steps.splice(0).reverse()) {
+    surfacePhase("cleanup-step-begin", { index });
     try {
       await step();
     } catch (error) {
       failures.push(error);
     }
+    surfacePhase("cleanup-step-end", { index });
+    index += 1;
   }
+  surfacePhase("cleanup-end", { failures: failures.length });
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) {
     throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
@@ -132,6 +152,8 @@ export interface SurfaceSession {
   restart(): Promise<void>;
   moveAwayAndBack(): Promise<void>;
   settled(): Promise<void>;
+  release(): Promise<void>;
+  contextTiming(): Promise<{ readonly at: number }>;
   entries(): Promise<string[]>;
   shellRecord(): Promise<ShellCommandRecord[]>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
@@ -140,14 +162,22 @@ export interface SurfaceSession {
 async function until<T>(
   what: string,
   probe: () => T | undefined | Promise<T | undefined>,
-  closed: { readonly error?: unknown }
+  closed: { readonly error?: unknown; readonly root?: string }
 ): Promise<T> {
-  const { value } = await waitUntil(what, async () => {
-    if (closed.error !== undefined) throw closed.error;
-    const read = await probe();
-    return read === undefined ? undefined : { value: read };
-  });
-  return value;
+  const wait = ++surfaceWait;
+  surfacePhase("until-begin", { root: closed.root, what, wait });
+  try {
+    const { value } = await waitUntil(what, async () => {
+      if (closed.error !== undefined) throw closed.error;
+      const read = await probe();
+      return read === undefined ? undefined : { value: read };
+    });
+    surfacePhase("until-end", { root: closed.root, what, wait });
+    return value;
+  } catch (error) {
+    surfacePhase("until-fail", { root: closed.root, what, wait });
+    throw error;
+  }
 }
 
 interface SurfaceSessionOptions {
@@ -167,25 +197,32 @@ async function startSession(
 ): Promise<SurfaceSession> {
   const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
   const { binary, nats } = setup();
+  surfacePhase("root-begin");
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
     "session-surface-omp-",
     teardown
   );
+  surfacePhase("root-ready", { root });
   const shellRecordFile = path.join(root, "shell-record.jsonl");
+  const contextObserver = path.join(root, "context-timer-observer.ts");
+  const contextTimerRecord = path.join(root, "context-timer-record.jsonl");
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const { requests, base } = serveStandin(teardown, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
+      surfacePhase("model-request", { root, turn: turns.length });
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
+        reply: (blocks, inputTokens) => {
+          surfacePhase("model-reply", { root, turn: index });
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens));
+        },
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -218,6 +255,9 @@ async function startSession(
     if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
+    if (url.pathname === "/v1/interests/subscribe") {
+      surfacePhase("registration", { root, session: body.session_id });
+    }
     return Response.json({
       session_id: typeof body.session_id === "string" ? body.session_id : "",
       machine_id: "session-surface-machine",
@@ -228,17 +268,69 @@ async function startSession(
   teardown.push(async () => {
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
+  surfacePhase("profile-begin", { root });
   await writeStandinProfile(home, base, config, {
     registered: noWindowModel ? [NO_WINDOW_MODEL.provider] : [],
   });
+  surfacePhase("profile-ready", { root });
+  surfacePhase("observer-write-begin", { root });
+  await Bun.write(
+    contextObserver,
+    `import { appendFileSync } from "node:fs";
+import { recordTimers } from ${JSON.stringify(import.meta.resolve("@legion/test-fixtures/timer-record"))};
+
+export default function (pi) {
+  let timer;
+  let at;
+  const write = (pending) => appendFileSync(
+    ${JSON.stringify(contextTimerRecord)},
+    JSON.stringify({ pending, at }) + "\\n"
+  );
+  const completed = (refreshed, completedTimer) => {
+    if (refreshed) at = Date.now();
+    if (timer === completedTimer) timer = undefined;
+    write(timer !== undefined);
+  };
+  const stopRecording = recordTimers(
+    [${JSON.stringify(path.join(import.meta.dir, "..", "extensions"))}],
+    (step) => {
+      if ("timer" in step && /\\bat refreshAgentStreamContext\\b/.test(new Error().stack ?? "")) {
+        timer = step.timer;
+        write(true);
+      } else if ("fired" in step && step.fired === timer) {
+        const fired = timer;
+        queueMicrotask(() => completed(true, fired));
+      }
+    }
+  );
+  const clear = globalThis.clearTimeout;
+  globalThis.clearTimeout = (handle) => {
+    const stack = new Error().stack ?? "";
+    const refreshed = /\\bat refreshAgentStreamContext\\b/.test(stack);
+    if (refreshed || /\\bat forgetAgentStreamContext\\b/.test(stack)) {
+      const cleared = timer;
+      queueMicrotask(() => completed(refreshed, cleared));
+    }
+    return clear(handle);
+  };
+  pi.on("session_shutdown", () => {
+    globalThis.clearTimeout = clear;
+    stopRecording();
+  });
+}
+`
+  );
+  surfacePhase("observer-write-ready", { root });
 
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
-  const closed: { error?: unknown } = {};
+  const closed: { error?: unknown; readonly root: string } = { root };
   const start = (args: readonly string[]): Rpc => {
+    surfacePhase("spawn-begin", { root, args });
     const life = spawnRpc(
       binary,
       {
         extensions: [
+          ...(env.ENVOY_CONTEXT_FRAME_INTERVAL_MS === undefined ? [] : [contextObserver]),
           path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
@@ -263,6 +355,7 @@ async function startSession(
       },
       teardown
     );
+    surfacePhase("spawned", { root, child_pid: life.pid });
     life.closed.catch((error: unknown) => {
       if (rpc === life) closed.error = error;
     });
@@ -279,6 +372,7 @@ async function startSession(
     },
     closed
   );
+  surfacePhase("registered", { root, sid });
   const connection: NatsConnection = await connect({ servers: nats });
   teardown.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
@@ -326,8 +420,10 @@ async function startSession(
     frames,
     requests,
     async nextTurn(what) {
+      surfacePhase("next-turn-begin", { root, what, turn: taken });
       const turn = await until(what, () => turns[taken], closed);
       taken += 1;
+      surfacePhase("next-turn-ready", { root, what, turn: turn.index });
       return turn;
     },
     async relay(envelope, what) {
@@ -414,6 +510,7 @@ async function startSession(
       );
     },
     async arm() {
+      surfacePhase("arm-begin", { root });
       await until(
         "the session's agent stream to answer a replay",
         async () => ((await askReplay(1_000)) === undefined ? undefined : true),
@@ -423,14 +520,17 @@ async function startSession(
         connection.publish(control, codec.encode(JSON.stringify({ type: "watch", v: 1 })));
       }, 5_000);
       teardown.push(async () => clearInterval(ping));
+      surfacePhase("arm-ready", { root });
     },
     async replay() {
+      surfacePhase("replay-begin", { root });
       const answer = await until(
         "the session's replay",
         async () => await askReplay(5_000),
         closed
       );
       const replayed = answer as { readonly frames?: readonly Record<string, unknown>[] };
+      surfacePhase("replay-ready", { root });
       return { frames: replayed.frames ?? [] };
     },
     async flushed() {
@@ -450,42 +550,55 @@ async function startSession(
       const id = randomUUID();
       const waiting = Promise.withResolvers<Record<string, unknown>>();
       responses.set(id, waiting);
+      surfacePhase("command-begin", { root, child_pid: live.pid, command: command.type, id });
       live.send({ ...command, id });
       const response = await settled(
         `omp's answer to ${String(command.type)}`,
         Promise.race([waiting.promise, live.closed])
       );
+      surfacePhase("command-end", { root, child_pid: live.pid, command: command.type, id, success: response.success === true });
       if (response.success !== true) {
         throw new Error(`omp refused ${String(command.type)}: ${JSON.stringify(response)}`);
       }
       return response;
     },
     async restart() {
+      surfacePhase("restart-end-begin", { root, child_pid: rpc?.pid });
       const ending = rpc;
       rpc = undefined;
       await ending?.end();
+      surfacePhase("restart-end-ready", { root });
       const before = registrations();
       rpc = start(["--continue"]);
+      surfacePhase("restart-registration-begin", { root, child_pid: rpc.pid });
       await until(
         "the resumed session's registration with the listener",
         () => (registrations() > before ? true : undefined),
         closed
       );
+      surfacePhase("restart-registration-ready", { root, child_pid: rpc.pid });
     },
     async moveAwayAndBack() {
       const state = RpcStateSchema.parse((await session.command({ type: "get_state" })).data);
       const sessionPath = state.sessionFile;
       if (sessionPath === undefined) throw new Error("get_state named no session file");
       const before = registrations();
+      surfacePhase("move-new-begin", { root });
       await session.command({ type: "new_session" });
+      surfacePhase("move-new-ready", { root });
+      surfacePhase("move-switch-begin", { root });
       await session.command({ type: "switch_session", sessionPath });
+      surfacePhase("move-switch-ready", { root });
+      surfacePhase("move-registration-begin", { root, child_pid: rpc?.pid });
       await until(
         "this session's registration with the listener after the move back",
         () => (registrations() > before ? true : undefined),
         closed
       );
+      surfacePhase("move-registration-end", { root, child_pid: rpc?.pid });
     },
     async settled() {
+      surfacePhase("settled-begin", { root });
       await until(
         "the session to settle",
         async () => {
@@ -494,6 +607,32 @@ async function startSession(
         },
         closed
       );
+      surfacePhase("settled-ready", { root });
+    },
+    async release() {
+      const response = await session.command({ type: "get_state" });
+      if (!RpcStateSchema.parse(response.data).isSettled) {
+        for (const turn of turns) turn.reply([text("Case over.")]);
+        await session.until("the released session to settle", async () => {
+          for (const turn of turns) turn.reply([text("Case over.")]);
+          const state = await session.command({ type: "get_state" });
+          return RpcStateSchema.parse(state.data).isSettled ? true : undefined;
+        });
+      }
+      taken = turns.length;
+    },
+    async contextTiming() {
+      return await session.until("the context publisher's trailing callback to finish", async () => {
+        if (!(await Bun.file(contextTimerRecord).exists())) return undefined;
+        const record = await readFile(contextTimerRecord, "utf8");
+        if (!record.endsWith("\n")) return undefined;
+        const last = record.trimEnd().split("\n").at(-1);
+        if (last === undefined || last === "") return undefined;
+        const timing = z
+          .object({ pending: z.boolean(), at: z.number().optional() })
+          .parse(JSON.parse(last));
+        return !timing.pending && timing.at !== undefined ? { at: timing.at } : undefined;
+      });
     },
     async entries() {
       const response = await session.command({ type: "get_state" });
@@ -510,6 +649,7 @@ async function startSession(
     },
     until: (what, probe) => until(what, probe, closed),
   };
+  surfacePhase("session-ready", { root, sid });
   return session;
 }
 
@@ -570,20 +710,19 @@ export async function framesFor(
 }
 
 export async function settledReading(session: SurfaceSession): Promise<Reading | undefined> {
-  await span(
-    CONTEXT_INTERVAL_MS,
-    "the timer a held reading arms falls due up to an interval after that reading, and its run " +
-      "sends no frame when the reading is unchanged: the publisher runs in the omp child, which " +
-      "reports no state for it, and no later action shows a frame it did not send"
-  );
-  await session.command({ type: "get_state" });
-  await session.command({ type: "get_state" });
-  await span(
-    CONTEXT_INTERVAL_MS,
-    "the interval that timer's run opened ends with no event: nothing the session publishes or " +
-      "answers marks it, and the only action whose effect shows it is the next reading, which is " +
-      "the caller's to take"
-  );
-  await session.flushed();
-  return contextFrames(session.frames).at(-1);
+  for (;;) {
+    const timing = await session.contextTiming();
+    const left = timing.at + CONTEXT_INTERVAL_MS - Date.now();
+    if (left > 0) {
+      await span(
+        left,
+        "the context publisher's observed run opened an interval whose end has no event; " +
+          "the next reading must arrive after that interval to publish immediately"
+      );
+    }
+    await session.flushed();
+    if ((await session.contextTiming()).at === timing.at) {
+      return contextFrames(session.frames).at(-1);
+    }
+  }
 }
