@@ -54,13 +54,20 @@ func beforeHeldStateRead(conn *nats.Conn) {
 }
 
 type clientTestHooks struct {
-	lifeEndGate  func()
-	afterInstall func(*nats.Conn)
+	lifeEndGate         func()
+	afterInstall        func(*nats.Conn)
+	beforeFailedRelease func()
 }
 
 func (c *Client) afterInstallForTest(nc *nats.Conn) {
 	if c.testHooks.afterInstall != nil {
 		c.testHooks.afterInstall(nc)
+	}
+}
+
+func (c *Client) beforeFailedReleaseForTest() {
+	if c.testHooks.beforeFailedRelease != nil {
+		c.testHooks.beforeFailedRelease()
 	}
 }
 

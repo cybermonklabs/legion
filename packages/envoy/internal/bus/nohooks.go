@@ -20,6 +20,8 @@ type clientTestHooks struct{}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
+func (*Client) beforeFailedReleaseForTest() {}
+
 func (*Client) lifeEndGateForTest() {}
 
 type requeueHooks struct{}
