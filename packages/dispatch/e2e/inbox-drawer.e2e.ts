@@ -97,6 +97,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
     await pickInboxField(page, "project", /^CORE,/, drawer(page));
     await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
     await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
+    await page.waitForTimeout(3000);
     await control(bar, CONTROL.moreMenu).click();
     await expect(
       page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "Mark all read" })
