@@ -1,13 +1,15 @@
 kind: Changed
 body: |-
   A join of a keyword index's segments may take 15 minutes, up from 4, and gives way to an index
-  build. While `pg_textsearch` joins segments in a step of the job `search index compaction`, every
-  concurrent index build in the database waits for that step, and gives up after 5 minutes.
-  The step's process now looks every 2 seconds, and cancels the step at the limit or as soon as a
-  session waits for it. The build then also waits until the step has given back the pages it wrote,
-  which took 107 s after 625 s of work. Such a step logs `dispatch: a step that joins segments of a
-  search index was cancelled` and starts from the beginning at a later poll. It does not count
-  towards the two cut-offs in a row after which the index is left alone for an hour.
+  build. While `pg_textsearch` joins segments in a step of the job `search index compaction`,
+  every concurrent index build in the database waits for that step: a release's own builds of
+  small tables for seconds, the job for owed indexes without a limit, and the others for 5
+  minutes. The step's process now looks every 2 seconds, and cancels the step at the limit or as
+  soon as a session waits for it. The build then also waits until the step has given back the
+  pages it wrote, which took 107 s after 625 s of work. Such a step logs `dispatch: a step that
+  joins segments of a search index was cancelled` and starts from the beginning at a later poll.
+  It does not count towards the two cut-offs in a row after which the index is left alone for an
+  hour.
   A process that stops no longer ends its step: PostgreSQL goes on with it, the join stands once
   it is published, and no other process begins a step meanwhile. Every `worker` process looks at
   each of its polls for a build that waits for such a step, cancels it then, and says so in

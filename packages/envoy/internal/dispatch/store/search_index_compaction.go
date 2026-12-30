@@ -20,8 +20,9 @@ import (
 // work, its lock waits included. Its process cancels it then, and its join starts again from the
 // beginning.
 //
-// A step holds a snapshot, and a concurrent index build of any table waits for every older snapshot,
-// most of them no longer than pgmigrate.IndexBuildLockTimeout, which is shorter than this limit. So a
+// A step holds a snapshot, and a concurrent index build of any table waits for every older snapshot:
+// the small ones of a release for SmallIndexBuildBudget together, the job for owed indexes without a
+// limit and the others for pgmigrate.IndexBuildLockTimeout, which is shorter than this limit. So a
 // step is also cancelled where such a build waits for it (EndSearchIndexStepWaitedFor). The build
 // then waits for the step's clean-up too, which gives back the pages that the step wrote. It grows
 // with the amount written and not with this limit: 88 to 139 s for 10 GB.
@@ -143,7 +144,7 @@ var ErrSearchIndexStepGaveWay = errors.New("a search index compaction step was c
 
 const (
 	searchIndexStepLookLine     = "dispatch: looking whether the running step of the search index compaction has to end failed; the next look is due in seconds"
-	searchIndexStepLongLine     = "dispatch: a step that joins segments of a search index still runs long after its time limit, so its clean-up may hang; until it ends no other step begins and concurrent index builds give up. pg_terminate_backend(pid) ends it, and the pages that it has not given back by then are lost to the index until a REINDEX"
+	searchIndexStepLongLine     = "dispatch: a step that joins segments of a search index still runs long after its time limit, so its clean-up may hang; until it ends no other step begins and every concurrent index build waits for it. pg_terminate_backend(pid) ends it, and the pages that it has not given back by then are lost to the index until a REINDEX"
 	searchIndexStepOutlivedLine = "dispatch: a step that joins segments of a search index runs on past this process's stop; a worker process that runs looks after it"
 )
 

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"slices"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -238,7 +241,9 @@ func awaitOlder(t *testing.T, s *Store, pid uint32, age time.Duration) {
 }
 
 // buildElsewhere starts a concurrent build of a table that no step touches, and returns once it waits
-// for the session pid. Before that it can wait for any other older snapshot, such as that of a read.
+// for the session pid, or for the one that cancelled it and waits for its end. A build waits for the
+// older snapshots one after the other, and that one has a snapshot too. Before that it can wait for
+// any other, such as that of a read.
 func buildElsewhere(t *testing.T, s *Store, pid uint32) <-chan error {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -251,7 +256,8 @@ func buildElsewhere(t *testing.T, s *Store, pid uint32) <-chan error {
 		}
 		built <- err
 	}()
-	awaitTrue(t, s, "the concurrent build to wait for the step", `select $2::int = any(pg_blocking_pids($1))`, int64(conn.PgConn().PID()), int64(pid))
+	awaitTrue(t, s, "the concurrent build to wait for the step", `select exists (select from unnest(pg_blocking_pids($1)) blocker
+		where blocker = $2::int or $2::int = any(pg_blocking_pids(blocker)))`, int64(conn.PgConn().PID()), int64(pid))
 	return built
 }
 
@@ -263,47 +269,102 @@ func cleanedUp(t *testing.T, s *Store) (whole bool) {
 	return whole
 }
 
+// jobsBuild is an index that a store of its own on s's database owes, on a table that no step
+// touches. start lets the background job build it, and returns once that build waits for the session
+// pid. Its session carries the job's name and waits for a lock without a limit.
+func jobsBuild(t *testing.T, s *Store) (start func(pid uint32) <-chan error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	job := storeWithPool(t, s.Pool.Config().ConnString(), func(*pgxpool.Config) {})
+	set, err := extendedMigrations(fstest.MapFS{
+		"29991231000010_owing.up.sql":   {Data: []byte("create table owing (v int)")},
+		"29991231000011_owing_v.up.sql": {Data: markedBuildText("owing_v", "owing (v)")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.migrations = set
+	job.markedBuildBytes = func(context.Context, pgmigrate.Querier, string) (int64, error) { return math.MaxInt64, nil }
+	if err := job.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the extra set, which records owing_v as owed: %v", err)
+	}
+	return func(pid uint32) <-chan error {
+		t.Helper()
+		built := make(chan error, 1)
+		go func() {
+			answer := <-startBuildOwedIndexes(ctx, job, nil, nil)
+			if answer.err == nil && !slices.Contains(answer.built, IndexName{Schema: "public", Index: "owing_v"}) {
+				answer.err = fmt.Errorf("the job built %v, want public.owing_v among them", answer.built)
+			}
+			built <- answer.err
+		}()
+		testwait.UntilBeforeAnswer(t, "the job's build to wait for the step", "the job", built, func() (struct{}, bool) {
+			var waits bool
+			err := s.Pool.QueryRow(ctx, `select coalesce(bool_or($2::int = any(pg_blocking_pids(pid))), false) from pg_stat_activity
+				where datname = current_database() and application_name = $1`, IndexBuildApplication, int64(pid)).Scan(&waits)
+			return struct{}{}, err == nil && waits
+		})
+		return built
+	}
+}
+
 // A concurrent index build of another table does not wait out a step: the step's process sees at its
-// next look that a session waits, and ends the step, whose clean-up runs to its end. A look that
-// finds nobody waiting leaves the step at work.
+// next look that a session waits, and ends the step, whose clean-up runs to its end. That holds for
+// any session, the one of the background job for owed indexes too. A look that finds nobody waiting
+// leaves the step at work.
 //
 // Negative controls: a process that never looks leaves the build waiting for the step's whole
-// minute; one that cancels at every look ends the step at the first.
+// minute; one that cancels at every look ends the step at the first; a look that passes over the
+// job's session leaves its build waiting.
 func TestAStepEndsForAConcurrentBuildThatWaitsForIt(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	s := openStoreWithALongStep(t)
-	fake := clocktest.New(time.Unix(0, 0))
-	s.locking.Clock = fake
-	ended := make(chan error, 1)
-	go func() {
-		step, err := s.CompactSearchIndex(ctx, compactedIndex)
-		if step.Ran {
-			err = errors.Join(err, errors.New("the step worked to its end"))
-		}
-		ended <- err
-	}()
-	first := fake.AwaitArmed(t, "the step's first look for a session that waits", 1)[0]
-	pid := awaitStepAsleep(t, s)
-	fake.Set(first)
-	second := first.Add(searchIndexStepLookInterval)
-	testwait.UntilBeforeAnswer(t, "the look after the one that found nobody", "the step", ended, func() (struct{}, bool) {
-		return struct{}{}, slices.Contains(fake.Armed(), second)
-	})
-	awaitAsleep(t, s, pid)
+	for _, row := range []struct {
+		builder string
+		prepare func(t *testing.T, s *Store) (start func(pid uint32) <-chan error)
+	}{
+		{"another session", func(t *testing.T, s *Store) func(pid uint32) <-chan error {
+			return func(pid uint32) <-chan error { return buildElsewhere(t, s, pid) }
+		}},
+		{"the job for owed indexes", jobsBuild},
+	} {
+		t.Run(row.builder, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openStoreWithALongStep(t)
+			build := row.prepare(t, s)
+			fake := clocktest.New(time.Unix(0, 0))
+			s.locking.Clock = fake
+			ended := make(chan error, 1)
+			go func() {
+				step, err := s.CompactSearchIndex(ctx, compactedIndex)
+				if step.Ran {
+					err = errors.Join(err, errors.New("the step worked to its end"))
+				}
+				ended <- err
+			}()
+			first := fake.AwaitArmed(t, "the step's first look for a session that waits", 1)[0]
+			pid := awaitStepAsleep(t, s)
+			fake.Set(first)
+			second := first.Add(searchIndexStepLookInterval)
+			testwait.UntilBeforeAnswer(t, "the look after the one that found nobody", "the step", ended, func() (struct{}, bool) {
+				return struct{}{}, slices.Contains(fake.Armed(), second)
+			})
+			awaitAsleep(t, s, pid)
 
-	built := buildElsewhere(t, s, pid)
-	fake.Set(second)
-	if err := testwait.Receive(t, "the step to end", ended); !errors.Is(err, ErrSearchIndexStepGaveWay) || errors.Is(err, ErrSearchIndexStepCut) {
-		t.Errorf("the step that a build waited for answered %v, want %v", err, ErrSearchIndexStepGaveWay)
+			built := build(pid)
+			fake.Set(second)
+			if err := testwait.Receive(t, "the step to end", ended); !errors.Is(err, ErrSearchIndexStepGaveWay) || errors.Is(err, ErrSearchIndexStepCut) {
+				t.Errorf("the step that a build waited for answered %v, want %v", err, ErrSearchIndexStepGaveWay)
+			}
+			if err := testwait.Receive(t, "the build to end", built); err != nil {
+				t.Errorf("the build beside the step: %v", err)
+			}
+			if !cleanedUp(t, s) {
+				t.Error("the clean-up of the step did not get to its end")
+			}
+			awaitStepLeaseFree(t, s)
+		})
 	}
-	if err := testwait.Receive(t, "the build to end", built); err != nil {
-		t.Errorf("the build beside the step: %v", err)
-	}
-	if !cleanedUp(t, s) {
-		t.Error("the clean-up of the step did not get to its end")
-	}
-	awaitStepLeaseFree(t, s)
 }
 
 // startLongStep runs a step as a process that is gone leaves it: nobody looks for who waits for it.
@@ -600,7 +661,7 @@ func TestAStepThatHangsIsToldOfOnce(t *testing.T) {
 	look()
 	requireTold("after its process's next look", pid)
 
-	other := &Store{Pool: s.Pool, searchIndexStepTimeout: time.Hour}
+	other := &Store{Pool: s.Pool, storeSettings: storeSettings{searchIndexStepTimeout: time.Hour}}
 	lookOfAnother := func() {
 		t.Helper()
 		if ended, err := other.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {

@@ -143,6 +143,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 
 - **The Postgres channels.**
   The build before hears only Postgres, so this build also sends and hears each room change there, keeps the trigger `issues_open_notify`, and answers the questions that the build before asks on `dispatch_doc_query`.
+  Every login that can connect to the database can `LISTEN` to these channels.
+  So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
+  An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
   Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
 
 Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
