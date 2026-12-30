@@ -1040,7 +1040,6 @@ func TestAClientMintsOneTokenForConcurrentColdReadsOfAnInstallation(t *testing.T
 		default:
 			t.Error("a canceled waiter did not return while the shared mint was still in flight")
 		}
-		mints := fake.count("POST /app/installations/7/access_tokens")
 		fake.mu.Lock()
 		if fake.mintsArrived != nil {
 			close(fake.mintsArrived)
@@ -1051,7 +1050,7 @@ func TestAClientMintsOneTokenForConcurrentColdReadsOfAnInstallation(t *testing.T
 		if first.err != nil || second.err != nil {
 			t.Fatalf("both token reads must succeed: first %v, second %v", first.err, second.err)
 		}
-		if mints != 1 || first.token == "" || first.token != second.token {
+		if mints := fake.count("POST /app/installations/7/access_tokens"); mints != 1 || first.token == "" || first.token != second.token {
 			t.Fatalf("two concurrent cold reads reached GitHub with %d mints and received the same token: %t; want one mint and one shared token",
 				mints, first.token == second.token)
 		}

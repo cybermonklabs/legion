@@ -159,7 +159,7 @@ var lifeRows = []traceCase{
 			t.Fatalf("a repeated delivery after a recorded 409 sent %v", r.gh.sent()[sent:])
 		}
 	}},
-	{"reissue-retries-failed-only", func(t *testing.T, r *rig) {
+	{"replay-retries-failed-only", func(t *testing.T, r *rig) {
 		a := groupRun(3001, 7, 1, 3001, ago(10))
 		queued := groupRun(3002, 7, 3, 3002, ago(8))
 		queued.Status = "queued"
@@ -167,37 +167,34 @@ var lifeRows = []traceCase{
 		r.gh.add(a, queued, b)
 		r.gh.change(func(f *fakeGitHub) { f.cancels[queued.ID] = []int{http.StatusInternalServerError, http.StatusAccepted} })
 		w := r.worker("a", r.db.Pool)
-		id := r.record(startedOf("guid-b", b))
+		d := startedOf("guid-b", b)
+		id := r.record(d)
 		r.drain(w)
 		r.requirePosts(3001, 3002)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeFailed)
-		r.clock.Set(t0.Add(30 * time.Second))
-		sent := len(r.gh.sent())
-		if recorded := record(t, r.db.Pool, startedOf("guid-b", b), r.clock.Now()); recorded != cancel.EventUnchanged {
-			t.Fatalf("a repeat of a failed event's own issuance was %s, want unchanged: a replay of the stream is no retry", recorded)
+		if call := observed(t, r.db.Pool, queued.ID); call.State != cancel.CallAnswered || call.Status != http.StatusInternalServerError {
+			t.Fatalf("the initial force-cancel of run %d is %+v, want answered 500", queued.ID, call)
 		}
-		r.drain(w)
-		if len(r.gh.sent()) != sent {
-			t.Fatalf("a repeat of a failed event's own issuance sent %v", r.gh.sent()[sent:])
-		}
-		r.requireOutcome(id, "guid-b", cancel.OutcomeFailed)
-		reissued := startedOf("guid-b", b)
-		reissued.IssuedAt = t0.Add(29 * time.Second)
-		if recorded := record(t, r.db.Pool, reissued, r.clock.Now()); recorded != cancel.EventReopened {
-			t.Fatalf("a later issuance of a failed event was %s, want reopened", recorded)
+		replayedAt := t0.Add(6 * time.Minute)
+		r.clock.Set(replayedAt)
+		if recorded := record(t, r.db.Pool, d, replayedAt); recorded != cancel.EventReopened {
+			t.Fatalf("a repeat of the failed event's own issuance was %s, want reopened", recorded)
 		}
 		r.drain(w)
 		r.requirePosts(3001, 3002, 3002)
 		reread := 0
 		for _, req := range r.gh.sent() {
-			if (req.Kind == "list" || req.Kind == "run") && !req.At.Before(t0.Add(30*time.Second)) {
+			if (req.Kind == "list" || req.Kind == "run") && !req.At.Before(replayedAt) {
 				reread++
 			}
 		}
 		if reread == 0 {
-			t.Fatal("the later issuance tried the failed run again with no read of the runs as they stand")
+			t.Fatal("the replay tried the failed run again with no read of the runs as they stand")
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		if call := observed(t, r.db.Pool, queued.ID); !call.Accepted() || call.Status != http.StatusAccepted || !call.AttemptedAt.Equal(replayedAt) {
+			t.Fatalf("the retried force-cancel of run %d is %+v, want answered 202 for the attempt at %s", queued.ID, call, replayedAt)
+		}
 	}},
 	{"two-live-workers-one-event", func(t *testing.T, r *rig) {
 		// The started event of pull request 7's group, beside a group of it queued after the
@@ -659,8 +656,10 @@ var lifeRows = []traceCase{
 		r.gh.change(func(f *fakeGitHub) {
 			f.grant = map[string]string{"actions": "read", "contents": "read", "metadata": "read"}
 		})
-		id := r.record(startedOf("guid-b", b))
-		r.drain(r.worker("a", r.db.Pool))
+		d := startedOf("guid-b", b)
+		id := r.record(d)
+		w := r.worker("a", r.db.Pool)
+		r.drain(w)
 		r.requirePosts()
 		if mints := len(r.gh.of("mint")); mints != 1 {
 			t.Fatalf("%d mints, want the read token's alone", mints)
@@ -670,6 +669,16 @@ var lifeRows = []traceCase{
 		if lines := r.logs.Lines("lacks actions: write, so no run is force-cancelled"); !strings.Contains(lines, "guid-b") {
 			t.Fatalf("no line of the missing grant:\n%s", r.logs.String())
 		}
+		r.clock.Advance(time.Minute)
+		sent := len(r.gh.sent())
+		if recorded := record(t, r.db.Pool, d, r.clock.Now()); recorded != cancel.EventUnchanged {
+			t.Fatalf("a repeat of the handed-off event's own issuance was %s, want unchanged", recorded)
+		}
+		r.drain(w)
+		if len(r.gh.sent()) != sent {
+			t.Fatalf("a repeat of the handed-off event sent %v", r.gh.sent()[sent:])
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
 	}},
 	{"rate-hold-hands-to-ci", func(t *testing.T, r *rig) {
 		_, b := r.olderAndAsking(3801, 3802)

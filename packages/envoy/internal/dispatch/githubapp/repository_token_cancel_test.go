@@ -3,11 +3,15 @@ package githubapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -167,6 +171,102 @@ func TestAnotherCallersRefusedPermitDoesNotFailAPermittedRepositoryToken(t *test
 		}
 		if lookups := len(transport.held); lookups != 1 {
 			t.Fatalf("the transport saw %d installation lookups, want the permitted caller's one", lookups)
+		}
+	})
+}
+
+func TestAFailedColdMintDoesNotFailAnotherRepositorysToken(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			lookupA = "GET /repos/acme/web/installation"
+			lookupB = "GET /repos/acme/docs/installation"
+			mint    = "POST /app/installations/7/access_tokens"
+			token   = "ghs_mint_retry"
+		)
+		var mu sync.Mutex
+		var requests []string
+		mints := 0
+		reply := make(chan struct{})
+		release := sync.OnceFunc(func() { close(reply) })
+		defer release()
+		transport := restTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				defer r.Body.Close()
+			}
+			request := r.Method + " " + r.URL.Path
+			mu.Lock()
+			requests = append(requests, request)
+			if request == mint {
+				mints++
+			}
+			firstMint := request == mint && mints == 1
+			mu.Unlock()
+
+			w := httptest.NewRecorder()
+			switch request {
+			case lookupA, lookupB, "GET /app/installations/7":
+				fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read"}}`)
+			case mint:
+				<-reply
+				if firstMint {
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"message":"Internal Server Error"}`)
+				} else {
+					w.WriteHeader(http.StatusCreated)
+					fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":"read"}}`,
+						token, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+				}
+			default:
+				t.Errorf("unexpected GitHub request %s", request)
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return w.Result(), nil
+		})
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.mint", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: transport}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := t.Context()
+		for _, repo := range []string{"web", "docs"} {
+			if id, err := client.installationID(ctx, "acme", repo); err != nil || id != 7 {
+				t.Fatalf("warm acme/%s installation = (%d, %v), want installation 7", repo, id, err)
+			}
+		}
+		type answer struct {
+			token string
+			err   error
+		}
+		readToken := func(repo string) <-chan answer {
+			result := make(chan answer, 1)
+			go func() {
+				got, err := client.RepositoryToken(ctx, "acme", repo)
+				result <- answer{got, err}
+			}()
+			return result
+		}
+		a := readToken("web")
+		synctest.Wait()
+		if want := []string{lookupA, lookupB, mint}; !slices.Equal(requests, want) {
+			t.Fatalf("requests before acme/docs joins = %v, want %v", requests, want)
+		}
+		b := readToken("docs")
+		synctest.Wait()
+		release()
+
+		if got := <-a; got.token != "" || got.err == nil || !strings.Contains(got.err.Error(), "status 500") {
+			t.Errorf("leader acme/web = (%q, %v), want its HTTP 500 and no token", got.token, got.err)
+		}
+		if got := <-b; got.token != token || got.err != nil {
+			t.Errorf("joined acme/docs = (%q, %v), want the successful second mint", got.token, got.err)
+		}
+		if got, err := client.RepositoryToken(ctx, "acme", "docs"); got != token || err != nil {
+			t.Errorf("next acme/docs token = (%q, %v), want the cached token", got, err)
+		}
+		if want := []string{lookupA, lookupB, mint, mint}; !slices.Equal(requests, want) {
+			t.Errorf("GitHub requests = %v, want %v (two mints and no lookups after warming)", requests, want)
 		}
 	})
 }

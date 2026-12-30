@@ -11,15 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// A repeat of a delivery adds no event, and leaves a decided event as it stands when it carries
-// the issuance the event holds or an earlier one: a replay of the stream from a position before
-// the event (a take-over's, or JetStream's redelivery of the same stored message) carries the
-// same issued_at, and is no retry. Only a later issuance of the same delivery reopens a failed or
-// handed-off event; a cancelled or kept one stays as it is whatever its repeat carries.
-// Mutants: a reopen on any repeat (the failed and the handed-off event reopened by their own
-// issuance); a reopen on an issuance that is not later (the handed-off event reopened by the
-// earlier one).
-func TestARepeatedDeliveryAddsNoEventAndOnlyALaterIssuanceReopensAFailedOrHandedOffOne(t *testing.T) {
+func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
@@ -65,21 +57,36 @@ func TestARepeatedDeliveryAddsNoEventAndOnlyALaterIssuanceReopensAFailedOrHanded
 	if err := cancel.Decide(ctx, pool, failed.ID, failed.Owner, at(11), cancel.OutcomeFailed); err != nil {
 		t.Fatal(err)
 	}
-	if got := record(t, pool, d, at(20)); got != cancel.EventUnchanged {
-		t.Fatalf("a repeat of the failed event's own issuance = %s, want unchanged: a replay of the stream is no retry", got)
+	stale := d
+	stale.IssuedAt = d.IssuedAt.Add(-time.Second)
+	if got := record(t, pool, stale, at(15)); got != cancel.EventUnchanged {
+		t.Fatalf("an older issuance of the failed event = %s, want unchanged", got)
 	}
 	if outcome := decision(t, pool, recorded.ID); outcome != string(cancel.OutcomeFailed) {
-		t.Fatalf("the failed event after a repeat of its own issuance is %q, want still failed", outcome)
+		t.Fatalf("the failed event after an older issuance is %q, want still failed", outcome)
 	}
 	marker("guid-marker-failed")
 	notices = append(notices, notified())
+	if got := record(t, pool, d, at(16)); got != cancel.EventReopened {
+		t.Fatalf("a repeat of the failed event's own issuance = %s, want reopened", got)
+	}
+	notices = append(notices, notified())
+	reopened := want
+	reopened.ReceivedAt, reopened.NextDueAt = at(16), at(16)
+	if again := due(t, pool, at(16)); !reflect.DeepEqual(again, []cancel.Event{reopened}) {
+		t.Fatalf("the failed event replayed at the same issuance = %+v, want it open, due at its new receipt, with no reads: %+v", again, reopened)
+	}
+	retried := claim(t, pool, at(17))
+	if err := cancel.Decide(ctx, pool, retried.ID, retried.Owner, at(18), cancel.OutcomeFailed); err != nil {
+		t.Fatal(err)
+	}
+
 	reissued := d
 	reissued.IssuedAt = at(19)
 	if got := record(t, pool, reissued, at(20)); got != cancel.EventReopened {
 		t.Fatalf("a later issuance of the failed event = %s, want reopened", got)
 	}
 	notices = append(notices, notified())
-	reopened := want
 	reopened.IssuedAt, reopened.ReceivedAt, reopened.NextDueAt = at(19), at(20), at(20)
 	if again := due(t, pool, at(20)); !reflect.DeepEqual(again, []cancel.Event{reopened}) {
 		t.Fatalf("the failed event issued again = %+v, want it open, due at its receipt, with no reads: %+v", again, reopened)
@@ -109,9 +116,12 @@ func TestARepeatedDeliveryAddsNoEventAndOnlyALaterIssuanceReopensAFailedOrHanded
 	if err := cancel.Decide(ctx, pool, cancelled.ID, cancelled.Owner, at(32), cancel.OutcomeCancelled); err != nil {
 		t.Fatal(err)
 	}
-	reissued.IssuedAt = at(39)
-	if got := record(t, pool, reissued, at(40)); got != cancel.EventUnchanged {
-		t.Fatalf("a later issuance of the cancelled event = %s, want unchanged", got)
+	later := reissued
+	later.IssuedAt = at(39)
+	for _, repeat := range []cancel.Delivery{reissued, later} {
+		if got := record(t, pool, repeat, at(40)); got != cancel.EventUnchanged {
+			t.Fatalf("a repeat issued at %s of the cancelled event issued at %s = %s, want unchanged", repeat.IssuedAt, reissued.IssuedAt, got)
+		}
 	}
 	if outcome := decision(t, pool, recorded.ID); outcome != string(cancel.OutcomeCancelled) {
 		t.Fatalf("the cancelled event delivered again is %q, want still cancelled", outcome)
@@ -142,7 +152,7 @@ func TestARepeatedDeliveryAddsNoEventAndOnlyALaterIssuanceReopensAFailedOrHanded
 	marker("guid-marker-2")
 	notices = append(notices, notified())
 
-	wantNotices := []string{testRepo, "acme/gadgets", "acme/gadgets", testRepo, "acme/gadgets", testRepo, testRepo, testRepo, "acme/gadgets"}
+	wantNotices := []string{testRepo, "acme/gadgets", "acme/gadgets", testRepo, testRepo, "acme/gadgets", testRepo, testRepo, testRepo, "acme/gadgets"}
 	if !slices.Equal(notices, wantNotices) {
 		t.Fatalf("the notifications = %q, want %q: one for each insert and reopen, none for a delivery left as it stands", notices, wantNotices)
 	}
