@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -433,21 +434,112 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 			return now, now.paths == 3 && now.holds == 4
 		})
 	})
-	t.Run("no-hub", func(t *testing.T) {
-		t.Parallel()
-		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-		withoutAHub := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
-		startBroker(t, brokerOptions{Binary: s.binary, Env: withoutAHub})
-		watch := connectTo(t, s.databaseURL)
-		testwait.Until(t, "the copy to delete old paths, which it begins after it has opened its pools", func() (opened, bool) {
-			now := count(t, watch)
-			return now, now.paths > 0
+	for name, settings := range map[string][]string{
+		"no-hub":                         nil,
+		"no-hub-with-the-paths-settings": {offersNative, "BROKER_NATS_NATIVE_SESSIONS=ses_named", "BROKER_NATS_NEW_SESSION_PATH=legacy", namesPrograms},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			s.startWithoutAHub(t, settings...)
+			watch := connectTo(t, s.databaseURL)
+			testwait.Until(t, "the copy to delete old paths, which it begins after it has opened its pools", func() (opened, bool) {
+				now := count(t, watch)
+				return now, now.paths > 0
+			})
+			testwait.Pause(time.Second)
+			if now := count(t, watch); now.paths > 1 || now.holds > 0 {
+				t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the one that deletes old paths", now.paths, now.holds)
+			}
 		})
-		testwait.Pause(time.Second)
-		if now := count(t, watch); now.paths > 1 || now.holds > 0 {
-			t.Errorf("a copy that serves no hub keeps %d connections for paths and %d for the hold, want at most the one that deletes old paths", now.paths, now.holds)
+	}
+}
+
+const namesPrograms = "BROKER_NATS_NATIVE_INSTALL=" + pathInstall
+
+func (s *pathStand) envWithoutAHub(settings ...string) []string {
+	env := slices.DeleteFunc(slices.Clone(s.env), func(setting string) bool { return strings.HasPrefix(setting, "BROKER_NATS_") })
+	return append(env, settings...)
+}
+
+func (s *pathStand) startWithoutAHub(t *testing.T, settings ...string) *brokerProcess {
+	t.Helper()
+	return startBroker(t, brokerOptions{Binary: s.binary, Env: s.envWithoutAHub(settings...)})
+}
+
+func TestACopyWithoutAHubTellsTheSamePathsAsACopyWithOne(t *testing.T) {
+	t.Parallel()
+	loginURL := storetest.DatabaseURL(t)
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	ownTables := config.NATSLoginDatabaseVariable + "=" + loginURL
+	s.start(t, []string{offersNative, startsOnNative, ownTables})
+	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
+	var onNative pathSession
+	var unoffered *brokerProcess
+	for _, row := range []struct {
+		name, want string
+		settings   []string
+	}{
+		{"offered-to-new-sessions", "native", []string{offersNative, startsOnNative, namesPrograms}},
+		{"offered", "legacy", []string{offersNative, namesPrograms}},
+		{"not-offered", "legacy", []string{namesPrograms}},
+	} {
+		alone := s.startWithoutAHub(t, append(row.settings, ownTables)...)
+		p := s.session(t, "ses_"+row.name)
+		p.admittedOn(t, alone, row.want).Close()
+		if stored := s.stored(t, p.name); stored != row.want {
+			t.Errorf("%s: the hub stored the path %s for a session that was told %s", row.name, stored, row.want)
 		}
-	})
+		if row.want == "native" {
+			onNative = p
+		}
+		unoffered = alone
+	}
+
+	token, told, problem := onNative.tokenFor(t, unoffered, with(onNative.form(t), oauthwire.FormPaths, "legacy"))
+	if told != "native" || problem != "program_too_old" {
+		t.Errorf("a program that runs legacy alone is told the path %q and the problem %q of its session on native, want native and program_too_old", told, problem)
+	}
+	if got, want := s.storedPathOf(t, unoffered, token), (storedPathAnswer{"native", "program_too_old", pathInstall}); got != want {
+		t.Errorf("the listener asks for the stored path and is answered %+v, want %+v", got, want)
+	}
+	if noted := countRows(t, login, `select count(*) from session_paths where session = $1 and programs = '{legacy}'`, onNative.name); noted != 1 {
+		t.Errorf("the login's database holds %d rows with what the program said that it can run, want 1", noted)
+	}
+	if got := rowsOf(t, broker, "session_paths"); got != 0 {
+		t.Errorf("the auth service's own database holds %d paths, want none", got)
+	}
+}
+
+func TestDuringARestoreACopyWithoutAHubTellsNoPath(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	ownTables := config.NATSLoginDatabaseVariable + "=" + storetest.DatabaseURL(t)
+	s.start(t, []string{restores, ownTables})
+	p := s.session(t, "ses_on_native")
+	if status, answer := s.ask(t, p.name, pathAsked{From: "any", To: "native"}); status != http.StatusOK || answer["path"] != "native" {
+		t.Fatalf("the path that the operator sets = %d %v, want 200 with native", status, answer)
+	}
+	for name, copied := range map[string]*brokerProcess{"with a hub": s.brokers[0], "without a hub": s.startWithoutAHub(t, restores, ownTables)} {
+		token, told, problem := p.token(t, copied)
+		if told != "" || problem != "try_again" {
+			t.Errorf("a copy %s gives a token with the path %q and the problem %q, want none and try_again", name, told, problem)
+		}
+		if got, want := s.storedPathOf(t, copied, token), (storedPathAnswer{path: "unknown", problem: "try_again"}); got != want {
+			t.Errorf("a copy %s answers the listener %+v, want %+v", name, got, want)
+		}
+		p.releasedToken(t, copied)
+	}
+}
+
+func TestACopyWithoutAHubRefusesPathsSettingsThatDoNotGoTogether(t *testing.T) {
+	t.Parallel()
+	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+	exit, out := startRefusedBroker(t, s.binary, s.envWithoutAHub(offersNative))
+	refusals := recordsWith(out, "broker: fatal", nil)
+	if exit == 0 || len(refusals) != 1 || !strings.Contains(fmt.Sprint(refusals[0]["error"]), "BROKER_NATS_NATIVE_INSTALL") {
+		t.Errorf("native offered without the programs that can run it: the start exited %d with %v, want a refusal that names the missing setting", exit, refusals)
+	}
 }
 
 func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {
