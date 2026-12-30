@@ -936,6 +936,9 @@ pub struct ToPut {
     pub name: String,
     /// Its place.
     pub at: PathBuf,
+    /// The file in the store that holds what would be put there, where that is one file, which the plug-in may read and not
+    /// change.
+    pub file: Option<PathBuf>,
 }
 
 /// What the plug-in says of an output that the run would put back ([`crate::plugin::Plugin::before_put`]).

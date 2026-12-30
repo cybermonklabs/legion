@@ -14,7 +14,7 @@ use incremental::engine::Engine;
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
-    Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
+    Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced, Use, Why,
 };
 use incremental::plugin::{Event, Plugin, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
@@ -135,6 +135,8 @@ struct Inside {
     hears_ends: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
     foresees: bool,
+    /// Whether the host says of each output that a run would put back whether it is put back ([`Plugin::before_put`]).
+    asks_before_put: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -388,6 +390,31 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Vec<PutAnswer>> {
+        if !self.asks_before_put {
+            return Ok(vec![PutAnswer::Put; puts.len()]);
+        }
+        let _span = Span::new(Class::Plugin);
+        let outputs: Vec<(&str, &std::ffi::OsStr, Option<&std::ffi::OsStr>)> = puts
+            .iter()
+            .map(|put| {
+                (
+                    put.name.as_str(),
+                    put.at.as_os_str(),
+                    put.file.as_deref().map(Path::as_os_str),
+                )
+            })
+            .collect();
+        Python::attach(|py| {
+            let answers = self
+                .host
+                .bind(py)
+                .call_method1("before_put", (unit, outputs))?;
+            PyResult::Ok(depythonize::<Vec<PutAnswer>>(&answers)?)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -483,6 +510,8 @@ fn whole(
     let hears_ends =
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
+    let asks_before_put =
+        Python::attach(|py| host.bind(py).hasattr("before_put")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
@@ -549,6 +578,7 @@ fn whole(
         claims,
         hears_ends,
         foresees,
+        asks_before_put,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
@@ -604,6 +634,14 @@ fn whole(
 /// the place of the output, or the empty path where the output is a file. Then `file` is one with its content, which the host
 /// may read and not change, and else `None`. It comes before the host is asked anything of a unit behind that one, so that a
 /// host that lists a directory for an answer lists it as the run finds it.
+///
+/// A host that has the method `before_put` says of the outputs of a unit that the run would put back whether it does,
+/// before anything of the unit is written, in a call that runs and in one that runs nothing alike: `host.before_put(unit,
+/// outputs)`, with each output as `(name, path, file)`, where `file` is the store's file of what would be put there where
+/// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, `{"refuse": words}`, where nothing of
+/// the unit is put back and it fails with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what
+/// stands there stays as it is and the unit is kept, and the note is said once as a warning of the logger `incremental`.
+/// It is asked only where an output is not in its place.
 ///
 /// `checkouts` names the directories of the host's own cache. A symbolic link into one of them where an output is, which the
 /// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose

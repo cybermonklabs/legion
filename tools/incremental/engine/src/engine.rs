@@ -7,7 +7,7 @@ use crate::load;
 use crate::makers::Makers;
 use crate::message::{
     Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Part,
-    Question, Ran, Unit, Unplaced, Use, Verdict, Why,
+    PutAnswer, Question, Ran, ToPut, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program, WithoutRun};
@@ -131,6 +131,14 @@ pub struct Engine<'a> {
     out: BTreeMap<String, u64>,
     /// The outputs that were put back in their places as the result of a unit was given out ([`Engine::restored`]).
     restored: BTreeMap<String, BTreeSet<String>>,
+    /// The outputs of each unit that the plug-in left as they are where they would have been put back, the last time the
+    /// engine looked at what it puts back of that unit ([`PutAnswer::Leave`]).
+    left: HashMap<String, BTreeSet<String>>,
+    /// The notes of the plug-in for what it left, each said once.
+    left_told: BTreeSet<String>,
+    /// The units whose result was given out last with nothing put back, as the plug-in left each output that was not in its
+    /// place ([`Engine::is_kept_as_is`]).
+    as_is: BTreeSet<String>,
     open: HashMap<u64, Vec<String>>,
     next: u64,
     facts: Vec<Told>,
@@ -484,6 +492,9 @@ impl<'a> Engine<'a> {
             forces_all: false,
             out: BTreeMap::new(),
             restored: BTreeMap::new(),
+            left: HashMap::new(),
+            left_told: BTreeSet::new(),
+            as_is: BTreeSet::new(),
             open: HashMap::new(),
             next: 0,
             facts: Vec::new(),
@@ -2188,6 +2199,7 @@ impl<'a> Engine<'a> {
     pub fn settle(&mut self, unit: &str) {
         if let Some((_, outputs)) = self.held.get(unit).and_then(|held| held.kept.clone()) {
             let ats = self.ats_of(&outputs);
+            let outputs = self.without_left(unit, outputs);
             self.settle_with(unit, outputs, &ats);
         }
     }
@@ -2336,15 +2348,20 @@ impl<'a> Engine<'a> {
     /// Where the content of an output can't be read for another reason than that it is not there, nobody can tell what would
     /// be put over it. So nothing is, and the unit fails, or it runs where the plug-in says that a run replaces it
     /// ([`Plugin::replaces_unread`]).
+    ///
+    /// The plug-in says of the outputs that would be put back whether they are ([`Plugin::before_put`]), once, before the
+    /// system is asked whether they can be: one that it refuses puts nothing of the unit back, and one that it leaves is
+    /// not put back, with its note said once ([`Engine::is_kept_as_is`]).
     fn placing(
-        &self,
+        &mut self,
         unit: &str,
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
         writable: &mut BTreeSet<PathBuf>,
-    ) -> Placing {
+    ) -> Result<Placing> {
+        self.left.remove(unit);
         if let Some(why) = self.other_maker(unit, outputs, ats) {
-            return Placing::Runs(Why::Excluded(why));
+            return Ok(Placing::Runs(Why::Excluded(why)));
         }
         let mut gone = Vec::new();
         for (name, kept) in outputs {
@@ -2354,24 +2371,59 @@ impl<'a> Engine<'a> {
                 Ok(false) => gone.push((name, path, content)),
                 Err(unread) => {
                     let unplaced = Unplaced::read(name, &unread.path, &unread.error);
-                    return match self.plugin.as_deref().is_some_and(Plugin::replaces_unread) {
+                    return Ok(match self.plugin.as_deref().is_some_and(Plugin::replaces_unread) {
                         true => Placing::Runs(Why::Excluded(unplaced.to_string())),
                         false => Placing::Unplaced(unplaced),
-                    };
+                    });
                 }
             }
         }
         let places = self.world.places();
-        let mut puts = Vec::with_capacity(gone.len());
+        let mut found = Vec::with_capacity(gone.len());
         for (name, path, content) in gone {
             if let Some(why) = self.link_in_place(name, path, content) {
-                return Placing::Runs(Why::Excluded(why));
+                return Ok(Placing::Runs(Why::Excluded(why)));
             }
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
-                return Placing::Runs(Why::OutputLost(name.clone()));
+                return Ok(Placing::Runs(Why::OutputLost(name.clone())));
             };
             if !self.store.has_object(content) {
-                return Placing::Runs(Why::OutputLost(name.clone()));
+                return Ok(Placing::Runs(Why::OutputLost(name.clone())));
+            }
+            found.push((name, path, content, at));
+        }
+        let answers = match self.plugin.as_deref_mut() {
+            Some(plugin) if !found.is_empty() => {
+                let to_put = |(name, _, content, at): &(&String, &Below, &String, PathBuf)| ToPut {
+                    name: (*name).clone(),
+                    at: at.clone(),
+                    file: self.store.file_of(content),
+                };
+                let asked: Vec<ToPut> = found.iter().map(to_put).collect();
+                let answers = plugin.before_put(unit, &asked)?;
+                if answers.len() != asked.len() {
+                    let (said, of) = (answers.len(), asked.len());
+                    return Err(Error::new(format!("the plug-in said {said} answers for {of} outputs of {unit}")));
+                }
+                answers
+            }
+            _ => vec![PutAnswer::Put; found.len()],
+        };
+        let refused = found.iter().zip(&answers).find_map(|((name, _, _, at), answer)| match answer {
+            PutAnswer::Refuse(words) => Some(Unplaced::refused(name, at, words)),
+            _ => None,
+        });
+        if let Some(refused) = refused {
+            return Ok(Placing::Unplaced(refused));
+        }
+        let mut puts = Vec::with_capacity(found.len());
+        for ((name, path, content, at), answer) in found.into_iter().zip(answers) {
+            if let PutAnswer::Leave(note) = answer {
+                if self.left_told.insert(note.clone()) {
+                    crate::aside::tell(&note);
+                }
+                self.left.entry(unit.to_owned()).or_default().insert(name.clone());
+                continue;
             }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
             let dir_goes = is_tree || self.dir_is_its_own(unit, name, path, &at);
@@ -2380,10 +2432,23 @@ impl<'a> Engine<'a> {
                     writable.extend(chmod.clone());
                     puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes });
                 }
-                Err((path, error)) => return Placing::Unplaced(Unplaced::put(name, &path, &error)),
+                Err((path, error)) => return Ok(Placing::Unplaced(Unplaced::put(name, &path, &error))),
             }
         }
-        Placing::Puts(puts)
+        if puts.is_empty() && self.left.contains_key(unit) {
+            return Ok(Placing::Keeps);
+        }
+        Ok(Placing::Puts(puts))
+    }
+
+    /// The outputs of a unit as they are once it is given out or foreseen: without those that the plug-in left as they are
+    /// ([`PutAnswer::Leave`]). Nothing that is noted of the unit says that such a one is in its place, so the next look
+    /// finds it not there and asks again.
+    fn without_left(&self, unit: &str, mut outputs: BTreeMap<String, Kept>) -> BTreeMap<String, Kept> {
+        if let Some(left) = self.left.get(unit) {
+            outputs.retain(|name, _| !left.contains(name));
+        }
+        outputs
     }
 
     /// What the run does with the result of a unit that [`Engine::hold`] said to restore, as a status foresees it. Nothing
@@ -2391,9 +2456,11 @@ impl<'a> Engine<'a> {
     /// back is what the run finds once it is back, and the plug-in is told what that is ([`Plugin::foresees`]).
     pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
-        let puts = match self.placing(unit, outputs, &self.ats_of(outputs), &mut writable) {
+        let ats = self.ats_of(outputs);
+        let puts = match self.placing(unit, outputs, &ats, &mut writable)? {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
             Placing::Unplaced(unplaced) => return Ok(Foresight::Unplaced(unplaced)),
+            Placing::Keeps => return Ok(Foresight::Keeps),
             Placing::Puts(puts) => puts,
         };
         // The run puts it back only where the store has it all, and runs the unit where not.
@@ -2559,13 +2626,17 @@ impl<'a> Engine<'a> {
             }
             let (outputs, began) = (outputs.clone(), Instant::now());
             let mut ats = self.ats_of(&outputs);
+            self.as_is.remove(*unit);
             let placed = match self.place(unit, &outputs, &ats)? {
                 Ok(names) => {
                     if !names.is_empty() {
                         back.entry(*unit).or_default().extend(names);
                         // What was put there can lead elsewhere than what was there before.
                         ats = self.ats_of(&outputs);
+                    } else if self.left.contains_key(*unit) {
+                        self.as_is.insert((*unit).to_owned());
                     }
+                    let outputs = self.without_left(unit, outputs);
                     let was = self.settle_with(unit, outputs, &ats);
                     before.entry(*unit).or_insert(was);
                     Ok(None)
@@ -2626,9 +2697,10 @@ impl<'a> Engine<'a> {
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
     ) -> Result<std::result::Result<Vec<String>, Placed>> {
-        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new()) {
+        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new())? {
             Placing::Runs(why) => return Ok(Err(Ok(Some(why)))),
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
+            Placing::Keeps => return Ok(Ok(Vec::new())),
             Placing::Puts(puts) => puts,
         };
         if !puts.is_empty() {
@@ -2745,6 +2817,12 @@ impl<'a> Engine<'a> {
     /// that writes files of its own beside a result can tell whether only those came back.
     pub fn restored(&self, unit: &str) -> Vec<String> {
         self.restored.get(unit).into_iter().flatten().cloned().collect()
+    }
+
+    /// Whether the result of this unit was given out last with nothing put back, as the plug-in left as it is each output
+    /// that was not in its place ([`PutAnswer::Leave`]): the unit is kept, as one whose outputs are all there.
+    pub fn is_kept_as_is(&self, unit: &str) -> bool {
+        self.as_is.contains(unit)
     }
 
     /// Asks the plug-in to run these units. Gives the number of the request.
