@@ -212,33 +212,15 @@ func (r *markBoot) handOver(key string, priority *liveDispatchPriority) {
 func (r *markBoot) waitRecorded(key string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the state records "+key, func() bool {
-		state, read := r.readState()
+		state, read := r.d.readState()
 		_, recorded := state.Issues[key]
 		return read && recorded
 	})
 }
 
-const stateChangedWhileReading = `{"error":"state changed while reading"}`
-
-func (r *markBoot) readState() (api.State, bool) {
-	r.t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
-		return api.State{}, false
-	}
-	if status != http.StatusOK {
-		r.t.Fatalf("GET the state = %d; body %s", status, body)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state, true
-}
-
 func (r *markBoot) state() api.State {
 	r.t.Helper()
-	return testwait.Until(r.t, "a read of the state that no change cut short", r.readState)
+	return testwait.Until(r.t, "a read of the state that no change cut short", r.d.readState)
 }
 
 func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
@@ -273,7 +255,7 @@ func (r *markBoot) pinnedWrites(what, key string, since time.Time) int {
 func (r *markBoot) requireResolved(key, own, resolved string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("the state gives %s own %s and resolved %s", key, own, resolved), func() bool {
-		state, read := r.readState()
+		state, read := r.d.readState()
 		issue := state.Issues[key]
 		return read && priorityText(issue.Priority) == own && priorityText(issue.ResolvedPriority) == resolved
 	})
@@ -467,7 +449,7 @@ func TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority(t *testing.T) 
 		return len(r.board.idReadsOf(id)) > reads
 	})
 	testwait.Holds(liveSettle, testwait.Poll, func() bool {
-		state, read := r.readState()
+		state, read := r.d.readState()
 		return read && priorityText(state.Issues[running].Priority) != "P2"
 	})
 	if issue := r.state().Issues[running]; priorityText(issue.Priority) != "P2" || priorityText(issue.ResolvedPriority) != "P2" {

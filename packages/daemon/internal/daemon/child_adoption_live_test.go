@@ -230,7 +230,7 @@ func (r *childAdoptionLive) inTree(key, tree string) record.Issue {
 
 func (r *childAdoptionLive) state() api.State {
 	r.t.Helper()
-	return r.d.state()
+	return testwait.Until(r.t, "a read of the state that no change cut short", r.d.readState)
 }
 
 func (r *childAdoptionLive) waiting(key string) bool {
@@ -253,7 +253,11 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 		}
 	}()
 	testwait.Eventually(r.t, what, func() bool {
-		last = r.state()
+		state, read := r.d.readState()
+		if !read {
+			return false
+		}
+		last = state
 		issue, ok := last.Issues[key]
 		return ok && want(issue)
 	})

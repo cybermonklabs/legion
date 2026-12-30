@@ -1553,9 +1553,23 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
+const stateChangedWhileReading = `{"error":"state changed while reading"}`
+
 func (d *daemon) state() api.State {
 	d.t.Helper()
+	state, read := d.readState()
+	if !read {
+		d.t.Fatalf("GET the state = %d; body %s", http.StatusServiceUnavailable, stateChangedWhileReading)
+	}
+	return state
+}
+
+func (d *daemon) readState() (api.State, bool) {
+	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+		return api.State{}, false
+	}
 	if status != http.StatusOK {
 		d.t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -1563,7 +1577,7 @@ func (d *daemon) state() api.State {
 	if err := json.Unmarshal(body, &state); err != nil {
 		d.t.Fatalf("decode the state %s: %v", body, err)
 	}
-	return state
+	return state, true
 }
 
 func (d *daemon) claims() []api.OperatorClaim {
