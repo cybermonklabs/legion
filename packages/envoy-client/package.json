@@ -337,6 +337,10 @@
       "types": "./test/fake-dispatch.ts",
       "bun": "./test/fake-dispatch.ts"
     },
+    "./test/harness-invariants": {
+      "types": "./test/harness-invariants.ts",
+      "bun": "./test/harness-invariants.ts"
+    },
     "./test/harness-scheduler": {
       "types": "./test/harness-scheduler.ts",
       "bun": "./test/harness-scheduler.ts"
