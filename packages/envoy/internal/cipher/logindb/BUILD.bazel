@@ -9,6 +9,7 @@ go_library(
         "dead_other.go",
         "later_migrations.go",
         "logindb.go",
+        "rows.go",
         "test_time.go",
         "turn.go",
         "tx.go",
