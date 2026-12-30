@@ -210,6 +210,15 @@ describe("rule 2: once a page has come and no read is out, the pause of a useles
     answerTo(rig, middle, { result: page([], 1n, { more: true }) });
     expect(rig.calls("mail")).toHaveLength(sent + 1);
   });
+
+  test("so the next read goes when the wait is over that a page without a place names", () => {
+    const { rig, older, middle, sent } = paused();
+    const waits = { result: page([], 0n, { through: new Map(), retry_after_ms: 1_000 }) };
+    answerTo(rig, older, waits);
+    answerTo(rig, middle, waits);
+    expect(rig.advance(15_999).calls("mail")).toHaveLength(sent);
+    expect(rig.advance(16_000).calls("mail")).toHaveLength(sent + 1);
+  });
 });
 
 test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => {

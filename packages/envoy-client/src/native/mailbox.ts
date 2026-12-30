@@ -37,6 +37,7 @@ export interface Mailbox {
   readonly readsFrom: number;
   /** The last read that is over: a page has settled it, its mailbox was left, or the list was lost. A read that only the host's put-off has made late is asked again, so it is none. */
   readonly endedFrom: number;
+  readonly pagedFrom: number;
   readonly store?: string;
   readonly storeFrom: number;
   readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
@@ -110,6 +111,7 @@ export function newMailbox(session: string): Mailbox {
     tries: new Map(),
     readsFrom: 0,
     endedFrom: 0,
+    pagedFrom: 0,
     storeFrom: 0,
     pages: 0,
     leftStores: new Map(),
@@ -485,7 +487,7 @@ export function takePage(
   if (through === undefined) {
     return {
       kind: "page",
-      state: { ...current, ...endReads(state), hasMore },
+      state: { ...current, ...endReads(state), pagedFrom: state.reads, hasMore },
       gaps: newGaps(current, page),
       copies: [],
     };
@@ -515,6 +517,7 @@ export function takePage(
     ...reading,
     ...unanswered(otherStores, page.mailbox_id, after.moment),
     ...endReads(state),
+    pagedFrom: state.reads,
     number,
     reading: "stands",
     reach: number.seq >= reach ? 0n : reach,
