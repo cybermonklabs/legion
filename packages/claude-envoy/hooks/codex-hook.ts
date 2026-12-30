@@ -19,7 +19,6 @@ import {
   codexProcessId,
   codexSessionRecordFile,
   markSessionEnded,
-  markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
   readCodexSessionRecord,
   recordOfProcess,
@@ -105,11 +104,9 @@ async function sessionEnd(raw: unknown): Promise<void> {
     )
     return
   }
-  for (const { file, shared, record } of records) {
+  for (const { shared, record } of records) {
     if (!recordOfProcess(record, started)) continue
-    if (shared) {
-      if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
-    } else await markSessionEnded(pluginData, pid, input.session_id)
+    if (!shared) await markSessionEnded(pluginData, pid, input.session_id)
   }
 }
 
