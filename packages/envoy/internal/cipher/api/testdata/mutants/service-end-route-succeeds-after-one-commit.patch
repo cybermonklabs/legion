@@ -1,0 +1,15 @@
+# service-end-route-succeeds-after-one-commit: the end route answers 200 once the broker's half is stored.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-refuses-the-write
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -254,7 +254,7 @@
+ 	ctx := context.WithoutCancel(r.Context())
+ 	met, atBroker := s.endAtTheBroker(ctx, end)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+-	if atBroker != nil || atLogin != nil {
++	if atBroker != nil {
+ 		var meets *natsEndMeets
+ 		if atBroker == nil {
+ 			meets = new(meetsOf(met))
