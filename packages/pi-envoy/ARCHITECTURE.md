@@ -256,7 +256,9 @@ claude-envoy is the same design for Claude Code.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh` packs the Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and the skills of `skills/` it ships (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+`scripts/pi-plugin-prepack.sh` packs the Oh My Pi plugins: for this one, the entry, the form reader and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and the skills of `skills/` it ships (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+The form reader, `dist/ask-form-question.js`, holds the HTML parser that reads an `ask` form's question; `src/omp-tool-kinds.ts` loads it with `require` of a path built at run time at the first `ask` call it shows, so a start does not load the parser and Oh My Pi's extension loader, which parses every file the entry names by a literal specifier, does not parse it.
+`src/omp-tool-kinds.ts` declares the reader's type itself rather than import it, since in a checkout the loader also parses a file that a type-only import names.
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
 A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
 
