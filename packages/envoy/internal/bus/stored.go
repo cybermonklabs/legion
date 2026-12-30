@@ -557,7 +557,7 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		if answer.err != nil {
 			return nil, answer.err
 		}
-		message, err := decodeStoredMessage[T](answer.reply)
+		message, err := readStoredMessage[T](Stream, answer.reply.Data)
 		eventline.APIError("readStoredAt", "STREAM.MSG.GET", err)
 		return message, err
 	}
@@ -713,11 +713,12 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 const KeptRoleClaimWindow = 60 * time.Second
 
 type KeptRoleCursor struct {
-	Kept               uint64 `json:"kept"`
-	Claiming           uint64 `json:"claiming"`
-	DeadLetter         string `json:"dead_letter,omitempty"`
-	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
-	EndID              string `json:"end_id,omitempty"`
+	Kept               uint64         `json:"kept"`
+	Claiming           uint64         `json:"claiming"`
+	DeadLetter         string         `json:"dead_letter,omitempty"`
+	ForwardUnconfirmed uint64         `json:"forward_unconfirmed,omitempty"`
+	EndID              string         `json:"end_id,omitempty"`
+	Notice             NoticeIdentity `json:"notice,omitzero"`
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
@@ -797,24 +798,24 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any, ag
 	if err != nil {
 		return nil, err
 	}
-	message, err := decodeStoredMessage[T](reply)
+	message, err := readStoredMessage[T](Stream, reply.Data)
 	eventline.APIError("requestStoredMessage", "STREAM.MSG.GET", err)
 	return message, err
 }
 
-func decodeStoredMessage[T any](reply *nats.Msg) (*T, error) {
+func readStoredMessage[T any](stream string, answer []byte) (*T, error) {
 	var response struct {
 		Message *T             `json:"message"`
 		Error   *nats.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
+	if err := json.Unmarshal(answer, &response); err != nil {
+		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", stream, err)
 	}
 	if response.Error != nil {
 		return nil, response.Error
 	}
 	if response.Message == nil {
-		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
+		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", stream)
 	}
 	return response.Message, nil
 }

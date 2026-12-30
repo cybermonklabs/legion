@@ -1943,6 +1943,9 @@ func TestReconcileRevisitsAnAttributedPullWithoutABaseObservationOnce(t *testing
 	t.Run("GitHub returns a base SHA of a different width", func(t *testing.T) {
 		checkReconcilePullWithoutBase(t, map[string]any{"ref": "main", "sha": strings.Repeat("b", 64)})
 	})
+	t.Run("GitHub does not know the pull request", func(t *testing.T) {
+		checkReconcilePullWithoutBase(t, nil)
+	})
 }
 
 func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
@@ -1962,6 +1965,10 @@ func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
+		if base == nil {
+			http.Error(w, `{"message": "Not Found"}`, http.StatusNotFound)
+			return
+		}
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": issue + " the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/73",
@@ -2051,36 +2058,30 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 	expect("the previous release's push to H0", formerH0, nil)
 }
 
-func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
+func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
 	t.Helper()
-	spellings := []string{gadgetsRepo, "Acme/Gadgets"}
-	for _, repo := range spellings {
+	for _, repo := range []string{parentRepo, forkRepo} {
 		if _, err := pool.Exec(ctx, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
-			values ($1, $2, $3, 'legion/work', 'main', 'open', $4)
-		`, repo, number, formerH1, at); err != nil {
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5)
+		`, repo, number, formerH1, at, parentURL(number)); err != nil {
 			t.Fatalf("store %s#%d: %v", repo, number, err)
 		}
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of the spelling #%d is written under: %v", number, err)
+	return parentRepo, forkRepo
+}
+
+func moveOntoTheParentsRow(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: number, urlRepo: parentRepo}); err != nil || !moved {
+		t.Fatalf("move %s#%d onto %s#%d = %v, %v; want a move", forkRepo, number, parentRepo, number, moved, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	surviving, err = storedHeadSpelling(ctx, tx, gadgetsRepo, number)
-	if err != nil {
-		t.Fatalf("read the spelling #%d is written under: %v", number, err)
-	}
-	dropped = spellings[0]
-	if surviving == dropped {
-		dropped = spellings[1]
-	}
-	return surviving, dropped
 }
 
 func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 	t.Parallel()
-	t0, t1, t2, refreshed, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(25), formerHeadsAt(30)
+	t0, t1, t2, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30)
 	for _, row := range []struct {
 		name                           string
 		droppedOpened, survivingOpened *time.Time
@@ -2093,7 +2094,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			const number = 540
-			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
 			for repo, opened := range map[string]*time.Time{dropped: row.droppedOpened, surviving: row.survivingOpened} {
 				if _, err := pool.Exec(ctx, `update pull_request_heads set opened_at = $3 where repo = $1 and number = $2`, repo, number, opened); err != nil {
 					t.Fatalf("reopen %s#%d: %v", repo, number, err)
@@ -2105,11 +2106,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
 				}
 			}
-			read := foldHead(dropped, number, formerH1)
-			read.EventAt = &refreshed
-			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-				t.Fatalf("write #%d under %s: %v", number, dropped, err)
-			}
+			moveOntoTheParentsRow(t, ctx, pool, number)
 			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
 			if lifetime.repo != surviving || !sameMoment(lifetime.openedAt, &t2) {
 				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, surviving, t2.Format(time.TimeOnly))
@@ -2139,7 +2136,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 
 func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 	t.Parallel()
-	t0, bound, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	t0, bound := formerHeadsAt(0), formerHeadsAt(10)
 	for _, row := range []struct {
 		name                           string
 		droppedClosed, survivingClosed *time.Time
@@ -2153,7 +2150,7 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			const number = 541
-			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
 			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
 				dropped, number, formerH0); err != nil {
 				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
@@ -2163,11 +2160,7 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 					t.Fatalf("bound %s#%d: %v", repo, number, err)
 				}
 			}
-			read := foldHead(dropped, number, formerH1)
-			read.EventAt = &refreshed
-			if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-				t.Fatalf("write #%d under %s: %v", number, dropped, err)
-			}
+			moveOntoTheParentsRow(t, ctx, pool, number)
 			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
 				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
 			}
@@ -2185,8 +2178,8 @@ func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const number = 542
-	t0, reopened, pushed, merged, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30), formerHeadsAt(40)
-	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+	t0, reopened, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30)
+	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
 
 	write := func(head PullRequestHead) {
 		t.Helper()
@@ -2212,15 +2205,13 @@ func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
 	merge := foldHead(surviving, number, formerH2)
 	merge.State, merge.EventAt, merge.FromEvent = "merged", &merged, true
 	write(merge)
-	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
-		formerAt(formerH0, pushed), formerAt(formerH1, pushed), formerAt(formerH3, t0),
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{
+		dropped + "@" + formerH0, dropped + "@" + formerH3, surviving + "@" + formerH1,
 	}; !slices.Equal(got, want) {
 		t.Fatalf("former heads after the merge, before the rekey = %v, want %v", got, want)
 	}
 
-	read := foldHead(dropped, number, formerH2)
-	read.State, read.EventAt = "merged", &refreshed
-	write(read)
+	moveOntoTheParentsRow(t, ctx, pool, number)
 	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" || row.head != formerH2 {
 		t.Fatalf("#%d after the rekey = %+v, want one merged row at %.7s under %s", number, row, formerH2, surviving)
 	}
@@ -2236,7 +2227,7 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const number = 543
 	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
-	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
 
 	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
 		dropped, number, formerH0, pushed); err != nil {
@@ -2247,13 +2238,9 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 		t.Fatalf("merge %s#%d: %v", dropped, number, err)
 	}
 
-	read := foldHead(dropped, number, formerH1)
-	read.State, read.EventAt = "merged", &merged
-	if err := UpsertPullRequestHead(ctx, pool, nil, read); err != nil {
-		t.Fatalf("write %s#%d: %v", dropped, number, err)
-	}
-	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" {
-		t.Fatalf("#%d after the rekey = %+v, want one merged row under %s", number, row, surviving)
+	moveOntoTheParentsRow(t, ctx, pool, number)
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+		t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
 	}
 	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{surviving + "@" + formerH0}; !slices.Equal(got, want) {
 		t.Fatalf("former heads after the rekey = %v, want %v", got, want)

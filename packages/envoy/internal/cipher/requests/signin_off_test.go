@@ -134,7 +134,8 @@ const anotherBroker = "https://another-broker.internal.example"
 // decide them on this pod, so its sweep, at the committed policy head, denies each of them at once,
 // naming the setting, closes its record with a denied event, writes its request.denied audit row
 // and wakes its session, rather than leaving a link to a page that is gone in the approver's Inbox
-// until the deadline.
+// until the deadline. The session it wakes is the one the requesting enrollment records, even for
+// the request of box b, which names another.
 // It does so whatever the database's clock says the request was written at, and for one a pod
 // with sign-in on writes while this pod runs too. A grant a person approved before is left as it
 // was, and so is a request signed for another broker sharing the database, which that broker
@@ -149,7 +150,7 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	if err != nil || owned.State != "pending" || owned.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", owned, err)
 	}
-	shared, err := m.Create(ctx, fixturePrincipal(t, m, other), signRequest(t, m, otherKey, "reading the shared key", "SHARED_KEY"), "")
+	shared, err := m.Create(ctx, fixturePrincipal(t, m, other), signRequest(t, m, otherKey, "reading the shared key", "SHARED_KEY"), "ses-the-shared-request-names")
 	if err != nil || shared.State != "pending" || shared.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", shared, err)
 	}

@@ -32,6 +32,11 @@ type GrantRules struct {
 	Deny  []string `json:"deny,omitempty"`
 }
 
+// Config is g as the permissions of a user in a server's configuration.
+func (g Grant) Config() string {
+	return fmt.Sprintf("{ publish: %s, subscribe: %s }", grantRulesConfig(g.Publish), grantRulesConfig(g.Subscribe))
+}
+
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
@@ -117,8 +122,7 @@ func grantedEntries(users []GrantedUser) string {
 		if user.User != "" {
 			login = fmt.Sprintf("user: %q, password: %q", user.User, user.Password)
 		}
-		entries = append(entries, fmt.Sprintf("{ %s, permissions: { publish: %s, subscribe: %s } }",
-			login, grantRulesConfig(user.Grant.Publish), grantRulesConfig(user.Grant.Subscribe)))
+		entries = append(entries, fmt.Sprintf("{ %s, permissions: %s }", login, user.Grant.Config()))
 	}
 	return strings.Join(entries, ", ")
 }

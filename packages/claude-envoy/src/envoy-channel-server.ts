@@ -157,6 +157,7 @@ import {
   type ChannelTopics,
   createChannelTopics,
   deliveryIdentity,
+  relayDeliveryKey,
 } from "./channel-topics"
 import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import {
@@ -2780,7 +2781,7 @@ function installRelay(
           raw: frame.data,
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
+          deliveryKey: relayDeliveryKey(identityOf, frame.subject),
         },
         {
           isOpen: () => relayOpen(owner),
@@ -4269,6 +4270,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
           env: process.env,
           log: phaseLog,
         })
+  const agentTold =
+    inbox === undefined
+      ? {}
+      : {
+          tellAgent: async (content: string) => {
+            await inbox.notification({ content })
+          },
+        }
   const toolDefinitions = [
     ...channelToolDefinitions(),
     ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
@@ -4286,6 +4295,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
+        ...agentTold,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -4627,6 +4637,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               session: sessionID,
               dispatch: () => claimDispatch(sessionID),
               signal,
+              ...agentTold,
               warn: logLegionLine,
             })
           }

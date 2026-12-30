@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -38,6 +39,26 @@ func quoting(t *testing.T, project, sessionID, words string) string {
 	})
 }
 
+func commentBy(t *testing.T, author model.Actor, sessionID, words string) string {
+	t.Helper()
+	said := comment("INFRA-7", words)
+	said.Author = author
+	event := apiEvent("INFRA-7", "comment.created", said)
+	event.Actor = author
+	return payloadJSON(t, map[string]any{
+		"event":    event,
+		"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "session:" + sessionID},
+	})
+}
+
+func checkWithResultOf(t *testing.T, project, words string) string {
+	t.Helper()
+	return payloadJSON(t, issueEvent("INFRA", frameprojects.CheckStateEventType, map[string]any{
+		"check": words, "roles": []string{"tester"}, "results": []string{"r-1"},
+		"result_sources": []map[string]string{{"project": project, "role": "tester"}},
+	}))
+}
+
 func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -46,6 +67,8 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	)
 	private, public := messageTo(t, "PRIV-7", target, words), messageTo(t, "INFRA-7", target, words)
 	direct, unread := messageTo(t, "", target, words), messageTo(t, "", "ses_another", words)
+	namesTwo, delegated := commentBy(t, payloadPerson, target, words), payloadPerson
+	delegated.Act = &model.ActorAct{Session: "ses_another", SessionProven: true}
 	listed := func(projects ...string) *privateProjects {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
@@ -66,6 +89,10 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"a public item with a public parent", "dispatch", childOf(t, "CORE-1", words), listed("PRIV"), true, false},
 		{"a public item that quotes a private comment", "dispatch", quoting(t, "PRIV", target, words), listed("PRIV"), false, false},
 		{"a public item that quotes a public comment", "dispatch", quoting(t, "CORE", target, words), listed("PRIV"), true, false},
+		{"a public comment of a person through another agent", "dispatch", commentBy(t, delegated, target, words), listed("PRIV"), true, false},
+		{"a check with a result of another public project", "dispatch", checkWithResultOf(t, "CORE", words), listed("PRIV"), true, false},
+		{"a check with a result of the private project", "dispatch", checkWithResultOf(t, "PRIV", words), listed("PRIV"), false, false},
+		{"a public comment that names two agents", "dispatch", namesTwo, listed("PRIV"), true, false},
 		{"a person's direct message, which names no project", "dispatch", direct, listed("PRIV"), true, false},
 		{"an item that names no project", "agent", words, listed("PRIV"), true, false},
 		{"an item that names no project, the list unread", "agent", words, unlisted, true, false},
@@ -85,6 +112,9 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 				legionAgentEntry(target, "INFRA-204", "implementer"))
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "stored-private-item")
 			item.Source, item.Payload = row.source, row.payload
+			if row.payload == namesTwo {
+				item.MentionDedupeKeys = map[string]string{target: "key-1", "ses_another": "key-2"}
+			}
 			run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item)
 			awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 
