@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -24,7 +25,7 @@ import (
 type toldSpy struct {
 	routeSpy
 	mu   sync.Mutex
-	told []string
+	told []told
 }
 
 func (s *toldSpy) tell(kind string, value any) {
@@ -34,19 +35,78 @@ func (s *toldSpy) tell(kind string, value any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.told = append(s.told, kind+" "+string(b))
+	s.told = append(s.told, told{kind, b})
 }
 
-func (s *toldSpy) since() []string {
+type told struct {
+	kind string
+	json []byte
+}
+
+// said is what the listener tells of a delivery, without the envelope's own ids and time, which each
+// post gets anew, and without a pull request's text, whose keys it holds to none.
+func (m told) said(t *testing.T) map[string]any {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(m.json, &fields); err != nil {
+		t.Fatalf("%s %s: %v", m.kind, m.json, err)
+	}
+	for _, own := range []string{"event_id", "trace_id", "issued_at"} {
+		delete(fields, own)
+	}
+	text, ok := fields["payload"].(string)
+	if !ok {
+		return fields
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("%s %s: %v", m.kind, text, err)
+	}
+	if inputs, ok := payload["body_inputs"].(string); ok {
+		var read map[string]any
+		if err := json.Unmarshal([]byte(inputs), &read); err != nil {
+			t.Fatal(err)
+		}
+		for _, names := range []string{"keys", "cites", "trailers"} {
+			if found, _ := read[names].([]any); len(found) != 0 {
+				t.Errorf("the text of the example names the %s %v, which Dispatch takes for the pull request's own", names, found)
+			}
+		}
+	}
+	if m.kind == "published" {
+		for _, text := range []string{"body", "body_truncated", "body_inputs"} {
+			delete(payload, text)
+		}
+	}
+	fields["payload"] = payload
+	return fields
+}
+
+// fieldsOf keeps of a value what the other names, field by field.
+func fieldsOf(value, other any) any {
+	object, ok := value.(map[string]any)
+	names, named := other.(map[string]any)
+	if !ok || !named {
+		return value
+	}
+	kept := map[string]any{}
+	for name := range names {
+		if field, ok := object[name]; ok {
+			kept[name] = fieldsOf(field, names[name])
+		}
+	}
+	return kept
+}
+
+func (s *toldSpy) since() []told {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	told := s.told
+	since := s.told
 	s.told = nil
-	return told
+	return since
 }
 
 func (s *toldSpy) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	item.Timestamp = ""
 	s.tell("published", item)
 	published(item.Topic, false, false)
 	return nil
@@ -83,7 +143,6 @@ func (s *toldSpy) RecordStatusHeld(_ context.Context, o contracts.StatusObservat
 }
 
 func (s *toldSpy) PublishCI(_ context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-	item.Timestamp = ""
 	s.tell("lane", item)
 	return bus.StoredAck{}, nil
 }
@@ -103,6 +162,9 @@ var webhookSentActions = map[string][]string{
 	"workflow_job":                {"completed", "in_progress", "queued", "waiting"},
 	"workflow_run":                {"completed", "in_progress", "requested"},
 }
+
+// webhookTellsNothing holds the deliveries that the listener answers and does nothing else with.
+var webhookTellsNothing = map[string]bool{"check_suite requested": true}
 
 func eachSentAction(t *testing.T, each func(d webhookDraw)) {
 	t.Helper()
@@ -125,7 +187,7 @@ func TestGitHubsExampleUnderTheSendersFieldsTellsTheListenerTheSame(t *testing.T
 	srv := httptest.NewServer(webhook.GitHubHandler(secret, "@legion", "999999", spy, spy, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		webhook.WithCILane(spy, nil), webhook.WithStatusApp(webhookTargetApp)))
 	t.Cleanup(srv.Close)
-	answer := func(d webhookDraw, body []byte) (int, []string) {
+	answer := func(d webhookDraw, body []byte) (int, []told) {
 		req, err := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader(string(body)))
 		if err != nil {
 			t.Fatal(err)
@@ -159,12 +221,22 @@ func TestGitHubsExampleUnderTheSendersFieldsTellsTheListenerTheSame(t *testing.T
 		if gotStatus != http.StatusOK || gotStatus != wantStatus {
 			t.Errorf("the route answered GitHub's example of %s %s %d and the sender's own fields %d, want 200 for both", d.event, d.action, gotStatus, wantStatus)
 		}
-		if len(want) == 0 {
+		if len(want) == 0 && !webhookTellsNothing[d.event+" "+d.action] {
 			t.Errorf("the route did nothing with the sender's own fields of %s %s, so the comparison shows nothing", d.event, d.action)
 		}
-		if !slices.Equal(got, want) {
-			t.Errorf("GitHub's example of %s %s tells the bus and the CI records\n%s\nwant what the sender's own fields tell\n%s",
-				d.event, d.action, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		if len(got) != len(want) {
+			t.Errorf("of GitHub's example of %s %s the route tells %d things, want the %d it tells of the sender's own fields", d.event, d.action, len(got), len(want))
+			return
+		}
+		for i := range want {
+			ours, example := want[i].said(t), got[i].said(t)
+			if want[i].kind == "lane" {
+				example = fieldsOf(example, ours).(map[string]any)
+			}
+			if got[i].kind != want[i].kind || !reflect.DeepEqual(example, ours) {
+				t.Errorf("of GitHub's example of %s %s the route tells\n%s %v\nwant what it tells of the sender's own fields\n%s %v",
+					d.event, d.action, got[i].kind, example, want[i].kind, ours)
+			}
 		}
 	})
 }

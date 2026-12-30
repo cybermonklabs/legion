@@ -99,7 +99,7 @@ func (d webhookDraw) pullRequests() []any {
 func (d webhookDraw) pullRequest() map[string]any {
 	return map[string]any{
 		"number": d.head.Number, "title": "loadgen pull request " + strconv.Itoa(d.head.Number), "state": "open",
-		"merged": false, "draft": false, "updated_at": d.when(), "user": d.user(),
+		"merged": false, "merge_commit_sha": nil, "draft": false, "updated_at": d.when(), "user": d.user(),
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", d.head.Repo, d.head.Number),
 		"head":     map[string]any{"sha": d.head.SHA, "ref": d.branch(), "repo": map[string]any{"full_name": d.head.Repo}},
 		"base":     map[string]any{"ref": webhookBase, "repo": map[string]any{"full_name": d.head.Repo}},
@@ -140,6 +140,7 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(), "check_suite": map[string]any{
 			"id": d.id(1), "head_sha": d.head.SHA, "head_branch": d.branch(), "status": status, "conclusion": conclusion,
 			"updated_at": d.when(), "app": map[string]any{"id": 15368, "slug": "github-actions"}, "pull_requests": d.pullRequests(),
+			"latest_check_runs_count": 0,
 		}}
 	},
 	"workflow_run": func(d webhookDraw) map[string]any {
@@ -147,7 +148,7 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(),
 			"workflow": map[string]any{"id": 1, "name": "ci", "path": ".github/workflows/ci.yaml"},
 			"workflow_run": map[string]any{
-				"id": d.id(2), "name": "ci", "path": ".github/workflows/ci.yaml", "head_sha": d.head.SHA, "head_branch": d.branch(),
+				"id": d.id(2), "check_suite_id": d.id(1), "name": "ci", "path": ".github/workflows/ci.yaml", "head_sha": d.head.SHA, "head_branch": d.branch(),
 				"event": "pull_request", "status": status, "conclusion": conclusion, "run_attempt": 1,
 				"run_started_at": d.when(), "updated_at": d.when(), "pull_requests": d.pullRequests(),
 				"html_url":        fmt.Sprintf("https://github.com/%s/actions/runs/%d", d.head.Repo, d.id(2)),
@@ -186,7 +187,11 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 			"branches": []any{map[string]any{"name": d.branch(), "commit": map[string]any{"sha": d.head.SHA}}}}
 	},
 	"pull_request": func(d webhookDraw) map[string]any {
-		return map[string]any{"action": d.action, "number": d.head.Number, "pull_request": d.pullRequest(), "repository": d.repository(), "sender": d.user()}
+		body := map[string]any{"action": d.action, "number": d.head.Number, "pull_request": d.pullRequest(), "repository": d.repository(), "sender": d.user()}
+		if d.action == "synchronize" {
+			body["before"], body["after"] = d.sha("former head"), d.head.SHA
+		}
+		return body
 	},
 	"issue_comment": func(d webhookDraw) map[string]any {
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(),
@@ -198,12 +203,14 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 	"pull_request_review": func(d webhookDraw) map[string]any {
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(), "pull_request": d.pullRequest(),
 			"review": map[string]any{"id": d.id(5), "state": "commented", "body": "loadgen review " + strconv.FormatInt(d.seq, 10),
-				"commit_id": d.head.SHA, "submitted_at": d.when(), "user": d.user()}}
+				"commit_id": d.head.SHA, "submitted_at": d.when(), "user": d.user(),
+				"html_url": fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", d.head.Repo, d.head.Number, d.id(5))}}
 	},
 	"pull_request_review_comment": func(d webhookDraw) map[string]any {
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(), "pull_request": d.pullRequest(),
 			"comment": map[string]any{"id": d.id(4), "pull_request_review_id": d.id(5), "body": "loadgen review comment " + strconv.FormatInt(d.seq, 10),
-				"commit_id": d.head.SHA, "path": "README.md", "user": d.user(), "created_at": d.when(), "updated_at": d.when()}}
+				"commit_id": d.head.SHA, "path": "README.md", "line": 1, "user": d.user(), "created_at": d.when(), "updated_at": d.when(),
+				"html_url": fmt.Sprintf("https://github.com/%s/pull/%d#discussion_r%d", d.head.Repo, d.head.Number, d.id(4))}}
 	},
 	"push": func(d webhookDraw) map[string]any {
 		after := d.sha("push")
@@ -211,15 +218,18 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 		if d.base {
 			ref, before = "refs/heads/"+webhookBase, d.sha("base")
 		}
+		repository := d.repository()
+		repository["pushed_at"] = d.at.Unix()
 		return map[string]any{"ref": ref, "before": before, "after": after, "created": false, "deleted": false,
-			"forced": false, "repository": d.repository(), "sender": d.user(), "pusher": map[string]any{"name": webhookSender},
+			"compare": fmt.Sprintf("https://github.com/%s/compare/%s...%s", d.head.Repo, before, after),
+			"forced":  false, "repository": repository, "sender": d.user(), "pusher": map[string]any{"name": webhookSender},
 			"commits":     []any{map[string]any{"id": after, "message": "loadgen push", "timestamp": d.when()}},
 			"head_commit": map[string]any{"id": after, "message": "loadgen push", "timestamp": d.when()}}
 	},
 	"issues": func(d webhookDraw) map[string]any {
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(), "issue": map[string]any{
-			"id": d.id(6), "number": d.head.Number, "title": "loadgen issue " + strconv.Itoa(d.head.Number), "state": "open",
-			"updated_at": d.when(), "user": d.user()}}
+			"id": d.id(6), "number": d.head.Number, "title": "loadgen issue " + strconv.Itoa(d.head.Number), "state": "open", "body": nil,
+			"updated_at": d.when(), "user": d.user(), "html_url": fmt.Sprintf("https://github.com/%s/issues/%d", d.head.Repo, d.head.Number)}}
 	},
 	"sub_issues": func(d webhookDraw) map[string]any {
 		return map[string]any{"action": d.action, "repository": d.repository(), "sender": d.user(),
