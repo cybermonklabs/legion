@@ -799,7 +799,7 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 				copies         bool
 				topics         []string
 			}{
-				{"authorized", ciCopyStatusApp, true, []string{readiness, copy, receipt}},
+				{"authorized", ciCopyStatusApp, true, []string{copy, receipt, readiness}},
 				{"other_webhook", "5341240", true, []string{copy, receipt}},
 				{"copies_off", ciCopyStatusApp, false, nil},
 			} {
@@ -890,14 +890,17 @@ type copyFailingPublisher struct {
 }
 
 func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	if contracts.IsGithubCIKindSubject(item.Topic) {
+	if p.copyErr != nil && contracts.IsGithubCIKindSubject(item.Topic) {
 		return p.copyErr
 	}
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
 }
 
-func (p *copyFailingPublisher) PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error) {
-	return 0, p.copyErr
+func (p *copyFailingPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, published func(string, bool, bool, int)) (uint64, error) {
+	if p.copyErr != nil {
+		return 0, p.copyErr
+	}
+	return p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
 }
 
 func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testing.T) {

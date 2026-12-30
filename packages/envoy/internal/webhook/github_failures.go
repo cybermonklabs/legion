@@ -40,6 +40,18 @@ func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, action string, 
 	http.Error(w, answer, status)
 }
 
+type storeRefusal struct {
+	status int
+	answer string
+}
+
+func (r *storeRefusal) write(w http.ResponseWriter) { http.Error(w, r.answer, r.status) }
+
+func (f *failedDeliveries) storeFailed(err error, on failedOn) *storeRefusal {
+	status, answer := f.logFailure(githubPublishAction, err, on)
+	return &storeRefusal{status, answer}
+}
+
 func (f *failedDeliveries) logFailure(action string, err error, on failedOn) (status int, answer string) {
 	result, status, answer := failureOutcome(err)
 	line := failureLine(action, result, err, on)
