@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -67,9 +68,45 @@ const goingReadNames = "read"
 const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
 	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
 	join going_run_steps s on s.run_id = r.id and (s.kind = $2 or s.body->>'` + goingReadNames + `' is not null)
-	cross join lateral regexp_matches(coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', '') || ' ' || coalesce(s.body->>'` + goingReadNames + `', ''),
+	cross join lateral regexp_matches(coalesce(s.body->>'` + goingReadNames + `', coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', '')),
 		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
+
+func goingNamesIn(text string) []string {
+	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func (s *server) namesSeen(ctx context.Context, reader model.Actor, names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	var issues, projects []string
+	for _, name := range names {
+		if goingWordsKey.FindString(name) == name {
+			issues = append(issues, name)
+		} else {
+			projects = append(projects, name)
+		}
+	}
+	viewer, err := s.viewerOf(ctx, goingVisibilityActor(reader))
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and not `+access.IssueKeyHiddenClause("i.key", "$3")+`
+		union all select p.key from projects p where p.key = any($2::text[]) and `+access.ProjectClause("p.key", "$3"),
+		issues, projects, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(seen)
+	return seen, nil
+}
 
 func (b *planBackend) inputsHidden(ctx context.Context, run string) (bool, error) {
 	var named string

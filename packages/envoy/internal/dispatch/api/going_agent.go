@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -444,6 +445,13 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		whole = &text
 	}
 	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames)}
+	if req.Kind == agentwire.StepTool {
+		body, refusal := a.keptToolNames(ctx, req)
+		if refusal != nil {
+			return agentwire.StepAnswer{}, refusal
+		}
+		step.Body = body
+	}
 	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool { return f.Name == goingReplyFrame }) {
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
@@ -459,6 +467,50 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	}
 	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
 	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
+}
+
+func (a *AgentListener) keptToolNames(ctx context.Context, req agentwire.StepRequest) (json.RawMessage, *agentwire.Error) {
+	var body map[string]json.RawMessage
+	if json.Unmarshal(req.Body, &body) != nil || body == nil {
+		return req.Body, nil
+	}
+	var result string
+	if raw, held := body["result"]; held && json.Unmarshal(raw, &result) != nil {
+		result = string(raw)
+	}
+	named := goingNamesIn(string(body["call"]) + "\n" + string(req.Whole) + "\n" + result)
+	if len(named) == 0 {
+		return req.Body, nil
+	}
+	delete(body, goingReadNames)
+	caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
+	if refusal != nil {
+		every, err := json.Marshal(body)
+		if err != nil {
+			return nil, goingAgentFailed(agentwire.CallStep, err)
+		}
+		return every, nil
+	}
+	seen, err := a.s.namesSeen(ctx, caller.actor, named)
+	if err != nil {
+		return nil, goingWorkerError(agentwire.CallStep, req.Run, err)
+	}
+	if saved, err := agentwire.ReadSavedResult(req.Body); err == nil && saved.Status/100 == 2 && saved.Tool == "dispatch_read" {
+		var asked struct{ Path string }
+		if json.Unmarshal(saved.Arguments, &asked) == nil {
+			seen = append(seen, goingNamesIn(asked.Path)...)
+		}
+	}
+	names, err := json.Marshal(strings.Join(seen, " "))
+	if err != nil {
+		return nil, goingAgentFailed(agentwire.CallStep, err)
+	}
+	body[goingReadNames] = names
+	kept, err := json.Marshal(body)
+	if err != nil {
+		return nil, goingAgentFailed(agentwire.CallStep, err)
+	}
+	return kept, nil
 }
 
 func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest) (agentwire.FramesAnswer, *agentwire.Error) {

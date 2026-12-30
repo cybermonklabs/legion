@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -53,18 +54,24 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
-	w.noteRead(string(answer.Body))
+	if err := w.noteRead(ctx, caller.actor, path, query.Encode()+"\n"+string(answer.Body)); err != nil {
+		return false, err
+	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
 	}
 	return true, nil
 }
 
-func (w *changeWork) noteRead(read string) {
-	names := append(goingWordsKey.FindAllString(strings.ToUpper(read), -1), goingWordsProject.FindAllString(read, -1)...)
+func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, path, read string) error {
+	seen, err := w.a.s.namesSeen(ctx, reader, goingNamesIn(read))
+	if err != nil {
+		return err
+	}
 	w.reading.Lock()
 	defer w.reading.Unlock()
-	w.unkept = append(w.unkept, names...)
+	w.unkept = append(append(w.unkept, goingNamesIn(path)...), seen...)
+	return nil
 }
 
 func (w *changeWork) keepReads(ctx context.Context) *agentwire.Error {
