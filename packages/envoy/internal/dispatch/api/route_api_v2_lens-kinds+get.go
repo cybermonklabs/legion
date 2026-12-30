@@ -13,7 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"catalogue; limit (1 or more) and offset select a page. Answers {items, total, limit, offset}.",
 		Handler: s.listLensKindsV2, Resource: "lens-kinds", Kind: kindCollection,
 		Query: lensKindsQuery{}, List: listBounds{Whole: true},
-		Shape:    routeShape{Status: http.StatusOK, Response: lensKindsRead{}},
-		Refusals: listRefusals(),
+		Shape:       routeShape{Status: http.StatusOK, Response: lensKindsRead{}},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

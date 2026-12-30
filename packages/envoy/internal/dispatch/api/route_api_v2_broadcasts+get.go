@@ -14,8 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"to 200 (default 50) and offset.",
 		Handler:  s.listBroadcastsV2,
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
-		Query:    broadcastsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[broadcastSummary]{}},
-		Refusals: listRefusals(),
+		Query:       broadcastsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[broadcastSummary]{}},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

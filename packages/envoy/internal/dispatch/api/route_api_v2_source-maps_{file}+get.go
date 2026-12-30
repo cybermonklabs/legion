@@ -32,6 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 			OpaqueContentTypes: []string{"application/json"},
 			Also:               []routeAnswer{{Status: http.StatusNotModified}},
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -23,7 +23,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"which name the deployment's place for larger files where it has one.",
 		Handler:  s.getLimitSet,
 		Resource: "limit-set", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: model.DispatchLimitSet{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: model.DispatchLimitSet{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

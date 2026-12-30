@@ -17,9 +17,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
 		Handler:  s.listServerProcesses,
 		Resource: "server-processes", Kind: kindCollection,
-		Query:    serverProcessesQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[serverProcess]{}},
-		List:     listBounds{Whole: true},
-		Refusals: listRefusals(),
+		Query:       serverProcessesQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[serverProcess]{}},
+		List:        listBounds{Whole: true},
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

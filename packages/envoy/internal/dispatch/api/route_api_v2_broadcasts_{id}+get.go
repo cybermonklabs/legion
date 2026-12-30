@@ -17,8 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"BROADCAST_NOT_FOUND for an id no broadcast has.",
 		Handler:  s.getBroadcast,
 		Resource: "broadcasts", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusOK, Response: broadcastRead{}},
-		IDs:      &idRoute{Reason: "a broadcast id: one send to many sessions"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, broadcastMissingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: broadcastRead{}},
+		IDs:         &idRoute{Reason: "a broadcast id: one send to many sessions"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, broadcastMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

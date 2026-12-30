@@ -34,5 +34,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:        routeShape{Status: http.StatusOK, Response: prioritiesV2{}},
 		List:         listBounds{Default: defaultListLimit, Max: maxListLimit, Counts: true},
 		Refusals:     listRefusals(),
+		RefusalForm:  RefusalProblem,
 	}
 })

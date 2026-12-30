@@ -32,5 +32,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

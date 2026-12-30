@@ -22,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:      &idRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		IDs:         &idRoute{Reason: "a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

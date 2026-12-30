@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers 400 KEY_INVALID.",
 		Handler:  s.getRequestKeyReceived,
 		Resource: "received", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: requestKeyReceived{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: requestKeyReceived{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

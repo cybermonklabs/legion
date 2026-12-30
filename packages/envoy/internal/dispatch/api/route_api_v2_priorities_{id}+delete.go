@@ -16,10 +16,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"to one project is refused.",
 		Handler:  s.deletePriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape:    routeShape{Status: http.StatusNoContent},
-		Scope:    scopeDeployment,
-		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal},
+		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
+		Shape:       routeShape{Status: http.StatusNoContent},
+		Scope:       scopeDeployment,
+		IDs:         &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, priorityMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

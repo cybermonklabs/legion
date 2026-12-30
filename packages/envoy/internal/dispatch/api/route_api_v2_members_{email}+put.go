@@ -29,5 +29,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -59,5 +59,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

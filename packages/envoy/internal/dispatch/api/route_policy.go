@@ -25,10 +25,6 @@ func routeOwnRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	return codes
 }
 
-func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
-	return append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
-}
-
 func handlerOnlyRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	var codes []apicode.Code
 	if p.ApproveApprovalAsks {
@@ -48,9 +44,10 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 		return nil
 	}
 	p, facts := mountedPolicy(route), routeFactsOf(route, false)
+	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerRefusalCodes(p, facts), apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
 		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
 			apicode.DatabaseUnavailable,

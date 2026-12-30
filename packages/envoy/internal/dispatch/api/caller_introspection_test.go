@@ -119,15 +119,17 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			return row
 		}
 		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
-		check := func(name string, codes map[string]any, public bool) {
+		check := func(name string, codes map[string]any, public, problem bool) {
 			for _, code := range limited {
-				if _, exists := codes[code]; exists {
-					t.Errorf("%s lists %s, which the route does not answer", name, code)
+				_, exists := codes[code]
+				if want := problem && code == "READ_ONLY_TOKEN"; exists != want {
+					t.Errorf("%s lists %s: %t, want %t", name, code, exists, want)
 				}
 			}
 			for _, callerCode := range CallerCodes() {
-				if _, exists := codes[callerCode.Name()]; exists == public {
-					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
+				_, exists := codes[callerCode.Name()]
+				if want := !public || problem && callerCode.Name() == "UNAUTHORIZED"; exists != want {
+					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
 				}
 			}
 		}
@@ -136,10 +138,11 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
 			}
 		}
-		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
+		documentRoute := introspectionRoute(t, table, introspectionDocument)
+		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true, documentRoute.RefusalForm == RefusalProblem)
 		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
-			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)), false)
+			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)), false, route.RefusalForm == RefusalProblem)
 			wantDeployRefusal(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)))
 		}
 		me := operation("/api/v2/me")
@@ -196,6 +199,45 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestPublicOpenAPIStillRefusesJudgeAndPublisherCredentials(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	judge := readOnlyToken(caller.jkt)
+	judge.Service = "dispatch-judge"
+	publisher := readOnlyToken(caller.jkt)
+	publisher.Service = "legion-full-suite-publisher"
+	rig.broker.Says("introspection-judge", judge)
+	rig.broker.Says("introspection-publisher", publisher)
+	rig.broker.Says("introspection-reader", readOnlyToken(caller.jkt))
+	for _, row := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"introspection-judge", http.StatusUnauthorized, "UNAUTHORIZED"},
+		{"introspection-publisher", http.StatusForbidden, "READ_ONLY_TOKEN"},
+		{"introspection-reader", http.StatusOK, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := rig.serve(caller.presenting(t, http.MethodGet, OpenAPIV2Path, row.name, nil))
+			if response.Code != row.status {
+				t.Fatalf("the OpenAPI read answered %d, want %d", response.Code, row.status)
+			}
+			if row.code == "" {
+				if response.Header().Get("Content-Type") != "application/json" {
+					t.Errorf("ordinary reader's document has content type %q, want application/json", response.Header().Get("Content-Type"))
+				}
+				return
+			}
+			if code, _ := refusalOf(t, response); code != row.code || response.Header().Get("Content-Type") != "application/problem+json" {
+				t.Errorf("the OpenAPI read answered %s under %s, want %s under application/problem+json",
+					code, response.Header().Get("Content-Type"), row.code)
+			}
+		})
+	}
 }
 
 func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {

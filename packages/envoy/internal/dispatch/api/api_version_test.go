@@ -54,3 +54,55 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 		})
 	}
 }
+
+func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	problems := 0
+	for _, route := range served.routes() {
+		if route.Version != apiV2 || route.RefusalForm != RefusalProblem {
+			continue
+		}
+		problems++
+		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+			response := dispatchRequest(t, handler, route.Method, readOnlyProbePath(route.Pattern)+"?unknown_parameter=1", nil, "alice")
+			body := decodeBody[struct {
+				Type   string `json:"type"`
+				Title  string `json:"title"`
+				Status int    `json:"status"`
+				Detail string `json:"detail"`
+				Code   string `json:"code"`
+				Error  string `json:"error"`
+			}](t, response)
+			if response.Code < 400 || response.Header().Get("Content-Type") != "application/problem+json" ||
+				body.Status != response.Code || body.Type == "" || body.Title == "" || body.Code == "" ||
+				body.Error == "" || body.Detail != body.Error {
+				t.Errorf("refusal = %d %s %s, want a problem describing the refusal",
+					response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
+		})
+	}
+	if problems == 0 {
+		t.Fatal("the route table has no problem-form API v2 route to exercise")
+	}
+	plain := mountRow(routeRow{
+		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: onlyV2, RefusalForm: RefusalPlain,
+	})[0]
+	for _, control := range []struct {
+		path    string
+		handler http.Handler
+	}{
+		{"/api/v1/broadcasts", handler},
+		{plain.Pattern, withMountedRoute(plain, loneCRWarner{}, writesCode(apicode.InternalError))},
+	} {
+		response := dispatchRequest(t, control.handler, http.MethodGet, control.path+"?unknown_parameter=1", nil, "")
+		if response.Code < 400 || response.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("unswitched %s = %d %s %s, want a plain refusal",
+				control.path, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+		}
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2", nil, "alice")
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("the index = %d %s, want its successful JSON answer", response.Code, response.Body.String())
+	}
+}

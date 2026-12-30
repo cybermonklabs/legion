@@ -27,9 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
 		Handler:  s.createPriorityV2,
 		Resource: "priorities", Kind: kindCollection, Key: "{id}",
-		Body:     requestBody{Kind: bodyJSON, Type: createPriorityInput{}},
-		Shape:    routeShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
-		Scope:    scopeDeployment,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		Body:        requestBody{Kind: bodyJSON, Type: createPriorityInput{}},
+		Shape:       routeShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
+		Scope:       scopeDeployment,
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

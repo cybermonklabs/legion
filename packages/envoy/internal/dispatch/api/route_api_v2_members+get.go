@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     listBounds{Default: maxMemberPage, Max: maxMemberPage},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[model.Member]{}},
 		Resource: "members", Kind: kindCollection, Key: "{email}",
-		Refusals: listRefusals(adminRequiredRefusal),
+		Refusals:    listRefusals(adminRequiredRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

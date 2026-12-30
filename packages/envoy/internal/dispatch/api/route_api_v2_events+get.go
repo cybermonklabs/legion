@@ -25,9 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 			directConversationEventsText,
 		Handler:  s.listEventLogV2,
 		Resource: "events", Kind: kindLog, Position: eventIDPosition,
-		Query:    eventLogV2Query{},
-		List:     listBounds{Default: maxEventReplay, Max: maxEventReplay},
-		Shape:    routeShape{Status: http.StatusOK, Response: logPage[model.Event]{}},
-		Refusals: listRefusals(positionRefusal),
+		Query:       eventLogV2Query{},
+		List:        listBounds{Default: maxEventReplay, Max: maxEventReplay},
+		Shape:       routeShape{Status: http.StatusOK, Response: logPage[model.Event]{}},
+		Refusals:    listRefusals(positionRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

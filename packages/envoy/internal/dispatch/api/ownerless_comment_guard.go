@@ -215,9 +215,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	if answer.status == 0 {
 		answer.status = http.StatusOK
 	}
-	if answer.refusal != "" {
-		accesslog.NoteRefusal(w, answer.refusal)
-	}
+	answer.noteRefusal(w)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(body)
 }
@@ -241,16 +239,25 @@ func unheldIDLike(requested string) string {
 	return string(unheld)
 }
 
-type heldAnswer struct {
-	header  http.Header
-	status  int
-	body    bytes.Buffer
+type heldRefusal struct {
 	refusal string
 }
 
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: answerAsUnheldID names it on the request's line once the answer goes out.
-func (a *heldAnswer) HoldRefusal(name string) { a.refusal = name }
+// HoldRefusal keeps the refusal's name until the buffered answer is sent to the request's log.
+func (a *heldRefusal) HoldRefusal(name string) { a.refusal = name }
+
+func (a *heldRefusal) noteRefusal(w http.ResponseWriter) {
+	if a.refusal != "" {
+		accesslog.NoteRefusal(w, a.refusal)
+	}
+}
+
+type heldAnswer struct {
+	heldRefusal
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
 
 func (a *heldAnswer) Header() http.Header { return a.header }
 

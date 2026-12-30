@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.",
 		Handler:  s.getDefinition,
 		Resource: "definitions", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusOK, Response: definitionRead{}},
-		IDs:      &idRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: definitionRead{}},
+		IDs:         &idRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })
