@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -59,18 +59,18 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('`+subscriberRecordsDiffering+`', 'REAL', 1, 'Stored issue', '{"kind":"user","id":"alice"}', 'U')
 	`)
-	legacy := api.IssueSubscriberBaseForTest(issue)
-	documentTopic := api.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>"
+	legacy := contracts.LegacyDispatchIssueSubject(issue, ">")
+	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-		"legacy-exact":      {legacy + ".>"},
+		"legacy-exact":      {legacy},
 		"project-exact":     {"notifications.dispatch.issue.TEST." + issue + ".>"},
 		"project-wide":      {"notifications.dispatch.issue.TEST.>"},
 		"dispatch-wide":     {"notifications.dispatch.>"},
 		"other-issue":       {"notifications.dispatch.issue.TEST-9.>", "notifications.agent.other-issue"},
 		"document-exact":    {documentTopic},
-		"unresponsive":      {legacy + ".>", documentTopic},
+		"unresponsive":      {legacy, documentTopic},
 		"stopped":           {"notifications.dispatch.issue.TEST." + issue + ".>"},
-		"unregistered":      {legacy, legacy + ".>"},
+		"unregistered":      {strings.TrimSuffix(legacy, ".>"), legacy},
 		"differing-project": {"notifications.dispatch.issue.REAL." + subscriberRecordsDiffering + ".>"},
 	}, []map[string]any{
 		{"session_id": "legacy-exact", "title": "old form", "state": envoy.StateLive, "last_seen": 1800000000006},
@@ -254,7 +254,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 	delete(records.listener.Interests, "dispatch-wide")
 	for index := range crowd {
 		session := fmt.Sprintf("crowd-%03d", index)
-		records.listener.Interests[session] = []string{api.IssueSubscriberBaseForTest(records.crowded) + ".>"}
+		records.listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(records.crowded, ">")}
 		records.listener.Sessions = append(records.listener.Sessions,
 			map[string]any{"session_id": session, "title": session, "state": envoy.StateLive, "last_seen": 1800000000000 + int64(index)})
 	}
