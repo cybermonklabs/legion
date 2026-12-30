@@ -7,8 +7,8 @@
  	if stored == nil || stored.Sig != asked.Sig || !slices.Equal(holdRowLines(*stored), holdRowLines(asked)) {
  		return
  	}
--	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
-+	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "sig", stored.Sig, "hold", stored.HoldID, "phase", stored.Phase,
- 		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(stored.UpdatedAt)}, more...)...)
+-	s.deps.ActLines.write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,
++	s.deps.ActLines.write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "sig", stored.Sig, "hold", stored.HoldID, "phase", stored.Phase,
+ 		"gen", stored.Gen, ActByField, stored.UpdatedBy, ActAtField, pathTime(stored.UpdatedAt)}, more...)...)
  }
  

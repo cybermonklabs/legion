@@ -7,7 +7,7 @@
  		s.writeHoldConflict(w, http.StatusNotFound, "no_row", err.Error(), conflict)
  		return
  	case errors.Is(err, natshold.ErrGenMismatch):
--		logHoldChange(asked, conflict.Current)
+-		s.logHoldChange(asked, conflict.Current)
  		s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict)
  		return
  	case errors.Is(err, natshold.ErrHoldMismatch):

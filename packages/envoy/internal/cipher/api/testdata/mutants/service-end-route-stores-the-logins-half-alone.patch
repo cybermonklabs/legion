@@ -1,0 +1,14 @@
+# service-end-route-stores-the-logins-half-alone: the route stores an end at the hub alone and answers that it is done.
+# package: ./cmd/cipherd/
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -268,7 +268,7 @@
+ 	}
+ 	// A caller that goes away after the first half still gets the second one.
+ 	ctx := context.WithoutCancel(r.Context())
+-	met, atBroker := s.endAtTheBroker(ctx, end)
++	met, atBroker := enroll.Inspection{}, error(nil)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+ 	if atBroker != nil || atLogin != nil {
+ 		var meets *natsEndMeets

@@ -6,8 +6,8 @@
 # must fail: TestStoredEndsAcrossCopiesAndRestores/copies-on-two-databases
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -76,7 +76,7 @@
- 	case body.PodUID != "" && !kubernetesUID.MatchString(body.PodUID):
+@@ -247,7 +247,7 @@
+ 	case body.PodUID != "" && !IsPodUID(body.PodUID):
  		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "pod_uid is the pod's metadata.uid, a UUID in lower case, and not its name", nil)
  		return
 -	case !deps.On:

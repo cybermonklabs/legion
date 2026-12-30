@@ -6,9 +6,9 @@
 @@ -304,7 +304,7 @@
  		return
  	}
- 	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
--		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(stored.UpdatedAt)}, more...)...)
-+		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(time.Now())}, more...)...)
+ 	s.deps.ActLines.write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,
+-		"gen", stored.Gen, ActByField, stored.UpdatedBy, ActAtField, pathTime(stored.UpdatedAt)}, more...)...)
++		"gen", stored.Gen, ActByField, stored.UpdatedBy, ActAtField, pathTime(time.Now())}, more...)...)
  }
  
  // holdMoveBody is PUT /v1/nats-hold's body.

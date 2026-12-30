@@ -1,0 +1,15 @@
+# service-end-restored-refuses-an-empty-file: the command does not start on an empty file, so a log without a line stops the restore.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsTakesAnEmptyFile
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -145,7 +145,7 @@
+ 			return logSinceBackup{}, fmt.Errorf("%s: line %d %w", path, number, err)
+ 		}
+ 	}
+-	if number != 0 && log.signIns()+log.acts() == 0 {
++	if log.signIns()+log.acts() == 0 {
+ 		return logSinceBackup{}, fmt.Errorf("%s: it has %d lines and none with the message %q or %q; where the log has none since the backup, give an empty file",
+ 			path, number, api.SignInRevokedMessage, api.OperatorActMessage)
+ 	}

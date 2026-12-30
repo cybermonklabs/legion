@@ -6,9 +6,9 @@
 @@ -300,7 +300,7 @@
  // the operator signed. A repeat of a stored change is refused and meets that row, so a change whose
  // answer was lost gets its line from the repeat.
- func logHoldChange(asked natshold.Row, stored *natshold.Row, more ...any) {
+ func (s *server) logHoldChange(asked natshold.Row, stored *natshold.Row, more ...any) {
 -	if stored == nil || stored.Sig != asked.Sig || !slices.Equal(holdRowLines(*stored), holdRowLines(asked)) {
 +	if stored == nil || !slices.Equal(holdRowLines(*stored)[:4], holdRowLines(asked)[:4]) {
  		return
  	}
- 	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
+ 	s.deps.ActLines.write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,

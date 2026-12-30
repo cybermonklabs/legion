@@ -1,0 +1,16 @@
+# service-end-restored-makes-no-table: the command makes no table on a backup of an older release, so it stops there and no command helps.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/an_older_one_gets_the_tables_and_the_ends
+# must fail: TestARestoredBackupGivesNoRight/a_backup_from_before_the_ends
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-older-backup
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -98,7 +98,7 @@
+ // apart from the end of the rights: a run that stops between the two has ended nothing, and the next one goes on.
+ func bringRestoredTables(ctx context.Context, st *store.Store) (begun bool, err error) {
+ 	due, err := tablesDue(ctx, st)
+-	if err != nil || !due {
++	if err != nil || due {
+ 		return false, err
+ 	}
+ 	if err := enroll.RefuseBesideServing(ctx, st.Pool); err != nil {

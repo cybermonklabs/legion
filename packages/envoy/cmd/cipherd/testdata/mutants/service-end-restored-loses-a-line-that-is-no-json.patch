@@ -1,0 +1,13 @@
+# service-end-restored-loses-a-line-that-is-no-json: a line that is no JSON is in no count, so the counts do not add up to the file's lines.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -172,7 +172,6 @@
+ 		}
+ 		return errors.New("has one of the two messages inside another entry: give the program's own line, as it wrote it")
+ 	case !json.Valid([]byte(line)):
+-		l.noJSON++
+ 	default:
+ 		l.otherLines++
+ 	}
