@@ -1145,7 +1145,9 @@ role, and the daemon's controller keeper for the project's own controller claim,
 `--claim` can name and which `--fresh-session` refuses in every state.
 It also refuses a claim whose launch is in flight, a claim whose agent has registered and is not
 ready yet, which `--fresh-session` reaches, a claim left working under a relaunch the wake pacing
-parked, and a claim whose role runs on Claude Code, which has no Oh My Pi session.
+parked, and a claim whose role runs on Claude Code behind Legion's shim, which has no Oh My Pi session.
+An agent whose program the pod's launcher runs itself (a role in `acp_roles`) is compacted by that
+program, as [Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged) says.
 For a claim the daemon records as working it reads that claim's process at the runtime, at the
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where
@@ -1173,7 +1175,7 @@ controller.
 A handoff Oh My Pi refused — one asked for in a turn, a session with nothing to hand off — or
 answered with no document, or with a result that is not an object (`Oh My Pi gave a handoff
 result that is not an object. The daemon cannot say if the session changed.`), is printed with
-its reason, and whatever task the claim owed has gone again all the same.
+its reason, and whatever task the claim owes goes again all the same.
 
 `legion claims retry --claim <token> --fresh-session` is the recovery for a claim the compaction
 left refused, and for a claim stored working that no process stands behind, which the compaction
