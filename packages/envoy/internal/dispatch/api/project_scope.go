@@ -127,7 +127,6 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 	case core.ScopeProjectForAPI:
 		resolve, addressed := s.resolverOf(route.ProjectOf)
 		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
 				covers, scoped, err := s.CallerProject(r)
@@ -172,7 +171,9 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 				s.WriteHandlerError(w, r, core.ProjectScopeRefusal(r, route, covers))
 				return
 			}
-			if (route.HidesRow != nil || namesDocumentByID && private) && !core.ViewerReads(viewer, belongsTo) {
+			// A private target its person cannot read gets the refusal of a missing one, whatever the
+			// credential lists, so the answer does not show that the private project exists.
+			if (route.HidesRow != nil || private) && !core.ViewerReads(viewer, belongsTo) {
 				s.WriteHandlerError(w, r, core.ProjectScopeRefusal(r, route, covers))
 				return
 			}
@@ -183,7 +184,7 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 					return
 				}
 				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-					route.HidesRow != nil && !core.ViewerReads(viewer, checkProject) {
+					(route.HidesRow != nil || checkPrivate) && !core.ViewerReads(viewer, checkProject) {
 					s.WriteHandlerError(w, r, core.ProjectScopeRefusal(r, route, covers))
 					return
 				}
