@@ -112,7 +112,7 @@ With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores a copy of a contin
 The copy holds only the members of the body that Dispatch's CI intake reads, as GitHub sent them, except that a check run's `output.title` and `output.summary` each keep at most their first 2,000 characters; `githubbody.ProjectCICopy` names the members of each kind.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
-A delivery whose whole body is past the bus's maximum payload is stored as a marker that names the delivery and object, as before copies held only the members.
+A copy past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
 A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` stream that holds it: the stream's creation time in Unix microseconds.
 The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.

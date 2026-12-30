@@ -117,14 +117,7 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 		return failed(err, item.Topic)
 	}
-	// Before copies held only the fields, the copy of a body too large to publish was its marker,
-	// which can fit a stream too full for the fields. So the copy of such a body is still its marker.
-	// The size check is the bus's own and sends nothing, so a delivery sends one copy publish, as then.
-	copyItem, series := item, sizes[0]
-	if tooLarge := wholeCopyTooLarge(publisher, item, raw, copyID); tooLarge != nil {
-		copyItem, series = contracts.GithubCICopyMarker(item, input, len(raw), tooLarge.Error()), sizes[1]
-	}
-	sequence, err := store.PublishStoredEachWithin(ctx, copyItem, cievidence.CopiesStream, copyID, observe(series))
+	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
 		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
@@ -155,26 +148,6 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 
 func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool, bool, int) {
 	return func(_ string, duplicate, resent bool, _ int) { publishedResult(duplicate, resent) }
-}
-
-// ciCopySizer is the bus's own size check of a publish under a message ID. It reads no hub.
-type ciCopySizer interface {
-	TooLargeToPublishAs(item contracts.Envelope, msgID string) error
-}
-
-// wholeCopyTooLarge is the refusal the copy of the whole body raw would get as too large to
-// publish under copyID, or nil where it fits or publisher has no size check.
-func wholeCopyTooLarge(publisher Publisher, item contracts.Envelope, raw []byte, copyID string) error {
-	sizer, ok := publisher.(ciCopySizer)
-	if !ok {
-		return nil
-	}
-	whole := item
-	whole.Payload = string(raw)
-	if err := sizer.TooLargeToPublishAs(whole, bus.ForwardMsgID(copyID, whole.Topic)); errors.Is(err, bus.ErrTooLarge) {
-		return err
-	}
-	return nil
 }
 
 func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, stored *ciCopy,

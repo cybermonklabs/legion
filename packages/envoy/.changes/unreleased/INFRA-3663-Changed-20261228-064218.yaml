@@ -6,7 +6,6 @@ body: |-
   keep their JSON spelling when cut after 2,000 characters other than U+0000.
   The copy leaves out `output.text`. Dispatch matches member names exactly in both projected
   copies and retained whole bodies. A session's `ci` follower receives the same field-only copy.
-  A delivery whose whole body is past the hub's maximum payload is still stored as its marker.
   The listener still builds the receipt from the whole body. `ci-webhook-replay verify` checks
   `copy_sha256` for projected copies and uses `sha256` for saved runs that lack `copy_sha256`.
 time: 2026-12-28T06:42:18Z
