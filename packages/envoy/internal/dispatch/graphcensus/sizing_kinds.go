@@ -78,7 +78,7 @@ const movedParents = "block_parent_moved"
 // counts:
 //   - a comment's node and its visibility, state and project or parties (graphstore.Write), the
 //     authored_by and the aliases of whoever wrote it (graphstore.AuthorFacts), and the artifacts
-//     it is anchored to and owned by (api's commentStored);
+//     it is anchored to and owned by (api's CommentStored);
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
@@ -463,7 +463,7 @@ func storeKinds() []StoreKind {
 			" the asks child ships: its authored_by, its node and its part_of its decision being a block's, which the" +
 			" block terms count",
 	}, {
-		// Counted off graphstore.InteractionFacts, which the going POST (api's recordGoingRequest), the
+		// Counted off graphstore.InteractionFacts, which the going POST (api's RecordGoingRequest), the
 		// frame path and the backfill (graphstore.WriteRun) write a run through, the backfill each run
 		// recorded before this release: the words, ends_at and source values, and
 		// graphstore.AuthorFacts' authored_by with its author's aliases (an alias_of and a recorded_as
@@ -490,7 +490,7 @@ func storeKinds() []StoreKind {
 			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
 			" source, conversation, authored_by and the gone state on expiry",
 	}, {
-		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
+		// Counted off api's invokeLens and WriteReasoningNodes: graphstore.Write's visibility, state
 		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
 		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
 		// on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names a
@@ -503,8 +503,8 @@ func storeKinds() []StoreKind {
 			" and at most two aliases of its author",
 	}, {
 		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
-		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
-		// (api.ConvertPremortem) retires a document.
+		// address, which appends one through WriteReasoningPointer each time the pre-mortem conversion
+		// (documents.ConvertPremortem) retires a document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +
@@ -512,7 +512,7 @@ func storeKinds() []StoreKind {
 			" the document's moved_to, its lens and risks being counted by the lens and risk terms and its" +
 			" retirement by artifact_removed",
 	}, {
-		// Counted off api's newFinding and writeReasoningNodes, a finding written with its lens
+		// Counted off api's newFinding and WriteReasoningNodes, a finding written with its lens
 		// (invokeLens) or on its own (addLensFinding): the visibility, state and project, the part_of
 		// and the text value, and graphstore.AuthorFacts' authored_by and aliases, which a finding
 		// written with its lens shares with that write.
@@ -531,7 +531,7 @@ func storeKinds() []StoreKind {
 			" words, its constrained_by, and its source's constraint node with that node's visibility, state, source" +
 			" and reference",
 	}, {
-		// Counted off api's writeConstraint and writeReasoningNodes: the visibility, state and project,
+		// Counted off api's writeConstraint and WriteReasoningNodes: the visibility, state and project,
 		// the part_of its issue, one value of each field the body names (constraintAttributes), and
 		// graphstore.AuthorFacts' authored_by and aliases; and the constrained_by the requirement's
 		// pointer write appends (POST .../nodes/{id}/pointers).
@@ -541,8 +541,8 @@ func storeKinds() []StoreKind {
 			" reference or a measurement, its value and where it was taken, its authored_by, at most two aliases of" +
 			" its author, and the constrained_by of the requirement it forced",
 	}, {
-		// Counted off api's writeRisk and writeReasoningNodes, which the pre-mortem conversion
-		// (api.ConvertPremortem) writes its risks through too: the visibility, state and project, the
+		// Counted off api's writeRisk and WriteReasoningNodes, which the pre-mortem conversion
+		// (documents.ConvertPremortem) writes its risks through too: the visibility, state and project, the
 		// part_of its lens, the heading, early_warning and prevention values the route requires, and
 		// graphstore.AuthorFacts' authored_by and aliases, with one prevented_by.
 		Name: "risk", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 11 * sizingWindowDays,

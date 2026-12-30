@@ -1519,7 +1519,7 @@ project's delivery-rank setting: `deliveryrank`, the merge window and
 follow that one order. The release before it ranks each project by its row of
 `project_rank_orders` and refuses to rank a project whose value it does not know. While the
 release rolls, a server of each release answers by its own rule until the delivery-rank cutover
-(`api.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
+(`issues.DeliveryRankCutover`); from the cutover on, a server of the earlier release answers no
 rank.
 
 The startup announcer makes the cutover in the transaction of the pass that holds the announcer's

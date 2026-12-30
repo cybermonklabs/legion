@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -189,15 +189,15 @@ func TestAdvancesRelation(t *testing.T) {
 	if got := apitest.AdvanceEntries(written.Advances); !slices.Equal(got, []string{priority + " own"}) {
 		t.Fatalf("the child advances %v, want its own relation to %s", got, priority)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
+	if !apicore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
 		t.Fatalf("the write moved the parent to %v and the blockers to %v, want %v and %v",
 			written.Parent, written.BlockedBy, child.Parent, child.BlockedBy)
 	}
-	if !apiMoveCore.StringPointersEqualForTest(written.Repo, child.Repo) || !apiMoveCore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
+	if !apicore.StringPointersEqualForTest(written.Repo, child.Repo) || !apicore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
 		t.Fatalf("the write moved the repository to %v (resolved %v), want %v (%v)",
 			written.Repo, written.ResolvedRepo, child.Repo, child.ResolvedRepo)
 	}
-	if !apiMoveCore.IssueComponentsEqualForTest(written.Components, child.Components) {
+	if !apicore.IssueComponentsEqualForTest(written.Components, child.Components) {
 		t.Fatalf("the write moved the components to %+v, want %+v", written.Components, child.Components)
 	}
 	kind, payload := newestIssueEvent(t, database, child.Key)
@@ -291,7 +291,7 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 		t.Fatalf("open a transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	err = apiMoveCore.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
+	err = apicore.WriteIssueAdvancesForTest(ctx, tx, "CORE-9999", nil, []string{priority},
 		model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {

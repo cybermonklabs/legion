@@ -48,7 +48,7 @@ const (
 	// approved it, and the personal token APIs mint or edit a token to hold it only where the
 	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
 	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
-	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
+	// pod, and Dispatch reads it from the broker's answer (BrokerTokenActor).
 	ScopeIssueCreate = cipheroauth.ScopeIssueCreate
 )
 
@@ -57,7 +57,7 @@ const (
 // records, its role holders and the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
-// the broker's answer (brokerTokenActor).
+// the broker's answer (BrokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
@@ -122,7 +122,7 @@ func (a *ActorAct) Holds(scope string) bool {
 	return a == nil || slices.Contains(a.Scopes, scope)
 }
 
-// Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
+// Credential is the request's credential as OptionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
 // only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
 // tests rely on.
@@ -199,12 +199,12 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
-// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// recorded actors encode alike. The core package's RecordedActor drops it here, BearerSessionActor
+// builds a session actor without it, and ActingPerson answers the person with its Act alone. The
 // handlers that record the caller gate's own actor for a browser caller (messages.go,
 // message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
 // and hand that actor to no document write. A layer that needs the request's own credential reads
-// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// it from the caller the route's caller gate admitted (CallerHoldsScope). Proven is a fact of the
 // record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
@@ -234,7 +234,7 @@ func SocketReader(ctx context.Context) (Actor, bool) {
 }
 
 // DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
-// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// delivery-rank cutover appends (issues.DeliveryRankCutover): the moment from which Dispatch ranks by
 // the one rule and a process of the release before, which ranked each project by its own setting,
 // answers no decision.
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
@@ -296,7 +296,7 @@ func (a Actor) SameAs(other Actor) bool {
 // compares, and the person and the workload a credential names besides them. It is what a
 // caller compares by when SameAs cannot tell two credentials apart, because three of the
 // credentials Dispatch admits carry no id at all - a personal token is {Kind: "session", ID:
-// "", Owner: &owner} (api/agent_tokens.go), the deployment's shared token is {}, and a pod's
+// "", Owner: &owner} (api/core/agent_tokens.go), the deployment's shared token is {}, and a pod's
 // service-account token is {Service: &subject}. Under SameAs any two personal tokens are one
 // writer, whoever owns them, and the shared token is every pod's token.
 //
@@ -407,12 +407,12 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // log's payloads, the Inbox's reply rows, a session's answers, the body history, the reference
 // graph's comment and message nodes and their blocks' nodes (refs/graph.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
-// candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
+// candidates (refs/prefix.go) and a search hit (core.stampSearchPostMarks) - so that one decode
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (api.askServer.RefuseDeleted), a reference's document (api.loadArtifactsByRefKey), an issue
-// summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
+// (core.askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
+// summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap) and
 // the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
 // post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
@@ -456,7 +456,7 @@ type AccessGroupEventPayload struct {
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
 // list against. The `decisions` step is gone: no write of this build
-// stores it, and a stored list that holds it reads without it (api's gatedStepsWithout).
+// stores it, and a stored list that holds it reads without it (api's GatedStepsWithout).
 const (
 	GatedStepCriteria = "criteria"
 	GatedStepSpec     = "spec"
@@ -638,9 +638,9 @@ func ArtifactSlug(name string) string {
 
 // RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
 // the one place the two spellings are written. Everything that asks what part a document plays is
-// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
-// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+// built from it — api's DocumentRole, which writes the role on a new row, the SQL predicates that
+// hold a row to a role (inboxsql.DocumentRolePredicate), DocumentPlays, which asks the same of a
+// row already read, and documentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
 	ArtifactRoleVerification: "verification-md",
 	ArtifactRolePlan:         "plan-md",
@@ -1062,10 +1062,10 @@ type AskAnsweredEventPayload struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// transaction: Changed names each field whose value the write moved, as api's IssueChangedFields
 // names them (for issue.created every field the new issue holds a value in), Ancestors the
 // issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
-// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// the status or the assignee moved, whose Inbox rows the write can move (api/core/issue_patch.go): for
 // a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
@@ -1161,7 +1161,7 @@ func (p IssueEventPayload) WithRankRevision(revision *int64) any {
 }
 
 // WithOwnerClosedAt is the payload carrying closedAt as the issue's closed_at. A close stamps the
-// row's closed_at again after it read the row back (api/issue_patch.go), so the append of its
+// row's closed_at again after it read the row back (api/core/issue_patch.go), so the append of its
 // issue.closed takes closed_at from the row, as it takes last_seq (events.Broker.QueueAppend), and
 // the payload records the stamp that the row keeps.
 func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
@@ -1759,7 +1759,7 @@ type UserAgentStateEventPayload struct {
 
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
 // /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
-// /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
+// /api/v2 (api/issues/priorities.go). It names the priority and which of the three writes it was, and
 // carries nothing else: a reader refetches its priorities reads on every write, and on a delete
 // also the work under that priority, the work under none and every issue read or listing whose rows
 // advance it (packages/dispatch/web/src/api/event-refresh.ts). It names no owner, since a priority
@@ -1826,7 +1826,7 @@ type MessageWithdrawnEventPayload struct {
 //carry:part legion_model.go
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
-// append for each write of a step record or a run's plan that sets a field (api/steps.go,
+// append for each write of a step record or a run's plan that sets a field (api/issues/steps.go,
 // commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
 // as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
 // which builds publish them.
@@ -1946,7 +1946,7 @@ type ReferenceLink struct {
 // corrected post says so.
 //
 // A read that shows a node's text answers the tree of that text beside it on a read shape of its
-// own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
+// own (api's GraphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
 	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
@@ -2030,7 +2030,7 @@ type Route struct {
 }
 
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
-// work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
+// work is wanted. It is named because a write's advice reads it (core.computeWriteAdvice resolves
 // who owns the status only there), and one spelling is better than two.
 const IssueStatusTriage = "triage"
 

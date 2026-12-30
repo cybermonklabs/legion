@@ -131,9 +131,9 @@ func templateOf(s shadow) shadowTemplate {
 //     version the review's carry followed, or nothing, and a carry was a carry from its insert,
 //     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
-//     accept of a suggestion (api/comment_actions.go).
+//     accept of a suggestion (api/conversations/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
-//     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
+//     that its accepted suggestion named (renameAcceptedVersion, api/conversations/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
 //   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
@@ -146,8 +146,8 @@ func templateOf(s shadow) shadowTemplate {
 // reviews held them, appends no event, and no record gives the time it ran. So a review the fill
 // pinned reads here with its pin at every cut, though it may have held none then. The shadow
 // still gives the row as it stands, and a past-time answer leaves out the hash and the source of
-// a review whose source is backfill and names both absent (reason E, the api package's
-// approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
+// a review whose source is backfill and names both absent (reason E, the core package's
+// ApprovalAtTheCut). The insert's own trigger writes every other pin, which the review held from
 // its insert.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {

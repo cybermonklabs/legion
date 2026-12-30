@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -464,11 +464,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
 	t.Helper()
-	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	at := slices.IndexFunc(capturedCallers(), func(kind capturedCaller) bool { return kind.id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
-	v.kind = capturedCallers[at]
+	v.kind = capturedCallers()[at]
 	built := v.fresh(t)
 	return v.Send(t, built.send, built.target)
 }
@@ -610,14 +610,14 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 	return answer.SearchID, answer.Items[0]
 }
 
-func (v callerVary) searchToured(t *testing.T) apiMoveSearch.SearchResultsV2ForTest {
+func (v callerVary) searchToured(t *testing.T) apisearch.SearchResultsV2ForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, apitest.CutBody(response.Body.String()))
 	}
-	return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	return apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

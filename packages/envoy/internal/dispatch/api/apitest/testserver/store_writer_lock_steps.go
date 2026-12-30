@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -176,7 +176,7 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 
 func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "recordGoingRequest",
+		Name: "RecordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
@@ -225,7 +225,7 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
 				},
-				At:    apiMoveGoing.GoingNextFrameForTest,
+				At:    apigoing.GoingNextFrameForTest,
 				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
 			},
 			{
@@ -247,7 +247,7 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
 				Write: func() error {
-					_, err := apiMoveGoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
+					_, err := apigoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
 					return err
 				},
 			}
@@ -311,7 +311,7 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: id},
 				Write: func() error {
-					sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, id, going.Text("A frame of the older pod's run."))
+					sequence, err := apigoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, id, going.Text("A frame of the older pod's run."))
 					if err == nil && sequence != 2 {
 						return fmt.Errorf("the frame took sequence %d, want 2, after the older pod's", sequence)
 					}
@@ -367,7 +367,7 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the sweep states gone: %v", err)
 			}
-			if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
 			if _, err := r.Database.Pool.Exec(ctx, `
@@ -379,9 +379,9 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
 				Write: func() error {
-					done, err := apiMoveGoing.GoRunGoneForTest(ctx, r.CallStore.Pool, run.ID)
-					if err == nil && (!apiMoveGoing.GoingRunGoneStatedForTest(&done) || !apiMoveGoing.GoingRunGoneRemovedForTest(&done)) {
-						return fmt.Errorf("the sweep stated run %s gone %t and removed its rows %t, want both", run.ID, apiMoveGoing.GoingRunGoneStatedForTest(&done), apiMoveGoing.GoingRunGoneRemovedForTest(&done))
+					done, err := apigoing.GoRunGoneForTest(ctx, r.CallStore.Pool, run.ID)
+					if err == nil && (!apigoing.GoingRunGoneStatedForTest(&done) || !apigoing.GoingRunGoneRemovedForTest(&done)) {
+						return fmt.Errorf("the sweep stated run %s gone %t and removed its rows %t, want both", run.ID, apigoing.GoingRunGoneStatedForTest(&done), apigoing.GoingRunGoneRemovedForTest(&done))
 					}
 					return err
 				},

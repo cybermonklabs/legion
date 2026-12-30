@@ -139,7 +139,7 @@ var DeliveryClaimLapseInterval = fmt.Sprintf(
 // (outbox.decidePostIntentCopy), a later attempt that took the comment supersedes an earlier one
 // (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
 // failed, the session's answers list holds both (sessionanswers.query), and the session may
-// accept either as its own turn (api.acceptDelivery).
+// accept either as its own turn (conversations.acceptDelivery).
 const (
 	DeliveryStatePending = "pending"
 	DeliveryStateSent    = "sent"

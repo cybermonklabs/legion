@@ -20,7 +20,7 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no
+// run's own uuid and written by the going POST (api's RecordGoingRequest). A run stands under no
 // issue and on no node, so it answers no IssueKey and no Parent, and a route of
 // `/issues/{key}/nodes/{id}/…` finds none under any issue; its Project is the project it was asked
 // under, none for a run asked of every project. Its text is the words of the question, which its

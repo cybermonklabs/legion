@@ -133,7 +133,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 					"id":       comment,
 					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
 					// What the writer records for a mention of the route's own target
-					// (api/comment_create.go): the base's batch leaves the route out on it.
+					// (api/core/comment_create.go): the base's batch leaves the route out on it.
 					"suppress_route":   row.target == roleTarget,
 					"suppressed_route": roleTarget,
 				},

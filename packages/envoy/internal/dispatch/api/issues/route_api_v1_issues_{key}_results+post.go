@@ -119,8 +119,8 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"or nothing remain, before the cut or after that second judging, it says The reading holds only words this " +
 		"line leaves out. If there is no observation it says The role recorded no reading. Dispatch does not store the " +
 		"line. It builds it on demand using the projects it holds then.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).recordCheckResult(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).recordCheckResult(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/results"),
 	WriteClass: core.ScopeProjectForAPI,

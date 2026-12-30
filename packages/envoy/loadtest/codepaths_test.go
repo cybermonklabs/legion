@@ -117,8 +117,6 @@ func TestCodepathsKeepsEventStreamsInSSERow(t *testing.T) {
 		want  string
 	}{
 		{[]string{"runtime.goexit", dispatchPkg + "api/core.(*EventStreamRelay).run"}, entrySSE},
-		{[]string{"runtime.goexit", dispatchPkg + "api.(*eventStreamRelay).run"}, entrySSE},
-		{request(dispatchPkg+"api.(*server).streamEvents-fm", dispatchPkg+"api.(*server).streamEvents"), entrySSE},
 		{[]string{"runtime.goexit", dispatchPkg + "api/apitest.(*EventStreamRelay).run"}, entryOther},
 	} {
 		slices.Reverse(tc.stack)

@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"DOC_NEWER_CONTENT. An unloadable durable history gives 409 DOCUMENT_UNLOADABLE. A document Dispatch " +
 		"does not hold, one a removal took among them, gives 404 ARTIFACT_TEXT_NOT_FOUND, which keeps a page's " +
 		"saved edits of it.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getArtifactTextByID(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getArtifactTextByID(arg0, arg1)
 	},
 	Successor: core.DeletedFor(http.MethodGet, "/artifacts/{id}?include=text"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactTextNotFound, NotFoundMessage: textNotFoundMessage},

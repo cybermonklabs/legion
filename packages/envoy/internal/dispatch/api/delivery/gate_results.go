@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,7 +27,7 @@ import (
 // positional acceptance and the applicable Verification checks. It also records
 // a proven forward-merge carry for a standing task receipt.
 type GateReader struct {
-	S          *apiMoveCore.Server `json:"-" dispatch:"private"`
+	S          *core.Server `json:"-" dispatch:"private"`
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken

@@ -245,10 +245,10 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				}
 				return apitest.OwnWrite{Person: "alice", RootID: id}
 			}},
-		{Name: "plan dependency notice", Site: "api/plan_dependencies.go#queuePlanTaskNotice queueCommentRow",
+		{Name: "plan dependency notice", Site: "api/issues/plan_dependencies.go#queuePlanTaskNotice QueueCommentRow",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
 			Reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
-		{Name: "task workflow notice", Site: "api/task_dependent_notices.go#appendTaskNoticeMessages insert messages",
+		{Name: "task workflow notice", Site: "api/core/task_dependent_notices.go#AppendTaskNoticeMessages insert messages",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/plans/{id}, PUT /api/v2/issues/{key}/runs/{run}/reports, or check-state settlement",
 			Reason: "Dispatch starts a message thread addressed to the affected session as a system actor"},
 		{Name: "system message", Site: apitest.SystemMessageSite, Route: "no HTTP route",

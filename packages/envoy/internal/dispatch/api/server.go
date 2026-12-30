@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -468,7 +468,7 @@ type Background struct {
 	// registered with a Store has an event log to answer for.
 	EventHorizon  func() *events.Horizon
 	RunRankOrders func(context.Context, <-chan struct{})
-	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+	// RunCheckStates is the check states settler's loop (RunCheckStates, api/delivery/check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
@@ -678,7 +678,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
-	if websocket, ok := s.Deps.Docs.(apiMoveDocuments.DocumentSocket); ok {
+	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 }
@@ -1121,10 +1121,10 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// read is due, the zero time until the hand-off. A read due by a check's moment starts
 			// before that check where no read is in flight, whatever order their timers fired in;
 			// one due while a read runs starts once that read answers (the tick below).
-			var handOff *apiMoveDocuments.RoomHandOff
+			var handOff *apidocuments.RoomHandOff
 			var handedOn <-chan struct{}
 			if readsRoom != nil {
-				if handOff = apiMoveDocuments.RoomReadsFrom(check); handOff != nil {
+				if handOff = apidocuments.RoomReadsFrom(check); handOff != nil {
 					handedOn = handOff.Done
 				}
 			}

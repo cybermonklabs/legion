@@ -21,8 +21,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"still holds different words after one retry, the dry run returns 409 BLOCK_INDEX_OWED.\n\n" +
 		"Dry run has its own path. A server that does not serve it returns 404. Do not send an unknown flag " +
 		"to the record route, which could ignore the flag and record the result.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).dryRunCheckResult(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).dryRunCheckResult(arg0, arg1)
 	},
 	GoingExempt:    "a dry run writes nothing; dispatch_result's record row is the write",
 	Successor:      core.SuccessorIs(http.MethodPost, "/issues/{key}/results/dry-run"),

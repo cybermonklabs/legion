@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -241,7 +241,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	}
 	testwait.Receive(t, "the end of the open stream after the delete", served)
 
-	ending, err := apiMoveGoing.ReadGoingTerminalEventForTest(ctx, api.ServerDepsForTest(rig.Server).Store.Pool, run.ID)
+	ending, err := apigoing.ReadGoingTerminalEventForTest(ctx, api.ServerDepsForTest(rig.Server).Store.Pool, run.ID)
 	if err != nil {
 		t.Fatalf("read the run's ending: %v", err)
 	}
@@ -293,7 +293,7 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	if err := api.ServerRecordGoingSourcesForTest(rig.Server, ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}, nil); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
-	if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {
+	if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {
 		t.Fatalf("store the frame of run %s: %v", run.ID, err)
 	}
 	stored := rig.StoredFrames(t, run.ID)

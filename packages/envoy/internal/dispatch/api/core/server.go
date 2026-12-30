@@ -77,7 +77,7 @@ type ServiceTokenVerifier interface {
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
-// listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
+// listener's holds its session (QueueForUnknownSession, api/conversations/message_queue_publish.go): the bus client
 // (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
 // AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
@@ -1794,7 +1794,7 @@ func IssueStatus(ctx context.Context, key string, read OwnerRead) (string, bool,
 // refuse on their own: a claim (issue_claim.go), a PATCH outside a closed issue's allow-list
 // (issue_patch.go), a check result, which a closed issue takes for an after_merge or
 // default_branch check (results.go), and a document rebuild with supplied markdown
-// (artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
+// (api/documents/artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
 // (docs/rebuild.go; writeHandlerError turns it into the same 409 ISSUE_CLOSED).
 type closedWrite bool
 

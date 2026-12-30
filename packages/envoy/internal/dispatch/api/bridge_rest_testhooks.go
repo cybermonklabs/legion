@@ -4,17 +4,14 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
 	"encoding/json"
 	"net/http"
-	apiMoveHttp "net/http"
-	apiMoveTime "time"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -143,8 +140,8 @@ var ServerAskRewriteRefusalForTest = (*server).askRewriteRefusal
 
 var ServerBearerSessionActorForTest = (*server).BearerSessionActor
 
-var ServerCallerPrincipalForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request) (string, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).CallerPrincipal(arg0)
+var ServerCallerPrincipalForTest = func(s *server, arg0 *http.Request) (string, error) {
+	return (&conversations.Server{Server: s.Server}).CallerPrincipal(arg0)
 }
 
 func ServerCallerProjectFuncForTest(v *server) func(r *http.Request) (string, bool, error) {
@@ -167,14 +164,14 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
-var ServerHoldToSightClassForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute, arg1 apiMoveHttp.HandlerFunc) apiMoveHttp.HandlerFunc {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).HoldToSightClass(arg0, arg1)
+var ServerHoldToSightClassForTest = func(s *server, arg0 core.ApiRoute, arg1 http.HandlerFunc) http.HandlerFunc {
+	return (&apiaccess.Server{Server: s.Server}).HoldToSightClass(arg0, arg1)
 }
 
 var ServerHoldToSightForTest = (*server).holdToSight
 
-var ServerIssueEventBasisForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []any) (apiissues.EventFeedBasis, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).IssueEventBasis(arg0, arg1, arg2)
+var ServerIssueEventBasisForTest = func(s *server, arg0 context.Context, arg1 string, arg2 []any) (apiissues.EventFeedBasis, error) {
+	return (&apiissues.Server{Server: s.Server}).IssueEventBasis(arg0, arg1, arg2)
 }
 
 var ServerJudgeSightForTest = (*server).judgeSight
@@ -183,20 +180,20 @@ var ServerKeyLeaseForTest = (*server).keyLease
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
-var ServerQueueForUnknownSessionForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string) (conversations.SendOutcome, error) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerQueueForUnknownSessionForTest = func(s *server, arg0 context.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: s.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
 }
 
-var ServerReadIssuePartsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadIssueParts(arg0, arg1, arg2, arg3)
+var ServerReadIssuePartsForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
+	return (&apiissues.Server{Server: s.Server}).ReadIssueParts(arg0, arg1, arg2, arg3)
 }
 
 var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
 var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
-var ServerRefuseStatusChangeKeyForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 error, arg3 json.RawMessage) {
-	(&apiissues.Server{Server: apiMoveServer.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
+var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 error, arg3 json.RawMessage) {
+	(&apiissues.Server{Server: s.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
@@ -211,8 +208,8 @@ var ServerResumeSideQuestionForTest = (*server).ResumeSideQuestion
 
 var ServerSecondProjectResolverForForTest = (*server).secondProjectResolverFor
 
-var ServerSettleLapsedSideQuestionsForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context) error {
-	return (&graph.Server{Server: apiMoveServer.Server}).SettleLapsedSideQuestions(arg0)
+var ServerSettleLapsedSideQuestionsForTest = func(s *server, arg0 context.Context) error {
+	return (&graph.Server{Server: s.Server}).SettleLapsedSideQuestions(arg0)
 }
 
 var ServerSettleSideQuestionForTest = (*server).SettleSideQuestion
@@ -221,8 +218,8 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
-var ServerStatusChangeKeyedRouteForTest = func(apiMoveServer *server) apiMoveCore.KeyedRoute {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).StatusChangeKeyedRoute()
+var ServerStatusChangeKeyedRouteForTest = func(s *server) core.KeyedRoute {
+	return (&apiissues.Server{Server: s.Server}).StatusChangeKeyedRoute()
 }
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
@@ -231,18 +228,18 @@ var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
-var ServerWithinReviewLimitForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 func(apiMoveContext.Context) error) error {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).WithinReviewLimit(arg0, arg1, arg2)
+var ServerWithinReviewLimitForTest = func(s *server, arg0 context.Context, arg1 time.Duration, arg2 func(context.Context) error) error {
+	return (&apigoing.Server{Server: s.Server}).WithinReviewLimit(arg0, arg1, arg2)
 }
 
-var ServerWriteBrokerLookupErrorForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 error) {
-	(&apiaccess.Server{Server: apiMoveServer.Server}).WriteBrokerLookupError(arg0, arg1, arg2)
+var ServerWriteBrokerLookupErrorForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 error) {
+	(&apiaccess.Server{Server: s.Server}).WriteBrokerLookupError(arg0, arg1, arg2)
 }
 
 var ServerWriteRoundTripForTest = (*server).WriteRoundTrip
 
-var ServerWriteStatusChangeRefusalForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 error, arg3 []apiMoveCore.StatusChangeEntry) {
-	(&apiissues.Server{Server: apiMoveServer.Server}).WriteStatusChangeRefusal(arg0, arg1, arg2, arg3)
+var ServerWriteStatusChangeRefusalForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 error, arg3 []core.StatusChangeEntry) {
+	(&apiissues.Server{Server: s.Server}).WriteStatusChangeRefusal(arg0, arg1, arg2, arg3)
 }
 
 var ServerWriteTextRefusalForTest = (*server).WriteTextRefusal

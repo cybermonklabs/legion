@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A run of the command bar (api/going.go) is an interaction node of this store
+// A run of the command bar (api/going/going.go) is an interaction node of this store
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
 // run's own uuid, and `going_requests` and `going_events` are its projections: the row of the
 // first projects the node and its made_by, and each row of the second one frame value of it.
@@ -240,7 +240,7 @@ var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventE
 // TerminalFrameNamesSQL is terminalFrameNames as the SQL list the going_events_terminal index's
 // predicate writes, `'end', 'error'`: a read that names the two as literals is one the planner
 // proves that partial index answers, where a bound array leaves a prepared statement's generic
-// plan nothing to prove it by. The stream (api/going.go) and the graph read of a run's own address
+// plan nothing to prove it by. The stream (api/going/going.go) and the graph read of a run's own address
 // (refs' interactionFrames) read the run's ending by it.
 var TerminalFrameNamesSQL = store.QuoteLiterals(terminalFrameNames)
 

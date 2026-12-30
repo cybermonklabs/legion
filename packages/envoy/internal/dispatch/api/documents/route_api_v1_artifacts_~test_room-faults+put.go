@@ -21,8 +21,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"drop_legacy names PostgreSQL channels of the document rooms whose notifications this process ignores. " +
 		"reread_off stops the periodic reread. owner_closed leaves the process's own subject, so another process reads it as gone. " +
 		"Answers 204; an unknown kind or channel is 400 INVALID_BODY and changes nothing.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).setRoomFaults(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).setRoomFaults(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

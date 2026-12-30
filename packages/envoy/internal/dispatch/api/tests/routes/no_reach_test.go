@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -48,10 +48,6 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
-// TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
-// tuple store is a second way to hold what Dispatch already held, so the risk it carries is
-// reach: a new read that answers more than the read it stands beside, or an old read that
-// quietly answers something else. Each sub-test holds one half of that.
 func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
 	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
@@ -506,87 +502,39 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 }
 
 func routeProbeQueries(owned crossProject) map[string]string {
-	spec := "dispatch://" + owned.issue + "/spec"
-	referenceReads := url.Values{"read": {
-		"/api/v1/issues/" + owned.issue + "/summary",
-		"/api/v1/asks/" + owned.ask,
-		"/api/v1/comments/" + owned.comment,
-		"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-	}}.Encode()
-	now := time.Now().UTC()
-	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	stampQuery := url.Values{
-		"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},
-		"number": {"17"}, "sha": {strings.Repeat("a", 40)},
-	}.Encode()
-	referencedBy := url.Values{
-		"to": {"dispatch://" + owned.issue}, "surface": {"header"},
-		"kind": {"mentions,child_of,blocked_by,attached_to"}, "node_kind": {"artifact,block,comment,issue"},
-	}.Encode()
-	return map[string]string{
-		"GET /api/v1/search-records":               searchedWindow,
+	rows := map[string]string{
 		"GET /api/v1/search":                       url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/search/results":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":                   url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/reference-reads":              referenceReads,
-		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/reference-rows":               referencedBy,
-		"GET /api/v1/reference-row-count":          referencedBy,
-		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
+		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, routeProbeSpec(owned)}}.Encode(),
+		"GET /api/v1/block-links":                  url.Values{"from": {routeProbeSpec(owned)}, "to": {routeProbeSpec(owned)}}.Encode(),
+		"GET /api/v1/lenses":                       url.Values{"on": {routeProbeSpec(owned)}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
 		"GET /api/v1/asks/open":                    url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/credential-requests":          url.Values{"approver": {"me"}}.Encode(),
 		"GET /api/v1/near-copy-checks":             url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                      url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v1/ci-verification":              stampQuery,
 		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		"GET /api/v1/agents/known":                 url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/agents/pods":                  url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
-
-		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-reads":       referenceReads,
-		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-rows":        referencedBy,
-		"GET /api/v2/reference-row-count":   referencedBy,
-		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
-		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":        url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/states":         url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/pods":           url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/ci-verification":       stampQuery,
-		"GET /api/v2/search-records":        searchedWindow,
-		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
-		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/workflow-changes":      url.Values{"day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
-			"base": {"main"},
-			"from": {"1111111111111111111111111111111111111111"},
-			"to":   {"2222222222222222222222222222222222222222"},
-		}.Encode(),
-		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
-
-		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
-		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
-
-		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
-		"GET /api/v2/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
 	}
+	for _, moduleRows := range routeProbeQueriesByModule.All() {
+		apitest.AddRows(rows, "routeProbeQueries", moduleRows(owned))
+	}
+	return rows
 }
+
+func routeProbeSpec(owned crossProject) string {
+	return "dispatch://" + owned.issue + "/spec"
+}
+
+func routeProbeSearchedWindow() string {
+	now := time.Now().UTC()
+	return url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+}
+
+var routeProbeQueriesByModule apitest.ModuleRows[func(owned crossProject) map[string]string]
 
 var growingReads = map[string]func(answered []byte) (string, bool){
 	"GET /api/v1/events/log":            eventLogBound,
@@ -685,7 +633,7 @@ type crossProjectWait struct {
 	otherArchitect  testserver.TourCaller
 	id              string
 	declaration     workflowstore.WorkflowWaitDeclaration
-	acknowledgement apiMoveLegion.WorkflowWaitAcknowledgementForTest
+	acknowledgement apilegion.WorkflowWaitAcknowledgementForTest
 }
 
 func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned crossProject) crossProjectWait {
@@ -722,7 +670,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		otherArchitect:  otherArchitect,
 		id:              uuid.NewString(),
 		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
-		acknowledgement: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
+		acknowledgement: apilegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"},
 	}
 	before := wait.State(t, owned)
 	path := f.Path + "/workflow/waits/" + wait.id

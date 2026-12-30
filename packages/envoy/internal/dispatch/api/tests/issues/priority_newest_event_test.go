@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -210,12 +210,12 @@ func newestEventTimes(t *testing.T, database *store.Store, statement string, see
 
 func priorityReadNewestEvents(t *testing.T, database *store.Store, statement string, priorities, projects []string) map[string]time.Time {
 	t.Helper()
-	var answer apiMoveIssues.PriorityReadAnswerForTest
-	if err := database.Pool.QueryRow(context.Background(), statement, priorities, projects).Scan(apiMoveIssues.PriorityReadAnswerTargetsForTest(&answer)...); err != nil {
+	var answer apiissues.PriorityReadAnswerForTest
+	if err := database.Pool.QueryRow(context.Background(), statement, priorities, projects).Scan(apiissues.PriorityReadAnswerTargetsForTest(&answer)...); err != nil {
 		t.Fatalf("run the priorities read's statement: %v", err)
 	}
 	times := map[string]time.Time{}
-	for _, newest := range apiMoveIssues.PriorityReadAnswerNewestForTest(&answer) {
+	for _, newest := range apiissues.PriorityReadAnswerNewestForTest(&answer) {
 		if newest.At == nil {
 			t.Fatalf("the priorities read's statement answers %s with no time", newest.Priority)
 		}
@@ -246,7 +246,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 		}
 		answered = append(answered, want)
 
-		got := priorityReadNewestEvents(t, corpus.database, apiMoveIssues.PriorityReadQueryForTest, corpus.priorities, scope.projects)
+		got := priorityReadNewestEvents(t, corpus.database, apiissues.PriorityReadQueryForTest, corpus.priorities, scope.projects)
 		if !maps.EqualFunc(got, want, time.Time.Equal) {
 			t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", scope.name, got, want)
 		}
@@ -297,7 +297,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 		for scopeNumber, scope := range newestEventScopes {
 			members := newestEventMemberIssues(t, corpus.database, corpus.priorities, scope.projects, scope.name)
 			over := scope.name + " " + state.name
-			if got, want := priorityReadNewestEvents(t, corpus.database, apiMoveIssues.PriorityReadQueryForTest, corpus.priorities, scope.projects),
+			if got, want := priorityReadNewestEvents(t, corpus.database, apiissues.PriorityReadQueryForTest, corpus.priorities, scope.projects),
 				newestEventTimes(t, corpus.database, mainPriorityNewestEventQuery, seedKeys, seedIDs, scope.projects); !maps.EqualFunc(got, want, time.Time.Equal) {
 				t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", over, got, want)
 			}
@@ -307,7 +307,7 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 				arguments       []any
 			}{
 				mains:     {"main's newest event", mainPriorityNewestEventQuery, seeded},
-				statement: {"the priorities read's statement", apiMoveIssues.PriorityReadQueryForTest, []any{corpus.priorities, scope.projects}},
+				statement: {"the priorities read's statement", apiissues.PriorityReadQueryForTest, []any{corpus.priorities, scope.projects}},
 				keyed:     {"the newest event with its walk keyed", priorityNewestEventKeyedWalkQuery, seeded},
 			}
 			plans := []struct {
@@ -387,10 +387,10 @@ func requireNewestEventProbes(t testing.TB, keys *explaintest.IndexKeys, plan js
 
 var newestEventMembersQuery = `with recursive ` + priorityMemberTerms + `
 	select
-		(select count(*) from members m join issues i on i.key = m.key where ` + apiMoveIssues.PriorityProjectFilterForTest + `),
-		(select count(distinct m.key) from members m join issues i on i.key = m.key where ` + apiMoveIssues.PriorityProjectFilterForTest + `),
-		(select count(distinct m.key) from members m join issues i on i.key = m.key where i.last_seq > 0 and ` + apiMoveIssues.PriorityProjectFilterForTest + `),
-		(select count(*) from issues i where i.last_seq > 0 and ` + apiMoveIssues.PriorityProjectFilterForTest + `)`
+		(select count(*) from members m join issues i on i.key = m.key where ` + apiissues.PriorityProjectFilterForTest + `),
+		(select count(distinct m.key) from members m join issues i on i.key = m.key where ` + apiissues.PriorityProjectFilterForTest + `),
+		(select count(distinct m.key) from members m join issues i on i.key = m.key where i.last_seq > 0 and ` + apiissues.PriorityProjectFilterForTest + `),
+		(select count(*) from issues i where i.last_seq > 0 and ` + apiissues.PriorityProjectFilterForTest + `)`
 
 type newestEventMembers struct {
 	issues, withEvents int
@@ -715,7 +715,7 @@ func requireOverlap(t *testing.T, first overlapWrite, earlier, later model.Event
 
 func requireNewestInsideBound(t *testing.T, database *store.Store, seedIDs []string, priority string, wantNew, wantLatest time.Time, bound time.Duration) {
 	t.Helper()
-	newest, has := priorityReadNewestEvents(t, database, apiMoveIssues.PriorityReadQueryForTest, seedIDs, []string{})[priority]
+	newest, has := priorityReadNewestEvents(t, database, apiissues.PriorityReadQueryForTest, seedIDs, []string{})[priority]
 	if !has {
 		t.Fatalf("the newest event answers no time for %s", priority)
 	}

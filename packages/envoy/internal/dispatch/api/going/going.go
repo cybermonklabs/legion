@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -375,7 +374,7 @@ func SweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, apiMoveCore.MaintenanceSweepBatch}, func(id string) error {
+	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, core.MaintenanceSweepBatch}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
 		}
@@ -384,7 +383,7 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 }
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
-	if apiMoveCore.SweepStopped(ctx) {
+	if core.SweepStopped(ctx) {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%s: %w", read, err)
 		}
@@ -403,7 +402,7 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
 		}
-		if apiMoveCore.SweepStopped(ctx) {
+		if core.SweepStopped(ctx) {
 			break
 		}
 		if err := take(id); err != nil {
