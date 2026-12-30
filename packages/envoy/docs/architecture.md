@@ -1534,6 +1534,15 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
   The same holds after a young last message where the listener starts again within the minute after its answer, since the new relay does not know when that message was stored.
 
+- **What lies before the start of a session's consumer:** nothing hands it out any more, and no answer can show that the session has read it, since a position speaks only for the mail from the consumer's own start on.
+  So one notice stands for all of it once the session has caught up (`session.KnownExpiry.Reconcile`).
+  Where the session was told of a new notice under that same consumer (`session.KnownExpiry.ToldUnder`), the messages that the record still owes from before the start, its open sets there and the possible losses that were not told yet leave the record.
+  Otherwise the owed messages become losses at once, and where a loss waits to be told, each set closes and leaves a possible loss of its own (`after:`, below).
+  The next notice stands for all of these that the session may read.
+  So a session that was told once gets no second notice for mail from before that start, also where a second message there was lost.
+  The record names the consumer by the time at which the server made it, so no listener's clock decides whether a notice came before it.
+  While the session has not caught up, all of it stays on the record and is told as it expires.
+
 - **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
   No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.
   A message that was handed out and expires unanswered is a loss under its own number, and is told at once.
@@ -1554,6 +1563,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A registration asks nothing about it, and neither does a relay's start: the server answers such a question only once its search for the session's next message has ended, so the question would hold that message back.
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
   No cycle asks about a session whose consumer is still being made, or whose relay waits for its first message (`sessionRelays.expiryStarting`).
+  Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
+  The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   Where the session answers that frame before the write ends, the wait for a further notice is over with it.
   A notice that is ready only after the session's one waiting message went out is told by its next registration.
