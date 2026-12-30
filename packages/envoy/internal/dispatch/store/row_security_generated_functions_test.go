@@ -72,11 +72,11 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
-	names, joined, err := joinedObjects(repositoryEventRegistry)
+	names, joined, err := joinedObjects(repositoryEventRegistry.withIssueListKeys())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range names {
+	for _, name := range slices.DeleteFunc(names, ofIssueListTable) {
 		texts = append(texts, joined[name])
 	}
 	var statements []string

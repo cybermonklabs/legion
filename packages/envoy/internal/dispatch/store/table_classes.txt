@@ -9,6 +9,7 @@
 #   project  every row belongs to one project, by its own column or by the issue or document that it names
 #   owned    a row belongs to one project, or to no project and then to the person or agent session that made it
 #   link     a row names or quotes a second project's item, so a reader has to see both
+#   beside   a row says something only about a row of another table, and whoever may read that row reads it
 #   server   only the server itself reads it
 #   none     no row names or quotes anything of a project
 #   asker    a view that reads with the rights of whoever asks (security_invoker), so that the rules of its tables hold
@@ -50,7 +51,7 @@ backlink_pending server repositories
 block_grammar_owed server content
 block_index_event_cursors none content
 block_refs link repositories
-branch_commits owned repositories
+branch_commits link repositories
 broadcasts link content
 browser_principals none issues
 check_result_retractions link content
@@ -63,8 +64,8 @@ check_state_serials project content
 check_state_sets link content
 check_states link content
 check_states_owed server content
-ci_check_map_heads owned repositories
-ci_check_maps owned repositories
+ci_check_map_heads link repositories
+ci_check_maps link repositories
 ci_check_runs link repositories
 ci_check_suites link repositories
 ci_commit_statuses link repositories
@@ -98,8 +99,8 @@ comment_mentions project content
 comment_thread_follows project content
 comment_watermarks project content
 comments project content
-commit_holds owned repositories
-commit_pull_reads owned repositories
+commit_holds link repositories
+commit_pull_reads link repositories
 component_depends project content
 component_facts project content
 components project content
@@ -122,7 +123,7 @@ delivery_reconcile_progress server repositories
 delivery_run_jobs link repositories
 delivery_run_warnings link repositories
 delivery_runs link repositories
-delivery_session_group_members owned repositories
+delivery_session_group_members server repositories
 delivery_session_groups server repositories
 delivery_settings server repositories
 deploys link repositories
@@ -236,25 +237,25 @@ meaning_vectors server content
 meaning_vectors_default server content
 meaning_vectors_fill server content
 meaning_vectors_owner_repairs server content
-merge_bot_groups owned repositories
+merge_bot_groups server repositories
 merge_bot_judgements server repositories
 merge_bot_marks server repositories
-merge_bot_merges owned repositories
+merge_bot_merges link repositories
 merge_bot_outcome_claims server repositories
 merge_bot_outcomes link repositories
 merge_bot_pull_request_claims link repositories
-merge_bot_queue_reads owned repositories
-merge_bot_run_causes owned repositories
+merge_bot_queue_reads server repositories
+merge_bot_run_causes link repositories
 merge_bot_runner_event_failures none repositories
 merge_bot_runner_event_positions none repositories
 merge_bot_runner_events server repositories
 merge_bot_runner_events_parked server repositories
-merge_bot_staging_cancels owned repositories
+merge_bot_staging_cancels link repositories
 merge_bot_staging_claims server repositories
 merge_bot_staging_left link repositories
 merge_bot_staging_prefixes server repositories
-merge_bot_staging_pushes owned repositories
-merge_bot_stagings owned repositories
+merge_bot_staging_pushes link repositories
+merge_bot_stagings link repositories
 merge_bot_tells link repositories
 merge_bot_tree_checks link repositories
 merge_bot_tree_claims server repositories
@@ -263,7 +264,7 @@ merge_group_cancel_events server repositories
 merge_group_cancel_runs server repositories
 merge_window_base_force_pushes server repositories
 merge_window_base_moves_owed server repositories
-merge_window_code_owners owned repositories
+merge_window_code_owners link repositories
 merge_window_current_file_lists asker repositories
 merge_window_decision_inputs server repositories
 merge_window_decisions server repositories
@@ -275,7 +276,7 @@ merge_window_events link repositories
 merge_window_file_bootstrap_budget none repositories
 merge_window_file_failures server repositories
 merge_window_label_writes link repositories
-merge_window_merge_groups owned repositories
+merge_window_merge_groups link repositories
 merge_window_mergeable_attempts server repositories
 merge_window_passes server repositories
 merge_window_post_attempts server repositories
@@ -284,7 +285,7 @@ merge_window_readiness_check_runs server repositories
 merge_window_readiness_policy_fences server repositories
 merge_window_reconcile_attempts server repositories
 merge_window_repairs server repositories
-merge_window_repositories owned repositories
+merge_window_repositories link repositories
 merge_window_stack_lending link repositories
 merge_window_verdicts server repositories
 message_block_refs link repositories
@@ -324,7 +325,7 @@ pull_request_heads link repositories
 pull_request_item_claim_marks server repositories
 pull_request_item_heads server repositories
 pull_request_items server repositories
-pull_request_link_reads link repositories
+pull_request_link_reads beside repositories
 pull_request_moves_owed server repositories
 pull_request_reads_owed link repositories
 pull_request_reviews link repositories
