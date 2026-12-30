@@ -259,3 +259,16 @@ func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testin
 		})
 	}
 }
+
+func TestAPhraseThatLostTheMarkOfAWordInsideIsStillOnePlace(t *testing.T) {
+	t.Parallel()
+	unmark := func(t *testing.T, tree *pmdoc.Node) {
+		for _, run := range takeRuns(t, tree.Children[1], "gamma") {
+			run.Marks = nil
+		}
+	}
+	runOnePlaceRows(t, onePlaceComments, []onePlaceRow{
+		{"beside a marked copy of the whole phrase", "Intro.\n\nAlpha beta gamma delta end.\n\nTail.\n", "beta gamma delta", []onePlaceStep{{[]onePlaceEdit{copyWords(1, "beta gamma delta", 0, "Intro."), unmark},
+			onePlaceWant{drawn: "Intro.beta gamma delta | Alpha [beta ]gamma[ delta] end. | Tail.", quote: "beta gamma delta"}}}},
+	})
+}
