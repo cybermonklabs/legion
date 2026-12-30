@@ -34,20 +34,20 @@ import (
 const maxMessageReplyPreview16 = 160
 
 type CreateMessageInput struct {
-	Body           string       `json:"body" required:"true"`
-	InReplyTo      *string      `json:"in_reply_to"`
-	InReplyToBlock *string      `json:"in_reply_to_block"`
-	Quote          *string      `json:"quote"`
-	Occurrence     *int         `json:"occurrence"`
-	Target         *string      `json:"target"`
-	Delivery       *string      `json:"delivery"`
-	Urgency        *string      `json:"urgency"`
-	Actor          *model.Actor `json:"actor"`
-	SendRequestKey *string      `json:"-" dispatch:"private"`
-	LiveView       bool         `json:"-" dispatch:"private"`
-	ReturnPending  bool         `json:"-" dispatch:"private"`
-	MentionPeople  *[]string    `json:"-" dispatch:"private"`
-	recordWith     func(b *store.WriteBatch, messageID string)
+	Body           string                                      `json:"body" required:"true"`
+	InReplyTo      *string                                     `json:"in_reply_to"`
+	InReplyToBlock *string                                     `json:"in_reply_to_block"`
+	Quote          *string                                     `json:"quote"`
+	Occurrence     *int                                        `json:"occurrence"`
+	Target         *string                                     `json:"target"`
+	Delivery       *string                                     `json:"delivery"`
+	Urgency        *string                                     `json:"urgency"`
+	Actor          *model.Actor                                `json:"actor"`
+	SendRequestKey *string                                     `json:"-" dispatch:"private"`
+	LiveView       bool                                        `json:"-" dispatch:"private"`
+	ReturnPending  bool                                        `json:"-" dispatch:"private"`
+	MentionPeople  *[]string                                   `json:"-" dispatch:"private"`
+	RecordWith     func(b *store.WriteBatch, messageID string) `json:"-" dispatch:"private"`
 }
 
 type MessageRecovery struct {
@@ -325,8 +325,8 @@ func (s *Server) CreateStoredMessage(
 				DedupeID:      model.MessageIdempotencyKey(messageID, delivery),
 			}, &intentIDs)
 		}
-		if input.recordWith != nil {
-			input.recordWith(b, messageID)
+		if input.RecordWith != nil {
+			input.RecordWith(b, messageID)
 		}
 		return nil
 	}); err != nil {

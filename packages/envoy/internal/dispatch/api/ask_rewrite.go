@@ -248,7 +248,7 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.AskID, "error", err)
 		return sideAnswer{}
 	}
-	input.recordWith = run.Rewriting.QueueQuestion
+	input.RecordWith = run.Rewriting.QueueQuestion
 	message, _, err := s.CreateStoredMessage(ctx, "", nil, input, delivery, false, core.ReviewerActor)
 	if err != nil {
 		slog.Warn("dispatch: send a rewrite's side question", "ask", run.AskID, "error", err)
