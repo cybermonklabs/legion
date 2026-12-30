@@ -35,6 +35,7 @@ let handBack: HandBack | undefined;
 function giveBack(from: Element | null, holder: HTMLElement): void {
   if (from === null || from === document.body) holder.blur();
   else if (from instanceof HTMLElement && from.isConnected) from.focus();
+  else holder.blur();
 }
 
 function handBackOnEscape(
