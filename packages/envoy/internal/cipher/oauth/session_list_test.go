@@ -70,7 +70,7 @@ func TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds(t *testing
 	f.registers(t, account, "pod-uid-1", "implementer-g2")
 	key := newKey(t)
 	runs := url.Values{"envoy_paths": {"legacy native"}}
-	native := sessionpath.Told{Path: sessionpath.Native}
+	native := sessionpath.Told{Path: sessionpath.Native, Place: new(int64(1))}
 	for _, row := range []struct {
 		name    string
 		fields  url.Values
@@ -81,9 +81,9 @@ func TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds(t *testing
 		answer  map[string]any
 		problem string
 	}{
-		{"the_same_list", runs, native, nil, nil, true, map[string]any{"envoy_path": "native"}, ""},
+		{"the_same_list", runs, native, nil, nil, true, map[string]any{"envoy_path": "native", "envoy_path_place": 1.0}, ""},
 		{"another_list", runs, native, []string{"projects", "identity"}, nil, true,
-			map[string]any{"envoy_path": "native", "envoy_path_problem": "another_list", "envoy_list_differs": "projects identity"}, "another_list"},
+			map[string]any{"envoy_path": "native", "envoy_path_place": 1.0, "envoy_path_problem": "another_list", "envoy_list_differs": "projects identity"}, "another_list"},
 		{"a_list_that_cannot_be_read", runs, native, nil, errListUnread, true, map[string]any{"envoy_path_problem": "try_again"}, "try_again"},
 		{"a_session_on_legacy", runs, sessionpath.Told{Path: sessionpath.Legacy}, []string{"projects"}, nil, false, map[string]any{"envoy_path": "legacy"}, ""},
 		{"a_program_that_is_too_old", url.Values{"envoy_paths": {"legacy"}}, sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld},
@@ -163,7 +163,7 @@ func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 		g.Claims.Person, g.Claims.Service, g.Claims.ProjectScope, g.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
 	})
 	type answer struct{ path, problem, differs string }
-	onNative := sessionpath.Standing{Path: "native"}
+	onNative := sessionpath.Standing{Path: "native", Place: new(int64(1))}
 	for _, row := range []struct {
 		name    string
 		token   string
@@ -190,6 +190,9 @@ func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 			}
 			if got := (answer{asked.StoredPath, asked.PathProblem, asked.ListDiffers}); got != row.want {
 				t.Errorf("the introspection that asks is answered %+v, want %+v", got, row.want)
+			}
+			if !reflect.DeepEqual(asked.StoredPathPlace, row.stands.Place) {
+				t.Errorf("the introspection that asks is answered the place %v, want %v", placeSaid(asked.StoredPathPlace), placeSaid(row.stands.Place))
 			}
 			if !row.asks {
 				lists.wasAsked(t)
