@@ -86,6 +86,29 @@ func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 	}
 }
 
+func TestARemovalInLineBehindAnotherProcessEndsAtItsTransactionBound(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateTestProject(t, handler, "TEST")
+	issue := apitest.TitleIssue(t, handler, "A document removed while another process holds its issue")
+	document := apitest.EmptyDocument(t, handler, issue.Key, "Removal notes")
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue.Key)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
+	}()
+	storetest.WaitForLockWaiters(t, hold.Tx, 1)
+	refused := testwait.Receive(t, "the removal to answer at its transaction bound while another process holds its issue", answered)
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Errorf("the removal answered %d while another process held its issue, want 503 TRANSACTION_TIMEOUT: %s", refused.Code, refused.Body)
+	}
+	hold.Release()
+	if !documentRowStands(t, context.Background(), database, document.ID) {
+		t.Errorf("the removal refused with %d left the document's row gone, want it standing", refused.Code)
+	}
+	apitest.RemovedDocument(t, handler, document.ID)
+}
+
 func documentRowStands(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var stands bool
