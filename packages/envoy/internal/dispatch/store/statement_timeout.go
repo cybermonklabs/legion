@@ -102,7 +102,7 @@ const liftedStatementTimeout = `case when coalesce(current_setting('` + defaultS
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
 const keepAndSetStatementTimeout = `select set_config('statement_timeout', case when ` +
-	`set_config('` + statementTimeoutBefore + `', current_setting('statement_timeout'), true) is not null then `
+	`set_config('` + statementTimeoutBefore + `', set_config('statement_timeout', '0', true), true) is not null then `
 
 const (
 	// KeepAndLiftDefaultStatementTimeout is LiftDefaultStatementTimeout that first keeps the
