@@ -215,6 +215,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatch()
 	case config.NATSAuditRead:
 		return natsgrant.AuditRead()
 	case config.NATSAuditDrill:
@@ -247,6 +249,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatchOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}

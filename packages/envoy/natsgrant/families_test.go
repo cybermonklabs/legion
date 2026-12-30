@@ -206,7 +206,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"Dispatch", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
-		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern", "SessionWatch",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake",
 	}, names)

@@ -20,6 +20,7 @@
     "probe": false,
     "proof-frontier": false,
     "session-move": false,
+    "session-watch": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

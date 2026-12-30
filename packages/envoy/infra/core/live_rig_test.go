@@ -249,6 +249,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindSessionWatch, "session-watch/-/*", natscred.ServiceUser, natsgrant.SessionWatchInbox},
 }
 
 // Every kind the auth service admits at the hub has an entry in rigServices: each kind config

@@ -26,6 +26,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
 		"OSSVFindConsumers()": OSSVFindConsumers(),
+		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),

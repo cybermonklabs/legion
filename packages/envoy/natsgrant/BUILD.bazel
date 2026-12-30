@@ -82,6 +82,8 @@ go_test(
         "room_subjects_test.go",
         "session_access_live_test.go",
         "session_fixture_test.go",
+        "session_watch_live_test.go",
+        "session_watch_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
         "task_bucket_test.go",

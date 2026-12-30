@@ -52,6 +52,39 @@ Without an entry, the auth service admits no broker wake user.
 At either account-layout step, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
 Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
 
+The `session-watch/-/*=<account>` kind admits theorem-session's watch with exactly `natsgrant.SessionWatch()`.
+The grant is: create and read one named durable, `theorem-session-watch-wake`, that filters `notifications.legion.wake`,
+plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
+The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
+It receives answers and deliveries under `_INBOX_envoy._session_watch`, which it sets as its connection's inbox prefix.
+It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
+A deployment lists one entry: two readers of the one durable would each take a share of the wakes.
+The durable is a protected consumer, so no other grant that the auth service issues,
+and no static user a hub builds from `natsgrant`, can take it over.
+At either account-layout step, the user sits in `CLIENTS`.
+
+The watch reads the private projects bucket with two raw requests, and makes no consumer of it:
+
+1. `$JS.API.STREAM.INFO.KV_envoy_private_projects` with `{"subjects_filter":"$KV.envoy_private_projects.>"}` lists the keys that the stream holds, page by page with `offset`.
+2. `$JS.API.STREAM.MSG.GET.KV_envoy_private_projects` with `{"last_by_subj":"$KV.envoy_private_projects.<key>"}` reads one key's last record from the stream's leader.
+   A record whose `KV-Operation` header is `DEL` or `PURGE`, or an answer with error code 10037, is a key that is gone.
+
+The bucket holds one key for each private project, and the key `synced`.
+The list is complete only while the key `synced` is present.
+A missing `synced` key means the list is unknown, and the watch fails closed: it treats every project as private, so it suspends no session whose token lists a project.
+nats.go's key-value `Get`, `Keys`, `ListKeys` and `Watch` send a direct get or create a consumer, so they fail under this grant.
+
+Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
+The way back is the other order: an auth service without the kind refuses the whole of `BROKER_NATS_SERVICES` and does not start,
+so remove the `session-watch` entry before you take the auth service back to such a release.
+While the watch runs, do not lower a hub's login level below the session watch's level (see `infra/docs/nats-hub.md`): below it, the durable loses its protection.
+
+No grant that the auth service issues can delete the durable, the held operator's included,
+and nats-server keeps some of its settings, such as its start and its storage, after the first create.
+To replace a durable that was created wrong, stop the watch,
+delete the durable as a hand-written `permissions` user of the hub whose allow holds `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`
+(a hand-written user gets no protected deny), and start the watch, which creates it again.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.

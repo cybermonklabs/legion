@@ -45,6 +45,7 @@ const (
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
+	NATSSessionWatch      NATSServiceKind = natsgrant.KindSessionWatch
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -54,14 +55,14 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
-	NATSBrokerWake: false,
+	NATSBrokerWake: false, NATSSessionWatch: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl:
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSSessionWatch:
 		return true
 	default:
 		return false
@@ -69,7 +70,7 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 }
 
 func onlyOne(kind NATSServiceKind) bool {
-	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
+	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill || kind == NATSSessionWatch
 }
 
 type NATSService struct {
@@ -240,6 +241,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it names one stream that cannot exist and no project's messages, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
+		case NATSSessionWatch:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the session watch to its exchange projects, which its grant cannot be held to: its durable reads the shared wake subject, which carries every project's wakes, and it reads which projects are private, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

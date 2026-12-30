@@ -886,6 +886,31 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
 }
 
+func TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	services, err := config.ParseNATSServices("session-watch/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"watch-token": {account: account, issued: now, expiry: expires},
+	})}
+	req := serviceRequest("watch-token")
+	decision, err := Decide(t.Context(), deps, services, req)
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "session-watch/" + account, Grant: natsgrant.SessionWatch(), Owner: natsgrant.SessionWatchOwner(), Expires: expires}, decision)
+
+	_, userKey := testnats.User(t)
+	req.UserNkey, req.Received = userKey, now
+	user, refused := admit(config.GlobalNATSAccount, protectedInventory(t, []string{"INFRA", "AB2"}, []string{"example-machine"}), natslevel.Newest(), req, decision, nil, now)
+	require.Nil(t, refused)
+	require.Equal(t, natsgrant.SessionWatch().Publish, []string(user.Pub.Allow))
+	require.Equal(t, natsgrant.SessionWatch().Subscribe, []string(user.Sub.Allow))
+	require.Empty(t, user.Pub.Deny, "the protected list takes none of the watch's calls away from it")
+	require.Empty(t, user.Sub.Deny)
+}
+
 func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()

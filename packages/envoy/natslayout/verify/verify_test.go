@@ -104,6 +104,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.ConsumerDrill()
 		case natsgrant.KindCaptureRead:
 			grant = natsgrant.CaptureRead()
+		case natsgrant.KindSessionWatch:
+			grant = natsgrant.SessionWatch()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:

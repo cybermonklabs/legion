@@ -54,7 +54,7 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 	return reached
 }
 
-func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *testing.T) {
+func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		kind       config.NATSServiceKind
@@ -103,6 +103,7 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 			string(config.NATSDispatch):        reachedPrivateProjectsSubjects(dispatchAnswer("m")),
 			string(config.NATSListener):        listenerReads,
 			string(config.NATSWebhookListener): listenerReads,
+			string(config.NATSSessionWatch):    {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
 			string(config.NATSMeasure):         everyStreamsInfo,
 			string(config.NATSJSRead):          everyStreamsInfo,
 			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch"},

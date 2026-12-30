@@ -1186,6 +1186,12 @@ type Config struct {
 	// session-move, the tool that moves a session's mail to its other path, which calls
 	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
 	// and requires *, and has no grant, so the hub refuses its connection;
+	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
+	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
+	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
+	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
+	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
+	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

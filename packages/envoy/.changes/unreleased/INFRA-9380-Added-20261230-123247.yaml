@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The NATS auth service admits theorem-session's watch through the `BROKER_NATS_SERVICES` kind
+  `session-watch/-/*=<Kubernetes ServiceAccount>`, one entry per deployment, with
+  `natsgrant.SessionWatch()`: the create, info, pull and acknowledgements of one durable of
+  ENVOY_NOTIFICATIONS, `theorem-session-watch-wake`, filtered on `notifications.legion.wake`, the
+  lookup of the private projects bucket (its stream info and message get, and no consumer of it),
+  and replies under `_INBOX_envoy._session_watch`.
+  The durable is a protected consumer, so every other grant the auth service issues, and every
+  static user a hub builds from `natsgrant`, loses its calls on it, and a new login level, the
+  session watch's level, promises that. Deploy a broker that knows the kind before adding the
+  entry, and raise a hub to the session watch's level only once every auth service that answers
+  it offers that level. The new denies roll a hub that has a listener or daemon static user once.
+time: 2026-12-30T12:32:47Z
+custom:
+  Issue: INFRA-9380

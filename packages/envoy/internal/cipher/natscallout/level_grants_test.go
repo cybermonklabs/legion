@@ -34,7 +34,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
-		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake,
+		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSSessionWatch: "SessionWatch",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost",
